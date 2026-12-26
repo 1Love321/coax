@@ -94,6 +94,63 @@ class ClientApiCase(ApiTestCase):
         self.assertEqual(shape(answer), shape(want))
 
 
+class ProfileTests(ClientApiCase):
+    NEW = "another-pass"
+
+    def token(self, name="Sam", kind="app"):
+        return self.login(name, device_name=kind, kind=kind)[1]["token"]
+
+    def change(self, token, current=PASSWORD, password=NEW):
+        return self.ask("PUT", "/me/password", token, {"current": current, "password": password})
+
+    def test_email(self):
+        token = self.token()
+        self.assertEqual(self.ask("GET", "/me", token)[1]["email"], "")   # an account from before emails
+        self.assertEqual(self.ask("PUT", "/me", token, {"email": " sam@example.com "}), (200, {"email": "sam@example.com"}))
+        self.assertEqual(self.ask("GET", "/me", token)[1]["email"], "sam@example.com")
+        self.assertNotIn("email", json.dumps(self.ask("GET", "/profiles", token)[1]))
+        for bad in ("nope", "a @b.com", "x@" + "y" * 260, None, 5):
+            self.assertEqual(self.ask("PUT", "/me", token, {"email": bad})[0], 400, bad)
+        self.assertEqual(self.ask("PUT", "/me", token, {"email": ""}), (200, {"email": ""}))
+
+    def test_password_keeps_only_the_caller_signed_in(self):
+        mine, other = self.token(), self.token(kind="tv")
+        cookie = self.app.sessions.create("Sam")
+        self.assertEqual(self.change(mine), (200, {}))
+        self.assertEqual([self.ask("GET", "/me", t)[0] for t in (mine, other)], [200, 401])
+        self.assertIsNone(self.app.sessions.user_for(cookie))
+        self.assertEqual((self.login()[0], self.login(password=self.NEW)[0]), (401, 200))
+
+    def test_password_from_a_browser_keeps_its_session(self):
+        cookie, other = self.app.sessions.create("Sam"), self.app.sessions.create("Sam")
+        token = self.token()
+        with remote():
+            status = self.ask("PUT", "/me/password", body={"current": PASSWORD, "password": self.NEW},
+                              Cookie="%s=%s" % (auth.COOKIE, cookie))[0]
+        self.assertEqual(status, 200)
+        self.assertEqual((self.app.sessions.user_for(cookie), self.app.sessions.user_for(other)), ("Sam", None))
+        self.assertEqual(self.ask("GET", "/me", token)[0], 401)
+
+    def test_refusals(self):
+        token = self.token()
+        self.assertEqual(self.change(token, "wrong-pass")[0], 403)   # never 401: the app would drop its token
+        self.assertEqual(self.change(token, password="short")[0], 400)
+        with mock.patch.object(auth, "FAIL_LIMIT", 2):
+            self.assertEqual((self.change(token, "wrong-pass")[0], self.change(token)[0]), (403, 429))
+        self.assertEqual(self.app.users.check("Sam", PASSWORD), "Sam")
+
+    def test_without_the_account_nothing_changes(self):
+        self.assertEqual(self.change(None)[0], 403)   # at home without a sign-in
+        self.assertEqual(self.ask("PUT", "/me", body={"email": "a@b.c"})[0], 403)
+        self.assertNotIn("email", self.ask("GET", "/me")[1])
+        _, token = self.app.devices.create("Keith", "TV", "tv", "viewer")   # an admin's account, linked as a viewer
+        self.assertEqual(self.change(token)[0], 403)
+        self.assertEqual(self.ask("PUT", "/me", token, {"email": "a@b.c"})[0], 403)
+        self.assertNotIn("email", self.ask("GET", "/me", token)[1])
+        with remote():
+            self.assertEqual(self.change(None)[0], 401)
+
+
 class ClientApiTests(ClientApiCase):
     def test_server_is_open(self):
         with remote():
@@ -123,7 +180,7 @@ class ClientApiTests(ClientApiCase):
             status, me = self.ask("GET", "/me", answer["token"])
         self.assertAnswer(me, "me")
         self.assertEqual((status, me), (200, {"user": "Sam", "role": "viewer", "home": False, "device": {
-            "id": answer["device_id"], "name": "Sam's phone", "kind": "app"}}))
+            "id": answer["device_id"], "name": "Sam's phone", "kind": "app"}, "email": ""}))
         self.assertTrue(self.ask("GET", "/me", answer["token"])[1]["home"])
         self.assertEqual([d["cap"] for d in self.app.devices.list()], ["viewer"])   # what its account could grant
         rows = self.events()

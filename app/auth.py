@@ -183,6 +183,43 @@ class Users:
             _save(self.path, users)
         return user["name"]
 
+    def change_password(self, name, current, password):
+        """The stored name once changed, None when current is not the password. As in login, the slow check runs
+        outside the lock and counts only while the password is still the one checked."""
+        self._check_password(password)
+        user = self._find(self._all(), name)
+        if not user or not verify_password(str(current or ""), user["hash"]):
+            return None
+        fresh = hash_password(password)
+        with self.lock:
+            users = self._all()
+            now = self._find(users, name)
+            if not now or now["hash"] != user["hash"]:
+                return None
+            now["hash"] = fresh
+            _save(self.path, users)
+        return now["name"]
+
+    def email(self, name):
+        user = self._find(self._all(), name)
+        return (user.get("email") or "") if user else ""
+
+    def set_email(self, name, email):
+        """Contact information only: coax sends no mail and nobody signs in with it. Empty removes it."""
+        if not isinstance(email, str):
+            raise ValueError("An email address is text.")
+        email = email.strip()
+        if email and (len(email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+", email)):
+            raise ValueError("That is not an email address.")
+        with self.lock:
+            users = self._all()
+            user = self._find(users, name)
+            if not user:
+                raise ValueError("There is no account named %s." % name)
+            user["email"] = email
+            _save(self.path, users)
+        return email
+
     def set_role(self, name, role):
         self._check_role(role)
         with self.lock:
@@ -351,10 +388,11 @@ class Sessions:
             if token and self._key(token) in self.items:
                 self._keep({k: v for k, v in self.items.items() if k != self._key(token)})
 
-    def end_user(self, name):
-        key = str(name or "").casefold()
+    def end_user(self, name, keep=None):
+        """keep: the token of the one session that stays."""
+        key, kept = str(name or "").casefold(), keep and self._key(keep)
         with self.lock:
-            self._keep({k: v for k, v in self.items.items() if str(v.get("user", "")).casefold() != key})
+            self._keep({k: v for k, v in self.items.items() if k == kept or str(v.get("user", "")).casefold() != key})
 
 
 class Devices:
@@ -446,12 +484,13 @@ class Devices:
                 self._keep({k: v for k, v in self.items.items() if k != found})
             return bool(found)
 
-    def end_user(self, name):
-        """End the devices on this account, and those signed in with it that are on another profile now."""
+    def end_user(self, name, keep=None):
+        """End the devices on this account, and those signed in with it that are on another profile now. keep: the id
+        of the one device that stays."""
         key = str(name or "").casefold()
         with self.lock:
             kept = {k: v for k, v in self.items.items()
-                    if key not in (v["user"].casefold(), str(v.get("linked_by") or "").casefold())}
+                    if v["id"] == keep or key not in (v["user"].casefold(), str(v.get("linked_by") or "").casefold())}
             if len(kept) != len(self.items):
                 self._keep(kept)
 
