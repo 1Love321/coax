@@ -965,13 +965,30 @@ class PvrStreamsTests(PvrChannelsCase):
         self.add_fc_channel_ref()
         clear, drm = {"provider": "p1", "stream_id": "1"}, {"provider": "fc1", "stream_id": "9"}
         off = dict(clear, disabled=True)
-        for streams, want in (([drm, clear], [("hls", "widevine"), ("ts", None)]), ([clear, drm], [("ts", None)]),
+        for streams, want in (([drm, clear], [("hls", "widevine"), ("ts", None)]), ([clear, drm], [("ts", None), ("hls", "widevine")]),
                               ([off, drm], [("hls", "widevine")]), ([off, drm, dict(clear, stream_id="2")], [("hls", "widevine"), ("ts", None)])):
             self.mutate(lambda cfg: cfg["channels"][-1].update(streams=[dict(s) for s in streams]))
             self.assertEqual(self.kinds(), want, streams)
         self.mutate(lambda cfg: cfg["channels"][-1].update(streams=[dict(clear), dict(drm)]))
         self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "p1").update(enabled=False))
         self.assertEqual(self.kinds(), [("hls", "widevine")])   # a provider switched off has no main stream
+
+    def test_a_backup_has_what_the_main_stream_lacks(self):
+        self.resolve_fc()
+        self.add_fc_channel_ref()
+        both = dict(FC_ENTRY, **FAIRPLAY, license_type="fairplay", license_url="/play/10/fairplay/license",
+                    widevine=dict(FC_ENTRY, manifest_kind="dash"))
+        with fastchannels.state_lock("fc1"):
+            state = fastchannels.load_state("fc1")
+            fastchannels.save_state("fc1", dict(state, resolved=dict(state["resolved"], **{"10": both, "11": both})))
+        main, second, third, clear = ({"provider": "fc1", "stream_id": "9"}, {"provider": "fc1", "stream_id": "10"},
+                                      {"provider": "fc1", "stream_id": "11"}, {"provider": "p1", "stream_id": "1"})
+        for streams, want in (
+                ([main, clear, second, third], [("hls", "widevine"), ("hls", "fairplay"), ("ts", None)]),   # each system once, the main stream's own first
+                ([clear, second], [("ts", None), ("hls", "fairplay"), ("dash", "widevine")]),
+                ([main, dict(second, disabled=True)], [("hls", "widevine")])):
+            self.mutate(lambda cfg: cfg["channels"][-1].update(streams=[dict(s) for s in streams]))
+            self.assertEqual(self.kinds(), want, streams)
 
     def test_the_relay_is_fastchannels_only(self):
         self.stubs["app.providers.catalog"].next_catalog = {"streams": [{"stream_id": "1", "drm": dict(COMPLETE_DRM)}]}

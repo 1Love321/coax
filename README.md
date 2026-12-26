@@ -3329,8 +3329,9 @@ reserve and recovery. It goes out as MPEG-TS, or as HLS when a lineup serves it 
 [HLS or MPEG-TS](#hls-or-mpeg-ts)); an app that only plays HLS cannot play the others. The Base URL in Settings must be
 set.
 
-An encrypted FastChannels channel can also play straight from its source, when it is the channel's main stream and
-FastChannels has everything the player needs: Widevine, or FairPlay with its certificate. A source with both is offered
+An encrypted FastChannels stream can also play straight from its source, when FastChannels has everything the player
+needs: Widevine, or FairPlay with its certificate. For each of the two an app is offered the first of the channel's streams
+that has it, so a backup can bring the one the main stream lacks. A source with both is offered
 both ways when FastChannels redirects to both manifests; one that FastChannels serves itself is not offered. coax passes the certificate
 and the keys between FastChannels and the app, so this works away from home without reaching FastChannels, and the
 video goes from the source to the player. An app gets a channel's streams in the order coax would play them: the

@@ -125,17 +125,25 @@ def relay_drm(provider, entry):
     return out
 
 
-def drm_source(cfg, ch, fc_states=None):
-    """(provider, "resolved" entry) of the channel's main stream in the FastChannels state, what relay_drm reads. None
-    when the main stream is another provider's. fc_states: see stream_descs."""
+def drm_sources(cfg, ch, fc_states=None):
+    """{"fairplay": (provider, "resolved" entry), "widevine": ...}: for each key system the first of the channel's
+    streams that the relay can play with it, so a backup counts only for a system the main stream lacks.
+    fc_states: see stream_descs."""
+    drmrelay = importlib.import_module("app.drmrelay")   # it imports this module
     refs, providers = _refs(cfg, ch)
-    provider = providers[refs[0]["provider"]] if refs else {}
-    if provider.get("type") != "fastchannels":
-        return None
     fc_states = {} if fc_states is None else fc_states
-    if provider["id"] not in fc_states:
-        fc_states[provider["id"]] = importlib.import_module("app.providers.fastchannels").load_state(provider["id"])
-    return provider, fc_states[provider["id"]]["resolved"].get(str(refs[0].get("stream_id"))) or {}
+    out = {}
+    for ref in refs:
+        provider = providers[ref["provider"]]
+        if provider.get("type") != "fastchannels":
+            continue
+        if provider["id"] not in fc_states:
+            fc_states[provider["id"]] = importlib.import_module("app.providers.fastchannels").load_state(provider["id"])
+        entry = fc_states[provider["id"]]["resolved"].get(str(ref.get("stream_id"))) or {}
+        for system in relay_drm(provider, entry):
+            if system not in out and drmrelay.addresses(provider, entry, system):   # else the relay would answer 404
+                out[system] = (provider, entry)
+    return out
 
 
 def listed_channel(cfg, uid, output=None):
@@ -164,9 +172,9 @@ def _drm_only(provider, ref, catalog_lookup):
 
 def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=None, output=None, fc_states=None):
     """Every way to play one channel, in the order coax would play them: the channel's main stream first. coax's own clear
-    stream, and a DRM entry per key system the relay can complete for the main stream (addresses under /client/v1/drm):
-    the DRM ones first only when coax cannot play the main stream itself. Empty when every stream is encrypted and the
-    relay completes none.
+    stream, and a DRM entry per key system the relay can play one of the streams with (drm_sources, addresses under
+    /client/v1/drm): the DRM ones first only when coax cannot play the main stream itself. Empty when every stream is
+    encrypted and the relay completes none.
 
     hls_served(channel id) is hub.channel_hls_direct. fc_states keeps each FastChannels state read, for a caller with
     many channels."""
@@ -178,19 +186,15 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
         kind, ext = ("hls", "m3u8") if hls_served is not None and hls_served(ch.get("id")) else ("ts", "ts")
         address = "%s/stream/%s." % (base, ch.get("uuid") or "")
         out.append({"kind": kind, "url": address + ext, "limit_url": address + "ts", "is_realtime": True})
-    source = drm_source(cfg, ch, fc_states)
-    if source is not None:
-        drmrelay = importlib.import_module("app.drmrelay")   # it imports this module
-        for system, (kind, wire) in relay_drm(*source).items():
-            if not drmrelay.addresses(*source, system):   # the relay would answer 404
-                continue
-            relay = "%s/client/v1/drm/%d/%s/" % (base, channel_uid(ch, output), system)
-            drm = {"type": system, "key_system": wire["key_system"], "manifest_url": relay + "manifest"}
-            if system == "fairplay":
-                drm["certificate_url"] = relay + "certificate"
-            drm["license_url"] = relay + "license"
-            drm.update((key, wire[key]) for key in _RELAY_KEYS if key in wire)
-            out.append({"kind": kind, "is_realtime": True, "drm": drm})
+    for system, source in drm_sources(cfg, ch, fc_states).items():
+        kind, wire = relay_drm(*source)[system]
+        relay = "%s/client/v1/drm/%d/%s/" % (base, channel_uid(ch, output), system)
+        drm = {"type": system, "key_system": wire["key_system"], "manifest_url": relay + "manifest"}
+        if system == "fairplay":
+            drm["certificate_url"] = relay + "certificate"
+        drm["license_url"] = relay + "license"
+        drm.update((key, wire[key]) for key in _RELAY_KEYS if key in wire)
+        out.append({"kind": kind, "is_realtime": True, "drm": drm})
     if encrypted and encrypted[0]:   # the main stream is DRM only: coax's own stream is a backup
         out.sort(key=lambda s: "drm" not in s)
     return out

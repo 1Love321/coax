@@ -2443,7 +2443,7 @@ class Handler(BaseHTTPRequestHandler):
         found = pvr.listed_channel(cfg, int(uid), lazy("app.guide.output"))
         if found is None:
             raise not_found("unknown channel %s" % uid)
-        source = pvr.drm_source(cfg, found[0])
+        source = pvr.drm_sources(cfg, found[0]).get(system)
         addresses = source and drmrelay.addresses(*source, system)
         if not addresses:
             raise not_found("this channel is not available with %s" % system)
