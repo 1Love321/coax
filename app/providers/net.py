@@ -184,9 +184,10 @@ def get(url, provider, params=None, stream=False, label="request", deadline=None
 
 
 def send(method, url, provider, json_body=None, label="request", deadline=None, data=None, headers=None,
-         follow=True, stream=False):
+         follow=True, stream=False, session=None):
     """One request with a body (PATCH, POST, ...), no retries: a repeated write is not always harmless. data is a raw
-    body, headers go beside the user agent, follow=False answers a redirect as it came.
+    body, headers go beside the user agent, follow=False answers a redirect as it came. session is a requests.Session
+    to send through in place of a new one.
 
     Same user agent, redaction and egress route as get(). Returns the Response whatever its status, so the caller
     decides what a refusal means; raises ProviderError only when the server cannot be reached.
@@ -194,7 +195,7 @@ def send(method, url, provider, json_body=None, label="request", deadline=None, 
     secrets = secrets_of(provider)
     headers = dict(headers or {}, **{"User-Agent": user_agent(provider)})
     try:
-        return requests.request(method, url, json=json_body, data=data, headers=headers, stream=stream,
+        return (session or requests).request(method, url, json=json_body, data=data, headers=headers, stream=stream,
                                 allow_redirects=follow, timeout=_timeout(deadline, label),
                                 proxies=proxies_for((provider or {}).get("id"),
                                                     kind=(provider or {}).get("type")))

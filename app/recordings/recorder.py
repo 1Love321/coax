@@ -52,13 +52,19 @@ class _Unreadable(Exception):
 
 def fetch_source(url, provider, binary):
     """(status, body, final address) of one GET, the body as text for a playlist. Status 0 is no whole answer.
-    The caller has checked url; redirects are followed by hand to check each of them too."""
+    The caller has checked url; redirects are followed by hand to check each of them too. Each connection goes to
+    the address its own check resolved (plexserver's _PublicAdapter), so a name that answers differently the second
+    time cannot lead it into this network."""
+    import requests
     import urllib3
+    from app.plexserver.server import _PublicAdapter
     from app.providers import net
     end, nothing = time.monotonic() + DEADLINE, b"" if binary else ""
-    resp = None
+    resp, session = None, requests.Session()
+    session.mount("http://", _PublicAdapter())
+    session.mount("https://", _PublicAdapter())
     try:
-        resp = net.send("GET", url, provider, label="recording", deadline=end, follow=False, stream=True)
+        resp = net.send("GET", url, provider, label="recording", deadline=end, follow=False, stream=True, session=session)
         for _ in range(REDIRECTS):
             if not resp.is_redirect:
                 break
@@ -66,7 +72,8 @@ def fetch_source(url, provider, binary):
             resp.close()
             if not drmrelay.public(url):
                 return PRIVATE, nothing, url
-            resp = net.send("GET", url, provider, label="recording", deadline=end, follow=False, stream=True)
+            resp = net.send("GET", url, provider, label="recording", deadline=end, follow=False, stream=True,
+                            session=session)
         if resp.is_redirect:
             return 0, nothing, url
         if resp.status_code != 200:
@@ -78,6 +85,7 @@ def fetch_source(url, provider, binary):
     finally:
         if resp is not None:
             resp.close()
+        session.close()
 
 
 def _load_state(provider_id):

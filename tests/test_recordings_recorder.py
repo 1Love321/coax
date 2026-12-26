@@ -896,14 +896,27 @@ class FetchTests(unittest.TestCase):
         self.root = "http://127.0.0.1:%d" % self.server.server_port
 
     def test_a_redirect_into_this_network_is_not_followed(self):
+        import urllib3
+        from app.plexserver.server import _PublicOnly
+        plain = mock.patch.object(_PublicOnly, "_new_conn", urllib3.connection.HTTPConnection._new_conn)
+        plain.start()   # the first address stands for a public one; the redirect's check stays real
+        self.addCleanup(plain.stop)
         self.assertEqual(recorder.fetch_source(self.root + "/moved", PROVIDER, True)[1], b"")
         self.assertEqual(self.seen, ["/moved"])
 
+    def test_a_name_that_answers_differently_at_the_connection(self):
+        """The check before the fetch passed, the connection's own lookup finds this network: nothing is asked."""
+        with mock.patch("app.plexserver.server._local_host", return_value=False):
+            self.assertEqual(recorder.fetch_source(self.root + "/x", PROVIDER, True)[:2], (0, b""))
+        self.assertEqual(self.seen, [])
+
+    @mock.patch("app.plexserver.server._public_addresses", lambda host: [host])
     def test_redirects_end(self):
         with mock.patch("app.plexserver.server._local_host", return_value=False):
             self.assertEqual(recorder.fetch_source(self.root + "/loop", PROVIDER, True)[:2], (0, b""))
         self.assertLess(len(self.seen), 12)
 
+    @mock.patch("app.plexserver.server._public_addresses", lambda host: [host])
     @mock.patch("app.plexserver.server._local_host", lambda url: False)
     def test_the_default_fetch(self):
         self.assertEqual(recorder.fetch_source(self.root + "/moved", PROVIDER, False),
@@ -911,6 +924,7 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(recorder.fetch_source(self.root + "/x", PROVIDER, True)[1], b"#EXTM3U")
         self.assertEqual(recorder.fetch_source(self.root + "/none", PROVIDER, True)[:2], (404, b""))
 
+    @mock.patch("app.plexserver.server._public_addresses", lambda host: [host])
     def test_what_cannot_be_read_whole_is_no_answer(self):
         self.assertEqual(recorder.fetch_source(self.root + "/short", PROVIDER, True)[:2], (0, b""))
         with mock.patch.object(recorder, "MAX_SEGMENT", 3):
