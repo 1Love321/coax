@@ -2664,7 +2664,12 @@ class Handler(BaseHTTPRequestHandler):
         content_id = system == "fairplay" and (self._recording_entry(rec)[1] or {}).get("fairplay_content_id")
         if isinstance(content_id, str) and re.fullmatch("[!-~]+", content_id):   # it goes into a header
             headers["X-Coax-Fairplay-Content-Id"] = content_id
-        body = hls.master(rec["tracks"], self._recording_address(rec_id, system, token or ""))
+        # A quality level with nothing saved (never both key systems) would be a variant no player can play.
+        store = self.app.recorders.store
+        saved = {track["id"] for track in rec["tracks"] if track["kind"] == "video" and self._recordings_call(
+            "read recording " + rec_id, store.has_rows, rec_id, track["id"])}
+        tracks = [track for track in rec["tracks"] if track["kind"] != "video" or track["id"] in saved or not saved]
+        body = hls.master(tracks, self._recording_address(rec_id, system, token or ""))
         self._send_bytes(200, body.encode(), "application/vnd.apple.mpegurl", headers)
 
     def h_client_recordings_track(self, rec_id, system, track_id):

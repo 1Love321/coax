@@ -1276,6 +1276,8 @@ Stream ids, URLs and credentials never reach the browser.
 - Playback: `<system>/master.m3u8`, then track playlists and files. `hls.media` lists only that system's key lines and
   has `#EXT-X-ENDLIST` once the recording is over. With a device token the addresses carry a `t=` of the recording's
   own kind (`clientapi.RECORDING`), good for the recording's length plus 6 hours. The resume position is stored per user.
+  The master leaves out a quality level with nothing saved, and a track playlist's target duration is the source's as
+  first read (`Store.set_target`), so it does not change under a player.
 - License and certificate (`<system>/license`, `fairplay/certificate`) go through the relay with the FastChannels entry
   of the recorded provider and stream id, listed or not. Gone from FastChannels is 410, and the message says so; a
   provider that is switched off gets the same answer. A 4xx from the license relay is noted; two refusals (from two

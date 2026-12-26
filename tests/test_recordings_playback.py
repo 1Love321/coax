@@ -93,6 +93,12 @@ class PlaylistTests(PlaybackCase):
                     self.assertNotIn(TOKEN, master + media)
                     self.assertNotIn(token, master + media)
 
+    def test_a_quality_level_with_nothing_saved_is_not_in_the_master(self):
+        self.app.recorders.store.add_track(self.rec, {"id": "v1", "kind": "video", "line": "#EXT-X-STREAM-INF:BANDWIDTH=9"})
+        master = self.text("widevine/master.m3u8")
+        self.assertIn("v0.m3u8", master)
+        self.assertNotIn("v1.m3u8", master)
+
     def test_at_home_without_a_sign_in(self):
         """No device, so no t=: the addresses need none here."""
         tracks = self.addresses(self.text("widevine/master.m3u8"))
