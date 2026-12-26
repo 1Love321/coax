@@ -4,7 +4,7 @@ source's own encrypted stream without reaching FastChannels, at home or away.
 Addresses come only from the provider's server and what fastchannels.resolve stored for the channel, never from the
 request, and no redirect is followed. The video goes from the source to the player: no engine and no line slot.
 
-Away from home a FairPlay channel has a second entry (/fairplay/warp/): the same encrypted stream, its playlists and
+With a WARP endpoint a FairPlay channel has a second entry (/fairplay/warp/): the same encrypted stream, its playlists and
 segments read by coax through the WARP endpoint, for a source that refuses the place the player is in.
 """
 import base64

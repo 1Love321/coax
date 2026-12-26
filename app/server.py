@@ -2404,7 +2404,7 @@ class Handler(BaseHTTPRequestHandler):
             served = None      # only MPEG-TS can be held to a limit: an app that knows nothing of limits gets it too
         return self._named(lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
                                                     output=lazy("app.guide.output"), hls_served=served,
-                                                    warp=self._place == "away" and self._warp() is not None))
+                                                    warp=self._warp() is not None))
 
     def h_client_epg(self, lineup_id):
         cfg = self.app.store.get()

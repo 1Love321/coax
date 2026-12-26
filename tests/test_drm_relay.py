@@ -12,6 +12,7 @@ from app import audit
 from app import auth
 from app import drmrelay
 from app import egress
+from app import renditions
 from app.providers import fastchannels
 from app.providers import net
 from tests.test_auth_server import remote
@@ -454,11 +455,11 @@ class WarpTests(RelayCase):
         self.assertEqual(status, 302)
         return location
 
-    def test_it_comes_after_the_direct_one_and_only_away_with_warp(self):
+    def test_it_comes_after_the_direct_one_and_only_with_warp(self):
         both = ["3/fairplay/manifest", "3/fairplay/warp/manifest"]
         self.assertEqual(self.streams(), both)
-        with mock.patch.object(auth, "is_local_ip", return_value=True):
-            self.assertEqual(self.streams(), both[:1])
+        with mock.patch.object(auth, "is_local_ip", return_value=True):   # Tailscale from anywhere counts as home
+            self.assertEqual(self.streams(), both)
         for off in ((False, {}), (True, {"enabled": False}), (True, {"cooldown_until": time.time() + 60}), (True, {"kind": "gluetun"})):
             self.warp(off[0], **off[1])
             self.assertEqual(self.streams(), both[:1], off)
@@ -490,6 +491,21 @@ class WarpTests(RelayCase):
         self.warp(False)   # never direct instead
         self.assertEqual(self.get(address)[0], 404)
         self.assertEqual(self.asked, [])
+
+    def test_a_long_play_can_still_change_version(self):
+        """A player reads the master once and then only the version it plays."""
+        lines = self.get(self.open())[1].decode().splitlines()
+        self.source["https://8.8.4.4/lo"], now = VARIANT, time.monotonic()
+        for minutes in range(0, 60, 10):
+            with mock.patch.object(renditions.time, "monotonic", return_value=now + minutes * 60):
+                self.assertEqual(self.get(lines[4])[0], 200)
+                self.source["https://8.8.8.8/hi.m3u8?q=1"] = VARIANT.replace(b"seg7", b"seg%d" % (100 + minutes))
+        with mock.patch.object(renditions.time, "monotonic", return_value=now + 3000):
+            self.assertEqual(self.get(lines[6])[0], 200)
+        self.assertLess(len(self.app.renditions._urls), 12)   # segments still go
+        with mock.patch.object(renditions.time, "monotonic", return_value=now + 5000):   # and all of it after the play
+            self.app.renditions.name("drm/9", "https://8.8.8.8/x", ("fc1", "y"))
+        self.assertEqual(len(self.app.renditions._urls), 1)
 
     def test_a_refusal_and_an_address_at_home(self):
         address = self.open()
