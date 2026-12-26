@@ -47,6 +47,13 @@ def _terms(cfg, accounts):
             found.update(str(line.get(k) or "") for k in ("name", "username", "password"))
     for source in cfg.get("xmltv_sources") or []:
         found.add(str(source.get("name") or ""))
+        url = str(source.get("url") or "")
+        found.add(urllib.parse.urlsplit(url).hostname or "")
+    for lineup in cfg.get("lineups") or []:   # people name a lineup after the service
+        name = str(lineup.get("name") or "")
+        found.add(name)
+        found.update(w for p in cfg.get("providers") or [] if p.get("type") not in NAMED
+                     for w in str(p.get("name") or "").split() if len(w) >= 4 and w.lower() in name.lower())
     skip = {"", "line 1", "line 2", "line 3", "main", "default"} | {v.lower() for v in NAMED.values()}
     return sorted((t for t in found if len(t) >= 3 and t.lower() not in skip), key=len, reverse=True)
 

@@ -2,44 +2,77 @@
 // service, then a new GitHub issue. GitHub takes no file in a link, so the files are saved for the user to drag in.
 // Nothing is sent anywhere by coax itself. Clipboard and screen capture need https, which a LAN coax lacks.
 import { api } from "./api.js";
-import { $, esc, openModal, toast, toastError } from "./ui.js";
+import { $, esc, openModal, toastError } from "./ui.js";
 
 const REPO = "https://github.com/keithah/coax/issues/new";
 const URL_MAX = 7000;   // GitHub refuses links past about 8,000 characters
 
-// The page as it is on screen, as a copy with everything private taken out.
+// Whether any of it shows: inside the window and inside every box around it that clips.
+function onScreen(node, styles, range) {
+  const select = node.parentElement.closest("select");   // a closed list draws its choice in the box, not the option
+  if (select && !node.parentElement.selected) return false;
+  range.selectNodeContents(node);
+  const r = select ? select.getBoundingClientRect() : range.getBoundingClientRect();
+  // Half a window beyond the bottom too: the picture has no web fonts, so lines wrap a little differently in it.
+  let top = 0, left = 0, bottom = window.innerHeight * 1.5, right = window.innerWidth;
+  for (let p = (select || node).parentElement; p && p !== document.body; p = p.parentElement) {
+    if (!styles.has(p)) styles.set(p, getComputedStyle(p).overflow === "visible" ? null : p.getBoundingClientRect());
+    const c = styles.get(p);
+    if (c) { top = Math.max(top, c.top); left = Math.max(left, c.left); bottom = Math.min(bottom, c.bottom); right = Math.min(right, c.right); }
+  }
+  return r.bottom > top && r.top < bottom && r.right > left && r.left < right;
+}
+
+const texts = (root) => {
+  const out = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) out.push(n);
+  return out;
+};
+
+// The page as it is on screen: a copy with everything private taken out, and every word that will show in it
+// (slots), for the server to clean. Words out of sight become x's, which hold the layout and say nothing.
 function copyPage() {
   const copy = document.body.cloneNode(true);
-  const from = document.body.querySelectorAll("input, textarea, select");
-  copy.querySelectorAll("input, textarea, select").forEach((el, i) => {
+  const slots = [], styles = new Map();
+  const range = document.createRange();   // one: the browser updates every range on every later change
+  const liveText = texts(document.body);
+  const scrolled = [];
+  const from = document.body.querySelectorAll("*");
+  copy.querySelectorAll("*").forEach((el, i) => {
     const src = from[i];
+    if (src.scrollTop || src.scrollLeft) scrolled.push([el, src.scrollLeft, src.scrollTop]);
     if (el.tagName === "SELECT") [...el.options].forEach((o, n) => o.toggleAttribute("selected", n === src.selectedIndex));
     else if (el.tagName === "TEXTAREA") el.textContent = src.value;
     else if (src.type === "checkbox" || src.type === "radio") el.toggleAttribute("checked", src.checked);
-    else el.setAttribute("value", src.type === "password" ? "" : src.value);
+    else if (el.tagName === "INPUT") el.setAttribute("value", src.type === "password" ? "" : src.value);
+  });
+  texts(copy).forEach((n, i) => {
+    if (!n.nodeValue.trim()) return;
+    if (liveText[i] && onScreen(liveText[i], styles, range)) slots.push([n.nodeValue, (v) => { n.nodeValue = v; }, n]);
+    else n.nodeValue = n.nodeValue.replace(/\S/g, "x");
   });
   // Address, sign-in and viewer details; other sites' pictures (a logo can name the service) and frames.
-  copy.querySelectorAll("script, style, iframe, video, #netPill, #who, #toasts, #modalRoot, [data-private]").forEach((el) => el.remove());
-  copy.querySelectorAll("img:not([src^='brand/'])").forEach((el) => el.removeAttribute("src"));
-  copy.querySelectorAll("img[src^='brand/']").forEach((el) => el.remove());
+  copy.querySelectorAll("script, style, iframe, video, #toasts, #modalRoot").forEach((el) => el.remove());
+  // Unseen but still taking their room: the page must not move, or words blanked above would come into view.
+  copy.querySelectorAll("#netPill, #who, [data-private]").forEach((el) => { el.style.opacity = "0"; });
+  copy.querySelectorAll("img").forEach((el) => { el.removeAttribute("src"); el.style.visibility = "hidden"; });
   copy.querySelectorAll("[srcset], [style*='url(']").forEach((el) => { el.removeAttribute("srcset"); el.style.backgroundImage = "none"; });
-  return copy;
-}
-
-// Every place a word can show, so the server can clean them all.
-function words(copy) {
-  const slots = [];
-  const walk = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
-  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-    if (n.nodeValue.trim()) slots.push([n.nodeValue, (v) => { n.nodeValue = v; }]);
-  }
-  for (const el of copy.querySelectorAll("*")) {
-    for (const name of ["value", "placeholder", "title"]) {
+  // A still picture shows no tooltip, and a picture without its file would draw its alt text.
+  copy.querySelectorAll("[title], [alt]").forEach((el) => { el.removeAttribute("title"); el.removeAttribute("alt"); });
+  copy.querySelectorAll("input, [placeholder]").forEach((el) => {
+    for (const name of ["value", "placeholder"]) {
       const v = el.getAttribute(name);
-      if (v && v.trim()) slots.push([v, (s) => el.setAttribute(name, s)]);
+      if (v && v.trim()) slots.push([v, (s) => el.setAttribute(name, s), el]);
     }
+  });
+  // A still picture cannot be scrolled, so the content of each scrolled box is moved instead.
+  for (const [el, x, y] of scrolled) {
+    const inner = document.createElement("div");
+    inner.style.margin = `${-y}px 0 0 ${-x}px`;
+    inner.append(...el.childNodes);
+    el.append(inner);
   }
-  return slots;
+  return [copy, slots.filter((s) => copy.contains(s[2]))];
 }
 
 async function draw(copy) {
@@ -85,7 +118,7 @@ export function excerpt(log, fits) {
 export function issueUrl(title, what, info, log, shot) {
   const body = (tail) => [
     "### What happened", what || "(describe it here)",
-    "### Setup", `- coax ${info.version}`, `- Providers: ${info.providers}`, `- Transcode: ${info.transcode ? "on" : "off"}`,
+    "### Setup", `- coax ${info.version}`, `- Providers: ${info.providers}`, `- Transcode: ${info.transcode}`,
     `- Page: ${info.page}`, `- Browser: ${info.browser}`,
     shot ? "### Screenshot\nDrag `coax-screenshot.png` (saved to your downloads) here." : "",
     log ? "### Log\nDrag `coax-log.txt` (saved to your downloads) here. Latest notable lines:\n\n```\n" + tail + "\n```" : "",
@@ -105,11 +138,17 @@ export async function openReport() {
   const info = { page: location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "channels", browser: navigator.userAgent };
   let shot = "";
   try {
-    const copy = copyPage(), slots = words(copy);   // taken before the dialog covers the page
-    const r = await api.report(slots.map((s) => s[0]));
+    let r;
+    try {
+      const [copy, slots] = copyPage();   // taken before the dialog covers the page
+      r = await api.report(slots.map((s) => s[0]));
+      slots.forEach((s, i) => s[1](r.texts[i]));
+      shot = await draw(copy);
+    } catch (e) {
+      console.warn(e);   // the report still works without a picture
+      r ||= await api.report([]);
+    }
     Object.assign(info, { version: r.version, providers: r.providers, transcode: r.transcode, log: r.log });
-    slots.forEach((s, i) => s[1](r.texts[i]));
-    shot = await draw(copy).catch((e) => { console.warn(e); return ""; });
   } catch (err) { toastError("Could not prepare the report", err); return; }
 
   const m = openModal({ title: "Report a problem", wide: true, body: `
@@ -117,10 +156,11 @@ export async function openReport() {
     <div class="field"><label for="rpTitle">Title</label><input class="input" id="rpTitle" placeholder="Audio cut out on a channel"></div>
     <div class="field" style="margin:10px 0"><label for="rpWhat">What happened</label><textarea class="input" id="rpWhat" rows="3" placeholder="What you were watching, on which device, and what time"></textarea></div>
     ${shot ? `<label class="row" style="gap:8px"><input type="checkbox" class="check" id="rpShotOn" checked> Include screenshot</label>
-    <img id="rpShot" src="${shot}" alt="Screenshot of the page you were on" style="display:block;max-width:100%;max-height:220px;border:1px solid var(--border);margin:6px 0">`
+    <img id="rpShot" src="${shot}" alt="Screenshot of the page you were on" style="display:block;width:100%;border:1px solid var(--border);margin:6px 0">`
     : `<p class="faint small">The screenshot could not be made. You can attach your own on GitHub.</p>`}
     <label class="row" style="gap:8px;margin:8px 0"><input type="checkbox" class="check" id="rpLogOn" checked> Include log (you can delete lines)</label>
-    <textarea class="input mono small" id="rpLog" rows="10" wrap="off" style="width:100%">${esc(info.log)}</textarea>`,
+    <textarea class="input mono small" id="rpLog" rows="10" wrap="off" style="width:100%">${esc(info.log)}</textarea>
+    <p class="small" id="rpSaved" role="status"></p>`,
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-send>Open GitHub issue</button>` });
 
   $("#rpShotOn", m.el)?.addEventListener("change", (e) => { $("#rpShot", m.el).style.display = e.target.checked ? "block" : "none"; });
@@ -131,9 +171,14 @@ export async function openReport() {
     const title = $("#rpTitle", m.el).value.trim() || "Problem report";
     // First, while this is still the click: a later window.open is blocked as a popup.
     window.open(issueUrl(title, $("#rpWhat", m.el).value.trim(), info, log, withShot), "_blank", "noopener");
-    if (withShot) save("coax-screenshot.png", shot);
-    if (log) save("coax-log.txt", URL.createObjectURL(new Blob([log], { type: "text/plain" })));
-    if (withShot || log) toast("Files saved", "Drag them from your downloads into the issue.", "ok", 9000);
-    m.close();
+    const files = [];
+    if (withShot) files.push(["coax-screenshot.png", shot]);
+    if (log) files.push(["coax-log.txt", URL.createObjectURL(new Blob([log], { type: "text/plain" }))]);
+    if (!files.length) { m.close(); return; }
+    files.forEach(([name, href]) => save(name, href));
+    // A browser may hold back a second download, so the dialog stays with a link for each.
+    $("#rpSaved", m.el).innerHTML = `Drag these from your downloads into the issue. If one is missing, save it here: ${
+      files.map(([name, href]) => `<a href="${href}" download="${name}">${name}</a>`).join(" · ")}`;
+    $("#rpSaved", m.el).scrollIntoView({ block: "nearest" });
   });
 }

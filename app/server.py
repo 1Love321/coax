@@ -8431,7 +8431,7 @@ class Handler(BaseHTTPRequestHandler):
         scrub = report.scrubber(cfg, self.app.users.list())
         log_text = "".join("%s %-7s %s: %s\n" % (l["ts"], l["level"], l["name"], scrub(l["msg"]))
                            for l in self.app.log_buffer.tail(0, 3000)["lines"])
-        return {"version": VERSION, "providers": report.providers_line(cfg), "transcode": bool(cfg.get("transcode")),
+        return {"version": VERSION, "providers": report.providers_line(cfg), "transcode": str(cfg.get("transcode") or "off"),
                 "log": log_text, "texts": [scrub(t) for t in texts]}
 
     def h_log_download(self):

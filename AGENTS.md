@@ -59,6 +59,8 @@ app/
   streamprobe.py     probes another stream's format before a Switch with transcoding off (one HLS segment or a
                      short MPEG-TS sample through fmtprobe); a different codec, resolution, frame rate or
                      audio format is refused so the picture does not freeze
+  report.py          Report a problem (web/report.js): the log and the page's words for a public GitHub issue, with
+                     logins, addresses, IPs and every provider's name but FastChannels and HDHomeRun hidden
   vod.py             video on demand: items created through Channels DVR's API, TMDB matching, labels
   vodproxy.py        /vod/... passthrough for those files: one provider connection per play, a hub line slot
   plexserver/        coax's own Plex server (port 32499) for on demand titles sent to Plex (WonkVOD design, MIT)

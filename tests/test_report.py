@@ -9,7 +9,8 @@ CFG = {"providers": [
     {"id": "p2", "name": "Cats", "type": "m3u", "m3u_url": "https://lists.cats.example/get.php", "lines": []},
     {"id": "p3", "name": "My FC", "type": "fastchannels", "server": "http://192.168.1.20:5523", "lines": []},
     {"id": "p4", "name": "Attic", "type": "hdhomerun", "server": "http://192.168.1.30", "lines": []},
-]}
+], "xmltv_sources": [{"id": "x1", "name": "Pigeon Listings", "url": "http://guide.pigeon.example/x.xml"}],
+    "lineups": [{"id": "main", "name": "Main"}, {"id": "two", "name": "Raccoon upstairs"}]}
 
 
 class ReportScrubTest(unittest.TestCase):
@@ -33,6 +34,11 @@ class ReportScrubTest(unittest.TestCase):
         for line in ("2026-12-26T10:11:12.345 audio: sound is back after about 4s",
                      "coax.hub: transcoding with h264_vaapi, AC-3 5.1 640k in hlsloop.py; index.m3u8 v1.2.5"):
             self.assertEqual(scrub(line), line)
+
+    def test_guide_sources_and_lineup_names(self):
+        text = report.scrubber(CFG)("Pigeon Listings at guide.pigeon.example; lineup Raccoon upstairs; Raccoon HD")
+        for secret in ("Pigeon", "pigeon", "Raccoon"):
+            self.assertNotIn(secret, text)
 
     def test_providers_line(self):
         self.assertEqual(report.providers_line(CFG), "FastChannels, HDHomeRun, IPTV x2 (not named)")
