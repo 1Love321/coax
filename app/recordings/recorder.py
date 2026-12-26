@@ -287,10 +287,10 @@ class _Reader:
                 self._trouble("the playlist of %s cannot be read, trying again" % track.id)
                 continue
             track.unreadable = None
-            if not track.target:
-                track.target = hls.target(media[0])
-                if track.target:
-                    self.store.set_target(self.id, track.id, track.target)
+            target = not track.target and hls.target(media[0])
+            if target:
+                self.store.set_target(self.id, track.id, target)
+                track.target = target   # after the write: one that failed is tried again
             new.append((track, track.new(media[0], segments, self.owner.clock.time())))
         more = [self._save_new(track, segments) for track, segments in new]
         now = self.owner.clock.time()

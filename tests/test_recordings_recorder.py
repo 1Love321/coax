@@ -332,6 +332,8 @@ class PollTests(RecorderCase):
     def test_the_target_duration_is_kept_as_first_read(self):
         self.source.extra = "#EXT-X-TARGETDURATION:6"
         rec_id = self.start()
+        with mock.patch.object(self.store, "set_target", side_effect=OSError("disk")):   # tried again at the next poll
+            self.poll(rec_id)
         self.poll(rec_id)
         self.source.extra = "#EXT-X-TARGETDURATION:9"
         self.poll(rec_id, 1)
