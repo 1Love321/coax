@@ -183,14 +183,16 @@ class Users:
             _save(self.path, users)
         return user["name"]
 
-    def change_password(self, name, current, password):
+    def change_password(self, name, current, password, revoke):
         """The stored name once changed, None when current is not the password. As in login, the slow check runs
-        outside the lock and counts only while the password is still the one checked."""
+        outside the lock and counts only while the password is still the one checked. revoke signs the others out before
+        the new one is saved: if it fails, the current password still works for another try."""
         self._check_password(password)
         user = self._find(self._all(), name)
         if not user or not verify_password(str(current or ""), user["hash"]):
             return None
         fresh = hash_password(password)
+        revoke()
         with self.lock:
             users = self._all()
             now = self._find(users, name)

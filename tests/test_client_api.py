@@ -131,6 +131,14 @@ class ProfileTests(ClientApiCase):
         self.assertEqual((self.app.sessions.user_for(cookie), self.app.sessions.user_for(other)), ("Sam", None))
         self.assertEqual(self.ask("GET", "/me", token)[0], 401)
 
+    def test_a_sign_out_that_fails_leaves_the_password_to_try_again(self):
+        mine, other = self.token(), self.token(kind="tv")
+        with mock.patch.object(self.app.devices, "_keep", side_effect=OSError("full")), self.assertLogs("coax", "ERROR"):
+            self.assertEqual(self.change(mine)[0], 500)
+        self.assertEqual(self.app.users.check("Sam", PASSWORD), "Sam")
+        self.assertEqual(self.change(mine), (200, {}))
+        self.assertEqual(self.ask("GET", "/me", other)[0], 401)
+
     def test_refusals(self):
         token = self.token()
         self.assertEqual(self.change(token, "wrong-pass")[0], 403)   # never 401: the app would drop its token

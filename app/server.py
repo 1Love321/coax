@@ -2329,16 +2329,18 @@ class Handler(BaseHTTPRequestHandler):
         ip = self.client_address[0]
         if not self.app.fails.attempt(ip):   # a stolen token must not be a way to guess the password
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
+        def sign_out_others():
+            self._sign_out(self.user, session=None if self.device else self._cookie(authmod.COOKIE),
+                           device=self.device and self.device["id"])
         try:
-            name = self.app.users.change_password(self.user, body.get("current"), body.get("password"))
+            name = self.app.users.change_password(self.user, body.get("current"), body.get("password"), sign_out_others)
         except ValueError as exc:   # the new one is refused before the current one is looked at
             self.app.fails.refund(ip)
             raise bad_request(str(exc))
         if not name:
             raise ApiError(403, "The current password is wrong.")
         self.app.fails.refund(ip)
-        self._sign_out(name, session=None if self.device else self._cookie(authmod.COOKIE),
-                       device=self.device and self.device["id"])
+        sign_out_others()   # again: a sign-in with the old password may have landed before the new one was saved
         return {}
 
     def _need_device_or_home(self):
