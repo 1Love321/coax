@@ -27,7 +27,7 @@ MAX_SEGMENT = 64 << 20
 HOPS = 5
 UNKNOWN = 45.0   # how far to hold a track back while the engine has not said: it joins about 60 s from the source's newest
 LEAST = 3   # segments a track's playlist keeps, however far it is held back: a player starts that many from the end
-KEEP = 900   # a name unused this long is forgotten: far longer than a live playlist lists a segment
+KEEP = 900   # a name unused this long is forgotten (a playlist's, once all of its stream is): far longer than a live playlist lists a segment
 NAME = r"[0-9a-f]{32}\.[a-z0-9]{2,6}"
 # By the name's ending, never the source's own type: a page it sent would run as one of coax's. Players also go by the
 # ending (ffmpeg refuses a segment whose ending does not fit), so it is kept when it is one of these.
@@ -81,7 +81,10 @@ class Names:
         name, now = "%s.%s" % (digest.hexdigest()[:32], ending), time.monotonic()
         with self._lock:
             if now - self._swept > 60:
-                self._urls = {k: v for k, v in self._urls.items() if now - v[2] < KEEP}
+                # A player reads a master playlist once: the versions it does not play last as long as the one it does.
+                live = {(k[0], v[1]) for k, v in self._urls.items() if now - v[2] < KEEP}
+                self._urls = {k: v for k, v in self._urls.items()
+                              if now - v[2] < KEEP or k[1].endswith(".m3u8") and (k[0], v[1]) in live}
                 self._swept = now
             self._urls[(uuid, name)] = [url, origin, now, *(self._urls.get((uuid, name)) or [None] * 5)[3:]]
         return name
@@ -252,13 +255,16 @@ def _on_internet(host, resolve):
     return not any(found) if found else not resolve
 
 
-def read(provider, url, source, limit, byte_range=None):
+def read(provider, url, source, limit, byte_range=None, proxies=None, cookies=None):
     """(status, body, the address that answered, its Content-Range) of one of the source's addresses.
 
     source: the channel's own stream address. A provider on the internet must not have coax read addresses at home for
     it, where coax itself is open without a sign-in; one at home (FastChannels' bridge) may name others there. Checked
     at each redirect. shortcut: a name can answer another address when it is asked again, and over a proxy it is not
-    looked up at all; pin the checked address if a provider is ever that hostile."""
+    looked up at all; pin the checked address if a provider is ever that hostile.
+
+    proxies: read it this way instead of by the provider's route. The names are then looked up here first all the same.
+    cookies: a cookie jar that is sent, and that takes the cookies each answer sets."""
     provider = provider or {}
     # Over a proxy the names are the proxy's to look up: asking here would show them outside the VPN.
     resolve = not net.proxies_for(provider.get("id"), kind=provider.get("type"))
@@ -272,7 +278,10 @@ def read(provider, url, source, limit, byte_range=None):
         resp = None
         try:
             url = _checked(url, at_home, resolve)
-            resp = net.send("GET", url, provider, label="track", deadline=end, headers=headers, follow=False, stream=True)
+            resp = net.send("GET", url, provider, label="track", deadline=end, headers=headers, follow=False, stream=True,
+                            proxies=proxies, cookies=cookies)
+            if cookies is not None:
+                cookies.update(resp.cookies)
             if resp.is_redirect:
                 url = urljoin(url, resp.headers["Location"])
                 continue

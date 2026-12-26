@@ -2144,7 +2144,7 @@ Each bridge has its own tune limit. Plain FastChannels streams use no bridge slo
 
 **Matching and order.** Auto-match pairs a FastChannels channel with the IPTV channel that has the same Gracenote station first, then by name, and puts the saved streams in the provider priority order: the order of the Providers page, which you set with the up and down arrows on each provider (for example an HDHomeRun first, FastChannels second, IPTV last). Your own order always wins: if you drag the IPTV stream above FastChannels, it stays there. Smart Standby never moves a FastChannels main stream down, nor a main stream from your highest-priority provider below a lower-priority one. When it blocks one, the IPTV backup plays until the block ends, then the next tune starts on FastChannels again.
 
-**The direct route.** FastChannels redirects each stream to its source's own servers, and coax fetches them itself, so FastChannels always uses the *direct* route, never a VPN or proxy: those servers expect your own address, and some only answer from the country they serve. coax never measures FastChannels through an endpoint, and a route picked for it on Settings is not used.
+**The direct route.** FastChannels redirects each stream to its source's own servers, and coax fetches them itself, so FastChannels always uses the *direct* route, never a VPN or proxy (one exception, for coax's own apps: [How channels play](#client-apps)): those servers expect your own address, and some only answer from the country they serve. coax never measures FastChannels through an endpoint, and a route picked for it on Settings is not used.
 
 **Moving to coax from FastChannels' own source in Channels DVR.**
 
@@ -3336,7 +3336,15 @@ both ways when FastChannels redirects to both manifests; one that FastChannels s
 and the keys between FastChannels and the app, so this works away from home without reaching FastChannels, and the
 video goes from the source to the player. An app gets these in the order of the
 channel's streams, the main stream first: each at the place of the first stream that has it, and coax's own clear stream
-at the place of the first one coax can play. Such a play uses no provider line and has no reserve or failover. The Status
+at the place of the first one coax can play.
+
+Some sources refuse a player because of where it is. A FairPlay channel therefore has a second
+try, for when the first one fails, if Settings > VPN and WARP is on and has a WARP endpoint: the same encrypted stream, with coax reading its playlists and video through WARP
+and sending them on. coax's own stream keeps its place in the order above. This
+second try uses your upload at home and keeps to the quality limits in Settings. FastChannels itself and the keys stay on the
+direct route. WARP usually leaves from your own region, so it does not make a source think you are in another country.
+
+A play straight from the source uses no provider line and has no reserve or failover. The Status
 page shows it as *direct (DRM)* until 2 minutes after its last key.
 
 ## GPU transcoding
