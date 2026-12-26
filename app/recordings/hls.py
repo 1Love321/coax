@@ -1,6 +1,5 @@
 """HLS playlists of protected channels: what a source playlist lists, and coax's own playlist for one key system.
 Nothing here reads or writes anything, and no segment is decrypted."""
-import math
 import re
 from urllib.parse import urljoin
 
@@ -136,7 +135,7 @@ def target(media_text: str) -> int:
 def media(rows: list, system: str, ended: bool, address, target: int = 0) -> str:
     # target is the source's own, which may not change while a player reloads the playlist.
     out = ["#EXTM3U", "#EXT-X-VERSION:6",
-           "#EXT-X-TARGETDURATION:%d" % max([target or 1] + [math.ceil(row["duration"]) for row in rows]),
+           "#EXT-X-TARGETDURATION:%d" % max([target or 1] + [int(row["duration"] + 0.5) for row in rows]),
            "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:EVENT"]
     keys, init = [], ""
     for row in rows:

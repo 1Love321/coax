@@ -69,8 +69,9 @@ class HlsTest(unittest.TestCase):
     def test_the_target_duration_does_not_follow_the_rows(self):
         self.assertEqual(hls.target("#EXTM3U\n#EXT-X-TARGETDURATION: 7\n"), 7)
         self.assertEqual(hls.target("#EXTM3U\n"), 0)
-        for rows in ([], [row("v0-1.ts", (), duration=6.0)], [row("v0-1.ts", (), duration=6.4)]):
-            self.assertIn("#EXT-X-TARGETDURATION:7\n", hls.media(rows, hls.FAIRPLAY, False, same, 7))
+        # A segment counts by its length rounded to the nearest second: 6.006 fits a target of 6.
+        for rows in ([], [row("v0-1.ts", (), duration=5.9)], [row("v0-1.ts", (), duration=6.006)]):
+            self.assertIn("#EXT-X-TARGETDURATION:6\n", hls.media(rows, hls.FAIRPLAY, False, same, 6))
 
     def test_systems(self):
         keys = (FAIR, WIDE, READY, PRM)
