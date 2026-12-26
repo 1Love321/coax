@@ -109,7 +109,7 @@ class ProfileTests(ClientApiCase):
         self.assertEqual(self.ask("PUT", "/me", token, {"email": " sam@example.com "}), (200, {"email": "sam@example.com"}))
         self.assertEqual(self.ask("GET", "/me", token)[1]["email"], "sam@example.com")
         self.assertNotIn("email", json.dumps(self.ask("GET", "/profiles", token)[1]))
-        for bad in ("nope", "a @b.com", "x@" + "y" * 260, None, 5):
+        for bad in ("nope", "a @b.com", "a\ud800@b", "a\x00@b", "x@" + "y" * 260, None, 5):
             self.assertEqual(self.ask("PUT", "/me", token, {"email": bad})[0], 400, bad)
         self.assertEqual(self.ask("PUT", "/me", token, {"email": ""}), (200, {"email": ""}))
 
