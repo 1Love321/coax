@@ -121,7 +121,8 @@ usually after a mistake.
   (`BLOCK_*`) default off in the compose and are left out of the `.env` example. When a compose variable is
   renamed, note it in the release so existing `.env` files (the production server's included) are updated.
 - Screenshots use made-up channels (Raccoon Network HD, Cat Courtroom...). No Unraid labels in repo compose files.
-- Issues and pull requests are not accepted; provided as is; forks welcome (MIT). Rare updates are deliberate.
+- Issues and pull requests are accepted (Dec 26, 2026; before that neither was); see CONTRIBUTING.md. Forks welcome
+  (MIT). Rare updates are deliberate.
 - **Images:** published only by manual dispatch (`gh workflow run image.yml -f version=X -f tag=latest`),
   amd64 and arm64. The maintainer names versions: a feature gets a new number, a fix build is
   `<version>-<YYYYMMDD>-<n>` (n counts that day's builds from 1; Dec 10, 2026).

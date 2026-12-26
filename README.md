@@ -4001,7 +4001,12 @@ stays in place, as the MIT License requires; later contributions are copyright t
 
 ## Contributing
 
-coax is provided as is. Issues, bug reports, feature requests and pull requests are not accepted. Forks and remixes are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+Bug reports, feature requests and pull requests are welcome. Please
+[open an issue on GitHub](https://github.com/keithah/coax/issues) for bugs and ideas: it is easier to track than a
+forum thread. Remove logins, stream URLs and provider names from anything you post.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for what to include and how to send a pull request. Forks and remixes are
+welcome too.
 
 ## License
 
