@@ -26,7 +26,7 @@ class PlaybackCase(RecordingsCase):
 
     def call(self, path, token=None, body=None, method=None, **headers):
         """(status, body, response) of a request to an address as a playlist names it, or one below /recordings/<id>."""
-        path = path if path.startswith("/client/") else "/client/v1/recordings/%s/%s" % (self.rec, path)
+        path = path if path.startswith("/") else "/client/v1/recordings/%s/%s" % (self.rec, path)
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         self.addCleanup(conn.close)
         if token:
