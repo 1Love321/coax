@@ -200,6 +200,27 @@ class RelayTests(RelayCase):
                          [(FP + ".m3u8", None), (FP + "/certificate", None), (FP + "/license", None),
                           ("/play/main/9.mpd", None), ("/play/main/license", "s")])   # each key at its own source
 
+    def test_a_play_stays_with_the_stream_it_started_with(self):
+        other = "/play/other/fairplay"
+        two = dict({"license_headers": {}}, **{k: v.replace(FP, other) if isinstance(v, str) else v for k, v in FAIRPLAY.items()})
+        self.fake.set(other + ".m3u8", (302, {"Location": "https://8.8.8.8/other.m3u8"}, b""))
+        self.fake.set(other + "/license", (200, {}, b"OTHER"))
+
+        def store(**entries):
+            with fastchannels.state_lock("fc1"):
+                fastchannels.save_state("fc1", dict(fastchannels.load_state("fc1"), resolved=entries))
+        first = fastchannels.load_state("fc1")["resolved"]["9"]
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].append({"provider": "fc1", "stream_id": "10"}))
+        store(**{"10": two})
+        self.assertEqual(self.drm("/3/fairplay/manifest")[2], "https://8.8.8.8/other.m3u8")
+        store(**{"9": first, "10": two})   # the main stream has it too by now
+        self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[:2], (200, b"OTHER"))
+        self.assertEqual(self.drm("/3/fairplay/manifest")[2], CDN)   # a new play
+        self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[:2], (200, b"\x00CKC\xff"))
+        store(**{"10": two})   # and lost it: no keys of the other one
+        self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[0], 404)
+        self.assertEqual(self.drm("/3/fairplay/manifest")[2], "https://8.8.8.8/other.m3u8")
+
     def test_beside_fairplay_a_dash_manifest_fastchannels_serves_itself_is_passed_on(self):
         """NBC: FastChannels names FairPlay, and serves the Widevine DASH manifest itself."""
         self.resolve(FAIRPLAY, widevine=dict({k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}, manifest_own=True))

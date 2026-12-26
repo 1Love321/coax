@@ -47,13 +47,6 @@ def lineups(cfg):
             for lineup in (cfg or {}).get("lineups") or []]
 
 
-def _main_ref(cfg, ch):
-    """(ref, stream) of the channel's first non-disabled ref on an enabled provider: the same
-    resolution output._hls_main_url uses. The catalog stream is filled in by the caller."""
-    refs, providers = _refs(cfg, ch)
-    return (refs[0] if refs else None), providers
-
-
 def _refs(cfg, ch):
     """(refs, providers): the channel's non-disabled refs on enabled providers, in order, and those providers by id."""
     providers = {p["id"]: p for p in (cfg or {}).get("providers") or []
@@ -79,15 +72,6 @@ def _catalog_stream(catalog_lookup, provider_id, stream_id):
 _FAIRPLAY_TEXT = ("server_certificate_url", "content_id", "req_data", "wrapper", "unwrapper")
 _REF_DRM_KEYS = ("drm_manifest_url", "manifest_url", "license_url", "license_type", "drm_type",
                  "manifest_kind", "server_certificate", "unwrapper_params") + _FAIRPLAY_TEXT
-
-
-def _merged_stream(cfg, ch, catalog_lookup=None):
-    """(stream, ref): the channel's main catalog stream with its main ref's DRM fields merged in
-    (what capabilities() reads): the catalog stream copied, the ref's drm{} dict filled in wholesale when the catalog stream has none, and each _REF_DRM_KEYS
-    field the ref carries copied over only when the stream lacks it. `stream` is {} when the channel
-    has no main ref on an enabled provider; `ref` is that main ref or None."""
-    ref, _providers = _main_ref(cfg, ch)
-    return ({} if ref is None else _merge_ref(ref, catalog_lookup)), ref
 
 
 def _merge_ref(ref, catalog_lookup):
@@ -126,23 +110,22 @@ def relay_drm(provider, entry):
 
 
 def drm_sources(cfg, ch, fc_states=None):
-    """{"fairplay": (provider, "resolved" entry), "widevine": ...}: for each key system the first of the channel's
-    streams that the relay can play with it, so a backup counts only for a system the main stream lacks.
-    fc_states: see stream_descs."""
+    """[(place, source, system, provider, "resolved" entry)]: every way the relay can play one of the channel's streams,
+    in their order. place: the stream's place among them. source: names the stream. fc_states: see stream_descs."""
     drmrelay = importlib.import_module("app.drmrelay")   # it imports this module
     refs, providers = _refs(cfg, ch)
     fc_states = {} if fc_states is None else fc_states
-    out = {}
-    for ref in refs:
+    out = []
+    for place, ref in enumerate(refs):
         provider = providers[ref["provider"]]
         if provider.get("type") != "fastchannels":
             continue
         if provider["id"] not in fc_states:
             fc_states[provider["id"]] = importlib.import_module("app.providers.fastchannels").load_state(provider["id"])
-        entry = fc_states[provider["id"]]["resolved"].get(str(ref.get("stream_id"))) or {}
-        for system in relay_drm(provider, entry):
-            if system not in out and drmrelay.addresses(provider, entry, system):   # else the relay would answer 404
-                out[system] = (provider, entry)
+        stream_id = str(ref.get("stream_id"))
+        entry = fc_states[provider["id"]]["resolved"].get(stream_id) or {}
+        out.extend((place, (provider["id"], stream_id), system, provider, entry) for system in relay_drm(provider, entry)
+                   if drmrelay.addresses(provider, entry, system))   # else the relay would answer 404
     return out
 
 
@@ -171,9 +154,9 @@ def _drm_only(provider, ref, catalog_lookup):
 
 
 def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=None, output=None, fc_states=None):
-    """Every way to play one channel, in the order coax would play them: the channel's main stream first. coax's own clear
-    stream, and a DRM entry per key system the relay can play one of the streams with (drm_sources, addresses under
-    /client/v1/drm): the DRM ones first only when coax cannot play the main stream itself. Empty when every stream is
+    """Every way to play one channel, in the order of its streams: coax's own clear stream at the place of the first one
+    coax can play, and a DRM entry per key system at the place of the first one the relay can play with it (addresses
+    under /client/v1/drm). At the same place, of a bridged stream, the clear one is first. Empty when every stream is
     encrypted and the relay completes none.
 
     hls_served(channel id) is hub.channel_hls_direct. fc_states keeps each FastChannels state read, for a caller with
@@ -181,23 +164,25 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
     base = (base_url or "").rstrip("/")
     refs, providers = _refs(cfg, ch)
     out = []
-    encrypted = [_drm_only(providers[ref["provider"]], ref, catalog_lookup) for ref in refs]
-    if not refs or not all(encrypted):
+    clear = next((i for i, ref in enumerate(refs) if not _drm_only(providers[ref["provider"]], ref, catalog_lookup)), None)
+    if not refs or clear is not None:
         kind, ext = ("hls", "m3u8") if hls_served is not None and hls_served(ch.get("id")) else ("ts", "ts")
         address = "%s/stream/%s." % (base, ch.get("uuid") or "")
-        out.append({"kind": kind, "url": address + ext, "limit_url": address + "ts", "is_realtime": True})
-    for system, source in drm_sources(cfg, ch, fc_states).items():
-        kind, wire = relay_drm(*source)[system]
+        out.append((clear or 0, {"kind": kind, "url": address + ext, "limit_url": address + "ts", "is_realtime": True}))
+    named = set()
+    for place, _source, system, provider, entry in drm_sources(cfg, ch, fc_states):
+        if system in named:   # its address can name one stream only
+            continue
+        named.add(system)
+        kind, wire = relay_drm(provider, entry)[system]
         relay = "%s/client/v1/drm/%d/%s/" % (base, channel_uid(ch, output), system)
         drm = {"type": system, "key_system": wire["key_system"], "manifest_url": relay + "manifest"}
         if system == "fairplay":
             drm["certificate_url"] = relay + "certificate"
         drm["license_url"] = relay + "license"
         drm.update((key, wire[key]) for key in _RELAY_KEYS if key in wire)
-        out.append({"kind": kind, "is_realtime": True, "drm": drm})
-    if encrypted and encrypted[0]:   # the main stream is DRM only: coax's own stream is a backup
-        out.sort(key=lambda s: "drm" not in s)
-    return out
+        out.append((place, {"kind": kind, "is_realtime": True, "drm": drm}))
+    return [desc for _place, desc in sorted(out, key=lambda row: row[0])]
 
 
 def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=None):
@@ -503,8 +488,8 @@ def capabilities(cfg, catalogs=None):
 
     The recorder block is inert in v1 (nothing reads it), so the answer is always "none".
     drm is data-driven: true only when some channel an enabled lineup lists (a disabled channel, or one in no
-    enabled lineup, is never offered) has a merged stream (_merged_stream) that is complete (_complete_drm). It says
-    that DRM data is there, not that the relay can play it: the channel's "streams" say that. A complete stream in a
+    enabled lineup, is never offered) has a stream that is complete (_has_drm). It says that
+    DRM data is there, not that the relay can play it: the channel's "streams" say that. A complete stream in a
     provider catalog that no channel references deliberately does not count: scanning every enabled provider's whole
     catalog on each call was unbounded work for a stream nobody can tune. Game channels count too: channels() offers
     them from app.sports.channels (never in cfg["channels"]).
@@ -512,7 +497,7 @@ def capabilities(cfg, catalogs=None):
     drm = False
     if catalogs is not None:
         lookup = _capabilities_catalog_lookup(catalogs)
-        # Merged (catalog + main ref) completeness over the channels enabled lineups
+        # Merged (catalog + ref) completeness over the channels enabled lineups
         # serve, so a ref-only completion counts here too. There is deliberately no catalog-wide phase: an unreferenced
         # catalog stream never flips this, and neither does a channel no lineup offers.
         served = set()
@@ -536,16 +521,21 @@ def capabilities(cfg, catalogs=None):
             # The catalog lookup alone: a catalog miss merges ref-only, and a partial catalog drm{} is
             # never completed by the ref's.
             try:
-                merged, _ref = _merged_stream(cfg, ch, lookup)
+                has = _has_drm(cfg, ch, lookup)
             except Exception:  # noqa: BLE001 - a channel whose lookup fails never flips the capability
                 log.warning("pvr: merged stream lookup failed for capabilities", exc_info=True)
                 continue
-            if _complete_drm(merged) is not None:
+            if has:
                 drm = True
                 break
         if not drm:
             drm = _game_drm(cfg, lookup)
     return {"recorder": "none", "recordings": False, "timers": False, "drm": drm}
+
+
+def _has_drm(cfg, ch, lookup):
+    """Whether one of the channel's streams, its ref's DRM fields merged in, is complete."""
+    return any(_complete_drm(_merge_ref(ref, lookup)) is not None for ref in _refs(cfg, ch)[0])
 
 
 def _game_drm(cfg, lookup):
@@ -565,10 +555,8 @@ def _game_drm(cfg, lookup):
         return False
     for ch in games:
         try:
-            merged, _ref = _merged_stream(cfg, ch, lookup)
+            if _has_drm(cfg, ch, lookup):
+                return True
         except Exception:  # noqa: BLE001 - a channel whose lookup fails never flips the capability
             log.warning("pvr: merged stream lookup failed for a game channel", exc_info=True)
-            continue
-        if _complete_drm(merged) is not None:
-            return True
     return False
