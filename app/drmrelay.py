@@ -24,6 +24,7 @@ MAX_ANSWER = 1 << 20
 MAX_MANIFEST = 4 << 20   # an MPD with an ad period per break
 CERTIFICATE_FOR = 3600
 FRAMING = ("host", "content-length", "transfer-encoding", "connection")   # the request's own, never a stored one
+SOURCE_FOR = 24 * 3600   # how long after its last question a play still has the stream it started with
 PLAY_FOR = 120   # a play has no end coax can see: it leaves Status this long after its last manifest or license
 
 
@@ -220,6 +221,20 @@ class Relay:
         self._certificates = {}   # (provider id, server, source) -> (until, bytes)
         self._cookies = {}        # where a WARP play's stream is from -> [last used, its cookie jar]
         self._plays = {}          # (user, device id or address) -> the play
+        self._sources = {}        # (user, device id or address, channel, system) -> (until, the stream it started with)
+
+    def source(self, play, sources, starts):
+        """Which of the streams in `sources` a play gets: the first when it starts, then always the same. None when that
+        one is gone: the app starts again."""
+        now = time.monotonic()
+        with self._lock:
+            self._sources = {k: v for k, v in self._sources.items() if v[0] > now}
+            kept = None if starts else self._sources.get(play)
+            source = kept[1] if kept else next(iter(sources), None)
+            if source not in sources:
+                return None
+            self._sources[play] = (now + SOURCE_FOR, source)
+            return source
 
     def manifest(self, provider, found):
         """The source's manifest address, to redirect the player to: only ever one on the public internet. Or the

@@ -2441,17 +2441,20 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_capabilities(self):
         return clientapi.capabilities(self.app.store.get(), self.app.catalogs, self._place)
 
-    def _drm_source(self, uid, system):
-        """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404."""
+    def _drm_source(self, uid, system, starts=False):
+        """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404. A play stays
+        with the stream it started with, whatever the first one is by now: another one has other keys."""
         pvr, cfg = lazy("app.pvr"), self.app.store.get()
         found = pvr.listed_channel(cfg, int(uid), lazy("app.guide.output"))
         if found is None:
             raise not_found("unknown channel %s" % uid)
-        source = pvr.drm_source(cfg, found[0])
-        addresses = source and drmrelay.addresses(*source, system)
-        if not addresses:
+        sources = [row for row in pvr.drm_sources(cfg, found[0]) if row[2] == system]
+        play = (self.user, self.device["id"] if self.device else self.client_address[0], int(uid), system)
+        source = self.app.drm.source(play, [row[1] for row in sources], starts)
+        if source is None:
             raise not_found("this channel is not available with %s" % system)
-        return (found[1], *source, addresses)
+        provider, entry = next(row[3:] for row in sources if row[1] == source)
+        return found[1], provider, entry, drmrelay.addresses(provider, entry, system)
 
     def _drm_play(self, uid, channel, system):
         self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
@@ -2462,7 +2465,7 @@ class Handler(BaseHTTPRequestHandler):
         at coax's own .mpd address: a player asks for that without the device's token, so the address carries a t=."""
         if not own and self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
-        channel, provider, _entry, found = self._drm_source(uid, system)
+        channel, provider, _entry, found = self._drm_source(uid, system, starts=not own)
         try:
             url = self.app.drm.manifest(provider, found)
         except drmrelay.RelayError as exc:
@@ -2488,7 +2491,7 @@ class Handler(BaseHTTPRequestHandler):
         """As h_client_drm_manifest, for coax's own address of the playlist: the video is read through WARP."""
         if self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
-        _channel, provider, _entry, found = self._drm_source(uid, "fairplay")
+        _channel, provider, _entry, found = self._drm_source(uid, "fairplay", starts=True)
         if self._warp() is None:
             raise not_found("no WARP endpoint can be used")
         try:

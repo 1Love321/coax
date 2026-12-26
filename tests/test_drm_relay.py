@@ -182,6 +182,66 @@ class RelayTests(RelayCase):
             self.assertEqual((self.drm("/3/widevine/manifest")[0], self.drm("/3/widevine/license", KEY_REQUEST)[0]), (404, 404))
             self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
 
+    def test_a_backup_plays_with_the_system_the_main_stream_lacks(self):
+        """ESPN2: Widevine at its own source, FairPlay only at the backup's."""
+        self.resolve(dict(WIDEVINE, preview_url="/play/main/9.mpd", license_url="/play/main/license"))
+        backup = dict({"license_headers": {}}, **FAIRPLAY, widevine={k: v for k, v in WIDEVINE.items() if k != "xmltv_id"})
+        with fastchannels.state_lock("fc1"):
+            state = fastchannels.load_state("fc1")
+            fastchannels.save_state("fc1", dict(state, resolved=dict(state["resolved"], **{"10": backup})))
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].append(
+            {"provider": "fc1", "stream_id": "10", "license_type": "fairplay"}))   # as its catalog says
+        self.fake.set("/play/main/9.mpd", (302, {"Location": "https://8.8.8.8/w.mpd"}, b""))
+        self.fake.set("/play/main/license", (200, {}, b"KEYS"))
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        self.assertEqual([(s["kind"], s["drm"]["type"]) for s in row["streams"]], [("dash", "widevine"), ("hls", "fairplay")])
+        self.assertEqual(self.drm("/3/fairplay/manifest"), (302, b"", CDN))
+        self.assertEqual(self.drm("/3/fairplay/certificate"), (200, b"CERT", None))
+        self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST), (200, b"\x00CKC\xff", None))
+        self.assertEqual(self.drm("/3/widevine/manifest"), (302, b"", "https://8.8.8.8/w.mpd"))
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
+        self.assertEqual([(r["key"], r["headers"].get("X-Source-Secret")) for r in self.fake.requests],
+                         [(FP + ".m3u8", None), (FP + "/certificate", None), (FP + "/license", None),
+                          ("/play/main/9.mpd", None), ("/play/main/license", "s")])   # each key at its own source
+
+    def test_a_play_stays_with_the_stream_it_started_with(self):
+        other = "/play/other/fairplay"
+        two = dict({"license_headers": {}}, **{k: v.replace(FP, other) if isinstance(v, str) else v for k, v in FAIRPLAY.items()})
+        self.fake.set(other + ".m3u8", (302, {"Location": "https://8.8.8.8/other.m3u8"}, b""))
+        self.fake.set(other + "/license", (200, {}, b"OTHER"))
+
+        def store(**entries):
+            with fastchannels.state_lock("fc1"):
+                fastchannels.save_state("fc1", dict(fastchannels.load_state("fc1"), resolved=entries))
+        first = fastchannels.load_state("fc1")["resolved"]["9"]
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].append({"provider": "fc1", "stream_id": "10"}))
+        store(**{"10": two})
+        self.assertEqual(self.drm("/3/fairplay/manifest")[2], "https://8.8.8.8/other.m3u8")
+        store(**{"9": first, "10": two})   # the main stream has it too by now
+        self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[:2], (200, b"OTHER"))
+        self.assertEqual(self.drm("/3/fairplay/manifest")[2], CDN)   # a new play
+        self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[:2], (200, b"\x00CKC\xff"))
+        store(**{"10": two})   # and lost it: no keys of the other one
+        self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[0], 404)
+        self.assertEqual(self.drm("/3/fairplay/manifest")[2], "https://8.8.8.8/other.m3u8")
+
+    def test_a_manifest_asked_for_again_stays_with_its_stream(self):
+        entry = dict({"license_headers": {}}, **WIDEVINE, manifest_own=True)
+        two = dict(entry, preview_url="/play/other/9.mpd")
+        for path in ("/play/src/9.mpd", "/play/other/9.mpd"):
+            self.fake.set(path, (200, {"Content-Type": "application/dash+xml"}, MPD))
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].append({"provider": "fc1", "stream_id": "10"}))
+
+        def store(**entries):
+            with fastchannels.state_lock("fc1"):
+                fastchannels.save_state("fc1", dict(fastchannels.load_state("fc1"), resolved=entries))
+        store(**{"9": entry, "10": two})
+        location = self.drm("/3/widevine/manifest")[2]
+        self.assertEqual(self.get(location)[0], 200)
+        store(**{"10": two})
+        self.assertEqual(self.get(location)[0], 404)   # not the other one's
+        self.assertNotIn("/play/other/9.mpd", [r["key"] for r in self.fake.requests])
+
     def test_beside_fairplay_a_dash_manifest_fastchannels_serves_itself_is_passed_on(self):
         """NBC: FastChannels names FairPlay, and serves the Widevine DASH manifest itself."""
         self.resolve(FAIRPLAY, widevine=dict({k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}, manifest_own=True))
@@ -464,6 +524,14 @@ class WarpTests(RelayCase):
             self.warp(off[0], **off[1])
             self.assertEqual(self.streams(), both[:1], off)
             self.assertEqual(self.drm("/3/fairplay/warp/manifest")[0], 404, off)
+
+    def test_the_warp_manifest_counts_as_the_start_of_a_play(self):
+        # A play that asked for keys first, or before the channel's order changed, is not held to that stream.
+        started, real = [], self.app.drm.source
+        with mock.patch.object(self.app.drm, "source", lambda play, sources, starts: started.append(starts)
+                               or real(play, sources, starts)):
+            self.open()
+        self.assertEqual(started, [True])
 
     def test_the_whole_stream_goes_through_warp(self):
         status, master = self.get(self.open())

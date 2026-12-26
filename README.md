@@ -3329,17 +3329,18 @@ reserve and recovery. It goes out as MPEG-TS, or as HLS when a lineup serves it 
 [HLS or MPEG-TS](#hls-or-mpeg-ts)); an app that only plays HLS cannot play the others. The Base URL in Settings must be
 set.
 
-An encrypted FastChannels channel can also play straight from its source, when it is the channel's main stream and
-FastChannels has everything the player needs: Widevine, or FairPlay with its certificate. A source with both is offered
+An encrypted FastChannels stream can also play straight from its source, when FastChannels has everything the player
+needs: Widevine, or FairPlay with its certificate. For each of the two an app is offered the first of the channel's streams
+that has it, so a backup can bring the one the main stream lacks. A source with both is offered
 both ways when FastChannels redirects to both manifests; one that FastChannels serves itself is not offered. coax passes the certificate
 and the keys between FastChannels and the app, so this works away from home without reaching FastChannels, and the
-video goes from the source to the player. An app gets a channel's streams in the order coax would play them: the
-channel's main stream first. When coax can play the main stream itself, its own clear stream comes first; when the main
-stream is encrypted, this comes first and a clear backup after it.
+video goes from the source to the player. An app gets these in the order of the
+channel's streams, the main stream first: each at the place of the first stream that has it, and coax's own clear stream
+at the place of the first one coax can play.
 
 Some sources refuse a player because of where it is. A FairPlay channel therefore has a second
 try, for when the first one fails, if Settings > VPN and WARP is on and has a WARP endpoint: the same encrypted stream, with coax reading its playlists and video through WARP
-and sending them on. After that comes coax's own stream: the DRM bridge when the channel has one, then the backups. This
+and sending them on. coax's own stream keeps its place in the order above. This
 second try uses your upload at home and keeps to the quality limits in Settings. FastChannels itself and the keys stay on the
 direct route. WARP usually leaves from your own region, so it does not make a source think you are in another country.
 
