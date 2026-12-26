@@ -478,6 +478,15 @@ def endpoint_for(settings, provider_id, kind=None):
     return _usable(settings, best or "")
 
 
+def warp_socks(settings):
+    """The SOCKS address of the first WARP endpoint that can be used now, or None. Only for the DRM relay's retry
+    (app/drmrelay.py): FastChannels itself, and what the hub plays from it, stay direct (direct_only)."""
+    if not (settings or {}).get("enabled"):
+        return None
+    found = (_usable(settings, e.get("id"))[1] for e in endpoints_of(settings) if e.get("kind") == "warp")
+    return next(filter(None, found), None)
+
+
 def _usable(settings, endpoint_id):
     """That endpoint's id and SOCKS address, or direct when it is missing, off, or cooling down."""
     if not endpoint_id or endpoint_id == DIRECT:

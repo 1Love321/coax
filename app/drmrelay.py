@@ -3,6 +3,9 @@ source's own encrypted stream without reaching FastChannels, at home or away.
 
 Addresses come only from the provider's server and what fastchannels.resolve stored for the channel, never from the
 request, and no redirect is followed. The video goes from the source to the player: no engine and no line slot.
+
+With a WARP endpoint a FairPlay channel has a second entry (/fairplay/warp/): the same encrypted stream, its playlists and
+segments read by coax through the WARP endpoint, for a source that refuses the place the player is in.
 """
 import base64
 import threading
@@ -10,7 +13,10 @@ import time
 import xml.etree.ElementTree as ET
 from urllib.parse import urljoin, urlsplit
 
-from app import pvr
+import requests
+
+from app import pvr, renditions
+from app.guide import output
 
 DEADLINE = 20
 MAX_KEY_REQUEST = 128 << 10
@@ -19,6 +25,13 @@ MAX_MANIFEST = 4 << 20   # an MPD with an ad period per break
 CERTIFICATE_FOR = 3600
 FRAMING = ("host", "content-length", "transfer-encoding", "connection")   # the request's own, never a stored one
 PLAY_FOR = 120   # a play has no end coax can see: it leaves Status this long after its last manifest or license
+
+
+# The playlist tags passed on by warp_playlist. Any other can name an address (a date range, a preload hint, a steering
+# server) that the player would then ask itself, and none is needed to play.
+TAGS = renditions.TAGS | {"EXTINF", "EXT-X-STREAM-INF", "EXT-X-MEDIA", "EXT-X-I-FRAME-STREAM-INF", "EXT-X-I-FRAMES-ONLY",
+                          "EXT-X-SESSION-KEY", "EXT-X-PROGRAM-DATE-TIME"}
+LISTS = ("EXT-X-STREAM-INF", "EXT-X-MEDIA", "EXT-X-I-FRAME-STREAM-INF")   # what they name is a playlist
 
 
 class RelayError(Exception):
@@ -153,10 +166,59 @@ def _ask(step, method, provider, url, data=None, headers=None):
     return body
 
 
+def warp_playlist(text, url, name, limit=None):
+    """(text, whether it is a master playlist) of an HLS playlist read from url, with name(address, ending) in place of
+    each web address. A key's own (skd://) stays: the player asks for it at coax's license address. limit: (max height,
+    max kbps), 0 for none; versions above it are left out of a master playlist."""
+    text = text.lstrip("\ufeff")
+    if not text.startswith("#EXTM3U"):
+        raise RelayError("playlist: the source sent no playlist")
+    if "#EXT-X-DEFINE" in text:
+        raise RelayError("playlist: the source's addresses hold variables")
+
+    def own(address, ending=None):
+        try:
+            address = urljoin(url, address)
+        except ValueError:   # its text can hold the address
+            raise RelayError("playlist: the source names a broken address") from None
+        return name(address, ending) if address.lower().startswith(("http://", "https://")) else address
+
+    def over(attrs):
+        height = attrs.get("RESOLUTION", ("",))[0].lower().partition("x")[2]
+        rate = attrs.get("BANDWIDTH", ("",))[0]
+        return any(most and (not value.isdigit() or int(value) > most)
+                   for most, value in ((limit[0], height), (limit[1] * 1000, rate)))
+
+    out, version, left, master = [], None, 0, False   # version: whether the next address is a version to keep
+    for line in map(str.strip, text.splitlines()):
+        tag, _, rest = line[1:].partition(":")
+        if not line.startswith("#"):
+            if line and version is not False:
+                out.append(own(line, "m3u8" if version else None))
+            version = None if line else version
+        elif tag in TAGS:
+            attrs = output._hls_attr_spans(rest) if tag in LISTS or tag in ("EXT-X-KEY", "EXT-X-SESSION-KEY", "EXT-X-MAP") else {}
+            if tag in ("EXT-X-STREAM-INF", "EXT-X-I-FRAME-STREAM-INF"):
+                keep = not (limit and over(attrs))
+                if tag == "EXT-X-STREAM-INF":
+                    master, version, left = True, keep, left + keep
+                if not keep:
+                    continue
+            if "URI" in attrs:
+                address, start, end = attrs["URI"]
+                rest = rest[:start] + own(address, "m3u8" if tag in LISTS else None) + rest[end:]
+                line = "#%s:%s" % (tag, rest)
+            out.append(line)
+    if master and not left:
+        raise RelayError("playlist: every version is above the quality limit")
+    return "\n".join(out) + "\n", master
+
+
 class Relay:
     def __init__(self):
         self._lock = threading.Lock()
         self._certificates = {}   # (provider id, server, source) -> (until, bytes)
+        self._cookies = {}        # where a WARP play's stream is from -> [last used, its cookie jar]
         self._plays = {}          # (user, device id or address) -> the play
 
     def manifest(self, provider, found):
@@ -193,6 +255,16 @@ class Relay:
 
     def license(self, provider, found, key_request):
         return _ask("license", "POST", provider, found["license"], key_request, found["headers"])
+
+    def cookies(self, origin):
+        """The cookies of one stream read through WARP, as a player keeps them: Fubo's CDN names its access token in one
+        on the master playlist and refuses everything after it without."""
+        now = time.monotonic()
+        with self._lock:
+            self._cookies = {k: v for k, v in self._cookies.items() if now - v[0] < renditions.KEEP}
+            jar = self._cookies.setdefault(origin, [now, requests.cookies.RequestsCookieJar()])
+            jar[0] = now
+            return jar[1]
 
     def _drop_ended(self, now):
         self._plays = {k: p for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now}

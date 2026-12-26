@@ -1231,13 +1231,17 @@ Stream ids, URLs and credentials never reach the browser.
   them only for a machine at home without a sign-in (Channels DVR). Everyone else, an admin too, gets
   `/stream/<uuid>/media/<name>` (`renditions.py`): coax reads the track's playlist, segments and keys over the provider's
   route when the player asks, with every address in them renamed. A name is keyed with server.json's key, the same after
-  a restart, good for its channel only, and forgotten 15 minutes after its last use. Only the tags in `TAGS` are passed on,
+  a restart, good for its channel only, and forgotten 15 minutes after its last use (a playlist's, after the last use of its stream). Only the tags in `TAGS` are passed on,
   the content type goes by the name's ending, never by the source's, and a provider on the internet cannot name an address
   at home (`_checked`, at each redirect, on the address as requests asks for it): coax is open there. A source is at home only when all its addresses are. Over a proxy a name is
   not looked up, so only an address in numbers is caught. A name keeps the provider it came from, so a reorder does not
   change its route. The served video is behind the source by the reserve (`store_behind`, "behind" in the engine's state),
   and a track's playlist is held back as far (`Names._hold_back`): at the source's newest the sound started 36 s ahead of
   the picture. A track is read beside the engine's own connection and not counted on the line, as when players read it themselves, and has no reserve of its own: when the source stops, the picture goes on and the sound does not. Channels DVR reads the source's own track, not held back. The tracks are the main stream's, also after a failover.
+- With a usable WARP endpoint (`egress.warp_socks`) a FairPlay entry is followed by a second one, at home too (Tailscale
+  counts as home, and an app keeps the list it read there), `/fairplay/warp/manifest`: `drmrelay.warp_playlist` renames every web address in the source's playlists
+  (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Keys (`skd://`), certificate
+  and license are the first entry's. FastChannels stays direct everywhere else (`egress.direct_only`). HLS only: no DASH.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one (with `as=json` the address in a 200). A DASH manifest FastChannels serves itself (NBC, CNN, HLN) is

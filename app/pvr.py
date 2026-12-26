@@ -162,14 +162,15 @@ def _drm_only(provider, ref, catalog_lookup):
                 or "DRM" in str(stream.get("fc_state") or ""))
 
 
-def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=None, output=None, fc_states=None):
+def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=None, output=None, fc_states=None,
+                 warp=False):
     """Every way to play one channel, in the order coax would play them: the channel's main stream first. coax's own clear
     stream, and a DRM entry per key system the relay can complete for the main stream (addresses under /client/v1/drm):
     the DRM ones first only when coax cannot play the main stream itself. Empty when every stream is encrypted and the
     relay completes none.
 
     hls_served(channel id) is hub.channel_hls_direct. fc_states keeps each FastChannels state read, for a caller with
-    many channels."""
+    many channels. warp: after a FairPlay entry comes the same stream read through WARP (app/drmrelay.py)."""
     base = (base_url or "").rstrip("/")
     refs, providers = _refs(cfg, ch)
     out = []
@@ -191,12 +192,14 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
             drm["license_url"] = relay + "license"
             drm.update((key, wire[key]) for key in _RELAY_KEYS if key in wire)
             out.append({"kind": kind, "is_realtime": True, "drm": drm})
+            if warp and system == "fairplay":
+                out.append(dict(out[-1], drm=dict(drm, manifest_url=relay + "warp/manifest")))
     if encrypted and encrypted[0]:   # the main stream is DRM only: coax's own stream is a backup
         out.sort(key=lambda s: "drm" not in s)
     return out
 
 
-def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=None):
+def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=None, warp=False):
     """Channel records for one lineup: output.numbered() (order, numbers, games) and
     output.grouped() (group lists) verbatim. A disabled lineup numbers to [] here, so the
     answer is 200 []. Unknown lineup: output.numbered raises KeyError (the handler 404s first).
@@ -219,7 +222,7 @@ def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=
         if groups is None:      # game channels are absent from grouped(): their own group only
             groups = [g for g in [ch.get("group") or ""] if g]
         streams = stream_descs(cfg, lineup_id, ch, base, catalog_lookup=catalog_lookup, hls_served=hls_served,
-                               output=output, fc_states=fc_states)
+                               output=output, fc_states=fc_states, warp=warp)
         out.append({
             "uid": channel_uid(ch, output),
             "number": "" if number is None else str(number),
