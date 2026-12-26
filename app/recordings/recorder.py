@@ -38,6 +38,7 @@ DUPLICATE = "you are already recording this channel"
 UNREADABLE = "this channel's stream is in a form coax cannot record yet"
 UNANSWERED = "this channel's stream did not answer, try again"
 FULL = "the recordings disk is full"
+LATE = "the end time passed while the stream was read, try again"
 
 _SEQUENCE = re.compile(r"^#EXT-X-MEDIA-SEQUENCE:\s*(\d+)", re.MULTILINE)
 
@@ -469,6 +470,8 @@ class Recorders:
                 raise Refused(UNREADABLE) from None
             if copy is None:
                 raise Refused(NO_COPY)
+            if end <= self.clock.time():   # the reads above can take longer than a short recording
+                raise Refused(LATE)
             try:
                 rec = self.store.create(owner, channel, provider["id"], str(stream_id), self.clock.time(), end,
                                         "shared")

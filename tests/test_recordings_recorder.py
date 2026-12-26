@@ -219,6 +219,11 @@ class StartTests(RecorderCase):
         self.source.manifest = lambda provider, found: b"<MPD/>"
         self.assertIsNone(recorder.shared_copy(PROVIDER, ENTRY, self.source, self.source))
 
+    def test_an_end_that_passes_while_the_stream_is_read_is_refused(self):
+        self.source.on_fetch = lambda url: setattr(self.clock, "now", self.clock.now + 10)
+        self.refused("the end time passed while the stream was read, try again", seconds=5)
+        self.assertEqual(self.store.all(), [])
+
     def test_no_shared_copy_is_refused(self):
         self.source.keys = {0: both()[:1]}
         self.refused("this channel has no copy that plays on every device yet")

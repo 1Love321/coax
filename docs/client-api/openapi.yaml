@@ -613,7 +613,8 @@ paths:
         "409":
           description: |
             It cannot be recorded, and the message says why in words for the user. The channel has no copy that plays with
-            both key systems, its source did not answer, this user records it already, or the recordings folder is not there.
+            both key systems, its source did not answer, this user records it already, the recordings folder is not there, or
+            the end passed while the source was read.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
