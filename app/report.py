@@ -1,6 +1,7 @@
 """Text for a public GitHub issue (the Report a problem button): the log and the screenshot's words with nothing that
 says which IPTV service is used. FastChannels and HDHomeRun are the user's own boxes and are named; every other
 provider is only "IPTV". hub._redact hides logins; this also hides names, addresses and IPs."""
+import pathlib
 import re
 import urllib.parse
 
@@ -17,22 +18,28 @@ _IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?!\w|:\w)", 
 # file type, or CamelCase (requests.exceptions.ConnectionError), is not one.
 _HOST = re.compile(r"(?<![\w.-])(?<!(?<!/)/)(?:[\w-]+\.)+([A-Za-z]{2,}|xn--[\w-]+)(?![\w-]|\.\w)")
 _NOT_TLD = {"py", "js", "ts", "json", "log", "txt", "xml", "html", "css", "yml", "yaml", "tmp", "png", "jpg",
-            "svg", "gz", "db", "jsonl", "exceptions", "error"}
-_OWN = ("coax.", "app.", "urllib3.", "requests.")   # logger and module names, unless they end like a domain
+            "svg", "gz", "db", "jsonl", "exceptions", "error", "timeout"}
+_OWN = ("coax.", "app.", "urllib3.", "requests.")   # logger and module names, when the next label is a real one
+_MODULES = {f.stem for f in pathlib.Path(__file__).parent.rglob("*.py")} | {
+    "audit", "dvr", "dvrmon", "health", "watch", "plex", "connectionpool", "connection", "poolmanager", "exceptions",
+    "adapters"}
 _COMMON_TLD = {"com", "net", "org", "tv", "io", "live", "me", "cc", "to", "xyz", "uk", "de", "nl", "co", "pro", "info",
                "app", "cloud", "site", "online", "us", "ca", "fr", "so", "md", "biz", "eu"}
+_POSTAL = re.compile(r"\b(USA |CAN )(?:\d{5}|[A-Z]\d[A-Z] ?\d[A-Z]\d)\b")
+# A path after a hidden host still carries its tokens ("cdn.tv:8080/token/1.ts").
+_HOST_PATH = re.compile(r"(<(?:host|ip|private)>(?::\d{1,5})?)/[^\s'\")<]+")
 # A path with no scheme still carries its tokens (urllib3: "with url: /token/1.ts").
-_PATH = re.compile(r"(?<![\w>/])(?:(?<=url: )/[^\s'\")]+|/(?:[^\s'\"/]+/)+[^\s'\"/]*\.(?:ts|m3u8?|php|mp4|mkv|key)\b[^\s'\")]*)")
+_PATH = re.compile(r"(?<![\w>/])(?:(?<=url: )/[^\s'\")]+|/(?:[^\s'\"/]{1,200}/){1,30}[^\s'\"/]{0,200}\.(?:ts|m3u8?|php|mp4|mkv|key)\b[^\s'\")]*)")
 # Names that were since renamed or deleted: the log outlives the config.
-_OLD_NAME = re.compile(r"\b(provider|refresh of|XMLTV source) (?!<)[^\n]+? (added|failed, keeping)\b")
+_OLD_NAME = re.compile(r"\b(provider|refresh of|XMLTV source) (?!<)[^\n]{1,80}? (added|failed, keeping)\b")
 _GENERIC = {"iptv", "live", "premium", "stream", "streams", "provider", "channel", "channels", "sports", "movies",
             "backup", "line", "main", "default", "guide", "listings"}
 
 
 def _host(match):
     text, tld = match.group(0), match.group(1)
-    own = text.startswith(_OWN) and tld.lower() not in _COMMON_TLD
-    if own or tld.lower() in _NOT_TLD or re.search("[a-z][A-Z]", tld):
+    own = text.startswith(_OWN) and text.split(".")[1] in _MODULES and tld.lower() not in _COMMON_TLD
+    if own or tld.lower() in _NOT_TLD or re.search("[a-z][A-Z]|[A-Z]{2}[a-z]", tld):
         return text
     return "<host>"
 
@@ -91,5 +98,6 @@ def scrubber(cfg, accounts=()):
         text = _EMAIL.sub("<email>", text)
         text = _IPV4.sub("<ip>", text)
         text = _IPV6.sub(lambda m: "<ip>" if "::" in m.group(0) or m.group(0).count(":") > 3 else m.group(0), text)
-        return _HOST.sub(_host, text)
+        text = _POSTAL.sub(r"\1<postal>", _HOST.sub(_host, text))
+        return _HOST_PATH.sub(r"\1/<path>", text)
     return scrub

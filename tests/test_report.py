@@ -58,12 +58,18 @@ class ReportScrubTest(unittest.TestCase):
                 ("refused by 203.0.113.9. Trying 203.0.113.9...", "203.0"),
                 ("2a02:1234:5678:9abc:def0:1234:5678:9abc: refused", "2a02")):
             self.assertNotIn(secret, scrub(text).lower(), text)
-        for text in ("coax.guide.events started", "urllib3.connection.HTTPConnection object", "at 10:11:12: ok"):
+        for text, secret in (
+                ("connect cdn9.host.tv/ab12cd34/ef56/1.ts", "ab12cd34"), ("GET //cdn9.host.tv/ab12cd34/1.ts", "ab12cd34"),
+                ("cdn9.host.tv:8080/ab12cd34/ef56/1.ts", "ab12cd34"), ("app.cdnhost.ru host='coax.cdnhost.ws'", "cdnhost"),
+                ("No lineups for USA 10001: none", "10001")):
+            self.assertNotIn(secret, scrub(text), text)
+        for text in ("ssl.SSLError: urllib.error.URLError builtins.OSError socket.Timeout", "urllib3.connection.HTTPConnection object", "at 10:11:12: ok"):
             self.assertEqual(scrub(text), text)
 
     def test_long_token_is_quick(self):
         start = time.monotonic()
-        report.scrubber(CFG)("a" * 200000)
+        for text in ("a" * 200000, " /a" + "/." * 20000, "-/" * 20000, "refresh of " * 10000, "provider " * 10000):
+            report.scrubber(CFG)(text)
         self.assertLess(time.monotonic() - start, 5)
 
     def test_providers_line(self):
