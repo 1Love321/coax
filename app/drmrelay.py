@@ -36,7 +36,12 @@ LISTS = ("EXT-X-STREAM-INF", "EXT-X-MEDIA", "EXT-X-I-FRAME-STREAM-INF")   # what
 
 
 class RelayError(Exception):
-    """What went wrong, naming the step. Never the upstream's answer or address."""
+    """What went wrong, naming the step. Never the upstream's answer or address. status is FastChannels' HTTP status when
+    it is what went wrong, else 0."""
+
+    def __init__(self, text, status=0):
+        super().__init__(text)
+        self.status = status
 
 
 def _at_fastchannels(provider, address):
@@ -49,6 +54,12 @@ def _at_fastchannels(provider, address):
     except ValueError:
         return ""
     return address if same else ""
+
+
+def public(url):
+    """Whether an address a source gave is one on the public internet."""
+    from app.plexserver.server import _local_host
+    return url.isascii() and url.lower().startswith(("http://", "https://")) and not _local_host(url)
 
 
 def addresses(provider, entry, system):
@@ -155,7 +166,7 @@ def _ask(step, method, provider, url, data=None, headers=None):
         if step == "manifest" and resp.is_redirect:
             return urljoin(url, resp.headers["Location"])
         if resp.status_code != 200:
-            raise RelayError("%s: FastChannels answered HTTP %d" % (step, resp.status_code))
+            raise RelayError("%s: FastChannels answered HTTP %d" % (step, resp.status_code), resp.status_code)
         body = net.read_body(resp, end, step, MAX_MANIFEST if step == "manifest" else MAX_ANSWER)
     except (net.ProviderError, urllib3.exceptions.HTTPError, OSError, ValueError):
         raise RelayError("%s: FastChannels did not answer" % step) from None
@@ -239,7 +250,6 @@ class Relay:
     def manifest(self, provider, found):
         """The source's manifest address, to redirect the player to: only ever one on the public internet. Or the
         manifest itself (bytes) when FastChannels serves it and it can be passed on."""
-        from app.plexserver.server import _local_host
         url = found["manifest"]
         if _at_fastchannels(provider, url):
             url = _ask("manifest", "GET", provider, url)
@@ -247,7 +257,7 @@ class Relay:
                 if not _stands_alone(provider, url):
                     raise RelayError("manifest: FastChannels answered HTTP 200")
                 return url
-        if not url.isascii() or not url.lower().startswith(("http://", "https://")) or _local_host(url):
+        if not public(url):
             raise RelayError("manifest: FastChannels gave no public address")
         return url
 
