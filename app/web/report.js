@@ -169,7 +169,7 @@ export async function openReport(saved) {
   const { info, shot, what } = report;
 
   const m = openModal({ title: "Report a problem", wide: true, body: `
-    <p class="faint small">This opens a new issue on GitHub, which anyone can read. coax removed logins, tokens, web and IP addresses and your IPTV provider's name. That is automatic and can miss things, so read the log and check the picture before you send them. Channel and group names are left in.</p>
+    <p class="faint small">This opens a new issue on GitHub, which anyone can read. coax removed logins, tokens, web and IP addresses and your IPTV provider's name. That is automatic and can miss things, so read the log and check the picture before you send them. Channel and group names are left in.${saved && shot ? " <strong>The picture came from the app and was not cleaned.</strong>" : ""}</p>
     <div class="field"><label for="rpTitle">Title</label><input class="input" id="rpTitle" placeholder="Audio cut out on a channel"></div>
     <div class="field" style="margin:10px 0"><label for="rpWhat">What happened</label><textarea class="input" id="rpWhat" rows="3" placeholder="What you were watching, on which device, and what time">${esc(what)}</textarea></div>
     ${shot ? `<label class="row" style="gap:8px"><input type="checkbox" class="check" id="rpShotOn" checked> Include screenshot</label>

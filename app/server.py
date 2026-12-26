@@ -8485,6 +8485,8 @@ class Handler(BaseHTTPRequestHandler):
             out["screenshot"] = reports.picture(body)
         except ValueError as exc:
             raise bad_request(str(exc))
+        for key in ("app", "app_version", "device"):   # one line in the public issue, and it @-mentions nobody
+            out[key] = " ".join(out[key].replace("@", "").split())
         out.update(self._report_setup(report, cfg), server_log=self._report_log(scrub))
         try:
             return {"id": reports.save(self._reports_dir(), out, self.user or self.client_address[0])}

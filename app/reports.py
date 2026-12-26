@@ -27,7 +27,9 @@ def text(body, key, limit):
     value = body.get(key) or ""
     if not isinstance(value, str):
         raise ValueError("%s must be a string" % key)
-    return value[-limit:]
+    if len(value) <= limit:
+        return value
+    return value[-limit:].partition("\n")[2]   # a half line can carry half of a secret past the cleaner
 
 
 def picture(body):

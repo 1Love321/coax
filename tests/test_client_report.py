@@ -31,6 +31,13 @@ class ClientReportTests(ClientApiCase):
         self.assertEqual(self.request("DELETE", "/api/reports/" + sent["id"])[0], 204)
         self.assertEqual(self.request("GET", "/api/reports/" + sent["id"])[0], 404)
 
+    def test_names_are_one_line_and_a_cut_log_starts_at_a_line(self):
+        token = self.login()[1]["token"]
+        log = "password=" + "x" * reports.LOG_CHARS + "\nlast"
+        sent = self.ask("POST", "/report", token, {"app": "@someone\n## hi", "log": log})[1]
+        kept = self.request("GET", "/api/reports/" + sent["id"])[1]
+        self.assertEqual((kept["app"], kept["log"]), ("someone ## hi", "last"))
+
     def test_what_is_refused(self):
         token = self.login()[1]["token"]
         self.assertEqual(self.ask("POST", "/report", token, {"screenshot": "bm90IGEgcG5n"})[0], 400)
