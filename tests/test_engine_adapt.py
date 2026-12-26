@@ -292,6 +292,21 @@ class DrmKeyTest(unittest.TestCase):
         self.assertEqual(f(["b", "a"], "b", {"a", "b"}), ["b"])                 # all DRM: only the playing one
         self.assertEqual(f([], "b", {"b"}), ["b"])                               # never empty
 
+    def test_a_slow_live_empty_probe_is_bounded_by_the_clock(self):
+        # Five tries of a slow bridge would eat the playing backup's reserve (failback probes in the fetch loop).
+        clock, reads = [0.0], []
+
+        def grab(*_a):
+            reads.append(1)
+            clock[0] += 4.0
+            return b"#EXTM3U\n"
+
+        ns = {"BZ": [0], "PR": [0.0], "BUSY": (), "mono": lambda: clock[0], "grab": grab,
+              "time": type("T", (), {"sleep": staticmethod(lambda s: None)}),
+              "s": type("S", (), {"get": lambda self, *a, **k: None})()}
+        self.assertFalse(extract("hlsloop", {"probe"}, ns)["probe"]("u"))
+        self.assertEqual(len(reads), 3)
+
     def _handoff_ns(self, probe_result):
         """handoff() extracted with its globals stubbed: cur is the playing backup."""
         import hashlib

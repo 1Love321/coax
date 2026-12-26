@@ -1378,6 +1378,7 @@ def probe(u, socks=None):
         # A bridge-backed feed answers a live-but-empty playlist while its tune starts
         # (~2-3s to first segments): one probe would mark a perfectly good preferred
         # feed bad and double its cooldown. Retry live-empty answers briefly.
+        t0 = mono()
         for attempt in range(5):
             r = s.get(u, timeout=(2, 3), stream=True, **px)
             t = grab(r, 6, 2000000).decode("utf-8", "replace")
@@ -1391,7 +1392,8 @@ def probe(u, socks=None):
                 t = grab(r, 6, 2000000).decode("utf-8", "replace")
             if "#EXTINF" in t:
                 return "#EXT-X-ENDLIST" not in t
-            if "#EXT-X-ENDLIST" in t or attempt == 4:
+            # Bounded by the clock too: failback probes from the fetch loop, on the playing backup's reserve.
+            if "#EXT-X-ENDLIST" in t or attempt == 4 or mono() - t0 > 8:
                 return False
             PR[0] += 1
             time.sleep(1)

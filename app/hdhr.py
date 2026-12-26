@@ -176,6 +176,7 @@ def replies(config, request):
 
 
 _dvr_hosts = {}   # Channels DVR URL host -> (resolved at, its addresses)
+_own_hosts = {}   # coax's Base URL host -> (resolved at, its addresses)
 _dvr_warned = set()   # hosts already warned about as unresolvable (fail-closed discovery is logged once, not per retry)
 
 
@@ -209,16 +210,19 @@ def dvr_addresses(config):
 
 
 def _gateways():
-    """The default gateways of this machine or container, and the first address of each network it is on: Docker's
-    gateway there, and the compose file puts coax on two networks (Linux; none elsewhere)."""
+    """The default gateways of this machine or container, and the first address of each network without one: Docker's
+    gateway there, and the compose file puts coax on two networks (Linux; none elsewhere). An interface with a
+    default gateway is a real LAN on the host network, where .1 can be any machine."""
     try:
         with open("/proc/net/route", encoding="ascii") as f:
-            rows = [[struct.pack("=I", int(x, 16)) for x in line.split()[1:3]] for line in list(f)[1:]]
+            rows = [(line.split()[0], *(struct.pack("=I", int(x, 16)) for x in line.split()[1:3])) for line in list(f)[1:]]
         none = bytes(4)
-        found = {gateway for net, gateway in rows if net == none and gateway != none}
-        found |= {struct.pack("!I", struct.unpack("!I", net)[0] + 1) for net, gateway in rows if net != none and gateway == none}
+        found = {gateway for _face, net, gateway in rows if net == none and gateway != none}
+        routed = {face for face, net, gateway in rows if net == none and gateway != none}
+        found |= {struct.pack("!I", struct.unpack("!I", net)[0] + 1) for face, net, gateway in rows
+                  if net != none and gateway == none and face not in routed}
         return {socket.inet_ntoa(x) for x in found}
-    except (OSError, ValueError, struct.error):
+    except (OSError, ValueError, IndexError, struct.error):
         return set()
 
 
@@ -235,10 +239,15 @@ def _from_dvr(config, ip):
 
 
 def _addresses(host):
-    try:
-        return {info[4][0] for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_UDP)}
-    except OSError:
-        return set()
+    """host's addresses, looked up at most every 5 minutes: this runs in the discovery receive loop."""
+    at, found = _own_hosts.get(host, (float("-inf"), set()))
+    if time.monotonic() - at > 300:
+        try:
+            found = {info[4][0] for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_UDP)}
+        except OSError:
+            pass   # the last-known ones
+        _own_hosts[host] = (time.monotonic(), found)
+    return found
 
 
 def _is_ip(host):
