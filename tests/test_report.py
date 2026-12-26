@@ -1,4 +1,5 @@
 """The GitHub issue report names FastChannels and HDHomeRun, and nothing that says which IPTV service is used."""
+import time
 import unittest
 
 from app import report
@@ -39,6 +40,31 @@ class ReportScrubTest(unittest.TestCase):
         text = report.scrubber(CFG)("Pigeon Listings at guide.pigeon.example; lineup Raccoon upstairs; Raccoon HD")
         for secret in ("Pigeon", "pigeon", "Raccoon"):
             self.assertNotIn(secret, text)
+
+    def test_variants_old_names_hosts_and_paths(self):
+        cfg = {"providers": [{"id": "p1", "name": "Acme TV", "type": "xtream", "server": "http://a.example",
+                              "lines": [{"name": "one", "server": "alt.cdnhost.so:8080"}]}],
+               "lineups": [{"id": "best-streams", "name": "Best Streams"}]}
+        scrub = report.scrubber(cfg)
+        for text, secret in (
+                ("acme down; AcmeTV; Acme-TV; ACME_TV", "acme"),
+                ("provider Gone Name added", "gone name"), ("refresh of Gone Name failed, keeping", "gone name"),
+                ("source coaxbeststreams for lineup best-streams", "beststreams"), ("lineup best-streams", "best-"),
+                ("app.cdnhost.tv coax.cdnhost.net edge.cdnhost.so cdnhost.md", "cdnhost"),
+                ("Edge.CdnHost.Tv cdn-host.Live GET //cdn9.cdnhost.tv/a", "cdn"),
+                ("Max retries exceeded with url: /ab12cd34/ef56gh78/123.ts (Caused by", "ab12cd34"),
+                ("open /ab12cd34/ef56gh78/123.m3u8 failed", "ef56gh78"),
+                ("connect to alt.cdnhost.so:8080 failed", "cdnhost"),
+                ("refused by 203.0.113.9. Trying 203.0.113.9...", "203.0"),
+                ("2a02:1234:5678:9abc:def0:1234:5678:9abc: refused", "2a02")):
+            self.assertNotIn(secret, scrub(text).lower(), text)
+        for text in ("coax.guide.events started", "urllib3.connection.HTTPConnection object", "at 10:11:12: ok"):
+            self.assertEqual(scrub(text), text)
+
+    def test_long_token_is_quick(self):
+        start = time.monotonic()
+        report.scrubber(CFG)("a" * 200000)
+        self.assertLess(time.monotonic() - start, 5)
 
     def test_providers_line(self):
         self.assertEqual(report.providers_line(CFG), "FastChannels, HDHomeRun, IPTV x2 (not named)")

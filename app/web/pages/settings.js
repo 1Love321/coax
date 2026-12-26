@@ -516,7 +516,7 @@ function zapListHtml() {
     const got = (zapStatus?.lineups || []).find((x) => x.key === zapKey(l));
     const text = !saved ? "Save to start the download."
       : got?.read_at ? `${got.stations} of ${plural(zapStatus.wanted, "station")}, read ${new Date(got.read_at * 1000).toLocaleString()}` : "Not downloaded yet.";
-    return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div style="min-width:0;overflow-wrap:anywhere"><strong>${esc(l.name)}</strong> <span class="faint small">${esc(l.postal)}</span><div class="small faint">${text}${got?.error ? ` Last try failed: ${esc(got.error)}.` : ""}</div></div><button class="btn btn-sm" data-zapdel="${i}" aria-label="Remove ${esc(l.name)}">Remove</button></div>`;
+    return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div style="min-width:0;overflow-wrap:anywhere"><strong>${esc(l.name)}</strong> <span class="faint small" data-private>${esc(l.postal)}</span><div class="small faint">${text}${got?.error ? ` Last try failed: ${esc(got.error)}.` : ""}</div></div><button class="btn btn-sm" data-zapdel="${i}" aria-label="Remove ${esc(l.name)}">Remove</button></div>`;
   }).join("");
   return rows || `<p class="faint small">No lineups yet.</p>`;
 }
@@ -831,7 +831,7 @@ function render() {
 
     <section class="card" data-tab="guide"><div class="card-head"><div><h2>Free Gracenote listings</h2><p class="faint small">The public listings grid that zap2it became, for the United States and Canada. A channel with a Gracenote station and no programs from another guide gets this station's next 14 days in the XMLTV coax serves to other players. No account. Channels DVR keeps using its own Gracenote guide. It is an unofficial address that the site can change or block at any time.</p></div></div>
       <div class="card-body stack" style="gap:12px"><div class="stack" id="gZapList" style="gap:8px">${zapListHtml()}</div>
-        <div class="row row-wrap" style="gap:8px" id="gZapFind"><select class="input" style="width:auto" data-zapcountry aria-label="Country">${["USA", "CAN"].map((c) => `<option ${c === zapPlace.country ? "selected" : ""}>${c}</option>`).join("")}</select><input class="input mono" style="width:10em" data-zappostal aria-label="Postal code" placeholder="Postal code" autocomplete="off" spellcheck="false" value="${esc(zapPlace.postal)}"><button class="btn" data-zapfind>Find lineups</button></div>
+        <div class="row row-wrap" style="gap:8px" id="gZapFind"><select class="input" style="width:auto" data-zapcountry aria-label="Country">${["USA", "CAN"].map((c) => `<option ${c === zapPlace.country ? "selected" : ""}>${c}</option>`).join("")}</select><input class="input mono" style="width:10em" data-zappostal data-private aria-label="Postal code" placeholder="Postal code" autocomplete="off" spellcheck="false" value="${esc(zapPlace.postal)}"><button class="btn" data-zapfind>Find lineups</button></div>
         <div class="stack" id="gZapFound" style="gap:8px">${zapFoundHtml()}</div></div></section>
 
     <section class="card" data-tab="general"><div class="card-head"><div><h2>Sports schedules</h2><p class="faint small">Event groups that follow teams look up when they play. ESPN is the default source.</p></div></div><div class="card-body form-grid">
@@ -1893,7 +1893,7 @@ function regionsHtml() {
   if (!draft.regions.length) return `<p class="faint small">No region set: guide matching searches all of Gracenote, so stations from other countries can show up. Add your country and postal code.</p>`;
   return draft.regions.map((r, i) => `<div class="line-row region-row">
     <div class="field"><label>Country</label><select class="input input-sm" data-rc="${i}">${COUNTRIES.map(([c, n]) => `<option value="${c}" ${r.country === c ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
-    <div class="field"><label>Postal code</label><input class="input input-sm mono" data-rp="${i}" value="${esc(r.postal || "")}" placeholder="e.g. 10001"></div>
+    <div class="field"><label>Postal code</label><input class="input input-sm mono" data-rp="${i}" data-private value="${esc(r.postal || "")}" placeholder="e.g. 10001"></div>
     <button type="button" class="btn btn-ghost btn-sm btn-icon btn-danger" data-rrm="${i}" aria-label="Remove region">${icon("trash")}</button></div>`).join("");
 }
 async function loadBackups() {
