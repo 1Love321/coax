@@ -258,6 +258,8 @@ def main(argv=None):
         _hubmod = sys.modules.get("app.hub")
         if _hubmod is not None:   # re-learn log redaction secrets on every save (credential rotation)
             store.listeners.append(lambda _o, _n: _hubmod._learn_secrets(_n))
+            from app import report
+            store.listeners.append(report.remember)
         try:
             importlib.import_module("app.providers.xtream").BUSY_LINES[0] = hub.busy_lines
         except Exception:  # noqa: BLE001 - catalog calls then use the first line

@@ -48,7 +48,6 @@ class ReportScrubTest(unittest.TestCase):
         scrub = report.scrubber(cfg)
         for text, secret in (
                 ("acme down; AcmeTV; Acme-TV; ACME_TV", "acme"),
-                ("provider Gone Name added", "gone name"), ("refresh of Gone Name failed, keeping", "gone name"),
                 ("source coaxbeststreams for lineup best-streams", "beststreams"), ("lineup best-streams", "best-"),
                 ("app.cdnhost.tv coax.cdnhost.net edge.cdnhost.so cdnhost.md", "cdnhost"),
                 ("Edge.CdnHost.Tv cdn-host.Live GET //cdn9.cdnhost.tv/a", "cdn"),
@@ -61,10 +60,19 @@ class ReportScrubTest(unittest.TestCase):
         for text, secret in (
                 ("connect cdn9.host.tv/ab12cd34/ef56/1.ts", "ab12cd34"), ("GET //cdn9.host.tv/ab12cd34/1.ts", "ab12cd34"),
                 ("cdn9.host.tv:8080/ab12cd34/ef56/1.ts", "ab12cd34"), ("app.cdnhost.ru host='coax.cdnhost.ws'", "cdnhost"),
-                ("No lineups for USA 10001: none", "10001")):
+                ("No lineups for USA 10001: none", "10001"), ("[2001:db8::1]:80/ab12cd34/1.ts", "ab12cd34")):
             self.assertNotIn(secret, scrub(text), text)
+        for text in ("coax.sports.index coax.providers.hdhomerun coax.recordings",):
+            self.assertEqual(scrub(text), text)
         for text in ("ssl.SSLError: urllib.error.URLError builtins.OSError socket.Timeout", "urllib3.connection.HTTPConnection object", "at 10:11:12: ok"):
             self.assertEqual(scrub(text), text)
+
+    def test_a_renamed_provider_stays_hidden(self):
+        self.addCleanup(lambda: [past.clear() for past in report._PAST])
+        report.remember({"providers": [{"id": "p1", "name": "Gone Name", "type": "xtream"}]})
+        text = report.scrubber({"providers": []})("[CNN HD] Blocked stream 1 (Gone Name) for 12 hours")
+        self.assertNotIn("Gone", text)
+        self.assertIn("CNN HD", text)
 
     def test_long_token_is_quick(self):
         start = time.monotonic()

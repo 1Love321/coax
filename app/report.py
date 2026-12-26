@@ -20,18 +20,16 @@ _HOST = re.compile(r"(?<![\w.-])(?<!(?<!/)/)(?:[\w-]+\.)+([A-Za-z]{2,}|xn--[\w-]
 _NOT_TLD = {"py", "js", "ts", "json", "log", "txt", "xml", "html", "css", "yml", "yaml", "tmp", "png", "jpg",
             "svg", "gz", "db", "jsonl", "exceptions", "error", "timeout"}
 _OWN = ("coax.", "app.", "urllib3.", "requests.")   # logger and module names, when the next label is a real one
-_MODULES = {f.stem for f in pathlib.Path(__file__).parent.rglob("*.py")} | {
+_MODULES = {f.stem for f in pathlib.Path(__file__).parent.rglob("*") if f.suffix in (".py", "")} | {
     "audit", "dvr", "dvrmon", "health", "watch", "plex", "connectionpool", "connection", "poolmanager", "exceptions",
     "adapters"}
 _COMMON_TLD = {"com", "net", "org", "tv", "io", "live", "me", "cc", "to", "xyz", "uk", "de", "nl", "co", "pro", "info",
                "app", "cloud", "site", "online", "us", "ca", "fr", "so", "md", "biz", "eu"}
 _POSTAL = re.compile(r"\b(USA |CAN )(?:\d{5}|[A-Z]\d[A-Z] ?\d[A-Z]\d)\b")
 # A path after a hidden host still carries its tokens ("cdn.tv:8080/token/1.ts").
-_HOST_PATH = re.compile(r"(<(?:host|ip|private)>(?::\d{1,5})?)/[^\s'\")<]+")
+_HOST_PATH = re.compile(r"(<(?:host|ip|private)>\]?(?::\d{1,5})?)/[^\s'\")<]+")
 # A path with no scheme still carries its tokens (urllib3: "with url: /token/1.ts").
 _PATH = re.compile(r"(?<![\w>/])(?:(?<=url: )/[^\s'\")]+|/(?:[^\s'\"/]{1,200}/){1,30}[^\s'\"/]{0,200}\.(?:ts|m3u8?|php|mp4|mkv|key)\b[^\s'\")]*)")
-# Names that were since renamed or deleted: the log outlives the config.
-_OLD_NAME = re.compile(r"\b(provider|refresh of|XMLTV source) (?!<)[^\n]{1,80}? (added|failed, keeping)\b")
 _GENERIC = {"iptv", "live", "premium", "stream", "streams", "provider", "channel", "channels", "sports", "movies",
             "backup", "line", "main", "default", "guide", "listings"}
 
@@ -51,9 +49,18 @@ def providers_line(cfg):
     return ", ".join(named + (["IPTV x%d (not named)" % others] if others else [])) or "none"
 
 
-def _terms(cfg, accounts):
-    """Patterns for configured words that name a service or a person, longest first so a part never survives its whole."""
-    found, names = {str(a) for a in accounts}, set()
+_PAST = (set(), set())   # what earlier configs named: the log outlives a rename or delete
+
+
+def remember(old_cfg, _new_cfg=None):
+    """Config listener."""
+    for past, words in zip(_PAST, _words(old_cfg)):
+        past.update(words)
+
+
+def _words(cfg):
+    """(exact words, names) in one config that point at a service or a person."""
+    found, names = set(), set()
     for p in cfg.get("providers") or []:
         if p.get("type") not in NAMED:
             names.add(str(p.get("name") or ""))
@@ -70,6 +77,13 @@ def _terms(cfg, accounts):
         names.add(str(lineup.get("name") or ""))
         if lineup.get("id") not in (None, "", "main"):
             found.update((str(lineup["id"]), source_key(lineup["id"]), source_key(lineup["id"], "hls")))
+    return found, names
+
+
+def _terms(cfg, accounts):
+    """Patterns for those words, longest first so a part never survives its whole."""
+    found, names = (now | past for now, past in zip(_words(cfg), _PAST))
+    found.update(str(a) for a in accounts)
     skip = _GENERIC | {"line 1", "line 2", "line 3"} | {v.lower() for v in NAMED.values()}
     terms = {re.escape(t): len(t) for t in found if len(t) >= 3 and t.lower() not in skip}
     for name in names:
@@ -91,7 +105,6 @@ def scrubber(cfg, accounts=()):
     def scrub(text):
         text = _redact(str(text))
         text = _URL.sub(r"\1://<address>", text)
-        text = _OLD_NAME.sub(r"\1 <private> \2", text)
         text = _PATH.sub("<path>", text)
         if words:
             text = words.sub("<private>", text)
