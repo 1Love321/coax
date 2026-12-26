@@ -3343,7 +3343,7 @@ and sending them on. After that comes coax's own stream: the DRM bridge when the
 second try uses your upload at home and keeps to the quality limits in Settings. FastChannels itself and the keys stay on the
 direct route. WARP usually leaves from your own region, so it does not make a source think you are in another country.
 
-A play straight from the source a play uses no provider line and has no reserve or failover. The Status
+A play straight from the source uses no provider line and has no reserve or failover. The Status
 page shows it as *direct (DRM)* until 2 minutes after its last key.
 
 ## GPU transcoding
