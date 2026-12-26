@@ -49,7 +49,7 @@ def providers_line(cfg):
     return ", ".join(named + (["IPTV x%d (not named)" % others] if others else [])) or "none"
 
 
-_PAST = (set(), set())   # what earlier configs named: the log outlives a rename or delete
+_PAST = (set(), set(), set())   # what earlier configs named: the log outlives a rename or delete
 
 
 def remember(old_cfg, _new_cfg=None):
@@ -59,8 +59,8 @@ def remember(old_cfg, _new_cfg=None):
 
 
 def _words(cfg):
-    """(exact words, names) in one config that point at a service or a person."""
-    found, names = set(), set()
+    """(exact words, provider names, other names) in one config that point at a service or a person."""
+    found, names, labels = set(), set(), set()
     for p in cfg.get("providers") or []:
         if p.get("type") not in NAMED:
             names.add(str(p.get("name") or ""))
@@ -71,28 +71,29 @@ def _words(cfg):
         for line in lines:
             found.update(str(line.get(k) or "") for k in ("name", "username", "password"))
     for source in cfg.get("xmltv_sources") or []:
-        names.add(str(source.get("name") or ""))
+        labels.add(str(source.get("name") or ""))
         found.add(urllib.parse.urlsplit(str(source.get("url") or "")).hostname or "")
     for lineup in cfg.get("lineups") or []:   # people name a lineup after the service
-        names.add(str(lineup.get("name") or ""))
+        labels.add(str(lineup.get("name") or ""))
         if lineup.get("id") not in (None, "", "main"):
             found.update((str(lineup["id"]), source_key(lineup["id"]), source_key(lineup["id"], "hls")))
-    return found, names
+    return found, names, labels
 
 
 def _terms(cfg, accounts):
     """Patterns for those words, longest first so a part never survives its whole."""
-    found, names = (now | past for now, past in zip(_words(cfg), _PAST))
+    found, names, labels = (now | past for now, past in zip(_words(cfg), _PAST))
     found.update(str(a) for a in accounts)
     skip = _GENERIC | {"line 1", "line 2", "line 3"} | {v.lower() for v in NAMED.values()}
     terms = {re.escape(t): len(t) for t in found if len(t) >= 3 and t.lower() not in skip}
-    for name in names:
+    for name in names | labels:
         if name.lower() in skip:
             continue
         words = re.findall(r"[^\W_]+", name)
         if len("".join(words)) >= 2:   # "Acme TV" also as AcmeTV, Acme-TV, ACME_TV
             terms[r"[\W_]{0,3}".join(map(re.escape, words))] = len(name)
-        terms.update((re.escape(w), len(w)) for w in words if len(w) >= 4 and w.lower() not in skip)
+        if name in names:   # a provider's brand alone too; not "room" from a lineup called Living Room
+            terms.update((re.escape(w), len(w)) for w in words if len(w) >= 4 and w.lower() not in skip)
     return sorted(terms, key=terms.get, reverse=True)
 
 

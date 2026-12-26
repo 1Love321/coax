@@ -104,19 +104,27 @@ async function health() {
 }
 
 // ---------- Notifications bell (feed health: removed and promoted streams) ----------
-let notes = { items: [], unread: 0 };
+let notes = { items: [], unread: 0 }, reports = [];
 async function pollNotes() {
   try { notes = await api.notifications(); } catch { return; }
+  if (can("manager")) try { reports = await api.reports(); } catch {}
+  const count = notes.unread + reports.length;   // a report waits until it is posted or discarded
   const n = $("#bell .bell-n");
-  n.hidden = !notes.unread;
-  n.textContent = notes.unread > 99 ? "99+" : String(notes.unread);
-  $("#bell").classList.toggle("has", !!notes.unread);
+  n.hidden = !count;
+  n.textContent = count > 99 ? "99+" : String(count);
+  $("#bell").classList.toggle("has", !!count);
 }
 const NOTE_KIND = { blocked: "Stream blocked", promoted: "New main stream", reordered: "Streams reordered",
   removed: "Stream removed", flagged: "Bad stream seen", desync: "Out of sync", overflow: "Over the game channel limit" };
+function reportsHtml() {
+  return reports.length ? `<ol class="notes">${reports.map((r) => `<li class="note unread">
+    <div class="note-head"><span class="badge badge-warn">Problem report</span><b>${esc([r.app, r.device].filter(Boolean).join(", ") || r.account || "An app")}</b><span class="faint small">${esc(new Date(r.t * 1000).toLocaleString())}</span></div>
+    <div class="note-text">${esc(r.what || "No description")}</div>
+    <button class="btn btn-sm" data-report="${esc(r.id)}">Review</button></li>`).join("")}</ol>` : "";
+}
 function notesHtml() {
-  if (!notes.items?.length) return `<p class="faint">Nothing yet. When coax removes a bad stream from a channel or makes a more reliable backup the main stream, it shows up here.</p>`;
-  return `<ol class="notes">${notes.items.map((x) => `<li class="note ${x.read ? "" : "unread"} ${x.undone ? "undone" : ""}">
+  if (!notes.items?.length) return reportsHtml() || `<p class="faint">Nothing yet. When coax removes a bad stream from a channel or makes a more reliable backup the main stream, it shows up here.</p>`;
+  return reportsHtml() + `<ol class="notes">${notes.items.map((x) => `<li class="note ${x.read ? "" : "unread"} ${x.undone ? "undone" : ""}">
     <div class="note-head"><span class="badge ${x.kind === "promoted" ? "badge-ok" : "badge-warn"}">${esc(NOTE_KIND[x.kind] || x.kind)}</span><b>${esc(x.channel || "")}</b><span class="faint small">${esc(new Date(x.t * 1000).toLocaleString())}</span><button class="btn btn-ghost btn-sm btn-icon note-x" data-dismiss="${esc(x.id)}" aria-label="Dismiss" title="Dismiss">${icon("x")}</button></div>
     <div class="note-text">${esc(x.text)}</div>
     ${x.undone ? `<div class="faint small">Undone</div>` : x.undo ? `<button class="btn btn-sm" data-undo="${esc(x.id)}">Undo</button>` : ""}</li>`).join("")}</ol>`;
@@ -134,6 +142,15 @@ async function openNotes() {
         m.body.innerHTML = notesHtml();
         pollNotes();
       } catch (err) { toastError("Could not clear", err); }
+      return;
+    }
+    const r = e.target.closest("[data-report]");
+    if (r) {
+      try {
+        const [saved, mod] = await Promise.all([api.reportGet(r.dataset.report), import("./report.js")]);
+        m.close();
+        mod.openReport(saved);
+      } catch (err) { toastError("Could not open the report", err); }
       return;
     }
     const b = e.target.closest("[data-undo]");

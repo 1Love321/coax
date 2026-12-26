@@ -80,6 +80,10 @@ class ReportScrubTest(unittest.TestCase):
             report.scrubber(CFG)(text)
         self.assertLess(time.monotonic() - start, 5)
 
+    def test_a_lineups_ordinary_words_survive(self):
+        scrub = report.scrubber({"lineups": [{"id": "main", "name": "Living Room"}]})
+        self.assertEqual(scrub("on living room TV, in the room"), "on <private> TV, in the room")
+
     def test_providers_line(self):
         self.assertEqual(report.providers_line(CFG), "FastChannels, HDHomeRun, IPTV x2 (not named)")
 

@@ -2,7 +2,7 @@
 // service, then a new GitHub issue. GitHub takes no file in a link, so the files are saved for the user to drag in.
 // Nothing is sent anywhere by coax itself. Clipboard and screen capture need https, which a LAN coax lacks.
 import { api } from "./api.js";
-import { $, esc, openModal, toastError } from "./ui.js";
+import { $, esc, openModal, toast, toastError } from "./ui.js";
 
 const REPO = "https://github.com/keithah/coax/issues/new";
 const URL_MAX = 7000;   // GitHub refuses links past about 8,000 characters
@@ -119,7 +119,7 @@ export function issueUrl(title, what, info, log, shot) {
   const body = (tail) => [
     "### What happened", what || "(describe it here)",
     "### Setup", `- coax ${info.version}`, `- Providers: ${info.providers}`, `- Transcode: ${info.transcode}`,
-    `- Page: ${info.page}`, `- Browser: ${info.browser}`,
+    info.from ? `- From: ${info.from}` : `- Page: ${info.page}\n- Browser: ${info.browser}`,
     shot ? "### Screenshot\nDrag `coax-screenshot.png` (saved to your downloads) here." : "",
     log ? "### Log\nDrag `coax-log.txt` (saved to your downloads) here. Latest notable lines:\n\n```\n" + tail + "\n```" : "",
   ].filter(Boolean).join("\n\n");
@@ -134,37 +134,58 @@ function save(name, href) {
   a.click();
 }
 
-export async function openReport() {
+// What the dialog shows for the page in front of the user.
+async function here() {
   const info = { page: location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "channels", browser: navigator.userAgent };
-  let shot = "";
+  let shot = "", r;
   try {
-    let r;
-    try {
-      const [copy, slots] = copyPage();   // taken before the dialog covers the page
-      r = await api.report(slots.map((s) => s[0]));
-      slots.forEach((s, i) => s[1](r.texts[i]));
-      shot = await draw(copy);
-    } catch (e) {
-      console.warn(e);   // the report still works without a picture
-      r ||= await api.report([]);
-    }
-    Object.assign(info, { version: r.version, providers: r.providers, transcode: r.transcode, log: r.log });
-  } catch (err) { toastError("Could not prepare the report", err); return; }
+    const [copy, slots] = copyPage();   // taken before the dialog covers the page
+    r = await api.report(slots.map((s) => s[0]));
+    slots.forEach((s, i) => s[1](r.texts[i]));
+    shot = await draw(copy);
+  } catch (e) {
+    console.warn(e);   // the report still works without a picture
+    r ||= await api.report([]);
+  }
+  Object.assign(info, { version: r.version, providers: r.providers, transcode: r.transcode, log: r.log });
+  return { info, shot, what: "" };
+}
+
+// The same for a report an app sent (GET /api/reports/<id>). Its own log goes last: the link keeps the newest lines.
+function fromApp(saved) {
+  const log = [saved.server_log && `=== coax server ===\n${saved.server_log}`, saved.log && `=== app ===\n${saved.log}`];
+  return {
+    info: { version: saved.version, providers: saved.providers, transcode: saved.transcode,
+      from: [saved.app, saved.app_version, saved.device && `on ${saved.device}`].filter(Boolean).join(" ") || "an app",
+      log: log.filter(Boolean).join("\n") },
+    shot: saved.screenshot ? `data:image/png;base64,${saved.screenshot}` : "",
+    what: saved.what || "",
+  };
+}
+
+export async function openReport(saved) {
+  let report;
+  try { report = saved ? fromApp(saved) : await here(); } catch (err) { toastError("Could not prepare the report", err); return; }
+  const { info, shot, what } = report;
 
   const m = openModal({ title: "Report a problem", wide: true, body: `
     <p class="faint small">This opens a new issue on GitHub, which anyone can read. coax removed logins, tokens, web and IP addresses and your IPTV provider's name. That is automatic and can miss things, so read the log and check the picture before you send them. Channel and group names are left in.</p>
     <div class="field"><label for="rpTitle">Title</label><input class="input" id="rpTitle" placeholder="Audio cut out on a channel"></div>
-    <div class="field" style="margin:10px 0"><label for="rpWhat">What happened</label><textarea class="input" id="rpWhat" rows="3" placeholder="What you were watching, on which device, and what time"></textarea></div>
+    <div class="field" style="margin:10px 0"><label for="rpWhat">What happened</label><textarea class="input" id="rpWhat" rows="3" placeholder="What you were watching, on which device, and what time">${esc(what)}</textarea></div>
     ${shot ? `<label class="row" style="gap:8px"><input type="checkbox" class="check" id="rpShotOn" checked> Include screenshot</label>
-    <img id="rpShot" src="${shot}" alt="Screenshot of the page you were on" style="display:block;width:100%;border:1px solid var(--border);margin:6px 0">`
-    : `<p class="faint small">The screenshot could not be made. You can attach your own on GitHub.</p>`}
+    <img id="rpShot" src="${shot}" alt="Screenshot" style="display:block;width:100%;border:1px solid var(--border);margin:6px 0">`
+    : `<p class="faint small">${saved ? "No screenshot came with this report." : "The screenshot could not be made. You can attach your own on GitHub."}</p>`}
     <label class="row" style="gap:8px;margin:8px 0"><input type="checkbox" class="check" id="rpLogOn" checked> Include log (cleaned; read it below and delete anything you like)</label>
     <textarea class="input mono small" id="rpLog" rows="10" wrap="off" style="width:100%">${esc(info.log)}</textarea>
     <p class="small" id="rpSaved" role="status"></p>`,
-    foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-send>Open GitHub issue</button>` });
+    foot: `${saved ? `<button class="btn" data-discard>Discard report</button>` : ""}<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-send>Open GitHub issue</button>` });
 
   $("#rpShotOn", m.el)?.addEventListener("change", (e) => { $("#rpShot", m.el).style.display = e.target.checked ? "block" : "none"; });
   $("#rpLogOn", m.el).addEventListener("change", (e) => { $("#rpLog", m.el).hidden = !e.target.checked; });
+  $("[data-discard]", m.el)?.addEventListener("click", async () => {
+    try { await api.reportDelete(saved.id); m.close(); toast("Discarded", "The report is gone.", "ok"); }
+    catch (err) { toastError("Could not discard", err); }
+  });
   $("[data-send]", m.el).addEventListener("click", () => {
     const log = $("#rpLogOn", m.el).checked ? $("#rpLog", m.el).value : "";
     const withShot = !!$("#rpShotOn", m.el)?.checked;
