@@ -176,6 +176,7 @@ def replies(config, request):
 
 
 _dvr_hosts = {}   # Channels DVR URL host -> (resolved at, its addresses)
+_own_hosts = {}   # coax's Base URL host -> (resolved at, its addresses)
 _dvr_warned = set()   # hosts already warned about as unresolvable (fail-closed discovery is logged once, not per retry)
 
 
@@ -208,6 +209,47 @@ def dvr_addresses(config):
     return found
 
 
+def _gateways():
+    """The default gateways of this machine or container, and the first address of each network without one: Docker's
+    gateway there, and the compose file puts coax on two networks (Linux; none elsewhere). An interface with a
+    default gateway is a real LAN on the host network, where .1 can be any machine."""
+    try:
+        with open("/proc/net/route", encoding="ascii") as f:
+            rows = [(line.split()[0], *(struct.pack("=I", int(x, 16)) for x in line.split()[1:3])) for line in list(f)[1:]]
+        none = bytes(4)
+        found = {gateway for _face, net, gateway in rows if net == none and gateway != none}
+        routed = {face for face, net, gateway in rows if net == none and gateway != none}
+        found |= {struct.pack("!I", struct.unpack("!I", net)[0] + 1) for face, net, gateway in rows
+                  if net != none and gateway == none and face not in routed}
+        return {socket.inet_ntoa(x) for x in found}
+    except (OSError, ValueError, IndexError, struct.error):
+        return set()
+
+
+def _from_dvr(config, ip):
+    """Whether a search from ip is, or may be, the Channels DVR's own."""
+    dvr = dvr_addresses(config)
+    if dvr is None or ip in dvr:   # None: a DVR host is set but never resolved; fail closed
+        return True
+    # On coax's own machine the DVR's search comes through Docker, from the gateway's address instead of its own.
+    # LAN apps keep their address there, so only another app on this machine is left unanswered with it.
+    host = urlsplit((config.get("server", {}).get("base_url") or "").strip()).hostname
+    return bool(dvr) and ip in _gateways() and (
+        host == urlsplit(config["channels_dvr"]["url"].strip()).hostname or bool(dvr & _addresses(host)))
+
+
+def _addresses(host):
+    """host's addresses, looked up at most every 5 minutes: this runs in the discovery receive loop."""
+    at, found = _own_hosts.get(host, (float("-inf"), set()))
+    if time.monotonic() - at > 300:
+        try:
+            found = {info[4][0] for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_UDP)}
+        except OSError:
+            pass   # the last-known ones
+        _own_hosts[host] = (time.monotonic(), found)
+    return found
+
+
 def _is_ip(host):
     try:
         socket.inet_pton(socket.AF_INET, host)
@@ -234,8 +276,7 @@ def serve(sock, get_config, answer=None):
             continue
         try:
             config = get_config()
-            dvr = dvr_addresses(config)
-            if dvr is None or addr[0] in dvr:   # None: a DVR host is set but never resolved; fail closed
+            if _from_dvr(config, addr[0]):
                 continue
             for packet in answer(config, data):
                 sock.sendto(packet, addr)

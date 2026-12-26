@@ -76,7 +76,9 @@ app/
                      per lineup switched on, LAN only, valid HDHomeRun device ids) and SSDP M-SEARCH on 1900
                      (upnp:rootdevice, MediaServer:1 or the lineup's uuid; never unprompted NOTIFY). Never
                      answers the Channels DVR set in Settings (`dvr_addresses`, resolved at most every 5 minutes):
-                     it has coax by M3U, so a tuner source would list every channel twice. A taken port leaves
+                     it has coax by M3U, so a tuner source would list every channel twice. On the DVR's own machine
+                     its search arrives from Docker's gateway address, so that address is not answered there
+                     either (`_from_dvr`). A taken port leaves
                      coax running without that listener. Found on its own only with docker-compose.discovery.yml
                      or docker-compose.vpn-discovery.yml (listen-only macvlan card at the LAN broadcast address)
   mdns.py            `_coax._tcp.local` by mDNS/DNS-SD: one responder on UDP 5353 (IPv4, and IPv6 answered with
@@ -439,6 +441,8 @@ threads). `hlsloop.py` is the recommended path.
   broken segment, or segments that left the playlist during an outage ("lost N segments ...").
   No new video for 60 s hands off, sooner when the reserve is nearly empty (HLS about three segments and at least
   `STALL_MIN`, 12 s, since a DRM bridge starts with 2 s segments and then publishes every 6 to 10 s; TS about 8 s).
+  Before the first video there is no reserve to wait on: a 404 hands off at once, another HTTP error after `COLDT`
+  (10 s), an empty playlist after `COLDV` (8 s, a DRM bridge whose source fails); not on a serving session.
   A session that ends after `LOST_VIDEO` (10 s) without video from an engine stuck on its stream (passthrough)
   marks that stream failed, so the next tune starts on another; Smart Standby does not count it.
   Slow feed: HLS below 0.75x while the reserve drains, TS below 0.85x with the reserve nearly empty, for 5 minutes.
@@ -1522,7 +1526,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - A main stream from the channel's top-priority provider is never moved below a lower-priority provider's stream.
 - Borrowed event streams are never written into a channel's config.
 - coax never answers the HDHomeRun search of the Channels DVR set in Settings. While that DVR's host has
-  never resolved, discovery answers nobody (fail closed, logged once) rather than risk answering it.
+  never resolved, discovery answers nobody (fail closed, logged once) rather than risk answering it. With both on
+  one machine, a search from the Docker gateway of any of coax's networks counts as the DVR's.
 - Never remove and re-add a Channels DVR source to fix its guide (it loses favorites, hidden channels and
   mappings); `PUT /dvr/guide?force=true` after a renumber.
 - A disabled stream is never tuned, used as a backup or promoted; at least one stream of a channel stays

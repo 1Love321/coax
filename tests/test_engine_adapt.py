@@ -292,6 +292,21 @@ class DrmKeyTest(unittest.TestCase):
         self.assertEqual(f(["b", "a"], "b", {"a", "b"}), ["b"])                 # all DRM: only the playing one
         self.assertEqual(f([], "b", {"b"}), ["b"])                               # never empty
 
+    def test_a_slow_live_empty_probe_is_bounded_by_the_clock(self):
+        # Five tries of a slow bridge would eat the playing backup's reserve (failback probes in the fetch loop).
+        clock, reads = [0.0], []
+
+        def grab(*_a):
+            reads.append(1)
+            clock[0] += 4.0
+            return b"#EXTM3U\n"
+
+        ns = {"BZ": [0], "PR": [0.0], "BUSY": (), "mono": lambda: clock[0], "grab": grab,
+              "time": type("T", (), {"sleep": staticmethod(lambda s: None)}),
+              "s": type("S", (), {"get": lambda self, *a, **k: None})()}
+        self.assertFalse(extract("hlsloop", {"probe"}, ns)["probe"]("u"))
+        self.assertEqual(len(reads), 3)
+
     def _handoff_ns(self, probe_result):
         """handoff() extracted with its globals stubbed: cur is the playing backup."""
         import hashlib
@@ -505,7 +520,7 @@ class GoneTest(unittest.TestCase):
                           e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
                           FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
                           BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
-                          RLOW=5, QUIET=5, COLDT=10, SEGSTORE="", cold_n=0, cold_empty=lambda *args: False)
+                          RLOW=5, QUIET=5, COLDT=10, COLDV=8, SEGSTORE="", cold_n=0, cold_empty=lambda *args: False)
                 exec(compile(test, name, "exec"), ns)
                 handoff.assert_called_once()
                 ns["time"].sleep.assert_not_called()
@@ -533,7 +548,7 @@ class GoneTest(unittest.TestCase):
         test = ast.parse("for _ in [0]:\n    try: raise failure\n    except Exception: pass")
         test.body[0].body[0].handlers = [handler]
         failure = OSError("HTTP error")
-        consts = extract("hlsloop", {"BUSY", "COLDT"}, {})
+        consts = extract("hlsloop", {"BUSY", "COLDT", "COLDV"}, {})
 
         def run(sent, status=404, e0=None, serving=""):
             failure.response = SimpleNamespace(status_code=status, headers={}) if status else None
@@ -567,6 +582,17 @@ class GoneTest(unittest.TestCase):
         # A serving session never sets SV (put() returns first), so it keeps the usual clock throughout.
         run(False, 404, serving="/segs")[0].assert_not_called()
         run(False, 500, late, serving="/segs")[0].assert_not_called()
+        # An empty playlist (a DRM bridge whose source fails) hands off before Channels DVR gives up at 12 s, but
+        # not while a slow bridge tune may still start.
+        def empty(sent, waited, serving=""):
+            ns = run(sent, 0, 1 - waited, serving)[1]
+            ns.update(failure=ValueError("empty playlist"), handoff=Mock(), stalled=False)
+            exec(compile(test, "hlsloop", "exec"), ns)
+            return ns["handoff"]
+        empty(False, 7).assert_not_called()
+        empty(False, 9).assert_called_once_with("feed unreachable for 9s")
+        empty(True, 9).assert_not_called()
+        empty(False, 9, "/segs").assert_not_called()
         # The line's own answers say nothing about the stream, and neither does no answer at all.
         for status in (429, 503, 509, 407, 0):
             run(False, status, late)[0].assert_not_called()

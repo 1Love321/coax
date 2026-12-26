@@ -133,26 +133,35 @@ def _league(sport, d):
 
 
 def _enumerate(fetch):
-    """Every ESPN league of a sport with a label, and whether some request failed. Raises when nothing answered."""
+    """Every ESPN league of a sport with a label, and what did not answer: a sport's slug for its whole list, or
+    (sport, league slug). A league ESPN answers 400 or 404 for is gone, not missing: ESPN lists some for good
+    (rugby/17567, Dec 26, 2026). Raises when nothing answered."""
     sports = [s for s in (_slug(i["$ref"]) for i in (fetch(CORE + "?limit=1000") or {}).get("items") or [])
               if taxonomy.sport_of("espn", s)]
-    pairs, failed = [], 0
+    pairs, missing = [], set()
     for sport, result in _pool(sports, lambda s: fetch("%s/%s/leagues?limit=1000" % (CORE, s))):
         if isinstance(result, Exception):
-            failed += 1
+            missing.add(sport)
             continue
         pairs += [(sport, _slug(i["$ref"])) for i in (result or {}).get("items") or []]
-    leagues = []
+    leagues, gone = [], set()
     for (sport, slug), result in _pool(pairs, lambda p: fetch("%s/%s/leagues/%s" % (CORE, p[0], p[1]))):
+        if getattr(result, "code", None) in (400, 404):
+            gone.add((sport, slug))
+            continue
         if isinstance(result, Exception) or not isinstance(result, dict):
-            failed += 1
+            missing.add((sport, slug))
         else:
             leagues.append(_league(sport, dict(result, slug=result.get("slug") or slug)))
-    if failed:
-        log.warning("ESPN league list: %d requests not answered", failed)
+    if len(gone) > max(5, len(pairs) // 10):     # this many at once is ESPN failing, not leagues retired
+        missing |= gone
+    elif gone:
+        log.info("ESPN league list: left out, refused by ESPN: %s", ", ".join(sorted("%s/%s" % g for g in gone)))
+    if missing:
+        log.warning("ESPN league list: %d requests not answered", len(missing))
     if not leagues:     # also an answer with no items at all: an empty list never replaces a good one
         raise ValueError("no league answered")
-    return leagues, bool(failed)
+    return leagues, missing
 
 
 def espn_leagues(get_json=None):
@@ -173,15 +182,15 @@ def espn_leagues(get_json=None):
     if fresh or schedule._backing_off(key, now):
         return leagues
     try:
-        found, partial = _enumerate(get_json or events._espn_json)
+        found, missing = _enumerate(get_json or events._espn_json)
     except Exception as exc:  # noqa: BLE001 - an old list beats none
         log.warning("ESPN league list not read (%s)%s", type(exc).__name__, "; using the last copy" if leagues else "")
         schedule._failed[key] = now
         return leagues
-    if partial:     # stamped stale, so it is asked again once the backoff is over
+    if missing:     # stamped stale, so it is asked again once the backoff is over
         schedule._failed[key] = now
-        got = {(l["sport"], l["slug"]) for l in found}     # and the leagues not answered keep their old copy
-        found += [l for l in leagues or [] if (l.get("sport"), l.get("slug")) not in got]
+        found += [l for l in leagues or []     # and the leagues not answered keep their old copy
+                  if l.get("sport") in missing or (l.get("sport"), l.get("slug")) in missing]
         stamp = now - datetime.timedelta(days=LEAGUES_DAYS)
     else:
         schedule._failed.pop(key, None)

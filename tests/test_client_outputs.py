@@ -325,6 +325,29 @@ class XcOutputTests(unittest.TestCase):
         finally:
             client.close()
             sock.close()
+        # A DVR in Docker on coax's own machine asks from the Docker gateway's address (Dec 26, 2026): not answered.
+        # A LAN app keeps its own address, and a DVR on another machine never comes through the gateway.
+        hdhr._dvr_hosts.clear()
+        cfg = {"server": {"base_url": "http://192.0.2.7:7780"}, "channels_dvr": {"url": "http://192.0.2.7:8089"}}
+        with mock.patch.object(hdhr, "_gateways", return_value={"172.21.0.1"}):
+            self.assertTrue(hdhr._from_dvr(cfg, "172.21.0.1"))
+            self.assertTrue(hdhr._from_dvr(cfg, "192.0.2.7"))
+            self.assertFalse(hdhr._from_dvr(cfg, "192.0.2.50"))
+            self.assertFalse(hdhr._from_dvr(dict(cfg, channels_dvr={"url": "http://192.0.2.8:8089"}), "172.21.0.1"))
+            self.assertFalse(hdhr._from_dvr(dict(cfg, channels_dvr={"url": ""}), "172.21.0.1"))
+        route = "Iface\tDestination\tGateway\neth2\t00000000\t010015AC\neth0\t000014AC\t00000000\n"
+        with mock.patch("builtins.open", mock.mock_open(read_data=route)):
+            self.assertEqual(hdhr._gateways(), {"172.21.0.1", "172.20.0.1"})
+        # On the host network the LAN has its own gateway, and its .1 may be any machine.
+        lan = "Iface\tDestination\tGateway\neth0\t00000000\tFE32A8C0\neth0\t0032A8C0\t00000000\n"
+        with mock.patch("builtins.open", mock.mock_open(read_data=lan)):
+            self.assertEqual(hdhr._gateways(), {"192.168.50.254"})
+        with mock.patch("builtins.open", side_effect=OSError):
+            self.assertEqual(hdhr._gateways(), set())
+        hdhr._own_hosts.clear()
+        with mock.patch.object(hdhr.socket, "getaddrinfo", return_value=[(0, 0, 0, "", ("192.0.2.7", 0))]) as looked:
+            self.assertEqual([hdhr._addresses("coax.home") for _ in range(3)], [{"192.0.2.7"}] * 3)
+        looked.assert_called_once()
 
     def test_xmltv_merged(self):
         def write(lineup, body):
