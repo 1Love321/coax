@@ -72,7 +72,9 @@ app/
                      per lineup switched on, LAN only, valid HDHomeRun device ids) and SSDP M-SEARCH on 1900
                      (upnp:rootdevice, MediaServer:1 or the lineup's uuid; never unprompted NOTIFY). Never
                      answers the Channels DVR set in Settings (`dvr_addresses`, resolved at most every 5 minutes):
-                     it has coax by M3U, so a tuner source would list every channel twice. A taken port leaves
+                     it has coax by M3U, so a tuner source would list every channel twice. On the DVR's own machine
+                     its search arrives from Docker's gateway address, so that address is not answered there
+                     either (`_from_dvr`). A taken port leaves
                      coax running without that listener. Found on its own only with docker-compose.discovery.yml
                      or docker-compose.vpn-discovery.yml (listen-only macvlan card at the LAN broadcast address)
   mdns.py            `_coax._tcp.local` by mDNS/DNS-SD: one responder on UDP 5353 (IPv4, and IPv6 answered with
@@ -1475,7 +1477,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - A main stream from the channel's top-priority provider is never moved below a lower-priority provider's stream.
 - Borrowed event streams are never written into a channel's config.
 - coax never answers the HDHomeRun search of the Channels DVR set in Settings. While that DVR's host has
-  never resolved, discovery answers nobody (fail closed, logged once) rather than risk answering it.
+  never resolved, discovery answers nobody (fail closed, logged once) rather than risk answering it. With both on
+  one machine, a search from the Docker gateway of any of coax's networks counts as the DVR's.
 - Never remove and re-add a Channels DVR source to fix its guide (it loses favorites, hidden channels and
   mappings); `PUT /dvr/guide?force=true` after a renumber.
 - A disabled stream is never tuned, used as a backup or promoted; at least one stream of a channel stays

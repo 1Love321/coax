@@ -208,6 +208,39 @@ def dvr_addresses(config):
     return found
 
 
+def _gateways():
+    """The default gateways of this machine or container, and the first address of each network it is on: Docker's
+    gateway there, and the compose file puts coax on two networks (Linux; none elsewhere)."""
+    try:
+        with open("/proc/net/route", encoding="ascii") as f:
+            rows = [[struct.pack("=I", int(x, 16)) for x in line.split()[1:3]] for line in list(f)[1:]]
+        none = bytes(4)
+        found = {gateway for net, gateway in rows if net == none and gateway != none}
+        found |= {struct.pack("!I", struct.unpack("!I", net)[0] + 1) for net, gateway in rows if net != none and gateway == none}
+        return {socket.inet_ntoa(x) for x in found}
+    except (OSError, ValueError, struct.error):
+        return set()
+
+
+def _from_dvr(config, ip):
+    """Whether a search from ip is, or may be, the Channels DVR's own."""
+    dvr = dvr_addresses(config)
+    if dvr is None or ip in dvr:   # None: a DVR host is set but never resolved; fail closed
+        return True
+    # On coax's own machine the DVR's search comes through Docker, from the gateway's address instead of its own.
+    # LAN apps keep their address there, so only another app on this machine is left unanswered with it.
+    host = urlsplit((config.get("server", {}).get("base_url") or "").strip()).hostname
+    return bool(dvr) and ip in _gateways() and (
+        host == urlsplit(config["channels_dvr"]["url"].strip()).hostname or bool(dvr & _addresses(host)))
+
+
+def _addresses(host):
+    try:
+        return {info[4][0] for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_UDP)}
+    except OSError:
+        return set()
+
+
 def _is_ip(host):
     try:
         socket.inet_pton(socket.AF_INET, host)
@@ -234,8 +267,7 @@ def serve(sock, get_config, answer=None):
             continue
         try:
             config = get_config()
-            dvr = dvr_addresses(config)
-            if dvr is None or addr[0] in dvr:   # None: a DVR host is set but never resolved; fail closed
+            if _from_dvr(config, addr[0]):
                 continue
             for packet in answer(config, data):
                 sock.sendto(packet, addr)
