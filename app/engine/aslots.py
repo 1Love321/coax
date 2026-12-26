@@ -187,6 +187,8 @@ HELPER_REST = 30.0     # a format whose helper decoded nothing plays as silence 
 HELPER_WAIT = 2.0      # a helper that was given audio but sent nothing back for 2 s is given up (silence instead)
 AUDIO_DEAD = 4.0       # the playing track delivers frames but none reached the encoder for 4 s: start it again
 DEAD_EVERY = 30.0      # at most one such restart per 30 s
+QUIET_SAY = 90000 * 2  # log only: the playing track silent (or its frames thrown away) this long
+QUIET_AGAIN = 90000 * 30   # ... and again this often while it lasts
 NO_PCM = 600.0         # after one, formats with no input of their own use the closest input of their family
 
 
@@ -524,6 +526,32 @@ class Helper:
         return res
 
 
+class OutputWatch:
+    """Passthrough has no feeder: log when the stream sent on carries video but no audio packets."""
+
+    def __init__(self, log):
+        self.log, self.pid, self.rest, self.last, self.said = log, None, b"", None, False
+
+    def see(self, pid, b, now):
+        if pid != self.pid:
+            self.pid, self.rest, self.last, self.said = pid, b"", None, False
+        b = self.rest + b
+        n = len(b) // 188 * 188
+        self.rest = b[n:]
+        for j in range(0, n, 188):
+            if b[j] == 0x47 and b[j + 1] & 64:
+                af = b[j + 3] >> 4 & 3
+                o = j + (5 + b[j + 4] if af == 3 else 4)
+                if af & 1 and o + 4 <= j + 188 and b[o:o + 3] == b"\x00\x00\x01" and (192 <= b[o + 3] <= 223 or b[o + 3] == 189):
+                    if self.said:
+                        self.log("audio: audio packets are back after %.0fs" % (now - self.last))
+                    self.last, self.said = now, False
+                    return
+        if self.last is not None and not self.said and now - self.last > 3:
+            self.said = True
+            self.log("audio: no audio packets from the provider for 3s while video flows")
+
+
 class Feeder:
     """Rewrites one engine's transcoder input; see the module docstring. pref: preferred language ("" for the
     provider's main track). ff: the ffmpeg to run helpers with. Not thread safe: call it from the writer only."""
@@ -551,6 +579,7 @@ class Feeder:
         self.bypass = False         # not MPEG-TS (fMP4 HLS): passed through, the encoder maps the audio itself
         self.built_bypass = None    # what the running encoder was built for
         self.revived = None         # when the last silent-audio restart was asked for
+        self.gaps, self.gap_time = 0, 0.0   # for the engine's status line: dropouts and their picture seconds
         self.reset()
 
     def reset(self):
@@ -576,6 +605,9 @@ class Feeder:
         self.missing = None         # a format family with no open input appeared: the engine restarts at a keyframe
         self.real = {}              # provider audio pid -> the family its bytes show, where the table says otherwise
         self.a_in = self.a_out = None   # when the playing track last gave a frame / audio last went to the encoder
+        self.quiet = self.quiet_next = 0   # picture time of the dropout going on, and when to log it again
+        self.lost, self.lost_why = 0.0, {}   # audio frames thrown away since audio last reached the encoder
+        self.lost_said = False
         self._end_helper()
         self._drop()
 
@@ -640,6 +672,7 @@ class Feeder:
     def revive(self):
         """Before the encoder is started again for silent audio: drop the helper and what it learned, and choose
         the track again (the best one now delivering), as a fresh tune would."""
+        self.log("audio: frames arrive but none reach the encoder; choosing the track again. " + self.state())
         self.revived = time.monotonic()
         self._end_helper(now=True)
         self.resting.clear()
@@ -649,6 +682,54 @@ class Feeder:
         self.up = [None, 0]
         self.a_in = self.a_out = None
         self._drop()
+
+    # -- what the log says about a dropout (no effect on the stream) -----------------------------------------
+    def state(self):
+        clk = self._aclock()
+        def one(t):
+            seen = self.seen.get(t["pid"])
+            ago = "never heard" if seen is None or clk is None else "last heard %.1fs ago" % (dif(clk, seen) / 90000.0)
+            return "%s %s pid %d %dch %s%s" % (t["lang"] or "untagged", t["fam"], t["pid"], self.ch.get(t["pid"], 0),
+                                              ago, "" if t["main"] else " (extra)")
+        return "playing pid %s, pending pid %s, tracks: %s; decoder %s; resting %s; thrown away: %s" % (
+            self.cur, self.pend, ", ".join(map(one, self.tracks)) or "none listed",
+            self.helper.fam if self.helper else "none", ",".join(sorted(self.resting)) or "none",
+            ", ".join("%s %d" % kv for kv in sorted(self.lost_why.items())) or "nothing")
+
+    def _hear(self):
+        """Called as the picture moves: say when the playing track stops, and when it is back."""
+        if self.vadv > QUIET_SAY:
+            if not self.quiet:
+                self.gaps += 1
+                self.quiet_next = 0
+            self.quiet = self.vadv
+            if self.vadv >= self.quiet_next:
+                self.quiet_next = self.vadv + QUIET_AGAIN
+                self.log("audio: no sound from the provider for %.0fs of video; sending silence. %s"
+                         % (self.vadv / 90000.0, self.state()))
+
+    def _skip(self, why, dur):
+        """A frame of the playing track that never reaches the encoder."""
+        self.lost_why[why] = self.lost_why.get(why, 0) + 1
+        self.lost += dur
+        if self.lost > QUIET_SAY and not self.lost_said:
+            self.lost_said = True
+            self.gaps += 1
+            self.log("audio: the provider's audio is being thrown away. " + self.state())
+
+    def _sent(self):
+        self.a_out = time.monotonic()
+        if self.quiet:   # only a real frame ends a dropout: a new encoder starting the clock again does not
+            self.gap_time += self.quiet / 90000.0
+            self.log("audio: sound is back after about %.0fs" % (self.quiet / 90000.0))
+            self.quiet = 0
+        if self.lost_said:
+            self.gap_time += self.lost / 90000.0
+            self.log("audio: reaching the encoder again after about %.0fs thrown away" % (self.lost / 90000.0))
+        self.lost, self.lost_why, self.lost_said = 0.0, {}, False
+
+    def health(self):
+        return ", audio dropouts %d (%.0fs)" % (self.gaps, self.gap_time)
 
     def wants_more(self, d):
         """Whether the bytes a new encoder is about to get need a different encoder: a format it has no input
@@ -931,7 +1012,7 @@ class Feeder:
         if not g:
             return b""
         s, pts, data, dur = g
-        self.a_out = time.monotonic()
+        self._sent()
         out = self._fill(s, pts) + self._fill_all(pts, but=s) + self._pes(s, pts, b"".join(data))
         self.end[s] = (pts + int(dur)) % WRAP
         self.frac[s] = dur - int(dur)
@@ -978,6 +1059,7 @@ class Feeder:
             if self.duds[h.fam] >= 2:
                 self.resting[h.fam] = time.monotonic()
                 self.duds.pop(h.fam)
+                self.log("audio: the decoder for %s hangs; that format plays as silence for a while" % h.fam)
         if self.helper is h:
             h.kill()
             self.helper = None
@@ -997,7 +1079,7 @@ class Feeder:
             out.append(self._fill(PCM, t))
             out.append(self._fill_all(t, but=PCM))   # every other input moves on with it, or the mix waits for them
             out.append(self._pes(PCM, t, f))
-            self.a_out = time.monotonic()
+            self._sent()
             self.end[PCM] = (t + _samples_302m(f) * 90000 // 48000) % WRAP
         dead = h.stuck()
         if h.done and not h.out or dead:
@@ -1005,6 +1087,7 @@ class Feeder:
                 self.log("audio: the decoder for %s stopped answering; filling with silence" % h.fam)
             if not h.got:
                 self.resting[h.fam] = time.monotonic()   # it never decoded anything: let it rest
+                self.log("audio: the decoder for %s gave no sound; that format plays as silence for a while" % h.fam)
             h.kill()
             self.helper = None
         return b"".join(out)
@@ -1077,6 +1160,7 @@ class Feeder:
                     if self.missing is None:
                         self.missing = fam
                         self.log("audio: the provider switched to %s, which this encoder has no input for" % fam)
+                    self._skip("no input for the codec", dur)
                     i += size_all
                     continue
                 if key not in self.said_keys:
@@ -1093,6 +1177,7 @@ class Feeder:
                     self.aclk, self.vadv = pts, 0
                 else:                           # far from both clocks: a stale or bad frame
                     self.npts = None
+                    self._skip("timestamp far from the audio and video clocks", dur)
                     i += size_all
                     continue
             self.npts = pts + dur
@@ -1112,6 +1197,7 @@ class Feeder:
                     out.append(self._flush())
                     self.end = [None] * len(SLOTS)
                 elif lag < -6000:               # overlaps audio already sent (silence that ran ahead): skip it,
+                    self._skip("behind audio already sent", dur)
                     i += size_all               # never send a timestamp that goes back
                     continue
             if self.grp and (self.grp[0] != s or len(self.grp[2]) > 40 or
@@ -1270,6 +1356,7 @@ class Feeder:
                     if self.vmax is None or step > 0 or step < -JUMP:
                         self.vmax = v
                     self.vclk = v
+                    self._hear()
                     if self.aclk is None or self.vadv > GAP:
                         # No audio playing (none on this stream, or the track stopped): silence on every input,
                         # moving with the picture, so the mix and the picture never wait for it.

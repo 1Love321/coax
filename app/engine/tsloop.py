@@ -449,6 +449,7 @@ SV = [False]    # this process has fed video to the encoder (rwait's before-firs
 OADJ = [0.0]    # the audio lead the running encoder was started with (a rebuild before any input keeps it)
 AOUT = [("ac3", 6, "5.1") if DOLBY51 else ("aac", 2, "stereo")]   # output audio of this DVR connection
 FEED = aslots.Feeder(ALANG, log, FF) if TRANSCODE else None
+HEARD = None if TRANSCODE else aslots.OutputWatch(log)
 # A quality limit (the hub's COAX_LIMIT): one Viewer picks the step from the writes to it.
 LIMIT = quality.parse(os.environ.get("COAX_LIMIT")) if TRANSCODE else None
 STEPS, VIEWER, NEWLIM = [], None, []
@@ -594,6 +595,8 @@ def pump():
             elif more or p.poll() is None:
                 continue
         b = os.read(p.stdout.fileno(), 65536) if r else b""
+        if b and HEARD:
+            HEARD.see(p.pid, b, VIEWER.seen if VIEWER else mono())
         if b and TRANSCODE and silent(p.pid, b):
             log("output: the encoder has sent no audio for 10s while video flows; restarting it")
             try:
@@ -803,7 +806,7 @@ def status(h0):
     try:
         fl_ = feeds(True) if chid.isdigit() else [src]
         ks = hc.get("ks")
-        log("status: stream %s of %d, reserve %.0fs, client lead %.0fs, extra lead for shared viewers %.0fs, last 10 min: %d stream retries, %d remuxes, %d failovers, %.0fs keepalive%s" % (str(fl_.index(wcur) + 1) if wcur in fl_ else "?", len(fl_), Qs[0], max(wlead, 0.0), xb, hc["r"] - h0["r"], hc["x"] - h0["x"], hc["f"] - h0["f"], hc["k"] - h0["k"], ", keepalive running for %.0fs" % (mono() - ks) if ks else ""))
+        log("status: stream %s of %d, reserve %.0fs, client lead %.0fs, extra lead for shared viewers %.0fs, last 10 min: %d stream retries, %d remuxes, %d failovers, %.0fs keepalive%s%s" % (str(fl_.index(wcur) + 1) if wcur in fl_ else "?", len(fl_), Qs[0], max(wlead, 0.0), xb, hc["r"] - h0["r"], hc["x"] - h0["x"], hc["f"] - h0["f"], hc["k"] - h0["k"], ", keepalive running for %.0fs" % (mono() - ks) if ks else "", FEED.health() if FEED else ""))
     except Exception:
         pass
 
