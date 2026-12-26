@@ -110,7 +110,8 @@ def server_info(server_id, cfg, accounts, tunnel):
 
 def playable(rec, store):
     """{key system: whether something is saved that it can play}."""
-    saved = any(store.has_rows(rec["id"], track["id"]) for track in rec["tracks"])
+    # Video has to be saved: sound alone plays nothing, and the master would list empty quality levels.
+    saved = any(track["kind"] == "video" and store.has_rows(rec["id"], track["id"]) for track in rec["tracks"])
     return {system: saved and system in rec["systems"] for system in (hls.FAIRPLAY, hls.WIDEVINE)}
 
 

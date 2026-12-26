@@ -224,6 +224,13 @@ class StartTests(RecorderCase):
         self.refused("the end time passed while the stream was read, try again", seconds=5)
         self.assertEqual(self.store.all(), [])
 
+    def test_the_end_is_checked_and_the_start_stored_from_one_reading_of_the_clock(self):
+        times = iter([1000.0, 1006.0])
+        now = self.clock.now
+        with mock.patch.object(self.clock, "time", lambda: now + next(times, 1010.0) - 1000.0):
+            rec = self.store.get(self.start(seconds=5))
+        self.assertLess(rec["start"], rec["end"])
+
     def test_no_shared_copy_is_refused(self):
         self.source.keys = {0: both()[:1]}
         self.refused("this channel has no copy that plays on every device yet")
@@ -918,6 +925,13 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(self.seen, [])
 
     @mock.patch("app.plexserver.server._public_addresses", lambda host: [host])
+    def test_a_proxy_from_the_environment_is_not_used(self):
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "http://127.0.0.1:1",
+                                          "NO_PROXY": "", "no_proxy": ""}), \
+                mock.patch("app.plexserver.server._public_addresses", lambda host: [host]), \
+                mock.patch("app.plexserver.server._local_host", lambda url: False):
+            self.assertEqual(recorder.fetch_source(self.root + "/x", PROVIDER, True)[1], b"#EXTM3U")
+
     def test_redirects_end(self):
         with mock.patch("app.plexserver.server._local_host", return_value=False):
             self.assertEqual(recorder.fetch_source(self.root + "/loop", PROVIDER, True)[:2], (0, b""))

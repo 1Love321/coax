@@ -2680,6 +2680,9 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("no such track")
         # Read after rec: one that is over then has all of its rows here.
         rows = self._recordings_call("read recording " + rec_id, self.app.recorders.store.rows, rec_id, track_id)
+        if not rows and not track.get("target") and rec["state"] == "recording":
+            # A playlist now would state a target duration that changes once the source's own is read.
+            raise ApiError(503, "nothing of this track is saved yet")
         try:
             body = hls.media(rows, system, rec["state"] != "recording",
                              self._recording_address(rec_id, system, self.media_token),   # the same t= at every reload

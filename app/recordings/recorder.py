@@ -62,6 +62,7 @@ def fetch_source(url, provider, binary):
     from app.providers import net
     end, nothing = time.monotonic() + DEADLINE, b"" if binary else ""
     resp, session = None, requests.Session()
+    session.trust_env = False   # a proxy from the environment would look the name up itself, past the check
     session.mount("http://", _PublicAdapter())
     session.mount("https://", _PublicAdapter())
     try:
@@ -470,10 +471,11 @@ class Recorders:
                 raise Refused(UNREADABLE) from None
             if copy is None:
                 raise Refused(NO_COPY)
-            if end <= self.clock.time():   # the reads above can take longer than a short recording
+            now = self.clock.time()   # one reading: the check and the start cannot disagree
+            if end <= now:   # the reads above can take longer than a short recording
                 raise Refused(LATE)
             try:
-                rec = self.store.create(owner, channel, provider["id"], str(stream_id), self.clock.time(), end,
+                rec = self.store.create(owner, channel, provider["id"], str(stream_id), now, end,
                                         "shared")
             except OSError as error:
                 log.warning("cannot create a recording of %s: %s", channel["name"], type(error).__name__)

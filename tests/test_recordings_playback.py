@@ -99,6 +99,17 @@ class PlaylistTests(PlaybackCase):
         self.assertIn("v0.m3u8", master)
         self.assertNotIn("v1.m3u8", master)
 
+    def test_sound_alone_does_not_play(self):
+        store = self.app.recorders.store
+        rec = store.get(self.rec)
+        with mock.patch.object(store, "has_rows", lambda rec_id, track_id: track_id == "a0"):
+            self.assertEqual(clientapi.playable(rec, store), {"fairplay": False, "widevine": False})
+
+    def test_a_track_with_no_target_yet_gives_no_playlist(self):
+        store = self.app.recorders.store
+        store.add_track(self.rec, {"id": "a9", "kind": "audio", "line": "#EXT-X-MEDIA:TYPE=AUDIO"})
+        self.assertEqual(self.call("widevine/a9.m3u8", self.pat)[0], 503)
+
     def test_at_home_without_a_sign_in(self):
         """No device, so no t=: the addresses need none here."""
         tracks = self.addresses(self.text("widevine/master.m3u8"))
