@@ -1108,6 +1108,17 @@ class ResolveTests(unittest.TestCase):
         variant = [r for r in self.fake.requests if r["key"] == "/preview/drm/v.m3u8"]
         self.assertEqual([r["headers"].get("Cookie") for r in variant], ["hdnts=abc"])
 
+    def test_a_cookie_the_master_deletes_after_a_redirect_is_not_sent(self):
+        self.serve_preview()
+        self.fake.set("/preview/drm/x.m3u8", (302, {"Set-Cookie": "hdnts=abc; Path=/",
+                                                    "Location": "/preview/drm/y.m3u8"}, b""))
+        self.fake.set("/preview/drm/y.m3u8", (200, {"Set-Cookie": "hdnts=; Max-Age=0; Path=/"},
+                                              b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n/preview/drm/v.m3u8\n"))
+        self.fake.set("/preview/drm/v.m3u8", (200, {}, self.WV_M3U8.encode()))
+        fastchannels.resolve(self.provider, "2709")
+        variant = [r for r in self.fake.requests if r["key"] == "/preview/drm/v.m3u8"]
+        self.assertEqual([r["headers"].get("Cookie") for r in variant], [None])
+
     def test_resolve_captures_dash_widevine_mpd(self):
         for uuid in ("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",
                      "EDEF8BA9-79D6-4ACE-A3C8-27DCD51D21ED"):   # Fubo uses uppercase

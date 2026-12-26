@@ -967,7 +967,8 @@ def _read_manifest(provider, absolute, end, label, cookies=None):
         return None, None, _TRANSIENT
     if cookies is not None:
         for answer in list(getattr(resp, "history", None) or []) + [resp]:
-            cookies.update(answer.cookies)
+            # Header by header, not jar to jar, so a later response's deletion removes the cookie.
+            requests.cookies.extract_cookies_to_jar(cookies, answer.request, answer.raw)
     try:
         body = read_body(resp, end, label, DRM_PAIR_CAP)
         final_url = getattr(resp, "url", None) or absolute
