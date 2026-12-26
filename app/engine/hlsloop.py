@@ -177,6 +177,7 @@ skf = False
 rstk = False
 DEADT = 60.0
 COLDT = 10.0    # an HTTP error that lasts this long before the tune's first video hands off (no reserve to wait on)
+COLDV = 8.0     # the same for an empty playlist: of 883 DRM bridge tunes 4 took longer to start (Dec 26, 2026)
 QMAX = 60.0
 PM = 45.0
 LG = threading.Lock()
@@ -1377,7 +1378,7 @@ def probe(u, socks=None):
         # A bridge-backed feed answers a live-but-empty playlist while its tune starts
         # (~2-3s to first segments): one probe would mark a perfectly good preferred
         # feed bad and double its cooldown. Retry live-empty answers briefly.
-        for attempt in range(3):
+        for attempt in range(5):
             r = s.get(u, timeout=(2, 3), stream=True, **px)
             t = grab(r, 6, 2000000).decode("utf-8", "replace")
             if "#EXTM3U" not in t:
@@ -1390,10 +1391,10 @@ def probe(u, socks=None):
                 t = grab(r, 6, 2000000).decode("utf-8", "replace")
             if "#EXTINF" in t:
                 return "#EXT-X-ENDLIST" not in t
-            if "#EXT-X-ENDLIST" in t or attempt == 2:
+            if "#EXT-X-ENDLIST" in t or attempt == 4:
                 return False
-            PR[0] += 2
-            time.sleep(2)
+            PR[0] += 1
+            time.sleep(1)
         return False
     except Exception as e:
         c = getattr(getattr(e, "response", None), "status_code", 0)
@@ -2414,8 +2415,12 @@ while not gone():
         # Any other HTTP error gets COLDT of retries first (FastChannels' HTTP 500 at the tune, Dec 11). Not a busy
         # answer or a proxy error, which are the line's, and not a failed connection, which names no stream.
         # Not on a serving session (SEGSTORE): put() never sets SV there, so "before the first video" cannot be told.
+        # An empty playlist gets COLDV: a DRM bridge whose source fails answers one until its tune gives up, and
+        # Channels DVR gives up after 12 s (HGTV East took 18 s beside a working backup, Dec 26, 2026).
         cold = not SV[0] and not SEGSTORE
-        nf = cold and (c == 404 or (c >= 400 and c != 407 and c not in BUSY and mono() - e0 > COLDT))
+        empty = isinstance(e, ValueError) and "empty playlist" in str(e).lower()
+        nf = cold and (c == 404 or (c >= 400 and c != 407 and c not in BUSY and mono() - e0 > COLDT)
+                       or (empty and mono() - e0 > COLDV))
         if c == 410 or nf or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
             handoff("HTTP 410 Gone" if c == 410 else "HTTP 404 Not Found" if nf and c == 404 else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
@@ -2432,7 +2437,7 @@ while not gone():
         media = None
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
         dl = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
-        if cold_empty(isinstance(e, ValueError) and "empty playlist" in str(e).lower(), SV[0], e0, mono()):
+        if cold_empty(empty, SV[0], e0, mono()):
             dl = 1
         if not stalled:
             dl = max(0.5, min(dl, max(cushlim(), DEADT) - (mono() - got)))

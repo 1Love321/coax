@@ -435,6 +435,8 @@ threads). `hlsloop.py` is the recommended path.
   broken segment, or segments that left the playlist during an outage ("lost N segments ...").
   No new video for 60 s hands off, sooner when the reserve is nearly empty (HLS about three segments and at least
   `STALL_MIN`, 12 s, since a DRM bridge starts with 2 s segments and then publishes every 6 to 10 s; TS about 8 s).
+  Before the first video there is no reserve to wait on: a 404 hands off at once, another HTTP error after `COLDT`
+  (10 s), an empty playlist after `COLDV` (8 s, a DRM bridge whose source fails); not on a serving session.
   A session that ends after `LOST_VIDEO` (10 s) without video from an engine stuck on its stream (passthrough)
   marks that stream failed, so the next tune starts on another; Smart Standby does not count it.
   Slow feed: HLS below 0.75x while the reserve drains, TS below 0.85x with the reserve nearly empty, for 5 minutes.
