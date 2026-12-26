@@ -49,12 +49,14 @@ def tracks(master_text: str, base: str) -> list:
 
 def segments(media_text: str, base: str) -> list:
     """The segments of a media playlist, each with the key lines and init segment in force for it."""
-    found, keys, used, init, duration, discontinuity = [], [], False, "", None, False
+    found, keys, init, duration, discontinuity = [], {}, "", None, False
     for line in _lines(media_text):
         if line.startswith("#EXT-X-KEY:"):
-            if used:
-                keys, used = [], False
-            keys.append(line)
+            # A key line replaces only the one of its own KEYFORMAT; METHOD=NONE ends them all.
+            attrs = _attrs(line)
+            if attrs.get("METHOD") == "NONE" or None in keys:
+                keys = {}
+            keys[None if attrs.get("METHOD") == "NONE" else attrs.get("KEYFORMAT", "identity")] = line
         elif line.startswith("#EXT-X-BYTERANGE:") or (line.startswith("#EXT-X-MAP:") and "BYTERANGE" in _attrs(line)):
             # Reading the whole file for each range would record the wrong bytes.
             raise ValueError("byte-range playlists are not supported")
@@ -68,9 +70,9 @@ def segments(media_text: str, base: str) -> list:
         elif line == "#EXT-X-DISCONTINUITY":
             discontinuity = True
         elif not line.startswith("#") and duration is not None:
-            found.append({"url": urljoin(base, line), "duration": duration, "keys": tuple(keys), "map": init,
+            found.append({"url": urljoin(base, line), "duration": duration, "keys": tuple(keys.values()), "map": init,
                           "discontinuity": discontinuity})
-            used, duration, discontinuity = True, None, False
+            duration, discontinuity = None, False
     return found
 
 

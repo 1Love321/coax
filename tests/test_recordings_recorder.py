@@ -178,8 +178,12 @@ class SharedCopyTests(RecorderCase):
         self.assertEqual(self.copy(), "%s/1/master.m3u8?t=%s" % (CDN, TOKEN))
 
     def test_a_later_group_without_widevine(self):
-        self.source.keys = {104: both()[:1]}
+        self.source.keys = {104: ("#EXT-X-KEY:METHOD=NONE",) + both()[:1]}
         self.assertIsNone(self.copy())
+
+    def test_one_key_line_sent_again_leaves_the_other_in_force(self):
+        self.source.keys = {104: both()[:1]}
+        self.assertTrue(self.copy())
 
     def test_clear_segments_between_protected_ones(self):
         self.source.keys = {102: ("#EXT-X-KEY:METHOD=NONE",), 104: both("two")}
@@ -300,8 +304,10 @@ class PollTests(RecorderCase):
     def test_a_group_not_every_device_can_play_is_left_out(self):
         rec_id = self.start(seconds=6000)
         self.poll(rec_id)
-        self.source.keys = {106: both()[:1], 108: ('#EXT-X-KEY:METHOD=AES-128,URI="https://8.8.8.8/key?t=%s"' % TOKEN,),
-                            110: both("two"), 112: ("#EXT-X-KEY:METHOD=NONE",)}
+        clear = ("#EXT-X-KEY:METHOD=NONE",)   # a key line only replaces the one of its own KEYFORMAT
+        self.source.keys = {106: clear + both()[:1],
+                            108: clear + ('#EXT-X-KEY:METHOD=AES-128,URI="https://8.8.8.8/key?t=%s"' % TOKEN,),
+                            110: clear + both("two"), 112: clear}
         self.source.inits = {0: b"\x11", 106: b"\x22", 110: b"\x33"}
         with self.assertLogs("coax.recordings", "WARNING") as logs:
             for _ in range(9):
@@ -321,7 +327,7 @@ class PollTests(RecorderCase):
     def test_left_out_segments_do_not_ask_for_new_addresses(self):
         rec_id = self.start(seconds=6000)
         self.poll(rec_id)
-        self.source.keys = {106: both()[:1]}
+        self.source.keys = {106: ("#EXT-X-KEY:METHOD=NONE",) + both()[:1]}
         for _ in range(30):
             self.poll(rec_id, 1)
         self.assertEqual((len(self.rows(rec_id)), self.source.asked), (3, 1))

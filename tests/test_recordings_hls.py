@@ -57,7 +57,9 @@ class HlsTest(unittest.TestCase):
                           "#EXTINF:6.006,", "a.m4s", "#EXTINF:6,title", "b.m4s",
                           second, "#EXT-X-DISCONTINUITY", "#EXTINF:4,", "https://1.1.1.1/c.m4s"])
         found = hls.segments(text, BASE)
-        self.assertEqual([s["keys"] for s in found], [(FAIR, WIDE), (FAIR, WIDE), (second,)])
+        self.assertEqual([s["keys"] for s in found], [(FAIR, WIDE), (FAIR, WIDE), (second, WIDE)])
+        clear = hls.segments(text.replace(second, "#EXT-X-KEY:METHOD=NONE\n" + second), BASE)   # NONE ends them all
+        self.assertEqual(clear[2]["keys"], (second,))
         self.assertEqual([s["url"] for s in found], ["https://8.8.8.8/live/a.m4s", "https://8.8.8.8/live/b.m4s",
                                                      "https://1.1.1.1/c.m4s"])
         self.assertEqual([s["duration"] for s in found], [6.006, 6.0, 4.0])
