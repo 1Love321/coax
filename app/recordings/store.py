@@ -145,6 +145,17 @@ class Store:
                 raise KeyError(rec_id)
             self.update(rec_id, tracks=recording["tracks"] + [stored])
 
+    def set_target(self, rec_id: str, track_id: str, target: int):
+        """Keeps a track's target duration, the first one given: it may not change under a player."""
+        with self._lock:
+            recording = self.get(rec_id)
+            if recording is None:
+                raise KeyError(rec_id)
+            tracks = [dict(track, target=target) if track["id"] == track_id and not track.get("target") else track
+                      for track in recording["tracks"]]
+            if tracks != recording["tracks"]:
+                self.update(rec_id, tracks=tracks)
+
     def append(self, rec_id: str, track_id: str, row: dict):
         if not _TRACK.fullmatch(track_id):
             raise ValueError("bad track id %r" % track_id)

@@ -324,6 +324,14 @@ class PollTests(RecorderCase):
                 self.assertNotIn("https", handle.read())
         self.assertEqual([url for url in self.source.requests if re.search(r"-10[6-9]\.mp4|init-34", url)], [])
 
+    def test_the_target_duration_is_kept_as_first_read(self):
+        self.source.extra = "#EXT-X-TARGETDURATION:6"
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.source.extra = "#EXT-X-TARGETDURATION:9"
+        self.poll(rec_id, 1)
+        self.assertEqual([track["target"] for track in self.store.get(rec_id)["tracks"]], [6, 6])
+
     def test_left_out_segments_do_not_ask_for_new_addresses(self):
         rec_id = self.start(seconds=6000)
         self.poll(rec_id)

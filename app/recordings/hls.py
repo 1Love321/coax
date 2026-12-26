@@ -124,9 +124,16 @@ def master(track_rows: list, address) -> str:
     return "\n".join(out) + "\n"
 
 
-def media(rows: list, system: str, ended: bool, address) -> str:
+def target(media_text: str) -> int:
+    """A media playlist's EXT-X-TARGETDURATION, 0 when it states none."""
+    found = re.search(r"^#EXT-X-TARGETDURATION:\s*(\d+)", media_text, re.MULTILINE)
+    return int(found.group(1)) if found else 0
+
+
+def media(rows: list, system: str, ended: bool, address, target: int = 0) -> str:
+    # target is the source's own, which may not change while a player reloads the playlist.
     out = ["#EXTM3U", "#EXT-X-VERSION:6",
-           "#EXT-X-TARGETDURATION:%d" % max((math.ceil(row["duration"]) for row in rows), default=1),
+           "#EXT-X-TARGETDURATION:%d" % max([target or 1] + [math.ceil(row["duration"]) for row in rows]),
            "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:EVENT"]
     keys, init = [], ""
     for row in rows:

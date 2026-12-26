@@ -66,6 +66,12 @@ class HlsTest(unittest.TestCase):
         self.assertEqual([s["discontinuity"] for s in found], [False, False, True])
         self.assertEqual({s["map"] for s in found}, {"https://8.8.8.8/live/init.mp4"})
 
+    def test_the_target_duration_does_not_follow_the_rows(self):
+        self.assertEqual(hls.target("#EXTM3U\n#EXT-X-TARGETDURATION: 7\n"), 7)
+        self.assertEqual(hls.target("#EXTM3U\n"), 0)
+        for rows in ([], [row("v0-1.ts", (), duration=6.0)], [row("v0-1.ts", (), duration=6.4)]):
+            self.assertIn("#EXT-X-TARGETDURATION:7\n", hls.media(rows, hls.FAIRPLAY, False, same, 7))
+
     def test_systems(self):
         keys = (FAIR, WIDE, READY, PRM)
         self.assertEqual(hls.systems(keys, True), {hls.FAIRPLAY, hls.WIDEVINE})

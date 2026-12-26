@@ -137,6 +137,7 @@ class _Track:
         self.saved_at = now     # when a segment was last saved or left out
         self.held = (None, 0)   # (number, since when) of a segment that does not come
         self.behind = self.unreadable = None   # since when the numbering is lower, or the playlist cannot be read
+        self.target = 0         # the source's target duration, once it is kept with the track
 
     def new(self, text, segments, now):
         """[(number, segment, about when it ended)] of the segments not saved yet, oldest first."""
@@ -277,6 +278,10 @@ class _Reader:
                 self._trouble("the playlist of %s cannot be read, trying again" % track.id)
                 continue
             track.unreadable = None
+            if not track.target:
+                track.target = hls.target(media[0])
+                if track.target:
+                    self.store.set_target(self.id, track.id, track.target)
             new.append((track, track.new(media[0], segments, self.owner.clock.time())))
         more = [self._save_new(track, segments) for track, segments in new]
         now = self.owner.clock.time()

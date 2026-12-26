@@ -2670,13 +2670,15 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_recordings_track(self, rec_id, system, track_id):
         rec = self._played_recording(rec_id)
         self._needs_system(rec, system)
-        if not any(track["id"] == track_id and track.get("url") != "" for track in rec["tracks"]):
+        track = next((track for track in rec["tracks"] if track["id"] == track_id and track.get("url") != ""), None)
+        if track is None:
             raise not_found("no such track")
         # Read after rec: one that is over then has all of its rows here.
         rows = self._recordings_call("read recording " + rec_id, self.app.recorders.store.rows, rec_id, track_id)
         try:
             body = hls.media(rows, system, rec["state"] != "recording",
-                             self._recording_address(rec_id, system, self.media_token))   # the same t= at every reload
+                             self._recording_address(rec_id, system, self.media_token),   # the same t= at every reload
+                             track.get("target", 0))
         except ValueError as exc:
             raise not_found(str(exc))
         self._send_bytes(200, body.encode(), "application/vnd.apple.mpegurl", {"Cache-Control": "no-store"})
