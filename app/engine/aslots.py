@@ -608,6 +608,7 @@ class Feeder:
         self.quiet = self.quiet_next = 0   # picture time of the dropout going on, and when to log it again
         self.lost, self.lost_why = 0.0, {}   # audio frames thrown away since audio last reached the encoder
         self.lost_said = False
+        self.carried = 0             # picture time of this dropout before an encoder restart set the clock to 0
         self._end_helper()
         self._drop()
 
@@ -697,16 +698,15 @@ class Feeder:
             ", ".join("%s %d" % kv for kv in sorted(self.lost_why.items())) or "nothing")
 
     def _hear(self):
-        """Called as the picture moves: say when the playing track stops, and when it is back."""
+        """Called as the picture moves: say when the playing track stops."""
         if self.vadv > QUIET_SAY:
-            if not self.quiet:
+            if not self.quiet and not self.lost_said:
                 self.gaps += 1
-                self.quiet_next = 0
-            self.quiet = self.vadv
+            self.quiet = self.carried + self.vadv
             if self.vadv >= self.quiet_next:
                 self.quiet_next = self.vadv + QUIET_AGAIN
                 self.log("audio: no sound from the provider for %.0fs of video; sending silence. %s"
-                         % (self.vadv / 90000.0, self.state()))
+                         % (self.quiet / 90000.0, self.state()))
 
     def _skip(self, why, dur):
         """A frame of the playing track that never reaches the encoder."""
@@ -714,18 +714,17 @@ class Feeder:
         self.lost += dur
         if self.lost > QUIET_SAY and not self.lost_said:
             self.lost_said = True
-            self.gaps += 1
+            if not self.quiet:
+                self.gaps += 1
             self.log("audio: the provider's audio is being thrown away. " + self.state())
 
     def _sent(self):
         self.a_out = time.monotonic()
-        if self.quiet:   # only a real frame ends a dropout: a new encoder starting the clock again does not
-            self.gap_time += self.quiet / 90000.0
-            self.log("audio: sound is back after about %.0fs" % (self.quiet / 90000.0))
-            self.quiet = 0
-        if self.lost_said:
-            self.gap_time += self.lost / 90000.0
-            self.log("audio: reaching the encoder again after about %.0fs thrown away" % (self.lost / 90000.0))
+        if self.quiet or self.lost_said:   # only a real frame ends a dropout, not an encoder starting again
+            took = max(self.quiet, self.lost if self.lost_said else 0) / 90000.0
+            self.gap_time += took
+            self.log("audio: sound is back after about %.0fs" % took)
+        self.quiet = self.quiet_next = self.carried = 0
         self.lost, self.lost_why, self.lost_said = 0.0, {}, False
 
     def health(self):
@@ -823,6 +822,9 @@ class Feeder:
         self.frac = [0.0] * len(SLOTS)
         self.grp = None
         self.aclk = None
+        if self.quiet:   # the dropout goes on: keep its length and when to say so again
+            self.carried += self.vadv
+            self.quiet_next = max(0, self.quiet_next - self.vadv)
         self.vadv = 0
         self.pre = True
         self._end_helper(now=True)
