@@ -422,6 +422,17 @@ paths:
                     season: {type: integer, description: "0: not known."}
                     episode: {type: integer, description: "0: not known."}
                     year: {type: integer, description: "0: not known."}
+                    category:
+                      type: string
+                      enum: [sports, movie, news, kids, series, ""]
+                      description: "The program's one category, from the English words among its genres; a game channel's is always sports. Empty: not known. Absent from an older server."
+                    genres:
+                      type: array
+                      items: {type: string}
+                      description: "The guide's own words, such as Football or Comedy. Each guide has its own. Absent from an older server."
+                    image:
+                      type: string
+                      description: "The address of a picture for the program, from its guide: any size, often on another server, so without the token. Empty: none. Absent from an older server."
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
@@ -482,7 +493,8 @@ paths:
     get:
       summary: Where the source's encrypted manifest is.
       description: |
-        The three DRM addresses come ready made in a channel's `streams`. The video goes from the source to the player.
+        The three DRM addresses come ready made in a channel's `streams`. Ask for the manifest first: a play stays with the
+        source its manifest came from, also for its certificate and keys, and gets a 404 when that one is gone. The video goes from the source to the player.
         A DASH manifest the source's server makes itself is passed on by coax: `Location` is then coax's own
         `manifest.mpd`, with a `t=` for a signed-in device.
       parameters:
@@ -526,6 +538,51 @@ paths:
           content:
             application/dash+xml: {schema: {type: string}}
         "302": {description: The source redirects again.}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/NoDrm"}
+        "424": {$ref: "#/components/responses/DrmStep"}
+  /client/v1/drm/{uid}/fairplay/warp/manifest:
+    get:
+      summary: Where the FairPlay stream's playlist is on coax, its video read through the server's WARP endpoint.
+      description: |
+        For a source that refuses the place the player is in. With a WARP endpoint, a FairPlay channel
+        has a second FairPlay entry in `streams` with this `manifest_url`; its certificate and license addresses are the
+        first one's. The video stays encrypted.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+        - {name: as, in: query, schema: {type: string, enum: [json]}, description: As at `manifest`.}
+      responses:
+        "200":
+          description: Only with `as=json`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [location]
+                properties:
+                  location: {type: string}
+        "302":
+          description: Go to `Location`, coax's own address with a `t=` for a signed-in device.
+          headers:
+            Location: {schema: {type: string}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/NoDrm"}
+        "424": {$ref: "#/components/responses/DrmStep"}
+  /client/v1/drm/{uid}/fairplay/warp/{name}:
+    get:
+      summary: A playlist, segment or init file of that stream.
+      description: Only ever reached from the redirect of `warp/manifest`; `t=` stands for the device's token.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: t, in: query, required: false, schema: {type: string}}
+      responses:
+        "200":
+          description: The file. Every web address in a playlist is coax's.
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "206": {description: The part a `Range` asked for.}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
         "424": {$ref: "#/components/responses/DrmStep"}
@@ -827,7 +884,7 @@ components:
         playable: {type: boolean, description: "False when `streams` is empty: list the channel, but gray it out."}
         streams:
           type: array
-          description: "In the order coax would play them: the channel's main stream first. Play the first one the device supports, and go to the next when it fails."
+          description: "In the order of the channel's streams, the main stream first. A key system appears once, from the first of them that has it. Play the first one the device supports, and go to the next when it fails."
           items:
             oneOf:
               - {$ref: "#/components/schemas/ClearStream"}

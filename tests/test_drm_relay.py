@@ -6,11 +6,15 @@ import socket
 import tempfile
 import time
 from unittest import mock
+from urllib.parse import urljoin
 
 from app import audit
 from app import auth
 from app import drmrelay
+from app import egress
+from app import renditions
 from app.providers import fastchannels
+from app.providers import net
 from tests.test_auth_server import remote
 from tests.test_client_api import ClientApiCase
 from tests.test_providers_support import FakeProvider
@@ -177,6 +181,66 @@ class RelayTests(RelayCase):
             self.assertEqual([s["drm"]["type"] for s in row["streams"]], ["fairplay"])
             self.assertEqual((self.drm("/3/widevine/manifest")[0], self.drm("/3/widevine/license", KEY_REQUEST)[0]), (404, 404))
             self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+
+    def test_a_backup_plays_with_the_system_the_main_stream_lacks(self):
+        """ESPN2: Widevine at its own source, FairPlay only at the backup's."""
+        self.resolve(dict(WIDEVINE, preview_url="/play/main/9.mpd", license_url="/play/main/license"))
+        backup = dict({"license_headers": {}}, **FAIRPLAY, widevine={k: v for k, v in WIDEVINE.items() if k != "xmltv_id"})
+        with fastchannels.state_lock("fc1"):
+            state = fastchannels.load_state("fc1")
+            fastchannels.save_state("fc1", dict(state, resolved=dict(state["resolved"], **{"10": backup})))
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].append(
+            {"provider": "fc1", "stream_id": "10", "license_type": "fairplay"}))   # as its catalog says
+        self.fake.set("/play/main/9.mpd", (302, {"Location": "https://8.8.8.8/w.mpd"}, b""))
+        self.fake.set("/play/main/license", (200, {}, b"KEYS"))
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        self.assertEqual([(s["kind"], s["drm"]["type"]) for s in row["streams"]], [("dash", "widevine"), ("hls", "fairplay")])
+        self.assertEqual(self.drm("/3/fairplay/manifest"), (302, b"", CDN))
+        self.assertEqual(self.drm("/3/fairplay/certificate"), (200, b"CERT", None))
+        self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST), (200, b"\x00CKC\xff", None))
+        self.assertEqual(self.drm("/3/widevine/manifest"), (302, b"", "https://8.8.8.8/w.mpd"))
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
+        self.assertEqual([(r["key"], r["headers"].get("X-Source-Secret")) for r in self.fake.requests],
+                         [(FP + ".m3u8", None), (FP + "/certificate", None), (FP + "/license", None),
+                          ("/play/main/9.mpd", None), ("/play/main/license", "s")])   # each key at its own source
+
+    def test_a_play_stays_with_the_stream_it_started_with(self):
+        other = "/play/other/fairplay"
+        two = dict({"license_headers": {}}, **{k: v.replace(FP, other) if isinstance(v, str) else v for k, v in FAIRPLAY.items()})
+        self.fake.set(other + ".m3u8", (302, {"Location": "https://8.8.8.8/other.m3u8"}, b""))
+        self.fake.set(other + "/license", (200, {}, b"OTHER"))
+
+        def store(**entries):
+            with fastchannels.state_lock("fc1"):
+                fastchannels.save_state("fc1", dict(fastchannels.load_state("fc1"), resolved=entries))
+        first = fastchannels.load_state("fc1")["resolved"]["9"]
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].append({"provider": "fc1", "stream_id": "10"}))
+        store(**{"10": two})
+        self.assertEqual(self.drm("/3/fairplay/manifest")[2], "https://8.8.8.8/other.m3u8")
+        store(**{"9": first, "10": two})   # the main stream has it too by now
+        self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[:2], (200, b"OTHER"))
+        self.assertEqual(self.drm("/3/fairplay/manifest")[2], CDN)   # a new play
+        self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[:2], (200, b"\x00CKC\xff"))
+        store(**{"10": two})   # and lost it: no keys of the other one
+        self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[0], 404)
+        self.assertEqual(self.drm("/3/fairplay/manifest")[2], "https://8.8.8.8/other.m3u8")
+
+    def test_a_manifest_asked_for_again_stays_with_its_stream(self):
+        entry = dict({"license_headers": {}}, **WIDEVINE, manifest_own=True)
+        two = dict(entry, preview_url="/play/other/9.mpd")
+        for path in ("/play/src/9.mpd", "/play/other/9.mpd"):
+            self.fake.set(path, (200, {"Content-Type": "application/dash+xml"}, MPD))
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].append({"provider": "fc1", "stream_id": "10"}))
+
+        def store(**entries):
+            with fastchannels.state_lock("fc1"):
+                fastchannels.save_state("fc1", dict(fastchannels.load_state("fc1"), resolved=entries))
+        store(**{"9": entry, "10": two})
+        location = self.drm("/3/widevine/manifest")[2]
+        self.assertEqual(self.get(location)[0], 200)
+        store(**{"10": two})
+        self.assertEqual(self.get(location)[0], 404)   # not the other one's
+        self.assertNotIn("/play/other/9.mpd", [r["key"] for r in self.fake.requests])
 
     def test_beside_fairplay_a_dash_manifest_fastchannels_serves_itself_is_passed_on(self):
         """NBC: FastChannels names FairPlay, and serves the Widevine DASH manifest itself."""
@@ -380,6 +444,161 @@ class NoOtherAddressTests(RelayCase):
             self.resolve(FAIRPLAY, **more)
             self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[0], 404)
         self.assertEqual(self.fake.requests, [])
+
+
+MASTER = b"""#EXTM3U
+#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="skd://key/1",KEYFORMAT="com.apple.streamingkeydelivery"
+#EXT-X-CONTENT-STEERING:SERVER-URI="https://8.8.8.8/steer"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",URI="audio/en"
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,AUDIO="a"
+hi.m3u8?q=1
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,AUDIO="a"
+https://8.8.4.4/lo
+"""
+VARIANT = b"""#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-MEDIA-SEQUENCE:7
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://key/1",KEYFORMAT="com.apple.streamingkeydelivery"
+#EXT-X-MAP:URI="init.mp4"
+#EXT-X-DATERANGE:ID="ad",X-ASSET-URI="https://8.8.8.8/ad"
+#EXTINF:6.0,
+seg7.m4s
+"""
+
+
+class WarpTests(RelayCase):
+    """The second FairPlay entry of an app away from home: the encrypted stream read through the WARP endpoint."""
+    PROXIES = {"http": "socks5h://coax-warp:1080", "https": "socks5h://coax-warp:1080"}
+
+    def setUp(self):
+        super().setUp()
+        self.warp(True)
+        self.sent, self.asked, self.source = [], [], {CDN: MASTER, "https://8.8.8.8/hi.m3u8?q=1": VARIANT, "https://8.8.8.8/init.mp4": b"INIT",
+                                       "https://8.8.8.8/seg7.m4s": b"ENCRYPTED"}
+        real = net.send
+
+        def send(method, url, provider, **kw):
+            if url.startswith(self.fake.url):   # FastChannels itself: never through WARP
+                self.assertIsNone(kw.get("proxies"))
+                return real(method, url, provider, **kw)
+            self.asked.append((url, kw["proxies"]))
+            body, answer = self.source.get(url), mock.MagicMock(headers={}, is_redirect=False)
+            if isinstance(body, str):
+                answer.is_redirect, answer.headers = True, {"Location": body}
+            answer.status_code = 403 if body is None else 200
+            answer.cookies = {"hdnts": "abc"} if url == CDN else {}
+            self.sent.append(dict(kw["cookies"]))
+            answer.raw.read1.side_effect = [body, b""]
+            return answer
+        for patch in (mock.patch.object(net, "send", send), remote()):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def warp(self, on, **more):
+        self.mutate(lambda cfg: cfg["egress"].update(enabled=on, endpoints=[
+            dict({"id": "w", "kind": "warp", "name": "WARP", "socks": "coax-warp:1080", "enabled": True}, **more)]))
+
+    def get(self, address):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(conn.close)
+        # With its t= only, as AVPlayer asks; what a playlist names is beside it.
+        conn.request("GET", urljoin("http://coax:7780/client/v1/drm/3/fairplay/warp/", address)[len("http://coax:7780"):])
+        response = conn.getresponse()
+        return response.status, response.read()
+
+    def streams(self):
+        rows = self.ask("GET", "/lineups/main/channels", self.token)[1]
+        return [s["drm"]["manifest_url"].partition("/drm/")[2] for r in rows if r["uid"] == 3 for s in r["streams"] if "drm" in s]
+
+    def open(self):
+        status, _, location = self.drm("/3/fairplay/warp/manifest")
+        self.assertEqual(status, 302)
+        return location
+
+    def test_it_comes_after_the_direct_one_and_only_with_warp(self):
+        both = ["3/fairplay/manifest", "3/fairplay/warp/manifest"]
+        self.assertEqual(self.streams(), both)
+        with mock.patch.object(auth, "is_local_ip", return_value=True):   # Tailscale from anywhere counts as home
+            self.assertEqual(self.streams(), both)
+        for off in ((False, {}), (True, {"enabled": False}), (True, {"cooldown_until": time.time() + 60}), (True, {"kind": "gluetun"})):
+            self.warp(off[0], **off[1])
+            self.assertEqual(self.streams(), both[:1], off)
+            self.assertEqual(self.drm("/3/fairplay/warp/manifest")[0], 404, off)
+
+    def test_the_warp_manifest_counts_as_the_start_of_a_play(self):
+        # A play that asked for keys first, or before the channel's order changed, is not held to that stream.
+        started, real = [], self.app.drm.source
+        with mock.patch.object(self.app.drm, "source", lambda play, sources, starts: started.append(starts)
+                               or real(play, sources, starts)):
+            self.open()
+        self.assertEqual(started, [True])
+
+    def test_the_whole_stream_goes_through_warp(self):
+        status, master = self.get(self.open())
+        lines = master.decode().splitlines()
+        self.assertEqual(status, 200)
+        self.assertIn('URI="skd://key/1"', lines[1])   # the player asks coax's license address for it
+        self.assertNotIn("8.8.", master.decode())
+        self.assertIn(".m3u8?t=", lines[2])            # an ending the source left out
+        status, variant = self.get(lines[4])
+        self.assertEqual(status, 200)
+        self.assertNotIn("8.8.", variant.decode())
+        self.assertIn('URI="skd://key/1"', variant.decode())
+        self.assertEqual(self.get(variant.decode().splitlines()[-1]), (200, b"ENCRYPTED"))
+        self.assertEqual(self.get(variant.decode().partition('MAP:URI="')[2].partition('"')[0]), (200, b"INIT"))
+        self.assertEqual([p for _, p in self.asked], [self.PROXIES] * 4)
+        self.assertEqual(self.sent, [{}] + [{"hdnts": "abc"}] * 3)   # Fubo's CDN refuses the rest without it
+        self.assertEqual([p["system"] for p in self.app.drm.plays()], ["fairplay"])
+
+    def test_who_gets_a_file(self):
+        address = self.open()
+        path, _, token = address.partition("?")
+        for bad in (path, path + "?t=x", address.replace("/drm/3/", "/drm/4/")):
+            self.assertEqual(self.get(bad)[0], 401, bad)
+        self.assertEqual(self.get(path[:-37] + "0" * 32 + ".m3u8?" + token)[0], 404)
+        self.warp(False)   # never direct instead
+        self.assertEqual(self.get(address)[0], 404)
+        self.assertEqual(self.asked, [])
+
+    def test_a_long_play_can_still_change_version(self):
+        """A player reads the master once and then only the version it plays."""
+        lines = self.get(self.open())[1].decode().splitlines()
+        self.source["https://8.8.4.4/lo"], now = VARIANT, time.monotonic()
+        for minutes in range(0, 60, 10):
+            with mock.patch.object(renditions.time, "monotonic", return_value=now + minutes * 60):
+                self.assertEqual(self.get(lines[4])[0], 200)
+                self.source["https://8.8.8.8/hi.m3u8?q=1"] = VARIANT.replace(b"seg7", b"seg%d" % (100 + minutes))
+        with mock.patch.object(renditions.time, "monotonic", return_value=now + 3000):
+            self.assertEqual(self.get(lines[6])[0], 200)
+        self.assertLess(len(self.app.renditions._urls), 12)   # segments still go
+        with mock.patch.object(renditions.time, "monotonic", return_value=now + 5000):   # and all of it after the play
+            self.app.renditions.name("drm/9", "https://8.8.8.8/x", ("fc1", "y"))
+        self.assertEqual(len(self.app.renditions._urls), 1)
+
+    def test_a_refusal_and_an_address_at_home(self):
+        address = self.open()
+        for answer in (None, "http://192.168.1.1/x", b"<html>"):
+            self.source[CDN] = answer
+            self.assertEqual(self.get(address)[0], 424, answer)
+        self.source[CDN] = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttp://127.0.0.1/x\n"
+        inner = self.get(address)[1].decode().splitlines()[-1]
+        self.assertEqual(self.get(inner)[0], 424)
+        self.assertNotIn("127.0.0.1", str(self.asked) + inner)
+
+    def test_the_limit_away_leaves_versions_out(self):
+        address = self.open()
+        self.mutate(lambda cfg: cfg.update(quality={"home": None, "away": {"max_height": 720}}))
+        body = self.get(address)[1].decode()
+        self.assertEqual((body.count("STREAM-INF"), "1280x720" in body), (1, True))
+        self.mutate(lambda cfg: cfg.update(quality={"home": None, "away": {"max_kbps": 500}}))
+        self.assertEqual(self.get(address)[0], 424)
+        self.source[CDN] = VARIANT
+        self.assertEqual(self.get(address)[0], 424)
+
+    def test_fastchannels_itself_stays_direct(self):
+        settings = self.app.store.get()["egress"]
+        self.assertEqual(egress.warp_socks(settings), "coax-warp:1080")
+        self.assertEqual(egress.endpoint_for(settings, "fc1", kind="fastchannels"), (egress.DIRECT, None))
 
 
 class FailureTests(RelayCase):

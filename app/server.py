@@ -92,6 +92,7 @@ MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts
 RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
 RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
 DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
+DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/fairplay/warp/(" + renditions.NAME + ")"   # the same t=
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
                "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve")
@@ -1436,6 +1437,8 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest\.mpd", "h_client_drm_mpd", "viewer"),
+        ("GET", r"/client/v1/drm/([0-9]{1,10})/fairplay/warp/manifest", "h_client_drm_warp", "viewer"),
+        ("GET", DRM_WARP, "h_client_drm_warp_file", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/fairplay/certificate", "h_client_drm_certificate", "viewer"),
         ("POST", DRM_LICENSE, "h_client_drm_license", "viewer"),
         ("GET", r"/client/v1/recordings", "h_client_recordings", "recorder"),
@@ -1714,7 +1717,7 @@ class Handler(BaseHTTPRequestHandler):
         """The device whose t= this stream or recording address carries, or None. One that is not valid counts as none, so
         at home the stream plays on as for any machine."""
         path = urllib.parse.urlsplit(self.path).path
-        at, mpd = re.fullmatch(MEDIA_PATH, path), re.fullmatch(DRM_MPD, path)
+        at, mpd = re.fullmatch(MEDIA_PATH, path), re.fullmatch(DRM_MPD, path) or re.fullmatch(DRM_WARP, path)
         media = at.group(1) if at else "drm/" + mpd.group(1) if mpd else self._recording_media()
         token = self.query.get("t")
         if not media or not token or self.command not in ("GET", "HEAD"):
@@ -2433,7 +2436,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.app.limit_of(*self._viewer()):
             served = None      # only MPEG-TS can be held to a limit: an app that knows nothing of limits gets it too
         return self._named(lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
-                                                    output=lazy("app.guide.output"), hls_served=served))
+                                                    output=lazy("app.guide.output"), hls_served=served,
+                                                    warp=self._warp() is not None))
 
     def h_client_epg(self, lineup_id):
         cfg = self.app.store.get()
@@ -2471,14 +2475,20 @@ class Handler(BaseHTTPRequestHandler):
         return clientapi.capabilities(self.app.store.get(), self.app.catalogs, self._place,
                                       self.app.recorders.store.usable())
 
-    def _drm_source(self, uid, system):
-        """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404."""
+    def _drm_source(self, uid, system, starts=False):
+        """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404. A play stays
+        with the stream it started with, whatever the first one is by now: another one has other keys."""
         pvr, cfg = lazy("app.pvr"), self.app.store.get()
         found = pvr.listed_channel(cfg, int(uid), lazy("app.guide.output"))
         if found is None:
             raise not_found("unknown channel %s" % uid)
-        source = pvr.drm_source(cfg, found[0]) or ({}, {})
-        return (found[1], *source, self._drm_addresses(*source, system))
+        sources = [row for row in pvr.drm_sources(cfg, found[0]) if row[2] == system]
+        play = (self.user, self.device["id"] if self.device else self.client_address[0], int(uid), system)
+        source = self.app.drm.source(play, [row[1] for row in sources], starts)
+        if source is None:
+            raise not_found("this channel is not available with %s" % system)
+        provider, entry = next(row[3:] for row in sources if row[1] == source)
+        return found[1], provider, entry, drmrelay.addresses(provider, entry, system)
 
     def _drm_addresses(self, provider, entry, system):
         addresses = entry and drmrelay.addresses(provider, entry, system)
@@ -2495,7 +2505,7 @@ class Handler(BaseHTTPRequestHandler):
         at coax's own .mpd address: a player asks for that without the device's token, so the address carries a t=."""
         if not own and self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
-        channel, provider, _entry, found = self._drm_source(uid, system)
+        channel, provider, _entry, found = self._drm_source(uid, system, starts=not own)
         try:
             url = self.app.drm.manifest(provider, found)
         except drmrelay.RelayError as exc:
@@ -2512,6 +2522,60 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_drm_mpd(self, uid, system):
         self.h_client_drm_manifest(uid, system, own=True)
+
+    def _warp(self):
+        egress = lazy("app.egress")
+        return egress.proxies_of(egress.warp_socks(self.app.store.get().get("egress")))
+
+    def h_client_drm_warp(self, uid):
+        """As h_client_drm_manifest, for coax's own address of the playlist: the video is read through WARP."""
+        if self.query.get("as", "json") != "json":
+            raise bad_request("as can only be json")
+        _channel, provider, _entry, found = self._drm_source(uid, "fairplay", starts=True)
+        if self._warp() is None:
+            raise not_found("no WARP endpoint can be used")
+        try:
+            url = self.app.drm.manifest(provider, found)
+        except drmrelay.RelayError as exc:
+            raise ApiError(424, str(exc))
+        token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
+        name = self.app.renditions.name("drm/" + uid, url, (provider["id"], url), "m3u8")
+        url = "%s/client/v1/drm/%s/fairplay/warp/%s%s" % (self._xc_base(), uid, name, "?t=" + token if token else "")
+        if "as" in self.query:
+            return {"location": url}
+        self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
+
+    def h_client_drm_warp_file(self, uid, name):
+        """A playlist, segment or init file of the channel's encrypted stream, read through WARP. Only an address coax
+        itself named for this channel."""
+        channel, provider, _entry, _found = self._drm_source(uid, "fairplay")
+        found, proxies = self.app.renditions.url("drm/" + uid, name), self._warp()
+        if found is None or found[1][0] != provider["id"]:
+            raise not_found("no such file")
+        if proxies is None:   # never by another way: the source would see the address change
+            raise not_found("no WARP endpoint can be used")
+        (url, origin), is_list = found, name.endswith(".m3u8")
+        asked = self.headers.get("Range") or ""
+        asked = asked if not is_list and re.fullmatch(r"bytes=\d+-\d*", asked) else None
+        try:
+            code, body, at, part = renditions.read(provider, url, origin[1], renditions.MAX_PLAYLIST if is_list
+                                                   else renditions.MAX_SEGMENT, asked, proxies, self.app.drm.cookies(origin))
+            if is_list:
+                query = "?t=" + self.media_token if self.media_token else ""
+                limit = self.app.limit_of(*self._viewer())
+                text, master = drmrelay.warp_playlist(
+                    body.decode("utf-8", "replace"), at,
+                    lambda address, ending: self.app.renditions.name("drm/" + uid, address, origin, ending) + query, limit)
+                if limit and not master and url == origin[1]:
+                    raise drmrelay.RelayError("playlist: it names no versions to hold to the quality limit")
+                code, part, body = 200, None, text.encode()
+        except (renditions.RenditionError, drmrelay.RelayError) as exc:
+            log.warning("channel %s: not read through WARP: %s", channel, exc)
+            raise ApiError(404 if getattr(exc, "status", 0) == 404 else 424, str(exc))
+        if is_list:
+            self._drm_play(uid, channel, "fairplay")
+        self._send_raw(code, body, renditions.TYPES[name.rpartition(".")[2]],
+                       {"X-Content-Type-Options": "nosniff", **({"Content-Range": part} if part else {})})
 
     def h_client_drm_certificate(self, uid):
         _channel, provider, entry, found = self._drm_source(uid, "fairplay")
@@ -2603,10 +2667,10 @@ class Handler(BaseHTTPRequestHandler):
         if found is None:
             raise not_found("unknown channel %s" % uid)
         channel, name = found
-        source = pvr.drm_source(cfg, channel)
-        if source is None:
+        main = next((row for row in pvr.drm_sources(cfg, channel) if row[0] == 0), None)   # the main stream only
+        if main is None:
             raise ApiError(409, recorder.NO_COPY)
-        stream_id = pvr._refs(cfg, channel)[0][0]["stream_id"]   # of the main stream, which drm_source read
+        _place, (_provider_id, stream_id), _system, *source = main
         try:
             rec = self._recordings_call("start a recording", self.app.recorders.start, self._recorder_user,
                                         {"uid": uid, "name": name}, *source, stream_id, end)

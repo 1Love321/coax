@@ -144,10 +144,12 @@ def _timeout(deadline, label):
     return (min(TIMEOUT[0], left), min(TIMEOUT[1], left))
 
 
-def get(url, provider, params=None, stream=False, label="request", deadline=None, sensitive_url=False):
+def get(url, provider, params=None, stream=False, label="request", deadline=None, sensitive_url=False,
+        cookies=None):
     """GET with retries and exponential backoff. Returns a successful Response.
 
     deadline: optional time.monotonic() value; retries, backoff and timeouts never go past it.
+    cookies: a cookie jar, each cookie sent only to the site that set it.
     Raises ProviderError with a redacted, human readable message on final failure.
     """
     secrets = secrets_of(provider)
@@ -158,7 +160,7 @@ def get(url, provider, params=None, stream=False, label="request", deadline=None
         timeout = _timeout(deadline, label)
         try:
             resp = requests.get(url, params=params, headers=headers, timeout=timeout, stream=stream,
-                                proxies=proxies)
+                                proxies=proxies, cookies=cookies)
         except requests.RequestException as exc:
             # A signed playlist can carry credentials anywhere in its path or query.
             last_error = type(exc).__name__ if sensitive_url else "%s: %s" % (type(exc).__name__, exc)
@@ -184,10 +186,11 @@ def get(url, provider, params=None, stream=False, label="request", deadline=None
 
 
 def send(method, url, provider, json_body=None, label="request", deadline=None, data=None, headers=None,
-         follow=True, stream=False, session=None):
+         follow=True, stream=False, session=None, proxies=None, cookies=None):
     """One request with a body (PATCH, POST, ...), no retries: a repeated write is not always harmless. data is a raw
     body, headers go beside the user agent, follow=False answers a redirect as it came. session is a requests.Session
-    to send through in place of a new one.
+    to send through in place of a new one. proxies: instead of the provider's own route. cookies: a cookie jar, each
+    cookie sent only to the site that set it.
 
     Same user agent, redaction and egress route as get(). Returns the Response whatever its status, so the caller
     decides what a refusal means; raises ProviderError only when the server cannot be reached.
@@ -196,9 +199,10 @@ def send(method, url, provider, json_body=None, label="request", deadline=None, 
     headers = dict(headers or {}, **{"User-Agent": user_agent(provider)})
     try:
         return (session or requests).request(method, url, json=json_body, data=data, headers=headers, stream=stream,
+                                cookies=cookies,
                                 allow_redirects=follow, timeout=_timeout(deadline, label),
-                                proxies=proxies_for((provider or {}).get("id"),
-                                                    kind=(provider or {}).get("type")))
+                                proxies=proxies or proxies_for((provider or {}).get("id"),
+                                                               kind=(provider or {}).get("type")))
     except requests.RequestException as exc:
         raise ProviderError("%s failed: %s" % (label, redact("%s: %s" % (type(exc).__name__, exc), secrets)))
 
