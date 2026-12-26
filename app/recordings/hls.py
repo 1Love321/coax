@@ -52,9 +52,12 @@ def segments(media_text: str, base: str) -> list:
     found, keys, init, duration, discontinuity = [], {}, "", None, False
     for line in _lines(media_text):
         if line.startswith("#EXT-X-KEY:"):
-            # A key line replaces only the one of its own KEYFORMAT; METHOD=NONE ends them all.
+            # A key line replaces only the one of its own KEYFORMAT; METHOD=NONE ends them all. So does a change
+            # between whole-segment AES-128 and the rest, which cannot be one key for one segment.
             attrs = _attrs(line)
-            if attrs.get("METHOD") == "NONE" or None in keys:
+            aes = attrs.get("METHOD") == "AES-128"
+            if attrs.get("METHOD") == "NONE" or None in keys or any(
+                    (_attrs(held).get("METHOD") == "AES-128") != aes for held in keys.values()):
                 keys = {}
             keys[None if attrs.get("METHOD") == "NONE" else attrs.get("KEYFORMAT", "identity")] = line
         elif line.startswith("#EXT-X-BYTERANGE:") or (line.startswith("#EXT-X-MAP:") and "BYTERANGE" in _attrs(line)):

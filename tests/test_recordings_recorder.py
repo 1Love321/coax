@@ -311,8 +311,8 @@ class PollTests(RecorderCase):
         self.poll(rec_id)
         clear = ("#EXT-X-KEY:METHOD=NONE",)   # a key line only replaces the one of its own KEYFORMAT
         self.source.keys = {106: clear + both()[:1],
-                            108: clear + ('#EXT-X-KEY:METHOD=AES-128,URI="https://8.8.8.8/key?t=%s"' % TOKEN,),
-                            110: clear + both("two"), 112: clear}
+                            108: ('#EXT-X-KEY:METHOD=AES-128,URI="https://8.8.8.8/key?t=%s"' % TOKEN,),
+                            110: both("two"), 112: clear}
         self.source.inits = {0: b"\x11", 106: b"\x22", 110: b"\x33"}
         with self.assertLogs("coax.recordings", "WARNING") as logs:
             for _ in range(9):
