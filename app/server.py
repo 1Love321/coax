@@ -1634,6 +1634,7 @@ class Handler(BaseHTTPRequestHandler):
         ("DELETE", r"/api/backups/(config-[0-9A-Za-z.-]+\.(?:json|tar\.gz))", "h_backup_delete", "admin"),
         ("GET", r"/api/log/download", "h_log_download", "admin"),
         ("GET", r"/api/log", "h_log", "manager"),
+        ("POST", r"/api/report", "h_report", "manager"),
     ]
     COMPILED = [(m, re.compile("^" + p + "$"), n, role[0] if role else None) for m, p, n, *role in ROUTES]
 
@@ -8418,6 +8419,20 @@ class Handler(BaseHTTPRequestHandler):
         since = parse_int(self.query.get("since"), "since", 0, 0)
         limit = parse_int(self.query.get("limit"), "limit", 500, 1, 10000)
         return self.app.log_buffer.tail(since, limit)
+
+    def h_report(self):
+        """What a GitHub issue may carry: the log, and the screenshot's words the page sends, both scrubbed."""
+        from app import VERSION
+        report = lazy("app.report")
+        texts = self._body_object(limit=2_000_000).get("texts") or []
+        if not isinstance(texts, list):
+            raise ApiError(400, "texts must be a list")
+        cfg = self.app.store.get()
+        scrub = report.scrubber(cfg, self.app.users.list())
+        log_text = "".join("%s %-7s %s: %s\n" % (l["ts"], l["level"], l["name"], scrub(l["msg"]))
+                           for l in self.app.log_buffer.tail(0, 3000)["lines"])
+        return {"version": VERSION, "providers": report.providers_line(cfg), "transcode": bool(cfg.get("transcode")),
+                "log": log_text, "texts": [scrub(t) for t in texts]}
 
     def h_log_download(self):
         lines = self.app.log_buffer.tail(0, 0)["lines"]

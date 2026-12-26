@@ -152,6 +152,7 @@ async function openNotes() {
   }
 }
 $("#bell").addEventListener("click", openNotes);
+$("#report").addEventListener("click", () => import("./report.js").then((m) => m.openReport()).catch((e) => toastError("Could not open the report", e)));
 
 // ---------- Public IP pill (lets users confirm they are behind their VPN) ----------
 const REGIONS = (() => { try { return new Intl.DisplayNames(["en"], { type: "region" }); } catch { return null; } })();

@@ -431,6 +431,7 @@ export const api = {
   backupDelete: (name) => del(routes.backup(name)),
   notifications: () => get("/api/notifications"),
   notificationsRead: () => post("/api/notifications/read", {}),
+  report: (texts) => post("/api/report", { texts }, { timeout: 30000 }),
   notificationUndo: (id) => post(`/api/notifications/${encodeURIComponent(id)}/undo`, {}),
   notificationDismiss: (id) => post(`/api/notifications/${encodeURIComponent(id)}/dismiss`, {}),
   notificationsClear: () => post("/api/notifications/clear", {}),
