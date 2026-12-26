@@ -228,6 +228,45 @@ class EspnLeaguesTest(Base):
             self.assertEqual({l["slug"] for l in sources.espn_leagues(failing)},
                              {"eng.2", "uefa.champions", "nfl", "nll"})
 
+    def test_a_league_espn_refuses_for_good_does_not_keep_the_old_list(self):
+        sources.espn_leagues(Fake())
+        fake, gone = Fake(), "https://sports.core.api.espn.com/v2/sports/soccer/leagues/eng.2"
+
+        def fetch(url):
+            if url.startswith(gone):
+                raise urllib.error.HTTPError(url, 400, "Bad Request", None, None)
+            return fake(url)
+        with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(days=8)):
+            self.assertEqual({l["slug"] for l in sources.espn_leagues(fetch)}, {"uefa.champions", "nfl", "nll"})
+            asked = len(fake.asked)
+            sources.espn_leagues(fetch)
+            self.assertEqual(len(fake.asked), asked)      # a whole list: kept, not asked again
+
+    def test_many_leagues_refused_at_once_are_not_gone(self):
+        def fetch(url):
+            if "/leagues/" in url:
+                if int(url.rsplit("/", 1)[1].split("?")[0]) < 6:
+                    raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
+                return {"id": "9", "name": "Nine"}
+            if "/leagues" in url:
+                return {"items": [{"$ref": "http://x/leagues/%d?lang=en" % n} for n in range(20)]}
+            return {"items": [{"$ref": "http://x/sports/soccer?lang=en"}]}
+        found, missing = sources._enumerate(fetch)
+        self.assertEqual((len(found), missing), (14, {("soccer", str(n)) for n in range(6)}))
+
+    def test_a_partial_list_drops_the_leagues_espn_no_longer_lists(self):
+        sources.espn_leagues(Fake())
+        with open(os.path.join(self.tmp.name, "sports-espn-leagues.json"), encoding="utf-8") as f:
+            stored = json.load(f)
+        stored["leagues"].append(dict(stored["leagues"][0], sport="basketball", slug="acb"))
+        with open(os.path.join(self.tmp.name, "sports-espn-leagues.json"), "w", encoding="utf-8") as f:
+            json.dump(stored, f)
+        failing = Fake(fail=("https://sports.core.api.espn.com/v2/sports/soccer/leagues/eng.2",))
+        with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(days=8)):
+            self.assertEqual({l["slug"] for l in sources.espn_leagues(failing)},
+                             {"eng.2", "uefa.champions", "nfl", "nll"})
+
+
 class EspnDayTest(Base):
     def test_matchup_keeps_the_event_name_rankings_and_overall_records_only(self):
         home = {"team": {"displayName": "Otters"}, "homeAway": "home", "curatedRank": {"current": 5},
