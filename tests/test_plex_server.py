@@ -26,6 +26,7 @@ from cryptography.x509.oid import NameOID
 
 from app.plexserver import auth as authmod
 from app.plexserver import playback
+from app import netguard
 from app.plexserver import server as plexserver
 from app.plexserver import tls as tlsmod
 from tests.fake_plex_library import FakePlexLibrary
@@ -852,12 +853,12 @@ class FacadeTest(unittest.TestCase):
 
     def test_artwork_is_proxied_and_never_an_arbitrary_address(self):
         # The fake artwork host runs on this machine, which the real check refuses: allowed for this test only.
-        saved = plexserver._public_addresses
-        plexserver._public_addresses = lambda host: [host]
+        saved = netguard._public_addresses
+        netguard._public_addresses = lambda host: [host]
         try:
             self._artwork_checks()
         finally:
-            plexserver._public_addresses = saved
+            netguard._public_addresses = saved
 
     def test_artwork_never_comes_from_this_network(self):
         for url in ("http://127.0.0.1/x.jpg", "http://192.168.1.5/x.jpg", "http://10.0.0.2/x.jpg",

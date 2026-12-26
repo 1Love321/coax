@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from app import config as configmod
+from app import netguard
 from app.plexserver import server as plexserver
 from app.plexserver import transcode
 from tests import test_plex_transcode as txtests
@@ -115,15 +116,15 @@ class PublicAddressTest(unittest.TestCase):
         for text in ("100.64.1.1", "100.100.100.100", "198.18.0.1", "192.0.0.1", "127.0.0.1", "10.0.0.1", "169.254.1.1",
                      "224.0.0.1", "240.0.0.1", "0.0.0.0", "::1", "::", "fe80::1%eth0", "fc00::1", "ff02::1",
                      "::ffff:127.0.0.1", "64:ff9b::7f00:1", "2002:7f00:1::", "2001:0:4136:e378::1"):
-            self.assertFalse(plexserver._public_ip(text), text)
+            self.assertFalse(netguard._public_ip(text), text)
         for text in ("8.8.8.8", "2606:4700:4700::1111"):
-            self.assertTrue(plexserver._public_ip(text), text)
+            self.assertTrue(netguard._public_ip(text), text)
 
     def test_one_private_answer_refuses_the_name(self):
         with mock.patch.object(socket, "getaddrinfo", return_value=[
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.1.1", 0))]):
-            self.assertEqual(plexserver._public_addresses("art.example"), [])
+            self.assertEqual(netguard._public_addresses("art.example"), [])
             self.assertTrue(plexserver._local_host("http://art.example/x.jpg"))
 
 
@@ -209,7 +210,7 @@ class ArtworkFetchTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.service.artwork_http.verify = pem
         port = server.server_address[1]
-        with mock.patch.object(plexserver, "_public_addresses", lambda host: ["127.0.0.1"]):
+        with mock.patch.object(netguard, "_public_addresses", lambda host: ["127.0.0.1"]):
             body, _ = self.service.fetch_image("https://art.example:%d/x.png" % port)   # the name, at the pinned address
             self.assertEqual(body, b"SECRET")
             with self.assertRaises(plexserver.Refused):
