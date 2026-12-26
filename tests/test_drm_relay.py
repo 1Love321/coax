@@ -221,6 +221,23 @@ class RelayTests(RelayCase):
         self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[0], 404)
         self.assertEqual(self.drm("/3/fairplay/manifest")[2], "https://8.8.8.8/other.m3u8")
 
+    def test_a_manifest_asked_for_again_stays_with_its_stream(self):
+        entry = dict({"license_headers": {}}, **WIDEVINE, manifest_own=True)
+        two = dict(entry, preview_url="/play/other/9.mpd")
+        for path in ("/play/src/9.mpd", "/play/other/9.mpd"):
+            self.fake.set(path, (200, {"Content-Type": "application/dash+xml"}, MPD))
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].append({"provider": "fc1", "stream_id": "10"}))
+
+        def store(**entries):
+            with fastchannels.state_lock("fc1"):
+                fastchannels.save_state("fc1", dict(fastchannels.load_state("fc1"), resolved=entries))
+        store(**{"9": entry, "10": two})
+        location = self.drm("/3/widevine/manifest")[2]
+        self.assertEqual(self.get(location)[0], 200)
+        store(**{"10": two})
+        self.assertEqual(self.get(location)[0], 404)   # not the other one's
+        self.assertNotIn("/play/other/9.mpd", [r["key"] for r in self.fake.requests])
+
     def test_beside_fairplay_a_dash_manifest_fastchannels_serves_itself_is_passed_on(self):
         """NBC: FastChannels names FairPlay, and serves the Widevine DASH manifest itself."""
         self.resolve(FAIRPLAY, widevine=dict({k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}, manifest_own=True))

@@ -3335,8 +3335,8 @@ that has it, so a backup can bring the one the main stream lacks. A source with 
 both ways when FastChannels redirects to both manifests; one that FastChannels serves itself is not offered. coax passes the certificate
 and the keys between FastChannels and the app, so this works away from home without reaching FastChannels, and the
 video goes from the source to the player. An app gets these in the order of the
-channel's streams, the main stream first. When coax can play the main stream itself, its own clear stream comes first; when the main
-stream is encrypted, this comes first and a clear backup after it. Such a play uses no provider line and has no reserve or failover. The Status
+channel's streams, the main stream first: each at the place of the first stream that has it, and coax's own clear stream
+at the place of the first one coax can play. Such a play uses no provider line and has no reserve or failover. The Status
 page shows it as *direct (DRM)* until 2 minutes after its last key.
 
 ## GPU transcoding

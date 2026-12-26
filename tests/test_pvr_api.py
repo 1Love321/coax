@@ -960,7 +960,7 @@ class PvrStreamsTests(PvrChannelsCase):
         self.resolve_fc(license_type="")
         self.assertEqual(self.fc()["streams"], [self.CLEAR])
 
-    def test_the_order_follows_the_main_stream(self):
+    def test_the_order_follows_the_channels_streams(self):
         self.resolve_fc()
         self.add_fc_channel_ref()
         clear, drm = {"provider": "p1", "stream_id": "1"}, {"provider": "fc1", "stream_id": "9"}

@@ -482,7 +482,8 @@ paths:
     get:
       summary: Where the source's encrypted manifest is.
       description: |
-        The three DRM addresses come ready made in a channel's `streams`. The video goes from the source to the player.
+        The three DRM addresses come ready made in a channel's `streams`. Ask for the manifest first: a play stays with the
+        source its manifest came from, also for its certificate and keys, and gets a 404 when that one is gone. The video goes from the source to the player.
         A DASH manifest the source's server makes itself is passed on by coax: `Location` is then coax's own
         `manifest.mpd`, with a `t=` for a signed-in device.
       parameters:
@@ -607,7 +608,7 @@ components:
         playable: {type: boolean, description: "False when `streams` is empty: list the channel, but gray it out."}
         streams:
           type: array
-          description: "In the order coax would play them: the channel's main stream first. A key system appears once, from the first of the channel's streams that has it. Play the first one the device supports, and go to the next when it fails."
+          description: "In the order of the channel's streams, the main stream first. A key system appears once, from the first of them that has it. Play the first one the device supports, and go to the next when it fails."
           items:
             oneOf:
               - {$ref: "#/components/schemas/ClearStream"}
