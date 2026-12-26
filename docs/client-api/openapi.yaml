@@ -529,6 +529,51 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
         "424": {$ref: "#/components/responses/DrmStep"}
+  /client/v1/drm/{uid}/fairplay/warp/manifest:
+    get:
+      summary: Where the FairPlay stream's playlist is on coax, its video read through the server's WARP endpoint.
+      description: |
+        For a source that refuses the place the player is in. Away from home, with a WARP endpoint, a FairPlay channel
+        has a second FairPlay entry in `streams` with this `manifest_url`; its certificate and license addresses are the
+        first one's. The video stays encrypted.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+        - {name: as, in: query, schema: {type: string, enum: [json]}, description: As at `manifest`.}
+      responses:
+        "200":
+          description: Only with `as=json`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [location]
+                properties:
+                  location: {type: string}
+        "302":
+          description: Go to `Location`, coax's own address with a `t=` for a signed-in device.
+          headers:
+            Location: {schema: {type: string}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/NoDrm"}
+        "424": {$ref: "#/components/responses/DrmStep"}
+  /client/v1/drm/{uid}/fairplay/warp/{name}:
+    get:
+      summary: A playlist, segment or init file of that stream.
+      description: Only ever reached from the redirect of `warp/manifest`; `t=` stands for the device's token.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: t, in: query, required: false, schema: {type: string}}
+      responses:
+        "200":
+          description: The file. Every web address in a playlist is coax's.
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "206": {description: The part a `Range` asked for.}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/NoDrm"}
+        "424": {$ref: "#/components/responses/DrmStep"}
   /client/v1/drm/{uid}/fairplay/certificate:
     get:
       summary: The source's FairPlay certificate.
