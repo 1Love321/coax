@@ -152,13 +152,13 @@ export async function openReport() {
   } catch (err) { toastError("Could not prepare the report", err); return; }
 
   const m = openModal({ title: "Report a problem", wide: true, body: `
-    <p class="faint small">This opens a new issue on GitHub, which anyone can read. coax has hidden logins, addresses and your IPTV provider's name. Look over both before you send them: channel and group names are left in.</p>
+    <p class="faint small">This opens a new issue on GitHub, which anyone can read. coax removed logins, tokens, web and IP addresses and your IPTV provider's name. That is automatic and can miss things, so read the log and check the picture before you send them. Channel and group names are left in.</p>
     <div class="field"><label for="rpTitle">Title</label><input class="input" id="rpTitle" placeholder="Audio cut out on a channel"></div>
     <div class="field" style="margin:10px 0"><label for="rpWhat">What happened</label><textarea class="input" id="rpWhat" rows="3" placeholder="What you were watching, on which device, and what time"></textarea></div>
     ${shot ? `<label class="row" style="gap:8px"><input type="checkbox" class="check" id="rpShotOn" checked> Include screenshot</label>
     <img id="rpShot" src="${shot}" alt="Screenshot of the page you were on" style="display:block;width:100%;border:1px solid var(--border);margin:6px 0">`
     : `<p class="faint small">The screenshot could not be made. You can attach your own on GitHub.</p>`}
-    <label class="row" style="gap:8px;margin:8px 0"><input type="checkbox" class="check" id="rpLogOn" checked> Include log (you can delete lines)</label>
+    <label class="row" style="gap:8px;margin:8px 0"><input type="checkbox" class="check" id="rpLogOn" checked> Include log (cleaned; read it below and delete anything you like)</label>
     <textarea class="input mono small" id="rpLog" rows="10" wrap="off" style="width:100%">${esc(info.log)}</textarea>
     <p class="small" id="rpSaved" role="status"></p>`,
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-send>Open GitHub issue</button>` });
