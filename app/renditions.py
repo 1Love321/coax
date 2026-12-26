@@ -252,7 +252,7 @@ def _on_internet(host, resolve):
     return not any(found) if found else not resolve
 
 
-def read(provider, url, source, limit, byte_range=None, proxies=None):
+def read(provider, url, source, limit, byte_range=None, proxies=None, cookies=None):
     """(status, body, the address that answered, its Content-Range) of one of the source's addresses.
 
     source: the channel's own stream address. A provider on the internet must not have coax read addresses at home for
@@ -260,7 +260,8 @@ def read(provider, url, source, limit, byte_range=None, proxies=None):
     at each redirect. shortcut: a name can answer another address when it is asked again, and over a proxy it is not
     looked up at all; pin the checked address if a provider is ever that hostile.
 
-    proxies: read it this way instead of by the provider's route. The names are then looked up here first all the same."""
+    proxies: read it this way instead of by the provider's route. The names are then looked up here first all the same.
+    cookies: a cookie jar that is sent, and that takes the cookies each answer sets."""
     provider = provider or {}
     # Over a proxy the names are the proxy's to look up: asking here would show them outside the VPN.
     resolve = not net.proxies_for(provider.get("id"), kind=provider.get("type"))
@@ -275,7 +276,9 @@ def read(provider, url, source, limit, byte_range=None, proxies=None):
         try:
             url = _checked(url, at_home, resolve)
             resp = net.send("GET", url, provider, label="track", deadline=end, headers=headers, follow=False, stream=True,
-                            proxies=proxies)
+                            proxies=proxies, cookies=cookies)
+            if cookies is not None:
+                cookies.update(resp.cookies)
             if resp.is_redirect:
                 url = urljoin(url, resp.headers["Location"])
                 continue

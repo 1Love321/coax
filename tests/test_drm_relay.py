@@ -412,7 +412,7 @@ class WarpTests(RelayCase):
     def setUp(self):
         super().setUp()
         self.warp(True)
-        self.asked, self.source = [], {CDN: MASTER, "https://8.8.8.8/hi.m3u8?q=1": VARIANT, "https://8.8.8.8/init.mp4": b"INIT",
+        self.sent, self.asked, self.source = [], [], {CDN: MASTER, "https://8.8.8.8/hi.m3u8?q=1": VARIANT, "https://8.8.8.8/init.mp4": b"INIT",
                                        "https://8.8.8.8/seg7.m4s": b"ENCRYPTED"}
         real = net.send
 
@@ -425,6 +425,8 @@ class WarpTests(RelayCase):
             if isinstance(body, str):
                 answer.is_redirect, answer.headers = True, {"Location": body}
             answer.status_code = 403 if body is None else 200
+            answer.cookies = {"hdnts": "abc"} if url == CDN else {}
+            self.sent.append(dict(kw["cookies"]))
             answer.raw.read1.side_effect = [body, b""]
             return answer
         for patch in (mock.patch.object(net, "send", send), remote()):
@@ -476,6 +478,7 @@ class WarpTests(RelayCase):
         self.assertEqual(self.get(variant.decode().splitlines()[-1]), (200, b"ENCRYPTED"))
         self.assertEqual(self.get(variant.decode().partition('MAP:URI="')[2].partition('"')[0]), (200, b"INIT"))
         self.assertEqual([p for _, p in self.asked], [self.PROXIES] * 4)
+        self.assertEqual(self.sent, [{}] + [{"hdnts": "abc"}] * 3)   # Fubo's CDN refuses the rest without it
         self.assertEqual([p["system"] for p in self.app.drm.plays()], ["fairplay"])
 
     def test_who_gets_a_file(self):

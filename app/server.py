@@ -2516,7 +2516,7 @@ class Handler(BaseHTTPRequestHandler):
         asked = asked if not is_list and re.fullmatch(r"bytes=\d+-\d*", asked) else None
         try:
             code, body, at, part = renditions.read(provider, url, origin[1], renditions.MAX_PLAYLIST if is_list
-                                                   else renditions.MAX_SEGMENT, asked, proxies)
+                                                   else renditions.MAX_SEGMENT, asked, proxies, self.app.drm.cookies(origin))
             if is_list:
                 query = "?t=" + self.media_token if self.media_token else ""
                 limit = self.app.limit_of(*self._viewer())

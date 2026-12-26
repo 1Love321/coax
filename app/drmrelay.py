@@ -13,6 +13,8 @@ import time
 import xml.etree.ElementTree as ET
 from urllib.parse import urljoin, urlsplit
 
+import requests
+
 from app import pvr, renditions
 from app.guide import output
 
@@ -216,6 +218,7 @@ class Relay:
     def __init__(self):
         self._lock = threading.Lock()
         self._certificates = {}   # (provider id, server, source) -> (until, bytes)
+        self._cookies = {}        # where a WARP play's stream is from -> [last used, its cookie jar]
         self._plays = {}          # (user, device id or address) -> the play
 
     def manifest(self, provider, found):
@@ -252,6 +255,16 @@ class Relay:
 
     def license(self, provider, found, key_request):
         return _ask("license", "POST", provider, found["license"], key_request, found["headers"])
+
+    def cookies(self, origin):
+        """The cookies of one stream read through WARP, as a player keeps them: Fubo's CDN names its access token in one
+        on the master playlist and refuses everything after it without."""
+        now = time.monotonic()
+        with self._lock:
+            self._cookies = {k: v for k, v in self._cookies.items() if now - v[0] < renditions.KEEP}
+            jar = self._cookies.setdefault(origin, [now, requests.cookies.RequestsCookieJar()])
+            jar[0] = now
+            return jar[1]
 
     def _drop_ended(self, now):
         self._plays = {k: p for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now}
