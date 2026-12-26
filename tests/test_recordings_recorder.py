@@ -924,7 +924,6 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(recorder.fetch_source(self.root + "/x", PROVIDER, True)[:2], (0, b""))
         self.assertEqual(self.seen, [])
 
-    @mock.patch("app.plexserver.server._public_addresses", lambda host: [host])
     def test_a_proxy_from_the_environment_is_not_used(self):
         with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "http://127.0.0.1:1",
                                           "NO_PROXY": "", "no_proxy": ""}), \
@@ -932,9 +931,11 @@ class FetchTests(unittest.TestCase):
                 mock.patch("app.plexserver.server._local_host", lambda url: False):
             self.assertEqual(recorder.fetch_source(self.root + "/x", PROVIDER, True)[1], b"#EXTM3U")
 
+    @mock.patch("app.plexserver.server._public_addresses", lambda host: [host])
     def test_redirects_end(self):
         with mock.patch("app.plexserver.server._local_host", return_value=False):
             self.assertEqual(recorder.fetch_source(self.root + "/loop", PROVIDER, True)[:2], (0, b""))
+        self.assertGreater(len(self.seen), 1)
         self.assertLess(len(self.seen), 12)
 
     @mock.patch("app.plexserver.server._public_addresses", lambda host: [host])
