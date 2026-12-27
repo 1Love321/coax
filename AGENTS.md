@@ -105,6 +105,10 @@ app/
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
+    admarks.py       ads a channel announces (HLS cue tags, EXT-X-DATERANGE, the SCTE 35 track of MPEG-TS) as an SEI message on
+                     each keyframe of the ad, `{"ad": id, "left": seconds to the break's end}`, for coax's players. The DRM bridge writes the
+                     same message (the UUID and the two keys are a contract; a marked picture is not marked again). A keyframe
+                     without one is in no ad. H.264 in MPEG-TS only, and a transcode drops the marks
     gpu.py           which encoder: VAAPI, NVENC or the CPU, and when to check again
     quality.py       quality limits: the steps under a limit, and Viewer, which picks one from the writes to the viewer
     unusual.py       formats players cannot decode (DTS, LATM, VC-1 ...): with Transcode off the hub gives the engine
