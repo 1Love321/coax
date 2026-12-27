@@ -1225,7 +1225,9 @@ Stream ids, URLs and credentials never reach the browser.
 ### Recordings of protected channels (app/recordings/)
 
 - Start (`POST /client/v1/recordings`, `server.h_client_recordings_start`): the channel's main stream from FastChannels
-  (`pvr.drm_sources`, the main stream only), an end at most 12 hours ahead (`RECORD_AHEAD`). A disk already under `store.FLOOR` (5 GB free) is
+  (`pvr.drm_sources`, the main stream only), an end at most 12 hours ahead (`RECORD_AHEAD`); without `end`, the end
+  of the program on now plus `recorder.pad.post`, capped there, and 400 when the guide has none. The program's EPG row is
+  kept in `recording.json` (`program`), and `duration` (the first video track's row durations) is added when it ends. A disk already under `store.FLOOR` (5 GB free) is
   refused before the source is asked. `recorder.shared_copy` needs a license address for FairPlay and for Widevine in the
   FastChannels entry, then asks the relay for the FairPlay play address and takes it only when every protected segment of
   every track's playlist (each quality level, and each audio track with a playlist of its own) has both a FairPlay and
@@ -1241,7 +1243,8 @@ Stream ids, URLs and credentials never reach the browser.
   cannot be read). `main.resume_recordings` goes on after a restart.
 - The folder is `recorder.root` (default `/recordings`, the compose mount `RECORDINGS_FOLDER`; no UI sets it). Not a
   writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.
-  `recorder.enabled`, `max_gb`, `keep_days` and `pad` are not read by this code. Not in backups.
+  Of `recorder.pad` only `post` is read;
+  `recorder.enabled`, `max_gb`, `keep_days` and `pad.pre` are not. Not in backups.
 - Playback: `<system>/master.m3u8`, then track playlists and files. `hls.media` lists only that system's key lines and
   has `#EXT-X-ENDLIST` once the recording is over. With a device token the addresses carry a `t=` of the recording's
   own kind (`clientapi.RECORDING`), good for the recording's length plus 6 hours. The resume position is stored per user.

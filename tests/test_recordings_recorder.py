@@ -755,6 +755,22 @@ class EndTests(RecorderCase):
         self.assertEqual(self.state(rec_id), ("done", ""))
         self.assertEqual(self.saved(rec_id)[-1], "v-107.mp4")
 
+    def test_duration_is_what_was_saved_once_it_ended(self):
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.poll(rec_id, 1)
+        self.recorders.stop(rec_id)
+        self.assertEqual(self.store.get(rec_id)["duration"], sum(row["duration"] for row in self.rows(rec_id)))
+        self.assertGreater(self.store.get(rec_id)["duration"], 0)
+
+    def test_it_ends_when_the_length_cannot_be_read(self):
+        rec_id = self.start()
+        self.poll(rec_id)
+        with mock.patch.object(self.store, "rows", side_effect=OSError("disk")), self.assertLogs("coax.recordings"):
+            self.recorders.stop(rec_id)
+        self.assertEqual(self.state(rec_id), ("stopped", ""))
+        self.assertNotIn("duration", self.store.get(rec_id))
+
     def test_an_outage_at_the_end_is_done(self):
         rec_id = self.start(seconds=4)
         self.poll(rec_id)

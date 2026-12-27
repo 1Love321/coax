@@ -68,11 +68,12 @@ class Store:
         return folder
 
     def create(self, owner: str, channel: dict, provider_id: str, stream_id: str, start: float, end: float,
-               copy: str) -> dict:
+               copy: str, program: dict = None) -> dict:
         recording = {"id": uuid.uuid4().hex, "owner": owner,
                      "channel": {"uid": channel["uid"], "name": channel["name"]},
                      "provider": provider_id, "stream": stream_id, "start": start, "end": end, "copy": copy,
-                     "systems": [], "key_ids": [], "state": "recording", "reason": "", "refused": [], "tracks": []}
+                     "systems": [], "key_ids": [], "state": "recording", "reason": "", "refused": [], "tracks": [],
+                     "program": program}
         folder = os.path.join(self.root, recording["id"])
         os.mkdir(folder)   # not makedirs: a root that is not mounted must fail, not be created
         _write_json(os.path.join(folder, "recording.json"), recording)

@@ -545,31 +545,7 @@ paths:
             application/json:
               schema:
                 type: array
-                items:
-                  type: object
-                  required: [epg_uid, channel_uid, start, end, title, subtitle, plot, season, episode, year]
-                  properties:
-                    epg_uid: {type: integer}
-                    channel_uid: {type: integer}
-                    start: {type: integer, description: "Unix seconds."}
-                    end: {type: integer, description: "Unix seconds."}
-                    title: {type: string}
-                    subtitle: {type: string}
-                    plot: {type: string}
-                    season: {type: integer, description: "0: not known."}
-                    episode: {type: integer, description: "0: not known."}
-                    year: {type: integer, description: "0: not known."}
-                    category:
-                      type: string
-                      enum: [sports, movie, news, kids, series, ""]
-                      description: "The program's one category, from the English words among its genres; a game channel's is always sports. Empty: not known. Absent from an older server."
-                    genres:
-                      type: array
-                      items: {type: string}
-                      description: "The guide's own words, such as Football or Comedy. Each guide has its own. Absent from an older server."
-                    image:
-                      type: string
-                      description: "The address of a picture for the program, from its guide: any size, often on another server, so without the token. Empty: none. Absent from an older server."
+                items: {$ref: "#/components/schemas/Program"}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
@@ -847,10 +823,14 @@ paths:
           application/json:
             schema:
               type: object
-              required: [channel, end]
+              required: [channel]
               properties:
                 channel: {type: integer, description: "The channel's `uid`."}
-                end: {type: number, description: "Unix seconds, at most 12 hours ahead."}
+                end:
+                  type: number
+                  description: |
+                    Unix seconds, at most 12 hours ahead. Without it: the end of the program now on the channel plus the
+                    recorder's end padding (2 minutes), at most 12 hours ahead. With no program known, 400.
       responses:
         "201":
           description: It records.
@@ -1156,9 +1136,35 @@ components:
             wrapper: {type: string}
             unwrapper: {type: string}
             unwrapper_params: {type: object, additionalProperties: {type: string}}
+    Program:
+      description: One row of a lineup's EPG.
+      type: object
+      required: [epg_uid, channel_uid, start, end, title, subtitle, plot, season, episode, year]
+      properties:
+        epg_uid: {type: integer}
+        channel_uid: {type: integer}
+        start: {type: integer, description: "Unix seconds."}
+        end: {type: integer, description: "Unix seconds."}
+        title: {type: string}
+        subtitle: {type: string}
+        plot: {type: string}
+        season: {type: integer, description: "0: not known."}
+        episode: {type: integer, description: "0: not known."}
+        year: {type: integer, description: "0: not known."}
+        category:
+          type: string
+          enum: [sports, movie, news, kids, series, ""]
+          description: "The program's one category, from the English words among its genres; a game channel's is always sports. Empty: not known. Absent from an older server."
+        genres:
+          type: array
+          items: {type: string}
+          description: "The guide's own words, such as Football or Comedy. Each guide has its own. Absent from an older server."
+        image:
+          type: string
+          description: "The address of a picture for the program, from its guide: any size, often on another server, so without the token. Empty: none. Absent from an older server."
     Recording:
       type: object
-      required: [id, channel, start, end, state, reason, systems, playable, unlicensed_since, position, mine]
+      required: [id, channel, start, end, state, reason, systems, playable, unlicensed_since, position, mine, title, program, duration, rotating, timer]
       properties:
         owner: {type: string, description: "The name of who recorded it. Only for a manager or an admin, and absent when that account is gone."}
         id: {type: string}
@@ -1184,6 +1190,13 @@ components:
         unlicensed_since: {type: [integer, "null"], description: "Unix seconds since when the source refuses its key, after two plays it refused, else null. A key that comes clears it."}
         position: {type: number, description: "Seconds, where the asking user stopped watching. 0: not started."}
         mine: {type: boolean, description: "The asking user made it."}
+        title: {type: string, description: "The program's title, else the channel's name."}
+        program:
+          description: "The program that was on the channel when the recording started, as the EPG had it, else null."
+          anyOf: [{$ref: "#/components/schemas/Program"}, {type: "null"}]
+        duration: {type: number, description: "Seconds. In progress: since the start. Ended: what was saved."}
+        rotating: {type: boolean, description: "The source changed keys during it. This server does not check yet: false."}
+        timer: {type: "null", description: "Always null."}
     Kind:
       type: string
       enum: [app, tv, home]

@@ -3070,7 +3070,7 @@ class Handler(BaseHTTPRequestHandler):
         uid, end, now = body.get("channel"), body.get("end"), time.time()
         if type(uid) is not int:   # not isinstance: true is an int
             raise bad_request("channel must be the channel's uid")
-        if type(end) not in (int, float) or not now < end <= now + RECORD_AHEAD:
+        if "end" in body and (type(end) not in (int, float) or not now < end <= now + RECORD_AHEAD):
             raise bad_request("end must be a unix time in the next 12 hours")
         pvr, cfg = lazy("app.pvr"), self.app.store.get()
         found = pvr.listed_channel(cfg, uid, lazy("app.guide.output"))
@@ -3082,12 +3082,31 @@ class Handler(BaseHTTPRequestHandler):
         if main is None:
             raise ApiError(409, recorder.NO_COPY)
         _place, (_provider_id, stream_id), _system, *source = main
+        program = self._program_on_now(cfg, uid, now)
+        if end is None:
+            if program is None:
+                raise bad_request("end is needed: the guide has no program on this channel now")
+            end = min(program["end"] + cfg["recorder"]["pad"]["post"], now + RECORD_AHEAD)
         try:
             rec = self._recordings_call("start a recording", self.app.recorders.start, self._recorder_user,
-                                        {"uid": uid, "name": name}, *source, stream_id, end)
+                                        {"uid": uid, "name": name}, *source, stream_id, end, program)
         except recorder.Refused as exc:
             raise ApiError(409, str(exc))
         self._send_json(201, self._recording(rec))
+
+    def _program_on_now(self, cfg, uid, now):
+        """The EPG row of what is on the channel now, None when the guide has none or cannot be read."""
+        now = int(now)
+        try:
+            for lineup in cfg.get("lineups") or []:
+                programmes = self.app.browser.programmes(lineup["id"], now, now + 1)
+                for row in lazy("app.pvr").epg(cfg, lineup["id"], programmes or {}, only_uid=uid,
+                                               output=lazy("app.guide.output"), start=now, end=now + 1):
+                    if row["start"] <= now < row["end"]:
+                        return row
+        except Exception as exc:  # noqa: BLE001 - a recording does not need the guide
+            log.warning("cannot read the guide for channel %s: %s", uid, type(exc).__name__)
+        return None
 
     def h_client_recordings_delete(self, rec_id):
         self._own_recording(rec_id)

@@ -488,7 +488,7 @@ class Recorders:
             return PRIVATE, b"" if binary else "", url
         return self._fetch(url, provider, binary)
 
-    def start(self, owner, channel, provider, entry, stream_id, end):
+    def start(self, owner, channel, provider, entry, stream_id, end, program=None):
         """The new recording, or Refused."""
         wanted = (owner, provider["id"], str(stream_id))
         if not self.store.usable():
@@ -516,7 +516,7 @@ class Recorders:
                 raise Refused(LATE)
             try:
                 rec = self.store.create(owner, channel, provider["id"], str(stream_id), now, end,
-                                        "shared")
+                                        "shared", program)
             except OSError as error:
                 log.warning("cannot create a recording of %s: %s", channel["name"], type(error).__name__)
                 raise Refused(NO_FOLDER) from None
@@ -593,8 +593,14 @@ class Recorders:
             rec = self.store.get(rec_id)
             if rec is None or rec["state"] != "recording":
                 return
+            saved = {}
             try:
-                self.store.update(rec_id, state=state, reason=reason)
+                video = next((track["id"] for track in rec["tracks"] if track["kind"] == "video"), None)
+                saved["duration"] = sum(row["duration"] for row in self.store.rows(rec_id, video)) if video else 0
+            except (OSError, KeyError, TypeError) as error:   # it ends all the same
+                log.warning("cannot read the length of recording %s: %s", rec_id, type(error).__name__)
+            try:
+                self.store.update(rec_id, state=state, reason=reason, **saved)
             except KeyError:   # deleted meanwhile
                 return
         log.info("recording %s (%s) %s%s", rec_id, rec["channel"]["name"], state, reason and ": " + reason)

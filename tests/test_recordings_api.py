@@ -11,6 +11,7 @@ from unittest import mock
 from app import audit
 from app import main
 from app import server as servermod
+from app.guide import index as guide_index
 from app.recordings import recorder, store
 from tests.test_auth_server import remote
 from tests.test_client_api import PASSWORD
@@ -34,8 +35,14 @@ class RecordingsCase(RelayCase):
         self.addCleanup(usage.stop)
         self.app.users.add("Pat", PASSWORD, "recorder")
         self.app.users.add("Rae", PASSWORD, "recorder")
+        self.ends = int(time.time()) + 1800
+        self.guide(guide_index.Program(channel="x", start=self.ends - 3600, stop=self.ends, title="News", subtitle="Morning",
+                                       desc="The news", image="", program_id="", episode="1.4", genres="News\nTalk"))
         self.viewer = self.token
         self.pat, self.rae, self.admin = (self.login(name)[1]["token"] for name in ("Pat", "Rae", "Keith"))
+
+    def guide(self, *programs):
+        self.app._browser = mock.Mock(**{"programmes.return_value": {3: list(programs)}})
 
     def start(self, token=None, channel=3, seconds=600, **more):
         body = dict({"channel": channel, "end": time.time() + seconds}, **more)
@@ -158,7 +165,8 @@ class RoleTests(RecordingsCase):
         self.assertEqual((status, answer["mine"]), (201, True))
         with self.assertRaises(ValueError):   # the owner is a name no account can have
             self.app.users.add(self.app.recorders.store.get(answer["id"])["owner"], PASSWORD, "recorder")
-        self.assertEqual(self.ask("GET", "/recordings")[1]["recordings"], [answer])
+        row, = self.ask("GET", "/recordings")[1]["recordings"]
+        self.assertEqual(dict(row, duration=answer["duration"]), answer)   # it is still recording
         home = self.ask("POST", "/profiles/select", None, {"name": "default"})[1]["token"]
         # The default user's, as at home without a token: so the same channel again is refused as already its own.
         self.assertEqual(self.ask("POST", "/recordings", home, {"channel": 3, "end": time.time() + 600}),
@@ -248,6 +256,8 @@ class StartTests(RecordingsCase):
         self.poll(answer["id"])
         row, = self.list()
         self.assertAnswer({"recordings": [row]}, "recordings")
+        self.assertGreaterEqual(row["duration"], answer["duration"])
+        row["duration"] = answer["duration"]   # it is still recording
         self.assertEqual(row, dict(answer, systems=["fairplay", "widevine"], playable={"fairplay": True, "widevine": True}))
         self.assertTrue(before <= row["start"] < row["end"])
         self.assertNotIn(TOKEN, json.dumps(row))
@@ -310,6 +320,65 @@ class StartTests(RecordingsCase):
         status, answer = self.start()
         self.assertEqual(status, 201)
         self.assertNotIn("somepass", json.dumps([answer, self.list()]))
+
+
+class ProgramTests(RecordingsCase):
+    def without_end(self):
+        return self.ask("POST", "/recordings", self.pat, {"channel": 3})
+
+    def test_start_copies_the_program_on_now(self):
+        status, answer = self.start()
+        self.assertEqual(status, 201, answer)
+        self.assertEqual((answer["title"], answer["timer"], answer["rotating"]), ("News", None, False))
+        self.assertEqual(answer["program"], self.ask("GET", "/lineups/main/epg?channel=3", self.pat)[1][0])
+        self.assertTrue(answer["program"]["epg_uid"])
+
+    def test_start_without_end_ends_at_the_programs_end_plus_the_pad(self):
+        status, answer = self.without_end()
+        self.assertEqual((status, answer.get("end")), (201, self.ends + 120), answer)
+
+    def test_an_end_from_the_guide_is_at_most_12_hours_ahead(self):
+        self.guide(guide_index.Program(channel="x", start=self.ends - 3600, stop=self.ends + 86400, title="Marathon",
+                                       subtitle="", desc="", image="", program_id="", episode="", genres=""))
+        status, answer = self.without_end()
+        self.assertEqual(status, 201, answer)
+        self.assertLessEqual(answer["end"], time.time() + 12 * 3600)
+
+    def test_start_without_end_and_without_a_program_is_400(self):
+        self.guide()
+        self.assertEqual(self.without_end(), (400, {"error": "end is needed: the guide has no program on this channel now"}))
+        self.assertEqual(self.list(), [])
+
+    def test_no_program_gives_the_channels_name_as_title(self):
+        self.guide()
+        status, answer = self.start()
+        self.assertEqual((status, answer["title"], answer["program"]), (201, "FC One", None))
+
+    def test_a_guide_that_cannot_be_read_is_no_program(self):
+        self.app._browser.programmes.side_effect = OSError("gone")
+        with self.assertLogs("coax.server", "WARNING"):
+            status, answer = self.start()
+        self.assertEqual((status, answer["program"]), (201, None))
+
+    def test_a_recording_from_before_has_a_title_and_a_duration(self):
+        rec_id = self.started()
+        path = os.path.join(self.root, rec_id, "recording.json")
+        with open(path) as handle:
+            recording = json.load(handle)
+        del recording["program"]
+        recording.update(state="done", start=1000.0, end=1600.0)
+        with open(path, "w") as handle:
+            json.dump(recording, handle)
+        row, = self.list()
+        self.assertEqual((row["title"], row["program"], row["duration"], row["rotating"], row["timer"]),
+                         ("FC One", None, 600.0, False, None))
+
+    def test_duration_while_recording_and_once_ended(self):
+        rec_id = self.started()
+        self.app.recorders.store.update(rec_id, start=time.time() - 100)
+        self.assertTrue(100 <= self.list()[0]["duration"] < 160)
+        self.app.recorders.store.update(rec_id, state="done", duration=0)
+        self.assertEqual(self.list()[0]["duration"], 0)
 
 
 class PositionTests(RecordingsCase):

@@ -35,7 +35,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(rec, {
             "id": rec["id"], "owner": "pat", "channel": {"uid": "c1", "name": "Raccoon Network HD"},
             "provider": "p1", "stream": "s1", "start": 100.0, "end": 160.0, "copy": "shared", "systems": [],
-            "key_ids": [], "state": "recording", "reason": "", "refused": [], "tracks": []})
+            "key_ids": [], "state": "recording", "reason": "", "refused": [], "tracks": [], "program": None})
         self.assertEqual(store.Store(self.root).get(rec["id"]), rec)
 
     def test_all_newest_first_and_skips_what_is_not_a_recording(self):
