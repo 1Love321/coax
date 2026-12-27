@@ -177,20 +177,21 @@ class AirsTest(unittest.TestCase):
         with index.Reader("dvr") as reader, mock.patch.object(catalog, "load", saved.get), \
                 mock.patch.object(catalog, "find_stream", return_value={"stream_id": "x"}):
             direct = airs.tuners.keyer(self.cfg)({"provider": "hd", "stream_id": "2.1"})
-            self.assertEqual(airs.other_shows(self.cfg, reader)(GAME), {direct})
+            self.assertEqual(airs.own_shows(self.cfg, reader)(GAME), (set(), {direct}))
 
     def others(self, *programs, game=GAME, **kw):
-        """The streams ruled out for the game, given what the first own channel has on."""
+        """The streams showing the game and those ruled out, given what the first own channel has on."""
         self.write("dvr", *[(self.coax + "1", title, NOW + H) for title in programs], **kw)
         with index.Reader("dvr") as reader:
-            return airs.other_shows(self.cfg, reader)(game)
+            return airs.own_shows(self.cfg, reader)(game)
 
     def test_a_channel_showing_another_game_is_ruled_out(self):
-        self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers"), {("fc", "a")})
-        self.assertEqual(self.others(TITLE), set())
-        self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers", TITLE), set())
-        self.assertEqual(self.others("NFL Football"), set())    # names no teams: not settled
-        self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers", program_id=""), set())
+        self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers"), (set(), {("fc", "a")}))
+        self.assertEqual(self.others(TITLE), ({("fc", "a")}, set()))
+        self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers", TITLE), ({("fc", "a")}, set()))
+        self.assertEqual(self.others("NFL Football"), (set(), set()))    # names no teams: not settled
+        self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers", program_id=""), (set(), set()))
+        self.assertEqual(self.others(TITLE, program_id=""), (set(), set()))    # a listing coax made proves nothing
 
 
 if __name__ == "__main__":

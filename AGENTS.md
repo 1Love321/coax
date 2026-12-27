@@ -100,6 +100,7 @@ app/
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
+    gpu.py           which encoder: VAAPI, NVENC or the CPU, and when to check again
     quality.py       quality limits: the steps under a limit, and Viewer, which picks one from the writes to the viewer
     fmtprobe.py      reads the provider's format (codecs, resolution, frame rate, bitrates) for the Status card
   guide/
@@ -129,9 +130,10 @@ app/
                      TheSportsDB days as normalized games), justwatch.py (JustWatch Sports, per country),
                      index.py (refresh, merge into canonical leagues, teams and games; tree, league, team,
                      games, search). airs.py: which of the user's own channels list a game (Channels DVR guide and
-                     XMLTV, two-team games), whose streams lead its game channel (channels.py)
-                     and which have something else on (other_shows): match.find drops those streams when only the
-                     network matched. match._names_game reads a program: this game, two others, or not settled
+                     XMLTV, two-team games), whose streams lead its game channel (channels.py;
+                     then confirmed sources, then network-name guesses)
+                     and which have the game or something else on (own_shows): match.find puts the first ahead
+                     and drops the others when only the network matched. match._names_game reads a program: this game, two others, or not settled
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
                      tuners.py (one path per antenna tuner channel: through Channels DVR while it is on and has it,
                      else direct; `route`, `keyer`, `dvr_url`, `all_off`, `unique`),
@@ -400,7 +402,9 @@ threads). `hlsloop.py` is the recommended path.
   both engines). **Passthrough** (that is its name; do not rename it to "remux") is `-c copy -copyts`, no GPU.
   Transcoding: whole chain on the GPU (VAAPI `-hwaccel vaapi`, `deinterlace_vaapi`,
   `scale_vaapi`, `h264_vaapi`; NVIDIA CUDA decode, `bwdif_cuda`, `scale_cuda`, `h264_nvenc`), falling back to CPU
-  decode (`GPUDEC`) if GPU decode fails. Audio goes through `aslots.Feeder` (in `put()`): it rewrites the PMT so
+  decode (`GPUDEC`) if GPU decode fails. `gpu.py` finds the GPU, for both engines and `watch.py`: checked again every
+  15 minutes (when a stream starts) if there ever was one, else only when coax starts (`startup()` in `main`).
+  Audio goes through `aslots.Feeder` (in `put()`): it rewrites the PMT so
   the provider's audio tracks are replaced by fixed inputs, one per exact decoded format (`aslots.SLOTS`:
   AC-3 2.0/5.1/1.0/5.0, E-AC-3 2.0/5.1, AAC LC 2.0 48/44.1 kHz, 5.1, mono, HE-AAC 48/44.1, HE-AAC v2, MPEG audio
   2.0/mono, LATM, DTS 5.1; PIDs 0x1FC0+), cuts the chosen track into frames (`aframes.frame`) and sends each to
@@ -1145,10 +1149,12 @@ Stream ids, URLs and credentials never reach the browser.
   (`pvr.drm_sources`, the main stream only), an end at most 12 hours ahead (`RECORD_AHEAD`). A disk already under `store.FLOOR` (5 GB free) is
   refused before the source is asked. `recorder.shared_copy` needs a license address for FairPlay and for Widevine in the
   FastChannels entry, then asks the relay for the FairPlay play address and takes it only when every protected segment of
-  the first video playlist has both a FairPlay and a Widevine key on fMP4. Else 409 with the reason. The same owner and
+  every track's playlist (each quality level, and each audio track with a playlist of its own) has both a FairPlay and
+  a Widevine key on fMP4; a quality level needs at least one protected segment, and a playlist that lists nothing yet
+  is no copy. Else 409 with the reason. The same owner and
   stream is refused while the first is still recording; two owners get two recordings.
 - The recorder thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
-  segments with their key lines, starting with the newest 3 and going on by media sequence number. A missing segment
+  segments with their key lines, four tracks at a time (`WORKERS`; one request at a time fell behind a real source), starting with the newest 3 and going on by media sequence number. A missing segment
   and a window that moved past what is saved become a discontinuity. So does a protected segment that arrives later
   without both keys on fMP4 (`hls.on_every_device`): it is not fetched and its key lines are not written; clear segments
   are saved. It asks FastChannels for fresh addresses when a playlist fails or nothing is new for 60 s. It ends at

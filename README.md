@@ -2241,7 +2241,7 @@ sides is found in your providers' Netflix or PPV groups when a stream there name
 found only by a stream or guide listing named for it. A dated PPV feed can say *Haney vs. Paro* when the schedule
 says *Devin Haney vs Liam Paro*. A numbered card still needs its number. For a slot like *8pm AEW Worlds End*,
 coax uses the group's time zone and the day that name first appeared on the slot.
-*Watch* plays it live through a provider line, and *Add to guide* (or *Record*) puts it on its own game channel
+*Watch* plays it live through a provider line, on the stream its game channel starts on, and *Add to guide* (or *Record*) puts it on its own game channel
 like the rest. A schedule coax reads (ESPN, JustWatch Sports or
 TheSportsDB) puts the game on the page; playing it needs a stream for it in a provider you have switched on, and
 without one the row reads *No source*.
@@ -2264,7 +2264,8 @@ Coax leaves gaps for later additions. Existing channels keep their numbers, so a
 outside its group if no number fits between the surrounding leagues.
 
 **Which stream a game channel plays.** Your own channels whose guide lists the game (both teams, starting within
-half an hour of it) come first, lowest channel number first, then every other source as backups. A game that is on
+half an hour of it) come first, lowest channel number first, then every other source as backups: those confirmed by a
+dated name or a guide listing, then those picked only by their network or package, each in the provider priority order. A game that is on
 keeps its first stream while that stream is still matched or listed, or is an antenna. A game channel
 tunes and fails over in that order, with blocked and recently failed streams last. The guide read is Channels DVR's,
 and a channel's XMLTV listing; without Channels DVR, only XMLTV channels can come first. 4K and disabled streams
@@ -2897,6 +2898,11 @@ transcoding with Intel/AMD graphics (VAAPI)
 transcoding with NVIDIA graphics (NVENC)
 transcoding with the CPU (no hardware encoder found)
 ```
+
+coax looks for a GPU when it starts. If it finds one, it checks it again every 15 minutes, when a stream starts, and uses
+the CPU while the GPU is gone. For up to 15 minutes after a GPU disappears, transcoded channels may fail to start; a
+stream already playing on the CPU stays there until the next tune. If coax finds no GPU, it does not look again until
+it restarts, so restart coax after adding one.
 
 ### Intel
 

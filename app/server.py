@@ -1114,19 +1114,22 @@ def channel_fields_from_stream(provider_id, stream, event=False):
     }
 
 
-def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
+def sports_game(g, follows=(frozenset(), frozenset()), picked=None, first=None):
     """A sports index game for the browser: only the listed fields, its league and teams marked "in_guide" from
     follows (league keys, team keys), each stream source cut to who carries it and why, a motorsport game's
     "session" and its league's "sessions" (from picked, app.sports.guide.sessions; None when not in the guide),
-    and "watch": the Guide page row and feed of its best non-UHD source, None without one. The
+    and "watch": the Guide page row and feed of first (what its game channel starts on), else of its best non-UHD
+    source, None without one. The
     stream id is the one the Guide page's rows and the watch page's address already carry; URLs and credentials never
     leave the server."""
     match = lazy("app.sports.match")
     # A cached index can still contain UHD feeds until the next successful match.
     sources = [s for s in g["sources"] if not match.is_uhd(s)]
+    if first:    # the badge and the list lead with what Watch plays
+        sources.sort(key=lambda s: (str(s.get("provider")), str(s.get("stream_id"))) != (str(first["provider"]), str(first["stream_id"])))
     # the networks carrying it, by the matcher's US-for-display rule, de-duplicated there
     on = [c["name"] for c in match.us_broadcasts(g.get("broadcasts"))]
-    best = sources[0] if sources else None
+    best = first or (sources[0] if sources else None)
     watch = None
     if best and best.get("provider") and best.get("stream_id") not in (None, ""):
         pid, sid = str(best["provider"]), str(best["stream_id"])
@@ -5909,8 +5912,8 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def _sports_games(games, plan, follows, picked):
         record = lazy("app.sports.record")
-        held = record.requests()
-        return [dict(sports_game(g, follows, picked), guide=plan.get(g["key"]), record=record.public(held.get(g["key"])))
+        held, first = record.requests(), lazy("app.sports.channels").first_streams()
+        return [dict(sports_game(g, follows, picked, first.get(g["key"])), guide=plan.get(g["key"]), record=record.public(held.get(g["key"])))
                 for g in games]
 
     def h_sports_league(self):
@@ -6019,7 +6022,7 @@ class Handler(BaseHTTPRequestHandler):
         games = [g for g in games if f.game(sport, (info.get(g["league_key"]) or {}).get("country", ""),
                                             g["league_key"], [t["key"] for t in g["teams"]])]
         record = lazy("app.sports.record")
-        held = record.requests(now)
+        held, first = record.requests(now), lazy("app.sports.channels").first_streams()
         leagues, clubs = {}, {}
         # a pinned club by its own country: one of a hidden country stays hidden, also when it plays abroad
         fav_teams = {k for k, t in index.teams_of(fav_teams).items() if f.team(sport, t["country"], k)}
@@ -6031,7 +6034,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "pinned": g["league_key"] in fav_leagues, "games": []}
                                      # a motorsport league's session filter: what is picked, None when not in the guide
                                      | ({"sessions": picked.get(g["league_key"])} if sport == "Motorsport" else {}))
-            shown = dict(sports_game(g, follows, picked), guide=plan.get(g["key"]),
+            shown = dict(sports_game(g, follows, picked, first.get(g["key"])), guide=plan.get(g["key"]),
                          record=record.public(held.get(g["key"])))
             row["games"].append(shown)
             for t in g["teams"]:

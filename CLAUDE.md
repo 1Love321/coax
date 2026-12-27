@@ -260,9 +260,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   the reserve absorbs is ignored. Block for long periods (12 h, 24 h, 3 days), never delete. Only a proven
   stream (10 clean minutes) becomes main. Move once, never rubber-band. Notifications go to the bell with Undo.
 - **Provider priority is the order of the Providers page** (Dec 9; game channels excepted, Dec 26, 2026). A game
-  channel plays the user's own channels that list the game, lowest number first, then the other sources, and tunes and
-  fails over in that stored order. A game that is on keeps its first stream (while it is still matched or listed, or
-  is a tuner). Elsewhere Auto-match saves backups in the Providers order (your own
+  channel plays the user's own channels that list the game, lowest number first, then the other sources (those
+  confirmed to have the game before network-name guesses, Dec 27, 2026; the Sports page's sources too), and tunes and fails over in that stored
+  order. A game that is on keeps its first stream (while it is still matched or listed, or is a tuner). Elsewhere Auto-match saves backups in the Providers order (your own
   order still wins), and a main stream from the channel's top-priority provider is never moved below a
   lower-priority provider's stream; only a proven stream of the same provider may take its place.
 - **Antenna: Channels DVR plays its own tuner; everyone else plays through coax** (Dec 26, 2026, replacing Dec 9's
@@ -675,36 +675,38 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   nothing was run in a real Kodi, Widevine through the relay included.
 - Client API limits: a channel no lineup serves as HLS goes to apps as MPEG-TS only, which AVPlayer cannot play; the
   recorder role adds only recordings of protected channels; *Open in VLC* gets 401 with Require sign-in at home on.
-- Recordings of protected channels (step 1), Dec 25: tested offline only. One offline end to end (real server and
-  recorder thread, made-up segment bytes, a fake fetch in place of the source) served every saved segment of both
-  systems byte for byte; `ffprobe` read the playlist and stopped at the made-up key. No license or certificate route
-  was called, and nothing was decrypted or played. Not run:
-  - 10 minutes recorded from a real protected channel on the home FastChannels;
-  - that recording played the same day in Chrome (Widevine), on the iPhone XR and on an Apple TV (FairPlay);
+- Recordings of protected channels (step 1): run on production Dec 27 (`RECORDINGS_FOLDER` set there, the
+  entrypoint gave the empty folder to coax). 10 minutes of one protected channel of the home FastChannels (eight
+  quality levels, two audio tracks) ended done, 610 s on every track, no gaps, 1.5 GB (about 9 GB an hour). Played
+  through coax's own routes from a test page, while recording and after: Chrome (Widevine) and Safari on a Mac
+  (FairPlay, certificate and license through coax, the content ID made by the page from the key address), each
+  resuming at the position the other saved. Safari's picture was not looked at (its frame counter read 20 to 45
+  frames a play while the position moved in real time). Found there: one request at a time took about 0.8 s a
+  segment, so segments were saved at 86% of real time and the recording ended 127 s late; tracks are now saved four
+  at a time (`WORKERS`), tested offline only, not yet run on production. Not run:
+  - a play on the iPhone XR or an Apple TV (the Apple app has no recordings screen), or in any coax app;
   - resuming from the phone on another device;
   - playing it again a day and a week later. The week-old play is the gate for a release: nobody has played a
-    protected recording older than about 10 hours;
-  - a real FastChannels or a real license through these routes;
-  - the `/recordings` mount in a container (the entrypoint's owner and group handling was run only by its test,
-    with the system tools faked).
+    protected recording made through coax that is older than a few minutes (saved segments of two sources played
+    with fresh Widevine licenses about 24 hours later, outside coax);
+  - a recording longer than 10 minutes, or two at once.
   Needs FastChannels: its FairPlay license proxy answers 502 for every source failure, so a FairPlay refusal is never
   marked; a source whose FairPlay server wants the content ID without `skd://` needs `fairplay_content_id` sent.
   To settle before a release:
   - tracks are not lined up with each other: each starts at its own newest three segments, every playlist starts at
     sequence 0 and no `EXT-X-PROGRAM-DATE-TIME` is kept. A player that syncs audio and video by sequence number rather
     than by timestamps could be a segment off; not checked on any player;
-  - only the first video playlist is checked at the start. A separate audio track or another quality level that
-    never has both systems is left out from start to end, and the recording still lists as playable (an audio track
-    left empty this way was reproduced offline). A source that goes to one key system for good after the start gives a
-    recording that ends done with only its first segments, the one sign being a log line;
+  - every track's playlist is checked at the start (Dec 26), so one more request per quality level and audio track
+    before a recording begins, and one track that does not answer refuses the start. A source that goes to one key
+    system for good after the start gives a recording that ends done with only its first segments, the one sign being
+    a log line;
   - the client API document does not list the full disk among the reasons a start is refused;
   - `capabilities` and every recordings route stat the recordings folder on each request, so a recordings share that
     hangs holds up every app's start;
   - a playlist coax cannot read for 300 s ends the recording for good, and several missing segments in a row are held
     300 s each;
   - a stalled track asks FastChannels for the manifest again every 60 s until the end;
-  - two users recording one channel are two streams on the source;
-  - nobody has measured the disk a recording of every quality level takes.
+  - two users recording one channel are two streams on the source.
   Known limits:
   - a gap is marked per track, so one in only the audio or only the video of separate tracks can put them out of line
     on some players;
@@ -713,14 +715,19 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - an unreadable FastChannels state answers 410;
   - the owner is the account name (accounts have no id); with sign-in at home off, a request at home without a device
     token is an admin and can record, list, play and delete every recording.
-- Antenna routing, signal and game order (Dec 26, 2026): tested offline only. Not run:
-  - with a real tuner playing through coax, or against real signal trouble;
-  - a coax restart while Channels DVR plays its own tuner address (a one-channel test source played and recorded
-    60 s of it on Dec 26, signal figures included, without coax in the path; coax's own playlist was not used);
+- Antenna routing, signal and game order (Dec 26, 2026). Run on production Dec 27, one channel, from the server
+  itself: 50 s through Channels DVR from coax's own playlist with a coax restart partway, no gap; and through coax,
+  MPEG-2 to 1080p60 H.264, 42 s on the CPU (about three cores) with no gap, and 32 s on VAAPI (the log showed no
+  problem; the output was not checked). Not run:
+  - against real signal trouble, or on a real TV or phone;
+  - several antenna channels transcoding at once;
   - whether `signal.count` keeps rising with no lock (if not, a
     total loss gives no switch through the DVR; the frozen-engine path still applies), and its answer when all tuners
     are busy;
-  - the GPU paths, and a player across the switch.
+  - NVENC, and a player across the switch.
+- The GPU recheck (`app/engine/gpu.py`, Dec 27, 2026) was tested with a faked check only, not with a GPU that really
+  disappears. On the production server the GPU device belonged to root only until Dec 27, so everything transcoded
+  there before that ran on the CPU.
 - Antenna known limits:
   - a tuner stream that answers an HTTP error before video is never charged to Smart Standby, a channel that always
     fails that way included;
