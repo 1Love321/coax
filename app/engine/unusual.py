@@ -16,7 +16,10 @@ MP4A = re.compile(rb"esds.{4}\x03[\x80-\xff]{0,3}.{4}\x04[\x80-\xff]{0,3}.(.)", 
 
 
 def _verdict(video, sounds, plain):
-    """video: an unusual codec or "". Sound counts only when there is no ordinary track beside it."""
+    """video: an unusual codec or "". Sound counts only when there is no ordinary track beside it.
+    AV1 is never converted, whatever its sound: too much work for the computer coax runs on."""
+    if video == "AV1":
+        return ""
     return " and ".join(([video + " video"] if video else []) + ([sounds[0] + " sound"] if sounds and not plain else []))
 
 
