@@ -19,6 +19,7 @@ import urllib.parse
 import uuid
 
 from app import ffvideo
+from app.engine import gpu
 
 log = logging.getLogger("coax.watch")
 
@@ -531,7 +532,7 @@ class Watches:
     def __init__(self, get_hub, get_config, hw=None):
         self.get_hub = get_hub
         self.get_config = get_config
-        self.hw = hw                    # "vaapi", "nvenc" or "cpu"; found on first use
+        self.hw = hw                    # "vaapi", "nvenc" or "cpu"; None asks gpu.detect at each open
         self.make_pipe = Pipe
         self.dvr_source = dvr_stream
         self._watches = {}
@@ -545,12 +546,7 @@ class Watches:
         return uuid.uuid4().hex
 
     def _hw(self):
-        if self.hw is None:
-            try:
-                self.hw = ffvideo.detect_hw(_ffmpeg())
-            except Exception:  # noqa: BLE001
-                self.hw = "cpu"
-        return self.hw
+        return self.hw or gpu.detect(_ffmpeg())
 
     def _prune(self):
         now = time.monotonic()

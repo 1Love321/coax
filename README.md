@@ -2892,6 +2892,11 @@ transcoding with NVIDIA graphics (NVENC)
 transcoding with the CPU (no hardware encoder found)
 ```
 
+coax looks for a GPU when it starts. If it finds one, it checks it again every 15 minutes, when a stream starts, and uses
+the CPU while the GPU is gone. For up to 15 minutes after a GPU disappears, transcoded channels may fail to start; a
+stream already playing on the CPU stays there until the next tune. If coax finds no GPU, it does not look again until
+it restarts, so restart coax after adding one.
+
 ### Intel
 
 The image includes `intel-media-va-driver-non-free` (Broadwell and newer) and `i965-va-driver` (older

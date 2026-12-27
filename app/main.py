@@ -15,6 +15,8 @@ import time
 
 from app import config as configmod
 from app import server as servermod
+from app import watch as watchmod
+from app.engine import gpu
 
 log = logging.getLogger("coax")
 
@@ -329,6 +331,7 @@ def main(argv=None):
         importlib.import_module("app.cleanup").start(store, os.path.dirname(os.path.abspath(path)))
     except Exception:  # noqa: BLE001 - cleanup is optional
         log.exception("cleanup scheduler failed to start")
+    threading.Thread(target=gpu.startup, args=(watchmod._ffmpeg(),), name="gpu-check", daemon=True).start()
     try:
         httpd = servermod.make_server(app, "", port)
     except OSError as exc:
