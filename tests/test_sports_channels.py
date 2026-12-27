@@ -95,6 +95,19 @@ class ChannelsTest(unittest.TestCase):
                                  {"sources": [{"provider": "p2", "stream_id": "slot", "name": "slot", "evidence": True}]}], cfg())
         self.assertEqual([s["stream_id"] for s in got], ["slot", "stored"])
 
+    def test_only_a_stream_known_to_have_the_game_is_sure(self):
+        def ref(sid, **kw):
+            return {"provider": "p1", "stream_id": sid, "name": sid, **kw}
+        got = channels._streams([{"sources": [ref("slot", evidence=True), ref("guess"), ref("was", sure=True)]}], cfg(),
+                                lead=[ref("own", sure=True), ref("own-backup", sure=False)])
+        self.assertEqual({s["stream_id"] for s in got if s.get("sure")}, {"own", "slot"})
+        # of the user's own channel that lists the game, the stream it starts on; a backup can be another station's feed
+        config, g = cfg(("league", "l/epl")), game("g1", NOW + 2 * H)
+        own = {"id": 1, "streams": [{"provider": "p1", "stream_id": "a"}, {"provider": "p2", "stream_id": "b"}]}
+        with mock.patch.object(channels.airs, "channels", return_value={"g1": [own]}):
+            got = channels.plan(config, NOW, games=[g])["6000"]["streams"]
+        self.assertEqual([(s["stream_id"], bool(s.get("sure"))) for s in got], [("a", True), ("b", False)])
+
     def test_first_streams_names_what_each_channel_starts_on(self):
         channels.plan(cfg(("league", "l/epl")), NOW, games=[game("g1", NOW + 2 * H, sources=[("p1", "1", "A"), ("p2", "2", "B")]),
                                                             game("g2", NOW + 2 * H, sources=[])])

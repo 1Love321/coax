@@ -143,7 +143,7 @@ class StubSession:
 class StubHub:
     def __init__(self, get_config):
         self.get_config = get_config
-        self.closed = []
+        self.closed, self._limited = [], {}
         self.chunks = [b"G" * 188 * 10] * 5
 
     at_limit = False
@@ -156,6 +156,9 @@ class StubHub:
             if channel["uuid"] == uuid and channel["enabled"]:
                 return (None, True) if self.at_limit else (StubSession(self.chunks, self), False)
         return None, False
+
+    def view(self, uuid, ip, ua):
+        return self.tune(uuid, ip, ua)
 
     def open(self, uuid, ip, ua):
         return self.tune(uuid, ip, ua)[0]
@@ -1105,6 +1108,40 @@ class StatusAndLog(ApiTestCase):
         self.assertEqual(clients[0]["connected"], 5)
         self.assertNotIn("host", clients[1])                  # not looked up yet: shown bare
 
+    def test_an_engine_is_told_every_channel_its_stream_is_for(self):
+        import urllib.request
+        for name in ("Ch 1", "Ch 2"):
+            self.store.update(lambda cfg: cfg["channels"].append(configmod.new_channel(cfg, {"name": name})))
+        ids = [c["id"] for c in self.store.get()["channels"]][:2]
+        asked = []
+
+        def viewed(channel_id, instance=None):
+            asked.append(instance)
+            return found
+        self.hub.viewed = viewed
+        for found, said, expect in ((ids[::-1], "1", (ids[1], [ids[0]])), ([424242, ids[0]], "0", (ids[0], [])), ([], None, (ids[0], []))):
+            with self.subTest(found=found):
+                req = urllib.request.Request("http://127.0.0.1:%d/internal/channels/%d" % (self.httpd.server_port, ids[0]),
+                                             headers={"X-Coax-Session": said} if said else {})
+                with urllib.request.urlopen(req) as r:
+                    got = json.load(r)
+                uuid = {c["id"]: c["uuid"] for c in self.store.get()["channels"]}
+                self.assertEqual((got["uuid"], got["shared"]), (uuid[expect[0]], [uuid[i] for i in expect[1]]))
+        self.assertEqual(asked, [1, 0, None])
+
+    def test_status_names_everyone_on_a_shared_stream(self):
+        real = self.app.store.get()
+        self.app.store.get = lambda: dict(real, channels_dvr={"url": "http://192.168.1.10:8089"}, lineups=[{"id": "main"}])
+        self.hub.status = lambda: [{"channel_id": 1, "channel": "One", "clients": [
+            {"ip": "192.168.1.10", "channel_id": 1}, {"ip": "192.168.1.30", "channel_id": 1},
+            {"ip": "192.168.1.10", "channel_id": 2, "channel": "Two"}, {"ip": "192.168.1.31", "channel_id": 3, "channel": "Three"}]}]
+        den, loft = ({"name": n, "ip": "", "device": "", "platform": ""} for n in ("Den", "Loft"))
+        with unittest.mock.patch.object(servermod.viewers, "dvr_watchers", return_value={1: [den], 2: [loft]}), \
+                unittest.mock.patch.object(servermod.viewers, "describe", return_value={}):
+            rows = self.request("GET", "/api/status")[1]["sessions"][0]["watchers"]
+        self.assertEqual([(r.get("name") or r["ip"], r.get("channel")) for r in rows],
+                         [("Den", None), ("192.168.1.30", None), ("Loft", "Two"), ("192.168.1.31", "Three")])
+
     def test_status_keeps_an_apps_own_row_on_a_channel_the_dvr_plays_itself(self):
         cfg = {"channels_dvr": {"url": "http://192.168.1.10:8089"}, "lineups": [{"id": "main"}],
                "providers": [{"id": "d1", "type": "dvrhdhr", "server": "http://192.168.1.10:8089"}],
@@ -1178,7 +1215,7 @@ class InternalAndStream(ApiTestCase):
         class RoutedHub:
             _backup_routes = {}
 
-            def backup_streams(self, channel_id):
+            def backup_streams(self, channel_id, instance=None):
                 RoutedHub._backup_routes = {}          # what a concurrent request for the channel leaves behind
                 return [("http://backup/a", "warp:1080"), ("http://backup/b", "")]
 

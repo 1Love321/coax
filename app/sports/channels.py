@@ -166,11 +166,15 @@ def _streams(parts, config, fc_catalogs=None, candidates=None, lead=()):
     if any(s.get("name") for s in found):
         found.sort(key=lambda s: (not s.get("evidence"), order.get(str(s.get("provider")), len(order))))
     refs, seen = [], set()
+    # sure: known to have the game now, so a viewer can be put on it when it is already playing (hub._playing_for).
+    # A stored ref's own mark is not taken over: what proved it can be gone.
+    sure = {key(s) for s in found if s.get("evidence")} | {key(s) for s in lead if s.get("sure")}
     for s in [*lead, *found]:
         k = key(s)
         if k not in seen and k not in off:
             seen.add(k)
-            refs.append({"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))})
+            refs.append({"provider": s.get("provider"), "stream_id": str(s.get("stream_id")),
+                         **({"sure": True} if k in sure else {})})
     # Keep matched refs for rechecking stored games even after they leave the index.
     if candidates is not None:
         candidates.extend(refs)
@@ -295,11 +299,13 @@ def _plan(config, now, health, games):
         if cid is None:
             cid, next_id = next_id, next_id + 1
         candidates = []
-        lead_refs = airs.first(config, list({c["id"]: c for g in parts for c in airing.get(g["key"], [])}.values()))
+        # Of the user's own channels that list the game, the stream each starts on is sure; a backup can be another station's.
+        lead_refs = [dict(s, sure=not i) for c in {c["id"]: c for g in parts for c in airing.get(g["key"], [])}.values()
+                     for i, s in enumerate(airs.first(config, [c]))]
         if now >= parts[0]["start"]:    # a game that is on keeps its first stream (its playlist address can depend on it)
             # only while something still says it is this game: an event slot can be renamed to another one
             still = {via(s) for s in lead_refs + [s for g in parts for s in g.get("sources") or [] if not is_uhd(s)]}
-            kept = [s for s in ((before.get(game_key) or {}).get("streams") or [])[:1]
+            kept = [dict(s, sure=False) for s in ((before.get(game_key) or {}).get("streams") or [])[:1]
                     if via(s)[0] in on and (via(s)[0] in tuners or via(s) in still)]
             lead_refs = kept + lead_refs
         streams = _streams(parts, config, fc_catalogs, candidates, lead_refs)

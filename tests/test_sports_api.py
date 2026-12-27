@@ -314,7 +314,7 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual(self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})[0], 200)
         self.assertEqual([(c["uuid"], c["name"], c["streams"]) for c in channels.channels()],
                          [("game-6000", "Arsenal v Chelsea", []),
-                          ("game-6250", "Bournemouth v Arsenal", [{"provider": "p1", "stream_id": "777"}])])
+                          ("game-6250", "Bournemouth v Arsenal", [{"provider": "p1", "stream_id": "777", "sure": True}])])
         with open(channels.path(), encoding="utf-8") as f:
             self.assertNotIn(SECRET_URL, f.read())
         # the page reads the stored numbers: the same as the playlist

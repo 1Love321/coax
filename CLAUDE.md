@@ -212,10 +212,14 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   keyframe, correct the audio lead. Never live speed commands (`atempo` loses about 20 ms per command; a
   motion-following rate put audio 10 s off). Never change pitch, never let audio lead early. "Why 3%" stays in
   the README. (HISTORY 3.7, A.6, A.7)
-- **Hub = ah4c model:** one DVR connection, one engine, one line slot, kill then release. No fan-out (Channels
-  shares its own tuner). Two DVR clients on one channel use two slots (accepted). Reopened Dec 22, 2026 for client app
-  and recorder sessions only, and not built: an app's MPEG-TS play is one engine and one slot too (HLS players
-  already share the channel's one serving session). Channels DVR's path stays as is.
+- **Hub = ah4c model, with shared streams:** one playing stream, one engine, one line slot, kill then release. Until
+  Dec 27, 2026 every connection had its own engine ("no fan-out"); reversed on the maintainer's go after two viewers
+  held two connections to one source stream for hours, on NFL Network and on that game's channel. Now a tune joins a
+  stream that is already playing when it is the one the tune would pick (for a game channel: any stream sure to have
+  the game), whoever opened it: Channels DVR, an app, Plex. A recording gets its own stream while a line is free. Not
+  shared: HLS and MPEG-TS viewers of one channel, a browser watch, a protected (DRM)
+  play. A quality limit is the viewer's, never the stream's (the maintainer, Dec 27): the shared stream comes from the
+  provider once and unlimited, and coax encodes it again for that viewer alone.
 - **Auto-match suggestions are a holding pattern, never approval.** Checked suggestions are kept (on the server,
   across reloads, devices and restarts) until Save or Discard; nothing applies them for you. The old autosave
   that applied checked items was removed (it approved checked items instead of just keeping them
@@ -763,10 +767,20 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     line being checked can be refused for up to 10 s;
   - the direct-to-DVR routing starts once the direct tuner's catalog has been read (at startup for one saved without
     its device id);
-  - idle per-channel figures are read only from a directly added tuner; the 7-day history only while coax plays;
-  - with two sessions on a channel, a backup that dies on the ordinary stuck path waits for the retunes.
+  - idle per-channel figures are read only from a directly added tuner; the 7-day history only while coax plays.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
-- Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
+- Shared streams (`app/share.py`), Dec 27: run offline only (real server, hub and engines on local HLS and MPEG-TS feeds:
+  a join, the first viewer leaving, an engine killed after that, a Switch, a stalled viewer). Not run: against a real
+  Channels DVR, on a player, or a real recording. Known limits:
+  - two tunes in the same instant are two streams (the first has no video yet);
+  - an MPEG-TS viewer does not join a stream played as HLS, nor the other way round;
+  - two of the user's own channels airing one game on different source streams, each picked by hand, are two streams;
+  - a Switch moves everyone on the stream, a recording included (one others joined, one that started on a channel already
+    shared, or one that found no free line);
+  - a limited viewer costs an encode of their own, with Transcode on a second one; with Transcode off the shared stream
+    passes through, so it does not fail over once video has flowed, for a limited viewer either;
+  - the limited viewer's engine (Dec 27) was run with ffmpeg 8.1.3 on a Mac, on the CPU only: no GPU, no player;
+  - in passthrough a viewer who is left on a stream its channel does not have stays there when the formats differ.
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real
   engine, a local 4 s HLS feed, a 24 s feed pause), never on a Channels DVR. Not tested on a player: the
   `EXT-X-DISCONTINUITY` at a failover, a Switch on a serving session, and how Channels DVR takes a window that

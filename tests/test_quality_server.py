@@ -80,6 +80,18 @@ class LimitedStreamTests(_MediaTokenCase):
         self.assertEqual((limit_of("home", (480, 900)), limit_of("home", (1080, 0)), limit_of(None, (0, 900))),
                          ((480, 900), (720, 0), (0, 900)))     # never above what the address asked for
 
+    def test_a_viewers_engine_reads_its_place_from_coax(self):
+        key, viewer = "0" * 32, mock.Mock(over=lambda: False, tap=lambda: iter([b"G" * 188, b"G" * 188]))
+        path = "/internal/viewers/" + key
+        self.assertEqual(self.get(path)[0], 404)
+        self.hub._limited[key] = viewer
+        self.assertEqual(self.get(path), (200, "G" * 376))
+        with remote():
+            self.assertEqual(self.get(path)[0], 401)
+        self.assertEqual(self.raw("GET", path, port=self.start_tunnel())[0], 401)
+        viewer.over = lambda: True
+        self.assertEqual(self.get(path)[0], 404)
+
     def test_a_bad_value_takes_no_line(self):
         self.hub.tune = mock.Mock(side_effect=AssertionError("tuned"))
         for query in ("max_height=", "max_height=143", "max_height=2161", "max_height=720p", "max_height=72.5", "max_kbps=499",
@@ -146,12 +158,17 @@ class ConfigTests(unittest.TestCase):
 
 
 class HubLimitTests(unittest.TestCase):
-    def setUp(self):
-        hubmod.RESTART_DELAY = 0.05
+    """The engine of a viewer with a limit (hub.LimitedEngine), beside the one that has the provider's line."""
+    AAC = {"video": "H.264 · 1280x720 · 59.94 fps · 4.1 Mbps", "audio": "AAC-LC · 48 kHz stereo · 128 kbps"}
 
-    def play(self, limit, **kw):
-        """(hub, session, its reader, [the environment of every engine it starts]) of a channel with two streams."""
-        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a"), ("p1", "b")])], **kw)
+    def setUp(self):
+        patch = mock.patch.object(hubmod, "RESTART_DELAY", 0.05)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def play(self, limit, place="home", **kw):
+        """(hub, viewer, its reader, [the environment of every engine started]) of a channel."""
+        cfg = config([provider("p1", 1)], [channel(1, [("p1", "a")])], **kw)
         hub = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
         envs, popen = [], hubmod.subprocess.Popen
 
@@ -161,117 +178,108 @@ class HubLimitTests(unittest.TestCase):
         patch = mock.patch.object(hubmod.subprocess, "Popen", start)
         patch.start()
         self.addCleanup(patch.stop)
-        s = hub.open("uuid-1", "ip", "ua")
-        self.addCleanup(s.close)
-        if limit:
-            s.limit_to(limit)
-        r = Reader(s)
+        v, _full = hub.view("uuid-1", "ip", "ua")
+        self.addCleanup(v.close)
+        self.server = limit
+        v.limit_by((place, (0, 0)), lambda place, asked: self.server if place else None)
+        r = Reader(v)
         r.start()
         self.assertTrue(wait_for(lambda: r.bytes > 188 * 50))
-        return hub, s, r, envs
-
-    def test_nothing_without_a_limit(self):
-        with mock.patch.dict(hubmod.os.environ, {"COAX_LIMIT": "480:0"}):
-            _hub, s, _r, envs = self.play(None, transcode="off")
-        self.assertFalse({"COAX_LIMIT", "COAX_TRANSCODE"} & set(envs[0]))
-        self.assertIsNone(s.tc_preset)
-
-    def test_a_limit_transcodes_and_outlives_every_engine(self):
-        hub, s, r, envs = self.play((720, 3000), transcode="off")
-        hub.switch(1, 0, "p1", "b")                      # a hand switch: no format check, the format stays
-        self.assertTrue(wait_for(lambda: len(envs) == 2))
-        self.assertTrue(wait_for(lambda: s.proc is not None and s.proc.poll() is None))
-        s._kill(s.proc, close_stdout=False)              # and a crash
-        self.assertTrue(wait_for(lambda: len(envs) == 3))
-        self.assertEqual([(e["COAX_LIMIT"], e["COAX_TRANSCODE"], e.get("COAX_RESTART")) for e in envs],
-                         [("720:3000", "1080p60", None), ("720:3000", "1080p60", "1"), ("720:3000", "1080p60", "1")])
-
-    def test_the_preset_of_settings_stays(self):
-        _hub, _s, _r, envs = self.play((0, 3000), transcode="720p50")
-        self.assertEqual(envs[0]["COAX_TRANSCODE"], "720p50")
-
-    def test_the_engines_lines(self):
-        hub, s, _r, _envs = self.play((0, 8000), transcode="off")
-        health = mock.patch.object(hub, "_health", side_effect=AssertionError("a step is not the stream's fault"))
-        with health:
-            for name in ("hlsloop", "tsloop"):
-                s._watch("[%s stream] quality: 1080p60, 8.0 Mbps" % name)
-                self.assertEqual(hub.status()[0]["transcode"]["profile"], "1080p60, 8.0 Mbps")
-                s._watch("[%s stream] restarting remuxer: the viewer's connection is slow; now 480p30, 1.5 Mbps" % name)
-                self.assertEqual(s.events[-1]["text"], "The viewer's connection could not keep up; now 480p30, 1.5 Mbps")
-                s._watch("[%s stream] restarting remuxer: the viewer's connection is keeping up; now 540p30, 2.5 Mbps" % name)
-                self.assertEqual((s.events[-1]["kind"], s.events[-1]["level"]), ("speed", "ok"))
-        self.assertFalse(s.slow)
-
-
-class LimitByTests(unittest.TestCase):
-    """Session.limit_by itself, as h_stream calls it between the tune and the first byte."""
-    def test_the_viewer_is_known_before_its_engine_starts(self):
-        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a")])], transcode="off")
-        for limits, limit, preset in (({"home": (720, 0)}, (720, 0), "1080p60"), ({}, None, None)):
-            hub = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
-            s = hub.open("uuid-1", "ip", "ua")
-            self.addCleanup(s.close)
-            asked = []
-
-            def limit_of(place, own):
-                asked.append((place, own, s._lock.locked()))      # a save cannot come between the look and the use
-                return limits.get(place)
-            s.limit_by(("home", (0, 900)), limit_of)
-            self.assertEqual((s.limit, s.tc_preset, s.viewer), (limit, preset, ("home", (0, 900))))
-            self.assertEqual(asked, [("home", (0, 900), True)])
-            limits["home"] = (480, 0)
-            hub.relimit(limit_of)                                 # before the first engine: it only has to start with it
-            self.assertEqual((s.limit, s.spawns, s.limit_msg), ((480, 0), 0, None))
-
-
-class RelimitTests(HubLimitTests):
-    """Settings change while a stream plays."""
-    AAC = {"video": "H.264 · 1280x720 · 59.94 fps · 4.1 Mbps", "audio": "AAC-LC · 48 kHz stereo · 128 kbps"}
-
-    def play(self, limit, viewer=("home", (0, 0)), **kw):
-        hub, s, r, envs = super().play(None, **kw)
-        self.server = limit
-        s.viewer = viewer
-        s.input_fmt = dict(self.AAC)
-        return hub, s, r, envs
+        v.session.input_fmt = dict(self.AAC)
+        return hub, v, r, envs
 
     def limit(self, hub, limit):
         self.server = limit
         # The places as App.limit_of has them: Channels DVR and other machines at home have none.
         hub.relimit(lambda place, asked: self.server if place else None)
 
-    def test_an_unlimited_stream_gets_a_limited_engine(self):
-        for preset in ("off", "1080p60"):
-            hub, s, r, envs = self.play(None, transcode=preset)
-            old, lines = s.proc, hub.line_status()
-            self.limit(hub, (0, 2000))
-            self.assertIsNotNone(old.poll())                              # dead before the next one starts
+    def test_nothing_without_a_limit(self):
+        with mock.patch.dict(hubmod.os.environ, {"COAX_LIMIT": "480:0"}):
+            _hub, v, _r, envs = self.play(None, transcode="off")
+        self.assertFalse({"COAX_LIMIT", "COAX_TRANSCODE"} & set(envs[0]))
+        self.assertEqual((v.engine, v.session.tc_preset), (None, None))
+
+    def test_its_engine_reads_the_shared_stream_and_outlives_a_crash(self):
+        hub, v, r, envs = self.play((720, 3000), transcode="off")
+        self.assertRegex(v.engine.url, r"^http://127\.0\.0\.1:\d+/internal/viewers/[0-9a-f]{32}$")
+        self.assertIs(hub._limited[v.engine.key], v)
+        with mock.patch.object(hub, "_health", side_effect=AssertionError("not the stream's fault")):
+            v.engine._kill(v.engine.proc, close_stdout=False)
             self.assertTrue(wait_for(lambda: len(envs) == 2))
-            self.assertEqual((envs[1]["COAX_LIMIT"], envs[1]["COAX_TRANSCODE"], envs[1]["COAX_RESTART"],
-                              envs[1].get("COAX_NEWSTREAM")), ("0:2000", "1080p60", "1", None))
-            self.assertEqual(hub.line_status(), lines)
-            self.assertFalse(r.finished.is_set())
-            self.assertEqual((s.restarts, s.events[-1]["kind"]), ([], "speed"))    # not a crash
+        self.assertEqual([(e["COAX_LIMIT"], e["COAX_TRANSCODE"], e.get("COAX_RESTART")) for e in envs],
+                         [("720:3000", "1080p60", None), ("720:3000", "1080p60", "1")])
+        self.assertFalse(r.finished.is_set())
+        self.assertIsNone(v.session.limit)
+
+    def test_the_preset_of_settings_stays(self):
+        _hub, _v, _r, envs = self.play((0, 3000), transcode="720p50")
+        self.assertEqual(envs[0]["COAX_TRANSCODE"], "720p50")
+
+    def test_the_engines_lines(self):
+        hub, v, _r, _envs = self.play((0, 8000), transcode="off")
+        events = v.session.events
+        with mock.patch.object(hub, "_health", side_effect=AssertionError("a step is not the stream's fault")):
+            v.engine._watch("[tsloop stream] quality: 1080p60, 8.0 Mbps")
+            self.assertEqual(hub.status()[0]["clients"][0]["quality"], "1080p60, 8.0 Mbps")
+            with mock.patch.object(v.engine, "limit", hubmod.quality.OPEN):      # lifted: nothing to say
+                self.assertNotIn("quality", hub.status()[0]["clients"][0])
+            v.engine._watch("[tsloop stream] restarting remuxer: the viewer's connection is slow; now 480p30, 1.5 Mbps")
+            self.assertEqual(events[-1]["text"], "ip: The viewer's connection could not keep up; now 480p30, 1.5 Mbps")
+            v.engine._watch("[tsloop stream] restarting remuxer: the viewer's connection is keeping up; now 540p30, 2.5 Mbps")
+            self.assertEqual((events[-1]["kind"], events[-1]["level"]), ("speed", "ok"))
+            v.engine._watch("[tsloop stream] input: stream error (stream ended); no backup stream on this channel, so staying on this feed")
+        self.assertIsNone(v.session.stuck_on)
+
+    def test_a_limit_set_while_it_plays_goes_on_with_its_clock_and_sound(self):
+        hub, v, r, envs = self.play(None, transcode="off")
+        shared, lines, states = v.session.proc, hub.line_status(), []
+        go_on = hubmod.LimitedEngine.go_on
+
+        def note(engine, clock):
+            go_on(engine, clock)
+            with open(engine.state, encoding="utf-8") as f:
+                states.append(json.load(f))
+        with mock.patch.object(hubmod.LimitedEngine, "go_on", note), \
+                mock.patch.object(v.session.share, "clock", return_value=100.0):
+            self.limit(hub, (0, 2000))
+            self.assertTrue(wait_for(lambda: len(envs) == 2))
+        self.assertEqual([envs[1].get(k) for k in ("COAX_LIMIT", "COAX_TRANSCODE", "COAX_RESTART")], ["0:2000", "1080p60", "1"])
+        self.assertEqual((states[0]["to"], states[0]["aout"], states[0]["lim"]), (97.4, ["aac", 2, "stereo"], [0, 2000]))
+        self.assertIsNone(shared.poll())
+        self.assertEqual(hub.line_status(), lines)
+        had = r.bytes
+        self.assertTrue(wait_for(lambda: r.bytes > had + 188 * 100))
+        engine = v.engine
+        v.close()
+        self.assertEqual((hub._limited, hubmod.os.path.exists(engine.state), engine.proc), ({}, False, None))
+        self.limit(hub, (0, 900))           # a save that comes just after
+        v.relimit(lambda *a: (0, 900))
+        self.assertEqual(hub._limited, {})
+
+    def test_before_the_first_video_there_is_nothing_to_go_on_from(self):
+        hub, v, _r, envs = self.play(None, transcode="off")
+        v.session.had_video, v.session.input_fmt = False, {}
+        engine = hub.limited(v, (720, 0))
+        engine.go_on(None)
+        self.assertEqual((engine.spawns, hubmod.os.path.exists(engine.state)), (0, False))
+        engine.close()
 
     def test_it_ends_when_the_player_would_get_other_codecs(self):
         dolby = {"audio": "Dolby Digital · 48 kHz 5.1 · 384 kbps"}
-        for change, limit, extra, ends in (
-                (dolby, (0, 2000), {}, True), (dolby, (0, 4000), {"transcode_dolby": True}, False),
-                ({}, (0, 4000), {"transcode_dolby": True}, True), ({}, (0, 2000), {"transcode_dolby": True}, False),
-                ({"video": "HEVC · 1280x720"}, (0, 2000), {}, True), ({"audio": "AAC-LC · 48 kHz 5.1"}, (0, 2000), {}, True),
-                ({"audio": "HE-AAC · 48 kHz stereo"}, (0, 2000), {}, True), ({"audio": ""}, (0, 2000), {}, True)):
-            hub, s, r, envs = self.play(None, transcode="off")
-            hub._config().update(extra)
-            s.input_fmt.update(change)
-            self.limit(hub, limit)
-            self.assertEqual(s.closed, ends, (change, limit))
-            if ends:
-                self.assertTrue(r.finished.wait(5))
-                self.assertEqual(len(envs), 1)
-                self.assertFalse(hub.busy_lines("p1"))                    # the app's next connection gets the line
-            else:
-                self.assertTrue(wait_for(lambda: len(envs) == 2))         # before the next stream is counted
+        for change, ends in (({}, False), (dolby, False), ({"video": "HEVC · 1280x720"}, True),
+                             ({"audio": "AAC-LC · 48 kHz 5.1"}, True), ({"audio": "HE-AAC · 48 kHz stereo"}, True),
+                             ({"audio": ""}, True)):
+            hub, v, r, _envs = self.play(None, transcode="off")
+            v.session.input_fmt.update(change)
+            with mock.patch.object(v.session.share, "clock", return_value=100.0):
+                self.limit(hub, (0, 2000))
+                if ends:
+                    self.assertTrue(r.finished.wait(5), change)
+                    self.assertTrue(wait_for(lambda: not hub.busy_lines("p1")))      # the app's next connection gets the line
+                else:
+                    self.assertTrue(wait_for(lambda: v.engine.proc is not None))
+            self.assertEqual((v.dropped, v.engine is None), (ends, ends), change)
+            v.close()
 
     def test_it_ends_when_the_player_has_a_choice_of_tracks(self):
         """Passthrough sends every audio track, a limited engine one."""
@@ -279,88 +287,51 @@ class RelimitTests(HubLimitTests):
         audio = {"codec_type": "audio", "codec_name": "aac", "profile": "LC", "sample_rate": "48000", "channels": 2}
         said = [fmtprobe.summarize([video] + [audio] * n, 10 ** 6, 2.0) for n in (1, 2)]
         self.assertTrue(streamprobe.same(*said))                 # what a Switch compares is as it was
-        for lines, preset, ends in (([1], "off", False), ([2], "off", True), ([2], "1080p60", False), ([2, 1], "off", False)):
-            hub, s, _r, _envs = self.play(None, transcode=preset)
+        hub, v, _r, _envs = self.play(None, transcode="off")
+        s = v.session
+        for lines, sound in (([1], ["aac", 2, "stereo"]), ([2], None), ([2, 1], ["aac", 2, "stereo"])):
             for n in lines:
                 s._watch("[hlsloop stream] provider format: " + json.dumps(said[n - 1]))
             s._watch('[hlsloop stream] provider format: {"audio": "%s"}' % said[0]["audio"])     # the sound alone: the count stays
-            self.limit(hub, (0, 2000))
-            self.assertEqual(s.closed, ends, (lines, preset))
+            self.assertEqual(hub._sound(s), sound, lines)
+        s.transcoded = True      # the sound the shared engine's state file names
+        with mock.patch.object(hub, "_engine_state", return_value={"aout": ["ac3", 6, "5.1"]}):
+            self.assertEqual(hub._sound(s), ["ac3", 6, "5.1"])
 
     def test_a_limited_engine_is_told(self):
-        hub, s, r, envs = self.play((720, 0), transcode="off")
-        self.limit(hub, (720, 0))
-        self.assertTrue(wait_for(lambda: len(envs) == 2 and s.proc is not None))
-        proc, told = s.proc, []
+        hub, v, _r, envs = self.play((720, 0), transcode="off")
+        proc, told = v.engine.proc, []
         with mock.patch.object(proc, "stdin", mock.Mock(write=told.append)):
             for limit in ((480, 0), (480, 0), (0, 5000), None, None, (0, 900)):
                 self.limit(hub, limit)
         self.assertEqual(told, [b"480:0\n", b"0:5000\n", b"2160:0\n", b"0:900\n"])
-        self.assertIs(s.proc, proc)
-        s._kill(proc, close_stdout=False)
-        self.assertTrue(wait_for(lambda: len(envs) == 3))
-        self.assertEqual(envs[2]["COAX_LIMIT"], "0:900")
-
-    def test_a_message_never_outlives_its_engine(self):
-        """A freeze found first: the next crash is a crash, not a change by hand."""
-        with mock.patch.object(hubmod, "STALL_TIMEOUT", 0.5):
-            cfg = config([provider("p1", 1)], [channel(1, [("p1", "a")])])
-            hub = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand("--freeze-after", "0.2"))
-            s = hub.open("uuid-1", "ip", "ua")
-            self.addCleanup(s.close)
-            Reader(s).start()
-            self.assertTrue(wait_for(lambda: s.had_video))
-            s.limit_msg = s.switch_msg = "by hand"
-            self.assertTrue(wait_for(lambda: s.spawns == 2))
-        self.assertEqual((s.limit_msg, s.switch_msg, len(s.restarts)), (None, None, 1))
-
-    def test_two_saves_at_once(self):
-        """The second finds the unlimited engine still there, dying: only its successor can take a limit."""
-        hub, s, _r, envs = self.play(None, transcode="off")
-        with mock.patch.object(s, "_kill"):
-            self.limit(hub, (0, 4000))
-            self.limit(hub, (0, 2000))
-        s._kill(s.proc, close_stdout=False)
+        self.assertIs(v.engine.proc, proc)
+        v.engine._kill(proc, close_stdout=False)
         self.assertTrue(wait_for(lambda: len(envs) == 2))
-        self.assertEqual(envs[1]["COAX_LIMIT"], "0:2000")
+        self.assertEqual(envs[1]["COAX_LIMIT"], "0:900")
 
-    def test_a_second_save_is_judged_by_what_the_player_has(self):
-        """5.1 so far: the first limit keeps it, the second, before the new engine is there, would not."""
-        for second, ends in (((0, 2000), True), ((0, 5000), False), (None, False)):
-            for gone in (False, True):
-                hub, s, _r, envs = self.play(None, transcode="off")
-                hub._config()["transcode_dolby"] = True
-                s.input_fmt["audio"] = "Dolby Digital · 48 kHz 5.1 · 384 kbps"
-                with mock.patch.object(s, "_kill"):
-                    self.limit(hub, (0, 4000))
-                    self.assertFalse(s.closed)
-                    proc = s.proc
-                    s.proc = None if gone else proc        # between two engines
-                    self.limit(hub, second)
-                    s.proc = proc
-                self.assertEqual(s.closed, ends, (second, gone))
-                s._kill(proc, close_stdout=False)
+    def test_a_shutdown_ends_it_too(self):
+        hub, v, _r, _envs = self.play((720, 0), transcode="off")
+        proc = v.engine.proc
+        hub.shutdown()
+        self.assertIsNotNone(proc.poll())       # already dead: coax may exit right after
+        self.assertEqual(hub._limited, {})
 
     def test_channels_dvr_is_left_alone(self):
-        hub, s, _r, envs = self.play(None, viewer=(None, (0, 0)), transcode="off")
-        proc = s.proc
+        hub, v, _r, _envs = self.play(None, place=None, transcode="off")
         self.limit(hub, (720, 0))
-        self.assertIs(s.proc, proc)
-        self.assertIsNone(proc.poll())
+        self.assertIsNone(v.engine)
 
     def test_an_hls_stream_ends_when_everyone_who_reads_it_is_limited(self):
         now = hubmod.time.time()
         for viewers, ends in (({("home", (0, 0)): now}, True), ({("home", (0, 0)): now, (None, (0, 0)): now}, False),
                               ({("home", (0, 0)): now, (None, (0, 0)): now - 60}, True), ({}, False)):
-            hub, s, _r, _envs = self.play(None, transcode="off")
+            hub, v, _r, _envs = self.play(None, place=None, transcode="off")
+            s = v.session
             s.hls_last_seen, s.hls_viewers = now, viewers
             self.limit(hub, (720, 0))
             self.assertEqual(s.closed, ends, viewers)
-
-
-for _name in dir(HubLimitTests):
-    if _name.startswith("test_"):
-        setattr(RelimitTests, _name, None)
+            v.close()
 
 
 if __name__ == "__main__":
