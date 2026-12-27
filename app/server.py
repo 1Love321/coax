@@ -2360,7 +2360,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_users_update(self, key):
         body = self._body_object()   # before the 404: the body is read whatever the answer
-        uid = self._account_of(urllib.parse.unquote(key))["id"]
+        account = self._account_of(urllib.parse.unquote(key))
+        uid = account["id"]
         fields = {k: body[k] for k in ("name", "role", "grants", "blocked", "password") if k in body}
         grants = fields.get("grants")
         if isinstance(grants, dict) and isinstance(grants.get("lineups"), list):
@@ -2368,7 +2369,9 @@ class Handler(BaseHTTPRequestHandler):
             known = {lu["id"] for lu in self.app.store.get()["lineups"]}
             fields["grants"] = dict(grants, lineups=[i for i in grants["lineups"] if not isinstance(i, str) or i in known])
         self._users_call(lambda: self.app.users.update(uid, **fields))
-        if "role" in fields or "password" in fields or fields.get("blocked"):
+        # Home devices are the default user's: a new role already holds on their next request, and signing them out
+        # would leave every one at home to be set up again. Nothing else here can be done to the default user.
+        if ("role" in fields or "password" in fields or fields.get("blocked")) and not account["default"]:
             self._sign_out(uid)
         return self.h_users_list()
 
@@ -2386,7 +2389,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_users_role(self, name):
         name = urllib.parse.unquote(name)
-        self._sign_out(self._users_call(self.app.users.set_role, name, self._body_object().get("role")))
+        stored = self._users_call(self.app.users.set_role, name, self._body_object().get("role"))
+        if not self.app.users.get(stored)["default"]:   # as in h_users_update
+            self._sign_out(stored)
         return self.h_users_list()
 
     def _need_full_account(self):

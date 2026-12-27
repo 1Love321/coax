@@ -100,6 +100,15 @@ class UsersServerTests(ApiTestCase):
         self.assertEqual((status, answer["user"], answer["role"]), (200, "default", "viewer"), answer)
         self.assertEqual(self.app.devices.list()[0]["user"], self.users.default()["id"])
 
+    def test_a_new_role_for_the_default_user_keeps_its_devices(self):
+        token = self.ask("POST", "/profiles/select", body={"name": "default"})[1]["token"]
+        uid = self.users.default()["id"]
+        for path, body, role in (("/api/users/%s" % uid, {"role": "viewer"}, "viewer"),
+                                 ("/api/users/default/role", {"role": "recorder"}, "recorder")):
+            self.assertEqual(self.request("PUT", path, body)[0], 200)
+            status, me = self.ask("GET", "/me", token)
+            self.assertEqual((status, me.get("role")), (200, role), path)
+
     def test_the_check_names_the_profile(self):
         self.users.set_pin("Sam", "246824")
         token, owner = self.login(), self.users.profile("Sam", None)["id"]
