@@ -2573,6 +2573,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_invites_email(self, invite_id):
         """Mails the invite's link. A new one: the old code is not stored, and it works until the mail has gone."""
+        self._body_object()   # read whatever the answer
         row = next((r for r in self.app.invites.list() if r["id"] == invite_id), None)
         if row is None:
             raise not_found("There is no such invite.")
