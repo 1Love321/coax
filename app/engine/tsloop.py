@@ -1001,11 +1001,18 @@ LOOK = [unusual.Look()]
 
 def adapt(d):
     """Before a stream's first bytes are passed on."""
+    global wcur
     if ADAPT and LOOK[0]:
-        what = LOOK[0].see(d)
+        try:
+            what = LOOK[0].see(d)
+        except Exception as x:
+            log("could not read the stream's program table (%s); passing it through" % x)
+            what = ""
         if what:
             killall()
-            unusual.restart(what, ADAPT, log)
+            wcur = cur      # the writer has not reached it yet
+            save()
+            unusual.restart(what, ADAPT, log, list(fq))
         if what is not None:
             LOOK[0] = None
 

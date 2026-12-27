@@ -530,7 +530,8 @@ class Session:
         else:
             env.pop("COAX_TRANSCODE", None)
         env.pop("COAX_ADAPT", None)
-        if not self.tc_preset and not self.had_video and getattr(self, "hls_last_seen", None) is None:
+        if not self.tc_preset and not self.had_video and getattr(self, "hls_last_seen", None) is None \
+                and not isinstance(self, WatchSession):      # the browser player converts what it has to itself
             env["COAX_ADAPT"] = "1080p60"   # should the stream turn out to be in a format players cannot decode
         if self.limit:
             env["COAX_LIMIT"] = quality.text(*self.limit)

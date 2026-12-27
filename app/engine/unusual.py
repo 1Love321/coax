@@ -1,6 +1,7 @@
 """Formats many players cannot decode, found in a stream's first bytes: with Transcode off the engine then starts again as
 a transcoding one, before anything has reached the player (a change of format later can freeze it)."""
 import os
+import re
 import sys
 
 import aslots
@@ -11,7 +12,7 @@ VIDEO = {0xEA: "VC-1", 0x33: "VVC", b"VC-1": "VC-1", b"AV01": "AV1", b"VP09": "V
 SOUND = {"dts": "DTS", "latm": "LATM"}
 MP4_VIDEO = {b"vc-1": "VC-1", b"av01": "AV1", b"vp09": "VP9", b"vvc1": "VVC", b"vvi1": "VVC"}
 MP4_SOUND = {b"dtsc": "DTS", b"dtse": "DTS", b"dtsh": "DTS", b"dtsl": "DTS"}
-MP4_PLAIN = (b"mp4a", b"ac-3", b"ec-3")
+MP4A = re.compile(rb"esds.{4}\x03[\x80-\xff]{0,3}.{4}\x04[\x80-\xff]{0,3}.(.)", re.S)     # the object type of an mp4a track
 
 
 def _verdict(video, sounds, plain):
@@ -58,11 +59,14 @@ class Look:
 
     def _mp4(self, data):
         head = bytes(data[:65536])
-        at = head.find(b"stsd")
+        at = head.find(b"stsd")     # in the init segment, never in a media one
         if at < 0:
-            return ""
-        return _verdict(next((name for tag, name in MP4_VIDEO.items() if tag in head[at:]), ""),
-                        [name for tag, name in MP4_SOUND.items() if tag in head[at:]], any(tag in head[at:] for tag in MP4_PLAIN))
+            return None
+        head = head[at:]
+        kinds = [k[0] for k in MP4A.findall(head)]      # DTS can be labeled mp4a too, with its own object type
+        sounds = [name for tag, name in MP4_SOUND.items() if tag in head] + ["DTS" for k in kinds if 0xA9 <= k <= 0xAC]
+        plain = b"ac-3" in head or b"ec-3" in head or any(not 0xA9 <= k <= 0xAC for k in kinds) or (b"mp4a" in head and not kinds)
+        return _verdict(next((name for tag, name in MP4_VIDEO.items() if tag in head), ""), sounds, plain)
 
     def _ts(self, data):
         for i in range(0, len(data) - 187, 188):
@@ -81,6 +85,9 @@ class Look:
             if len(sec) < 12 or len(sec) < 3 + ((sec[1] & 15) << 8 | sec[2]):
                 continue
             sec = sec[:3 + ((sec[1] & 15) << 8 | sec[2])]
+            if len(sec) < 12 or aslots._crc(sec):
+                del self.parts[pid]     # damaged on the way: the table comes again
+                continue
             if pid == 0 and sec[0] == 0:
                 self.pmt = next(((sec[k + 2] & 31) << 8 | sec[k + 3] for k in range(8, len(sec) - 7, 4) if sec[k] or sec[k + 1]), None)
             elif pid and sec[0] == 2:
@@ -88,9 +95,20 @@ class Look:
         return None
 
 
-def restart(what, preset, log):
-    """This engine again, on the same output, transcoding. Its connections and ffmpeg's input close with it."""
+def restart(what, preset, log, procs, route=None):
+    """This engine again, on the same output, transcoding, from the state it just saved (after a failover that is the backup's).
+    procs: its killed ffmpegs. route: the SOCKS address the stream playing leaves by ("" direct), None for the one it began on."""
     log("this stream has %s, which many players cannot decode; starting again with transcoding" % what)
-    env = dict(os.environ, COAX_TRANSCODE=preset)
-    env.pop("COAX_ADAPT", None)
+    for p in procs:
+        try:
+            p.wait(1)
+        except Exception:  # noqa: BLE001 - only so that none stays a zombie
+            pass
+    env = dict(os.environ, COAX_TRANSCODE=preset, COAX_RESTART="1")
+    for key in ("COAX_ADAPT", "COAX_NEWSTREAM"):
+        env.pop(key, None)
+    if route is not None:
+        env.pop("COAX_PROXY", None)
+        if route:
+            env["COAX_PROXY"] = route
     os.execve(sys.executable, [sys.executable, "-u"] + sys.argv, env)

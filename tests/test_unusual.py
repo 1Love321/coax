@@ -4,9 +4,11 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from app import hub as hubmod
 from app import screen
@@ -26,7 +28,8 @@ def table(*streams, pad=0):
         return out
 
     def section(tid, body):
-        return bytes([tid, 0xB0 | (len(body) + 4) >> 8, (len(body) + 4) & 255]) + body + b"\0\0\0\0"
+        sec = bytes([tid, 0xB0 | (len(body) + 4) >> 8, (len(body) + 4) & 255]) + body
+        return sec + unusual.aslots._crc(sec).to_bytes(4, "big")
     info = b"\x80" + bytes([pad]) + b"\0" * pad if pad else b""
     body = b"\0\1\xc1\0\0\xe1\0" + bytes([0xF0, len(info)]) + info
     for n, (st, desc) in enumerate(streams):
@@ -51,15 +54,43 @@ class LookTests(unittest.TestCase):
     def test_mp4(self):
         self.assertEqual(unusual.Look().see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0av01\0stsd\0mp4a"), "AV1 video")
         self.assertEqual(unusual.Look().see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0avc1\0stsd\0mp4a"), "")
-        self.assertEqual(unusual.Look().see(b"\0" * 900), "")
+
+    def test_the_init_segment_decides_not_a_media_one(self):
+        look = unusual.Look()
+        self.assertIsNone(look.see(b"\0\0\0\x18styp" + b"\0" * 900))
+        self.assertEqual(look.see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0av01"), "AV1 video")
+
+    def test_a_damaged_table_is_passed_over(self):
+        good = table((0x1B, b""), (0x82, b""))
+        for at, value in ((188 + 7, 4), (188 + 18, 0x0F), (188 + 23, 0x0F)):     # its length, a pid, the sound's type
+            bad = bytearray(good)
+            bad[at] = value
+            look = unusual.Look()
+            self.assertIsNone(look.see(bytes(bad)), at)
+            self.assertEqual(look.see(good), "DTS sound", at)
+
+
+class RestartTests(unittest.TestCase):
+    def env(self, route, **was):
+        with mock.patch.dict(os.environ, was), mock.patch("os.execve") as run:
+            unusual.restart("DTS sound", "1080p60", lambda m: None, [], route)
+        return run.call_args[0][2]
+
+    def test_it_keeps_the_route_and_the_stream_playing(self):
+        env = self.env("127.0.0.1:1", COAX_PROXY="", COAX_ADAPT="1080p60", COAX_NEWSTREAM="1", COAX_OUT_END="5")
+        self.assertEqual((env["COAX_PROXY"], env["COAX_TRANSCODE"], env["COAX_RESTART"], env["COAX_OUT_END"]),
+                         ("127.0.0.1:1", "1080p60", "1", "5"))
+        self.assertFalse({"COAX_ADAPT", "COAX_NEWSTREAM"} & set(env))
+        self.assertNotIn("COAX_PROXY", self.env("", COAX_PROXY="127.0.0.1:1"))
+        self.assertEqual(self.env(None, COAX_PROXY="127.0.0.1:1")["COAX_PROXY"], "127.0.0.1:1")
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
 class EngineTests(unittest.TestCase):
     """The real hub and engines on a local feed."""
 
-    def feed(self, *sound):
-        data = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30", "-f", "lavfi", "-i",
+    def feed(self, *sound, files=None):
+        data = files or subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30", "-f", "lavfi", "-i",
                                "sine=r=48000", "-t", "12", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p",
                                *sound, "-f", "mpegts", "-"], capture_output=True, check=True).stdout
 
@@ -69,7 +100,10 @@ class EngineTests(unittest.TestCase):
 
             def do_GET(self):
                 body = data
-                if self.path.endswith(".m3u8"):
+                if files is not None and not self.path.startswith("/internal"):
+                    with open(os.path.join(files, os.path.basename(self.path)), "rb") as f:
+                        body = f.read()
+                elif self.path.endswith(".m3u8"):
                     body = b"#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:12.0,\ns.ts\n"
                 elif self.path.startswith("/internal"):
                     body = b"[]" if self.path.endswith("streams") else b'{"uuid": "u"}'
@@ -117,6 +151,17 @@ class EngineTests(unittest.TestCase):
                     tables = {bytes(got[i + 5:i + 188]) for i in range(0, len(got) - 187, 188)
                               if got[i] == 0x47 and got[i + 1] & 0x5F == 0x50 and got[i + 2] == 0}
                     self.assertEqual(len(tables), 1)
+
+    def test_fmp4(self):
+        for sound, preset in ((("-c:a", "dca", "-strict", "-2"), "1080p60"), (("-c:a", "aac"), None)):
+            with self.subTest(sound=sound[1]), tempfile.TemporaryDirectory() as tmp:
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30", "-f", "lavfi", "-i",
+                                "sine=r=48000", "-t", "24", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt",
+                                "yuv420p", *sound, "-f", "hls", "-hls_time", "4", "-hls_list_size", "0", "-hls_segment_type", "fmp4",
+                                "-hls_flags", "omit_endlist", os.path.join(tmp, "live.m3u8")], cwd=tmp, check=True)
+                s, got = self.play(self.feed(files=tmp), "hls")
+                self.assertEqual(s.tc_preset, preset)
+                self.assertEqual({codec for codec, _rate, _n in screen.format_of(got)["audio"]}, {"aac"})
 
 
 if __name__ == "__main__":

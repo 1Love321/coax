@@ -1862,10 +1862,15 @@ LOOK = [unusual.Look()]
 def adapt(d):
     """Before a stream's first bytes are passed on."""
     if ADAPT and LOOK[0]:
-        what = LOOK[0].see(d)
+        try:
+            what = LOOK[0].see(d)
+        except Exception as x:
+            log("could not read the stream's program table (%s); passing it through" % x)
+            what = ""
         if what:
             killall()
-            unusual.restart(what, ADAPT, log)
+            save()
+            unusual.restart(what, ADAPT, log, list(fq), RT[0])
         if what is not None:
             LOOK[0] = None
 
@@ -2294,6 +2299,7 @@ while not gone():
                 # mode) does the old timeline go — a failed fetch keeps the last good window.
                 # Through grab() (overall deadline, always closed), as for key downloads.
                 i_content = grab(s.get(q["m"], timeout=(3, 5), stream=True), 30)
+                adapt(i_content)
                 if cmap is not None:
                     enq(["remux", "new init segment", 0, None])
                     sig = None
