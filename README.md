@@ -2262,8 +2262,9 @@ half an hour of it) come first, lowest channel number first, then every other so
 keeps its first stream while that stream is still matched or listed, or is an antenna. A game channel
 tunes and fails over in that order, with blocked and recently failed streams last. The guide read is Channels DVR's,
 and a channel's XMLTV listing; without Channels DVR, only XMLTV channels can come first. 4K and disabled streams
-are left out. If the first of these streams is an antenna that Channels DVR has, Channels DVR plays its own tuner
-and the game does not fail over there (see [HDHomeRun](#hdhomerun)).
+are left out. So is a station picked only because its network has the game, when its guide shows another game or
+another show at that time: Fox can have three games at once, and your Fox station has one of them. If the first of
+these streams is an antenna that Channels DVR has, Channels DVR plays its own tuner and the game does not fail over there (see [HDHomeRun](#hdhomerun)).
 
 **What a game channel shows in the guide.** Both the title and subtitle name the teams so you can see the
 matchup in the Channels DVR grid. The game description includes the league. For boxing, MMA and other

@@ -12,7 +12,7 @@ from app import channels_dvr, guide
 from app import config as configmod
 from app.guide import dvrguide, index
 from app.providers import catalog
-from app.sports import airs, match
+from app.sports import airs
 
 NOW = 1797012000    # Fri Dec 11, 2026 18:00 UTC
 H = 3600
@@ -111,17 +111,17 @@ class AirsTest(unittest.TestCase):
         self.cfg["channels"][0]["guide"]["xmltv_id"] = "fox.us"
         self.write("dvr", ("107AD491/2.1", TITLE, NOW + H))
         self.write("xmltv-fc", ("fox.us", TITLE, NOW + H))
-        real = match.programs_of
+        real = index.Reader.programs
 
-        def damaged_on_the_second(reader, chans, game, limit):
-            if reader.source == "xmltv-fc" and game["key"] == "g2":
+        def damaged_on_the_second(reader, chans, start, stop):
+            if reader.source == "xmltv-fc" and start > NOW + H:
                 reader.damaged = True
-                return []
-            return real(reader, chans, game, limit)
-        with mock.patch.object(match, "programs_of", damaged_on_the_second), \
+                return {}
+            return real(reader, chans, start, stop)
+        with mock.patch.object(index.Reader, "programs", damaged_on_the_second), \
                 self.assertLogs("coax.sports.airs", logging.ERROR):
-            out = airs.channels(self.cfg, [GAME, dict(GAME, key="g2")])
-        self.assertEqual({k: [c["id"] for c in v] for k, v in out.items()}, {"g1": ["2"], "g2": ["2"]})
+            out = airs.channels(self.cfg, [GAME, dict(GAME, key="g2", start=NOW + 3 * H)])
+        self.assertEqual({k: [c["id"] for c in v] for k, v in out.items()}, {"g1": ["2"]})
         self.assertEqual(airs._failing, {"xmltv-fc"})
         os.remove(index.path("xmltv-fc"))
         self.ids()      # only for its side effect: a missing source ends its streak
@@ -144,13 +144,13 @@ class AirsTest(unittest.TestCase):
 
     def test_a_guide_that_cannot_be_read_logs_once_and_gives_nothing(self):
         self.write("dvr", (self.coax + "1", TITLE, NOW + H))
-        with mock.patch.object(index.Reader, "search", side_effect=OSError("disk")), \
+        with mock.patch.object(index.Reader, "programs", side_effect=OSError("disk")), \
                 self.assertLogs("coax.sports.airs", logging.ERROR) as logs:
             self.assertEqual(self.ids(), {})
             self.assertEqual(self.ids(), {})     # the next plan: the same failure, not logged again
         self.assertEqual(len(logs.records), 1)
         self.assertEqual(self.ids(), {"g1": ["1"]})
-        with mock.patch.object(index.Reader, "search", side_effect=OSError("disk")), \
+        with mock.patch.object(index.Reader, "programs", side_effect=OSError("disk")), \
                 self.assertLogs("coax.sports.airs", logging.ERROR):     # a new streak is logged
             self.ids()
 
@@ -159,10 +159,38 @@ class AirsTest(unittest.TestCase):
         self.write("dvr", ("107AD491/2.1", TITLE, NOW + H))
         self.write("xmltv-fc", ("fox.us", TITLE, NOW + H))
         with contextlib.closing(sqlite3.connect(index.path("xmltv-fc"))) as db:
-            db.execute("DROP TABLE search")    # opens, then fails in the query
+            db.execute("DROP TABLE program")    # opens, then fails in the query
             db.commit()
         with self.assertLogs("coax", logging.WARNING):
             self.assertEqual(self.ids(), {"g1": ["2"]})
+
+
+    def test_a_college_game_is_found_without_the_nicknames(self):
+        game = dict(GAME, teams=[{"name": "Texas Longhorns"}, {"name": "Wake Forest Demon Deacons"}])
+        self.write("dvr", (self.coax + "1", "Rose Bowl: Texas vs. Wake Forest", NOW + H))
+        self.assertEqual([c["id"] for c in airs.channels(self.cfg, [game])["g1"]], ["1"])
+
+    def test_a_tuner_known_both_ways_is_ruled_out_as_one(self):
+        self.write("dvr", ("107AD491/2.1", "Carolina Panthers at Pittsburgh Steelers", NOW + H))
+        self.cfg["providers"].append({"id": "hd", "type": "hdhomerun"})
+        saved = {"hd": {"device_id": "107AD491"}}
+        with index.Reader("dvr") as reader, mock.patch.object(catalog, "load", saved.get), \
+                mock.patch.object(catalog, "find_stream", return_value={"stream_id": "x"}):
+            direct = airs.tuners.keyer(self.cfg)({"provider": "hd", "stream_id": "2.1"})
+            self.assertEqual(airs.other_shows(self.cfg, reader)(GAME), {direct})
+
+    def others(self, *programs, game=GAME, **kw):
+        """The streams ruled out for the game, given what the first own channel has on."""
+        self.write("dvr", *[(self.coax + "1", title, NOW + H) for title in programs], **kw)
+        with index.Reader("dvr") as reader:
+            return airs.other_shows(self.cfg, reader)(game)
+
+    def test_a_channel_showing_another_game_is_ruled_out(self):
+        self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers"), {("fc", "a")})
+        self.assertEqual(self.others(TITLE), set())
+        self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers", TITLE), set())
+        self.assertEqual(self.others("NFL Football"), set())    # names no teams: not settled
+        self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers", program_id=""), set())
 
 
 if __name__ == "__main__":

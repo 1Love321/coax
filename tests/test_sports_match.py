@@ -31,6 +31,89 @@ CONFIG = {"timezone": "America/New_York", "providers": [
     {"id": 3, "name": "IPTV", "type": "xtream"}]}
 
 
+def program(title, subtitle="", genres=""):
+    return index.Program("c", KICKOFF, KICKOFF + 3 * 3600, title, subtitle, "", "", "", genres=genres)
+
+
+class OtherShowTest(unittest.TestCase):
+    """What a guide program says of a game: True, the game; False, two other teams; None, not settled."""
+
+    def says(self, title, subtitle, *teams):
+        return match._names_game(program(title, subtitle), teams)
+
+    def test_names_the_game(self):
+        for title, subtitle, *teams in (
+                ("NFL Football", "Carolina Panthers at Pittsburgh Steelers", "Pittsburgh Steelers", "Carolina Panthers"),
+                ("CFP Quarterfinal at the Rose Bowl", "Texas vs. Wake Forest", "Texas Longhorns", "Wake Forest Demon Deacons"),
+                ("College Football", "AutoZone Liberty Bowl: Iowa State vs. LSU", "Iowa State Cyclones", "LSU Tigers"),
+                ("College Football", "#5 Texas vs. No. 8 Wake Forest", "Texas Longhorns", "Wake Forest Demon Deacons"),
+                ("College Football", "5 Ohio St. at 8 Penn St.", "Ohio State Buckeyes", "Penn State Nittany Lions"),
+                ("MLB Baseball", "New York Yankees at the Boston Red Sox", "New York Yankees", "Boston Red Sox"),
+                ("College Football", "Miami (OH) at Toledo", "Miami (OH) RedHawks", "Toledo Rockets"),
+                ("NBA Basketball", "Warriors at Suns", "Golden State Warriors", "Phoenix Suns"),
+                ("Championship Soccer", "Preston vs. West Ham", "Preston North End", "West Ham United")):
+            self.assertIs(self.says(title, subtitle, *teams), True, subtitle)
+
+    def test_a_school_of_a_like_name_is_no_proof(self):
+        for subtitle, *teams in (("Washington at Oregon", "Washington State Cougars", "Oregon State Beavers"),
+                                 ("Iowa at Kansas", "Iowa State Cyclones", "Kansas State Wildcats"),
+                                 ("Texas at Mississippi", "Texas A&M Aggies", "Mississippi State Bulldogs"),
+                                 ("Virginia at Michigan", "West Virginia Mountaineers", "Western Michigan Broncos"),
+                                 ("Louisiana at Arkansas", "Louisiana Monroe Warhawks", "Arkansas-Pine Bluff Golden Lions")):
+            self.assertIsNot(self.says("College Football", subtitle, *teams), True, subtitle)
+
+    def test_not_settled(self):
+        eagles = ("Philadelphia Eagles", "Dallas Cowboys")
+        for title, subtitle in (("NFL Football", ""), ("NFL", "PHI @ DAL"), ("CFP Final at Rose Bowl", ""),
+                                ("CFP Quarterfinal at the Rose Bowl", ""), ("NFL Football", "Dallas Cowboys at Philly")):
+            self.assertIsNone(self.says(title, subtitle, *eagles), title + subtitle)
+        self.assertIs(self.says("NFL Football", "Carolina Panthers at Pittsburgh Steelers", *eagles), False)
+
+    def test_a_show_that_is_no_sport_is_not_the_game(self):
+        teams = ("Philadelphia Eagles", "Dallas Cowboys")
+        self.assertTrue(match.other_show(program("Best Medicine", "Hare Today", "Series, Comedy drama"), teams))
+        for genres in ("", "Football", "Sports event", "Deportes, Fútbol"):
+            self.assertFalse(match.other_show(program("Fox", "", genres), teams), genres)
+
+
+class DroppedGuessTest(unittest.TestCase):
+    """Dec 27, 2026: one Fox station was the first source of three Fox games at once."""
+
+    TEAMS = ("Arizona Cardinals", "New Orleans Saints")
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patch = mock.patch.object(guide, "CACHE_DIR", folder.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def ids(self, cats, readers=None, **kw):
+        extra = {"timed": kw.pop("timed", True)}
+        g = dict(game(teams=self.TEAMS, casts=[cast("Fox")]), **extra)
+        return [s["stream_id"] for s in find([g], cats, guide=readers, **kw)["g1"]]
+
+    def test_only_a_guess_is_dropped(self):
+        cats = {1: {"streams": [stream("10", "FOX"),
+                                stream("11", "NFL 03: Arizona Cardinals vs New Orleans Saints @ 10:00 AM ET")]}}
+        shows = lambda _game: {("1", "10"), ("1", "11")}
+        self.assertIn("10", self.ids(cats))
+        self.assertNotIn("10", self.ids(cats, other_shows=shows))
+        self.assertIn("11", self.ids(cats, other_shows=shows))
+        self.assertIn("10", self.ids(cats, other_shows=shows, timed=False))
+
+    def test_a_stream_whose_provider_guide_names_another_game_is_dropped(self):
+        cats = {1: {"streams": [stream("10", "FOX", tvg="other"), stream("11", "FOX", tvg="vague"),
+                                stream("12", "WTSP", tvg="right")]}}
+        with index.Writer("xmltv-1", now=KICKOFF) as writer:
+            for cid, said in (("other", "Carolina Panthers at Pittsburgh Steelers"), ("vague", ""),
+                              ("right", "Arizona Cardinals at New Orleans Saints")):
+                writer.program(cid, KICKOFF, KICKOFF + 3 * 3600, "NFL Football", said)
+            writer.commit()
+        with index.Reader("xmltv-1") as reader:
+            self.assertEqual(sorted(self.ids(cats, {1: reader})), ["11", "12"])
+
+
 def find(games, catalogs, config=CONFIG, **kw):
     return match.find(config, games, catalogs=catalogs, now=NOW, **kw)
 
