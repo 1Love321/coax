@@ -207,12 +207,13 @@ class FeedHealth:
         with self.lock:
             lifted = False
             for k, rec in self.feeds.items():
-                _ch, pid, sid = k.split("|", 2)
+                ch, pid, sid = k.split("|", 2)
                 if pid != str(provider_id) or sid not in sids:
                     continue
                 for b in rec.get("blocks", []):
                     if b[2] == "drm" and b[1] > now:
                         b[1], lifted = now, True
+                        log.info("health: stream %s of channel %s is no longer blocked: a DRM bridge plays it", sid, ch)
                 ev = [e for e in rec.get("ev", []) if e[1] != "drm"]
                 if len(ev) != len(rec.get("ev", [])):
                     rec["ev"], lifted = ev, True

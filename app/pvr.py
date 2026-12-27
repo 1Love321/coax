@@ -145,11 +145,13 @@ def listed_channel(cfg, uid, output=None):
     return None
 
 
-def _drm_only(provider, ref, catalog_lookup):
-    """Whether the hub cannot play this stream because it is encrypted. A bridged one is clear."""
-    if provider.get("type") == "fastchannels" and str(ref.get("stream_id")) in \
-            importlib.import_module("app.providers.fastchannels").bridged(provider):
-        return False
+def _drm_only(provider, ref, catalog_lookup, fc_states):
+    """Whether the hub cannot play this stream because it is encrypted. A bridged one is clear, and so is one a bridge
+    lists that FastChannels has not flagged: tuning it moves it there (fastchannels.mark_drm)."""
+    if provider.get("type") == "fastchannels":
+        fastchannels, sid = importlib.import_module("app.providers.fastchannels"), str(ref.get("stream_id"))
+        if sid in fastchannels.bridged(provider) or sid in fastchannels.spare(provider, fc_states[provider["id"]]):
+            return False
     stream = _merge_ref(ref, catalog_lookup)
     return bool(any(stream.get(key) for key in ("drm", "license_url", "license_type", "drm_type"))
                 or "DRM" in str(stream.get("fc_state") or ""))
@@ -168,6 +170,7 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
     before it with warp_first."""
     base = (base_url or "").rstrip("/")
     refs, providers = _refs(cfg, ch)
+    fc_states = {} if fc_states is None else fc_states   # drm_sources fills it
     out = []
     named = set()
     for place, _source, system, provider, entry in drm_sources(cfg, ch, fc_states):
@@ -185,7 +188,8 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
         if warp and system == "fairplay":
             ways.insert(0 if warp_first else 1, dict(drm, manifest_url=relay + "warp/manifest"))
         out += [(place, {"kind": kind, "is_realtime": True, "drm": way}) for way in ways]
-    clear = next((i for i, ref in enumerate(refs) if not _drm_only(providers[ref["provider"]], ref, catalog_lookup)), None)
+    clear = next((i for i, ref in enumerate(refs) if not _drm_only(providers[ref["provider"]], ref, catalog_lookup, fc_states)),
+                 None)
     if not refs or clear is not None:   # added last: the sort keeps it behind the DRM entries of its own place
         kind, ext = ("hls", "m3u8") if hls_served is not None and hls_served(ch.get("id")) else ("ts", "ts")
         address = "%s/stream/%s." % (base, ch.get("uuid") or "")
