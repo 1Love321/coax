@@ -306,11 +306,20 @@ class _Reader:
             return None
         if self.clean:
             self.troubles.clear()
-        self._finish({member_id: end for member_id, end in due.items() if backlog >= end}, "done")
+        self._finish({member_id: end for member_id, end in due.items() if backlog >= end and not self._held_up(end)},
+                     "done")
         if backlog < self.end:
             return 0
         now = self.owner.clock.time()
         return min([POLL] + [max(0, member.end - now) for member in self.members if member.id not in due])
+
+    def _held_up(self, end):
+        """Whether a segment that does not come holds back others from before this end, which has passed. A recording
+        alone skips it now; one that ends before others waits with them, as long as it would alone for a dead track."""
+        now = self.owner.clock.time()
+        return end < self.end and any(
+            track.held[0] is not None and track.held[0] > track.last and track.through < end
+            and now - max(end, track.saved_at) < HOLD for track in self.tracks or ())
 
     def _refresh(self):
         """Reads the ends as they are now. One that cannot be read goes on as it was last known, beside others."""

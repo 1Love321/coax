@@ -1121,6 +1121,84 @@ class MemberTests(RecorderCase):
         self.assertEqual(self.saved(one)[-1], "v-135.mp4")   # the last that begins before its end
         self.assertEqual(self.saved(two)[-1], "v-145.mp4")
 
+    def shows(self, joined, broken=(), window=True):
+        """A show of 40 s, alone or with a longer one joined, polled every 4 s up to its end: (first, second). The source
+        lists the last 6 segments, or without a window every one since the start."""
+        self.source.first, self.source.count, self.source.broken = 100, 6, set(broken)
+        self.step = {"slide": 1} if window else {}
+        one = self.start(seconds=40, program=1)
+        self.poll(one)
+        two = self.start(seconds=6000, program=2) if joined else None
+        for _ in range(9):
+            self.go_on(one)
+        self.assertEqual(self.state(one)[0], "recording")
+        self.go_on(one)
+        return one, two
+
+    def go_on(self, rec_id):
+        """4 s later, one poll, and more while it asks for them at once."""
+        if not self.step:
+            self.source.count += 1
+            self.clock.now += 4
+        wait = self.poll(rec_id, **self.step)
+        while wait == 0:
+            wait = self.poll(rec_id)
+        return wait
+
+    def kept(self, rec_id):
+        return [(self.saved(rec_id, track), self.gaps(rec_id, track)) for track in ("v0", "a0")]
+
+    def test_the_first_ends_on_time_when_nothing_is_held(self):
+        alone, _ = self.shows(joined=False)
+        one, two = self.shows(joined=True)
+        self.assertEqual((self.state(alone)[0], self.state(one)[0]), ("done", "done"))
+        self.assertEqual(self.kept(one), self.kept(alone))
+        self.assertEqual(self.kept(one)[0], (["v-%d.mp4" % n for n in range(103, 116)], [False] * 13))
+        self.assertEqual(self.kept(two)[0], (["v-%d.mp4" % n for n in range(106, 116)], [False] * 10))
+
+    def test_the_first_keeps_its_tail_when_a_segment_never_comes(self):
+        """The held segment leaves the window, or is skipped after HOLD."""
+        for window, polls in ((True, 3), (False, 72)):   # held from second 28 on
+            alone, _ = self.shows(False, {"v-112.mp4"}, window)
+            self.assertEqual(self.state(alone)[0], "done")
+            one, two = self.shows(True, {"v-112.mp4"}, window)
+            for _ in range(polls):
+                self.assertEqual(self.state(one)[0], "recording")
+                self.assertEqual(self.go_on(two), recorder.POLL)
+            self.assertEqual(self.state(one), ("done", ""))
+            self.assertEqual(self.kept(one), self.kept(alone))
+            self.assertEqual((self.saved(one)[-4:], self.gaps(one)[-4:], self.saved(one, "a0")[-1]),
+                             (["v-111.mp4", "v-113.mp4", "v-114.mp4", "v-115.mp4"], [False, True, False, False],
+                              "a-115.mp4"))
+            self.assertEqual(self.store.get(one)["duration"], 48.0)
+            numbers = [n for n in range(106, 116 + polls) if n != 112]
+            self.assertEqual(self.kept(two)[0], (["v-%d.mp4" % n for n in numbers], [n == 113 for n in numbers]))
+            self.recorders.stop(two)
+
+    def test_the_first_keeps_its_tail_when_a_segment_comes_late(self):
+        one, two = self.shows(True, {"v-112.mp4"})
+        self.source.broken = set()
+        self.go_on(two)
+        self.assertEqual((self.state(one)[0], self.kept(one)[0]),
+                         ("done", (["v-%d.mp4" % n for n in range(103, 116)], [False] * 13)))
+        self.assertEqual(self.gaps(two), [False] * 11)
+
+    def test_the_first_gives_up_on_a_track_that_never_goes_on(self):
+        one, two = self.shows(True, {"v-%d.mp4" % n for n in range(112, 400)}, window=False)
+        since = self.clock.now
+        while self.state(one)[0] == "recording" and self.clock.now - since <= recorder.HOLD:
+            self.go_on(two)
+        self.assertEqual((self.state(one)[0], self.clock.now - since), ("done", recorder.HOLD))
+        self.assertEqual((self.saved(one)[-1], self.saved(one, "a0")[-1]), ("v-111.mp4", "a-115.mp4"))
+        self.assertEqual(self.state(two)[0], "recording")
+
+    def test_one_left_alone_past_its_end_skips_at_once(self):
+        one, two = self.shows(True, {"v-112.mp4"})
+        self.recorders.stop(two)
+        self.assertIsNone(self.poll(one))
+        self.assertEqual((self.state(one)[0], self.saved(one)[-1], self.gaps(one)[-3:]),
+                         ("done", "v-115.mp4", [True, False, False]))
+
     def test_an_end_moved_while_the_last_poll_runs_is_kept(self):
         rec_id = self.start(seconds=4)
         self.poll(rec_id)

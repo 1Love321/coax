@@ -1240,7 +1240,8 @@ Stream ids, URLs and credentials never reach the browser.
   (`_Reader.members`). Each recording has its own folder, rows and `recording.json`: a segment is fetched once, written for the
   first and hard-linked into the others (`Store.link`, a copy where the disk has no hard links). One that joins gets the reader's track
   list and target durations when it is made, the init segments, and the segments from then on. Each ends at its own `end`,
-  a stop or a delete; the reader ends with its last one. A full disk or a playlist that cannot be read ends them all. A
+  a stop or a delete (while a missing segment holds up a track, one that ends before the others stays until that is settled, at
+  most `HOLD` after the later of its end and the track's last save, `_held_up`); the reader ends with its last one. A full disk or a playlist that cannot be read ends them all. A
   segment whose key lines differ from the recording's last one on that track sets `rotating`. Lock order:
   `Recorders._lock`, the reader's lock, the store's.
 - The reader's thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
