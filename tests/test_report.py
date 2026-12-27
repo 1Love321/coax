@@ -119,6 +119,14 @@ class ReportScrubTest(unittest.TestCase):
         scrub = report.scrubber({"lineups": [{"id": "main", "name": "Living Room"}]})
         self.assertEqual(scrub("on living room TV, in the room"), "on <private> TV, in the room")
 
+    def test_coaxs_own_name_is_never_masked(self):
+        line = {"name": "coax", "username": "coax", "password": "coax"}
+        scrub = report.scrubber({"providers": [{"name": "Coax", "type": "xtream", "lines": [line]}],
+                                 "lineups": [{"id": "coax", "name": "coax"}]}, ["Coax"])
+        self.assertEqual(scrub("coax.hub: M3U-coax ch 5"), "coax.hub: M3U-coax ch 5")
+        text = scrub("password=coax then http://panel.raccoon.example/live/coax/coax/5.ts")
+        self.assertEqual(text, "password=******** then http://<address>")
+
     def test_providers_line(self):
         self.assertEqual(report.providers_line(CFG), "FastChannels, HDHomeRun, IPTV x2 (not named)")
 

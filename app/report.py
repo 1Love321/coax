@@ -33,7 +33,8 @@ _POSTAL = re.compile(r"\b(USA |CAN )(?:\d{5}|[A-Z]\d[A-Z] ?\d[A-Z]\d)\b")
 _HOST_PATH = re.compile(r"(<(?:host|ip|private)>\]?(?::\d{1,5})?)/[^\s'\")<]+")
 # A path with no scheme still carries its tokens (urllib3: "with url: /token/1.ts").
 _PATH = re.compile(r"(?<![\w>/])(?:(?<=url: )/[^\s'\")]+|/(?:[^\s'\"/]{1,200}/){1,30}[^\s'\"/]{0,200}\.(?:ts|m3u8?|php|mp4|mkv|key)\b[^\s'\")]*)")
-_GENERIC = {"iptv", "live", "premium", "stream", "streams", "provider", "channel", "channels", "sports", "movies",
+# "coax" is in every logger name, and a gap where it was would give the word away. A login in a URL or after "password=" still goes.
+_GENERIC = {"coax", "iptv", "live", "premium", "stream", "streams", "provider", "channel", "channels", "sports", "movies",
             "backup", "line", "main", "default", "guide", "listings"}
 
 
