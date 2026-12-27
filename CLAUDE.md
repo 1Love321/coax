@@ -760,7 +760,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a block or score is kept under the path in use, so it lapses when the path changes;
   - a one-connection line the session itself still holds is not checked before a signal switch; a tune wanting the
     line being checked can be refused for up to 10 s;
-  - the direct-to-DVR routing starts at the direct tuner's next catalog refresh;
+  - the direct-to-DVR routing starts once the direct tuner's catalog has been read (at startup for one saved without
+    its device id);
   - idle per-channel figures are read only from a directly added tuner; the 7-day history only while coax plays;
   - with two sessions on a channel, a backup that dies on the ordinary stuck path waits for the retunes.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).

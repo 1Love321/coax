@@ -1726,7 +1726,8 @@ class Hub:
         return session.closed or session.hand_picked or (str(session.cur_key[0]), str(session.cur_key[1])) != expect_cur
 
     def _check_backup(self, session, cfg, provider, stream_id):
-        """(it sends video, the line held for it) of a backup, read on a line no connection is on. It sends video is
+        """(it sends video, the line held for it) of a backup, read on a line no connection is on
+        (a tuner's or FastChannels' plain line may be in use: _shared_line). It sends video is
         None if there is no such line (none is held then). The caller gives the held line to switch() or back (_unhold)."""
         with self._lock:
             # "No limit" (0) is no proof that a line in use takes a second connection, as for a hand Switch. A tuner
