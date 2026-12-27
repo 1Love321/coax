@@ -720,6 +720,15 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - an unreadable FastChannels state answers 410;
   - with sign-in at home off, a request at home without a device token is an admin and can record, list, play and
     delete every recording.
+- What coax's apps report about their plays (`POST /client/v1/playing`, `app/playing.py`), Dec 27: run offline only (the
+  suite, the Status page rendered at phone and desktop width with made-up plays, and one app on a computer against a
+  server with scratch data: a play, its 30 s report, pause, a channel change, leaving). Not run:
+  - on the production server, on a phone or a TV, or in a real Kodi;
+  - with a protected channel or a recording really playing.
+  Known limits:
+  - an app sends only what its player measures: MPEG-TS plays have no bitrate, network speed or delay behind live;
+  - an app that ends without its last report stays on Status for up to 90 s;
+  - an app from before this is shown as before: a protected play until 2 minutes after its last key request.
 - Users, profiles and grants (the Users page), Dec 26: tested offline only: the suite, and the Users page rendered and clicked through in
   headless Chromium at phone and desktop width against a server with scratch data. Not run:
   - the installed Apple app and Kodi add-on against a profile picker that lists one user's profiles;
