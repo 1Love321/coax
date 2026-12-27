@@ -85,6 +85,17 @@ class DvrMonitorRoutes(ApiTestCase):
         self.mon.touch()
         self.mon.poll()
 
+    def test_provider_answer_has_the_signal_figures_of_a_tuner(self):
+        self.store.update(lambda cfg: cfg.setdefault("providers", []).append(
+            {"id": "t1", "type": "hdhomerun", "name": "Antenna", "server": "http://127.0.0.1:1",
+             "lines": [{"id": "l1", "name": "Tuner", "max_streams": 0}]}))
+        self.app.signals = mock.Mock(provider=lambda pid: {"2.1": {"strength": 100, "quality": 73}})
+        status, data, _ = self.request("GET", "/api/providers/t1")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["signal"], {"2.1": {"strength": 100, "quality": 73}})
+        self.app.signals = None
+        self.assertNotIn("signal", self.request("GET", "/api/providers/t1")[1])
+
     def test_monitor_snapshot_touches(self):
         self.mon._touched = float("-inf")
         status, data, _ = self.request("GET", "/api/dvr/monitor")

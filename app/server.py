@@ -331,6 +331,7 @@ class App:
         self._watches = None        # see watches
         self.fcsync = None          # app.fcsync.FcSync, set by main (turns FastChannels channels on and off)
         self.dvrmon = None          # app.dvrmon.Monitor, set by main (Channels DVR activity and viewing history)
+        self.signals = None         # app.tunersignal.Signals, set by main (antenna signal figures)
         self.dvr_art = collections.OrderedDict()   # image URL -> (expires, content type, bytes)
         self.dvr_art_lock = threading.Lock()
         # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
@@ -3834,6 +3835,8 @@ class Handler(BaseHTTPRequestHandler):
                             "groups": len(entry["group_counts"]), "expires": _expiry(entry["catalog"].get("expires"))}
                            if entry else None)
         view["refresh"] = self.app.refresh_status().get(provider["id"])
+        if provider.get("type") in ("hdhomerun", "dvrhdhr") and self.app.signals is not None:
+            view["signal"] = self.app.signals.provider(provider["id"])
         if provider.get("type") == "hdhomerun":
             view["via_dvr"] = provider["id"] in lazy("app.providers.tuners").via_dvr(self.app.store.get())
         if provider.get("type") == "fastchannels":

@@ -295,6 +295,12 @@ def main(argv=None):
     app.dvr = start_dvr_sync(store, app.lineup_m3u, app.drop_dvr_devices)
     app.dvrmon = start_dvrmon(store, os.path.dirname(os.path.abspath(path)))
     try:
+        app.signals = importlib.import_module("app.tunersignal").start(store, hub.playing if hub else list)
+        if hub is not None:
+            hub.signals = app.signals
+    except Exception:  # noqa: BLE001 - coax streams without signal figures
+        log.exception("the tuner signal reader failed to start")
+    try:
         app.fcsync = importlib.import_module("app.fcsync").FcSync(store).register().start()
     except Exception:  # noqa: BLE001 - coax works without the FastChannels sync
         log.exception("FastChannels sync failed to start")
@@ -438,6 +444,8 @@ def main(argv=None):
                 app.dvrmon.stop()
             except Exception:  # noqa: BLE001
                 log.exception("error stopping the DVR monitor")
+        if app.signals is not None:
+            app.signals.stop()
         if hub is not None:
             for name in ("shutdown", "close", "stop"):
                 func = getattr(hub, name, None)

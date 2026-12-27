@@ -22,6 +22,8 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+from app import tunersignal
+
 log = logging.getLogger("coax.dvrmon")
 
 POLL = 10.0                   # seconds between activity reads
@@ -392,7 +394,8 @@ class Monitor:
                           "episode_title", "channel", "channel_name", "client", "device", "platform", "brand", "ip",
                           "started", "position" (s or None), "duration" (s or None), "paused", "delivery",
                           "resolution", "stoppable", "device_id" (the DVR source it is tuned on, or ""),
-                          "logo" (coax art path or ""), "art" (coax art path or "")}],
+                          "logo" (coax art path or ""), "art" (coax art path or ""),
+                          "signal" (a tuner channel only: an app.tunersignal reading)}],
          "recording": [{"id", "title", "episode_title", "season", "episode", "channel", "channel_name", "start", "end",
                         "series", "logo", "art"}],
          "upcoming": [same as recording plus "skipped"; jobs starting within 24 h, soonest first],
@@ -602,6 +605,7 @@ class Monitor:
         if a["channel"]:
             a["channel_name"] = (channels.get(a["channel"]) or {}).get("Name") or a["channel_name"]
         fmt = stream.get("source_format") or {}
+        a["signal"] = tunersignal.parse_dvr(stream, now)
         a["delivery"] = stream.get("delivery") or ""
         a["resolution"] = "%dp" % fmt["height"] if _int(fmt.get("height")) else ""
         a["program"] = None
@@ -673,6 +677,8 @@ class Monitor:
                  art="/api/dvr/art/file/%s" % s["file_id"] if s["file_id"] else
                  # the program's start in the address: a new program is a new picture, not the cached one
                  "/api/dvr/art/airing/%s?t=%s" % (s["channel"], s["program"][0]) if s["program"] else "")
+        if s.get("signal") and now - s["signal"]["at"] < tunersignal.STALE:   # a failed DVR read keeps old sessions
+            p["signal"] = s["signal"]
         return p
 
     def _card(self, found, streams, channels, dvr, now):

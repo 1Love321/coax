@@ -1003,6 +1003,7 @@ class Hub:
         self._bad = {}                  # (provider_id, stream_id) -> [retry after (monotonic), strikes]
         self._released = {}             # (provider_id, line_id) -> monotonic time it was last released
         self.health = None              # app.feedhealth.FeedHealth, set by main
+        self.signals = None             # app.tunersignal.Signals, set by main
         self._evicting = {}             # provider id -> {owner: monotonic deadline}: tunes freeing a line there
         self._fc_asking = set()         # provider ids whose FastChannels log is being read
         self._fc_asked = {}             # (provider_id, stream_id) -> monotonic time its log was last read
@@ -2804,6 +2805,11 @@ class Hub:
                     and (str(p.get("id")), str(st.get("stream_id"))) not in skip), None)
         return (str(nxt[1].get("id")), str(nxt[0].get("stream_id"))) if nxt else None
 
+    def playing(self):
+        """(provider id, stream id) of the stream each session plays now."""
+        with self._lock:
+            return [s.cur_key for s in self._sessions]
+
     def status(self):
         now = time.time()
         cfg = self._config()
@@ -2818,6 +2824,7 @@ class Hub:
                 "provider_id": s.provider_id, "provider": s.provider_name,
                 "provider_type": getattr(s, "provider_type", None),
                 "egress": getattr(s, "egress_name", "direct"),
+                "signal": self.signals.of(*s.cur_key) if self.signals else None,
                 "line_id": s.line_id, "line": s.line_name, "stream_id": s.stream_id,
                 "uptime": round(now - s.started_at, 1), "bytes": s.bytes_out,
                 "bitrate_bps": int(s.bytes_out * 8 / up), "restarts": len(s.restarts),

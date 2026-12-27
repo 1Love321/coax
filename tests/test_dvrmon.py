@@ -431,6 +431,30 @@ class HistoryTests(Base):
         self.assertEqual(self.mon.history(days=1)["total"], 1)
 
 
+class SignalTests(Base):
+    def test_a_tuner_channel_has_its_signal_and_history_never_does(self):
+        key = "3-stream-107AD491-2.1-192.168.1.40"
+        stream = next(s for s in self.fake.data["/dvr/activity"]["streams"] if s["key"] == key)
+        stream["tuner"]["signal"] = {"strength": {"last": 100}, "quality": {"last": 73}, "symbol": {"last": 100},
+                                     "recent_signal_err_pct": 0}
+        self.mon.poll()
+        self.fake.now += 20
+        self.mon.poll()
+        playing = self.playing()
+        self.assertEqual(playing[key]["signal"],
+                         {"strength": 100, "quality": 73, "symbol": 100, "recent_err": 0, "at": self.fake.now})
+        self.assertEqual([p for p in playing.values() if "signal" in p], [playing[key]])
+        self.fake.fail, self.fake.now = "down", self.fake.now + 25
+        self.mon.poll()
+        self.assertNotIn("signal", self.playing()[key])   # the kept session, not its old figures
+        self.fake.fail, self.fake.data["/dvr"] = None, {"activity": {}}
+        for _ in range(dvrmon.CLOSE_AFTER):
+            self.fake.now += 10
+            self.mon.poll()
+        self.assertTrue(self.lines())
+        self.assertNotIn("signal", json.dumps(self.lines()))
+
+
 class ActionTests(Base):
     def test_job_actions(self):
         mon = self.mon

@@ -43,6 +43,8 @@ app/
   dvr_collections.py lineup groups as Channels DVR Channel collections, synced at the end of each Syncer pass
   dvrmon.py          Channels DVR monitoring: what every client plays, recordings, coming up, tuners, disk, and the
                      DVR page's year of history (dvr-history.jsonl); see "Channels DVR monitoring" below
+  tunersignal.py     antenna signal figures of the tuners coax plays (/dvr/activity or the tuner's /status.json), the
+                     idle ones from /lineup.json, 7 days of history (cache/tuner-signal.json)
   lineupview.py      the Channels page view: what each switched-on lineup sends to Channels DVR (from
                      output.numbered, game channels included) beside what Channels DVR reports
                      (/devices), with not-sent reasons and, where a catalog gives station ids
