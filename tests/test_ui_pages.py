@@ -176,6 +176,7 @@ class UiPageTests(unittest.TestCase):
                  "const fmtBytes = () => ''; const stopVodButton = () => ''; const stopChannelButton = () => '';"
                  "const logo = () => ''; const tcBadge = () => ''; const speedBadge = () => ''; const feedBadge = () => '';"
                  "const fmtHtml = () => ''; const gameHtml = () => ''; const feedsHtml = () => ''; const eventsHtml = () => '';"
+                 "const signalBadge = () => '';"
                  "const flag = (cc) => '[' + cc + ']';"
                  "function placeName(n) { return [n?.city, n?.region && n.region !== n.city ? n.region : null]"
                  ".filter(Boolean).join(', '); }")
@@ -205,7 +206,7 @@ class UiPageTests(unittest.TestCase):
         stubs = ("const history = new Map(); const esc = (s) => String(s); const epLine = () => ''; const viewerHtml = () => '';"
                  + "".join("const %s = () => '';" % n for n in (
                      "spark", "fmtRate", "fmtDuration", "fmtBytes", "stopChannelButton", "logo", "tcBadge", "speedBadge",
-                     "feedBadge", "fmtHtml", "gameHtml", "feedsHtml", "eventsHtml", "progressHtml", "dvrArt")))
+                     "feedBadge", "fmtHtml", "gameHtml", "feedsHtml", "eventsHtml", "progressHtml", "dvrArt", "signalBadge")))
         feeds = [{"group": "Fubo TV"}, {"group": "NFL", "playing": True}]
         fc = {"channel": "NFL Network", "provider": "FastChannels", "provider_type": "fastchannels", "line": "Default", "feeds": feeds}
         iptv = {"channel": "ESPN", "provider": "Panel", "provider_type": "xtream", "line": "Default", "feeds": feeds}
@@ -219,7 +220,7 @@ class UiPageTests(unittest.TestCase):
     def test_channels_dvr_plays_go_on_their_channels_card(self):
         js = source("status.js")
         fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
-                      for n in ("joinPlays", "viewerRows", "countViewers"))
+                      for n in ("tunerKey", "joinPlays", "viewerRows", "countViewers"))
         sessions = [{"channel_id": 1}, {"channel_id": 1}, {"channel_id": 2, "kind": "watch"}]
         dvr = [{"key": "a", "kind": "live", "coax_id": 1, "client": "Den"},
                {"key": "b", "kind": "live", "coax_id": 2, "client": "Loft"},
@@ -236,6 +237,94 @@ class UiPageTests(unittest.TestCase):
         both = [{"channel_id": 1, "watchers": [{"name": "Den"}, {"name": "Porch"}], "clients": [{}]}] * 2
         self.assertEqual(run(fns + "console.log(JSON.stringify(countViewers(%s, [{}], %s)))"
                              % (json.dumps(both), json.dumps(dvr))), 5)   # 2 on the channel, 2 other plays, 1 on demand
+
+    def antenna_fns(self):
+        js = source("status.js")
+        return ("".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in
+                        ("tunerKey", "joinPlays", "groupPlays", "viewerRows", "countViewers")))
+
+    def test_channels_viewers_of_one_antenna_channel_share_a_card(self):
+        plays = [{"key": k, "kind": "live", "device_id": "107AD491", "channel": c, "client": n}
+                 for k, c, n in (("a", "11.1", "Den"), ("b", "11.1", "Loft"), ("c", "2.1", "Porch"))]
+        other = [{"key": "r", "kind": "recording", "device_id": "107AD491", "channel": "11.1"},
+                 {"key": "w", "kind": "live", "device_id": "", "channel": "11.1"},
+                 {"key": "x", "kind": "live", "device_id": "", "channel": "11.1"}]
+        got = run(self.antenna_fns() + "console.log(JSON.stringify([groupPlays(%s).map((g) => g.map((d) => d.key)),"
+                  " countViewers([], [], %s)]))" % (json.dumps(plays + other), json.dumps(plays[:2])))
+        self.assertEqual(got, [[["a", "b"], ["c"], ["r"], ["w"], ["x"]], 2])
+
+    def test_a_coax_app_and_a_channels_viewer_of_one_antenna_channel_count_two(self):
+        play = {"key": "a", "kind": "live", "device_id": "107AD491", "channel": "11.1", "client": "Den"}
+        app = {"channel_id": 5, "stream_id": "107AD491/11.1", "clients": [{"ip": "192.168.1.30"}]}
+        # after a failover the tuned id is the old one: the playing feed says what is on now
+        moved = {"channel_id": 6, "stream_id": "900", "clients": [{"ip": "192.168.1.31"}],
+                 "feeds": [{"stream_id": "900"}, {"stream_id": "107AD491/11.1", "playing": True}]}
+        for session in (app, dict(app, kind="watch"), moved):
+            got = run(self.antenna_fns() + "const s = %s, d = [%s]; const j = joinPlays([s], d);"
+                      "console.log(JSON.stringify([j.left.length, viewerRows(s, j.mine[0]).map((r) => r.c.ip || r.c.name),"
+                      " countViewers([s], [], d)]))" % (json.dumps(session), json.dumps(play)))
+            self.assertEqual(got, [0, [session["clients"][0]["ip"], "Den"], 2], session)
+        # the plays may land on the first of two instances: the second still adds only its own rows
+        got = run(self.antenna_fns() + "console.log(JSON.stringify(countViewers([%s, %s], [], [%s])))"
+                  % (json.dumps(app), json.dumps(app), json.dumps(play)))
+        self.assertEqual(got, 2)
+
+    def test_signal_badge(self):
+        fn = re.search(r"^function signalBadge\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
+        good = {"strength": 100, "quality": 73, "symbol": 100, "recent_err": None}
+        why = "Channels DVR plays this antenna channel itself, so coax cannot switch it."
+        got = run("const esc = (s) => String(s);" + fn + "console.log(JSON.stringify([signalBadge(%s), signalBadge(%s, %s),"
+                  " signalBadge(%s, %s), signalBadge(null), signalBadge(%s)]))"
+                  % (json.dumps(good), json.dumps(dict(good, symbol=89)), json.dumps(why),
+                     json.dumps(dict(good, recent_err=20)), json.dumps(why),
+                     json.dumps(dict(good, symbol=90, recent_err=19))))
+        self.assertIn('<span class="badge"', got[0])
+        self.assertIn("Signal 100% · Quality 73% · No errors", got[0])
+        for warn in got[1:3]:
+            self.assertIn("badge-warn", warn)
+            self.assertIn("Signal errors", warn)
+            self.assertIn(why, warn)
+            self.assertNotIn("No errors", warn)
+        self.assertEqual(got[3], "")
+        self.assertIn("No errors", got[4])
+
+    def test_a_shared_antenna_card_has_a_row_and_a_stop_per_viewer(self):
+        js = source("status.js")
+        fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
+                      for n in ("viewerHtml", "signalBadge", "dvrInner"))
+        stubs = ("const esc = (s) => String(s); const epLine = () => ''; const KIND = {};"
+                 + "".join("const %s = () => '';" % n for n in (
+                     "icon", "brandIcon", "logo", "art", "dvrArt", "progressHtml", "playBadges", "viewerAbout", "fmtDuration"))
+                 + "const dvrStopButton = (x) => `<button data-dvr-stop=\"${x.key}\">Stop</button>`;")
+        sig = {"strength": 100, "quality": 73, "symbol": 100, "recent_err": 0}
+        plays = [{"key": k, "kind": "live", "client": k, "ip": "192.168.1.4", "signal": sig} for k in ("Den", "Loft")]
+        got = run(stubs + fns + "console.log(JSON.stringify([dvrInner(%s), dvrInner(%s)]))"
+                  % (json.dumps(plays), json.dumps([dict(plays[0], signal=dict(sig, symbol=72))])))
+        self.assertEqual(got[0].count('class="viewer-row"'), 2)
+        self.assertEqual(got[0].count("data-dvr-stop="), 2)
+        self.assertEqual(got[0].count("No errors"), 1)
+        self.assertIn("2 viewers", got[0])
+        self.assertIn("Signal errors", got[1])
+        self.assertIn('title="Channels DVR plays this antenna channel itself, so coax cannot switch it."', got[1])
+
+    def test_providers_list_the_antenna_signal_per_channel(self):
+        fn = re.search(r"^function signalHtml\(.*?^}\n", source("providers.js"), re.S | re.M).group(0)
+        stubs = "const esc = (s) => String(s).replaceAll('<', '&lt;'); const fmtInt = (n) => n;"
+        figures = {"D/11.1": {"strength": 100, "quality": 73, "low": 63, "avg": 74, "errors_pct": 0.5, "name": "Cat <TV>"},
+                   "D/2.1": {"strength": 61, "quality": 100, "low": 99, "avg": 100, "errors_pct": 0},
+                   "D/36.2": {"low": 40, "avg": 50}}
+        got = run(stubs + fn + "console.log(JSON.stringify([signalHtml(%s), signalHtml({}), signalHtml(undefined)]))"
+                  % json.dumps(figures))
+        self.assertIn("<details", got[0])
+        self.assertNotIn(" open", got[0])
+        self.assertIn("3 channels", got[0])
+        self.assertLess(got[0].index(">2.1<"), got[0].index(">11.1<"))
+        for part in ("Cat &lt;TV>", "Strength 100% · Quality 73%", "7-day quality: lowest 63%, average 74%",
+                     "errors 0.5% of the time"):
+            self.assertIn(part, got[0])
+        self.assertNotIn("errors 0% of", got[0])
+        self.assertNotIn("undefined", got[0])
+        self.assertEqual(got[1:], ["", ""])
 
     def test_status_card_lists_only_the_playing_stream_until_opened(self):
         js = source("status.js")
@@ -321,7 +410,7 @@ console.log(JSON.stringify(toChannels));""" % line
 
     # ---- FastChannels (Providers page and stream warnings)
     PROVIDER_STUBS = ("const esc = (s) => String(s); const icon = () => ''; const fmtInt = String; const fmtAgo = () => 'now';"
-                      "const switchHtml = () => '';")
+                      "const switchHtml = () => ''; const signalHtml = () => '';")
 
     def provider_card(self, provider):
         fn = re.search(r"^function cardHtml\(.*?^}\n", source("providers.js"), re.S | re.M).group(0)

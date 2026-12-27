@@ -154,7 +154,22 @@ function cardHtml(p) {
       <div><div class="stat-label">Groups selected</div><div class="stat-value">${(p.groups || []).length}<span class="faint" style="font-size:12px"> / ${fmtInt(cat.groups ?? 0)}</span></div></div>
       <div><div class="stat-label">Catalog</div><div class="stat-value">${fmtInt(cat.streams ?? 0)}</div><div class="faint small">${cat.fetched_at ? `updated ${fmtAgo(cat.fetched_at)}` : "never refreshed"} · every ${esc(p.type === "fastchannels" && p.refresh_hours !== 0 ? 1 : p.refresh_hours ?? 24)} h</div></div>
     </div>
+    ${signalHtml(p.signal)}
   </article>`;
+}
+// What the antenna tuner reports per channel: strength and quality as last read idle, and 7 days of quality readings.
+function signalHtml(signal) {
+  const number = (sid) => sid.split("/").pop();
+  const rows = Object.entries(signal || {}).sort((a, b) => number(a[0]).localeCompare(number(b[0]), undefined, { numeric: true }));
+  if (!rows.length) return "";
+  const line = ([sid, f]) => {
+    const now = [f.strength != null ? `Strength ${f.strength}%` : "", f.quality != null ? `Quality ${f.quality}%` : ""].filter(Boolean).join(" · ");
+    const week = [f.low != null ? `lowest ${f.low}%` : "", f.avg != null ? `average ${f.avg}%` : ""].filter(Boolean).join(", ");
+    const past = [week ? `7-day quality: ${week}` : "", f.errors_pct > 0 ? `errors ${f.errors_pct}% of the time` : ""].filter(Boolean).join(" · ");
+    return `<li><span class="num sig-ch">${esc(number(sid))}</span><span class="sig-name ellip">${esc(f.name || "")}</span><span class="num sig-now">${esc(now)}</span><span class="faint num sig-past">${esc(past)}</span></li>`;
+  };
+  return `<details class="events provider-signal"><summary><span>Antenna signal</span><span class="faint small">${fmtInt(rows.length)} channel${rows.length === 1 ? "" : "s"}</span></summary>
+    <ol>${rows.map(line).join("")}</ol></details>`;
 }
 // The host line: scheme and host only. Path-form logins (/user/pass/…) and token-like query params never
 // reach the DOM (Dec 2026 review: the old query-only mask left M3U/Xtream path credentials in the card).
@@ -289,7 +304,7 @@ function editModal(p) {
         <button type="button" class="seg-accent" data-type="hdhomerun" aria-pressed="${d.type === "hdhomerun"}">HDHomeRun</button></div></div>
       <div class="form-grid">
         <div class="field"><label for="fName">Name</label><input class="input" id="fName" value="${esc(d.name)}" placeholder="My provider" required autofocus></div>
-        <div class="field" data-xf data-need="admin"><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${serverHint(d.type)}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span><span class="hint" data-hd>The address of your HDHomeRun tuner on your network. coax reads its channels; with transcoding off Channels DVR plays them straight from the tuner, with transcoding on coax plays them with failover to your other providers.</span></div>
+        <div class="field" data-xf data-need="admin"><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${serverHint(d.type)}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span><span class="hint" data-hd>The address of your HDHomeRun tuner on your network. coax reads its channels. Channels DVR plays its own tuner itself; every other player gets the channel from coax, converted to H.264, with failover.</span></div>
         <div class="stack" style="grid-column:1/-1" data-fc data-need="admin">
           <div class="row row-wrap"><strong>DRM bridges</strong>
             <button type="button" class="btn btn-sm" data-add-bridge>Add bridge</button></div>

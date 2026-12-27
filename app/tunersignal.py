@@ -136,7 +136,7 @@ class Signals:
                 device, number = cat.get("device_id"), sid
             figures = dict((self._idle.get(device) or {}).get(number) or {}, **(self.history(device, number) or {}))
             if figures:
-                out[sid] = figures
+                out[sid] = dict(figures, name=s["name"]) if s.get("name") else figures
         return out
 
     # ------------------------------------------------------------ the thread

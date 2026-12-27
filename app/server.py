@@ -5784,12 +5784,38 @@ class Handler(BaseHTTPRequestHandler):
         """The Status page's Channels DVR section. Asking keeps the device and guide reads on for a while."""
         self._dvrmon("touch")
         snap = self._dvrmon("snapshot")
+        if snap and snap.get("now_playing"):
+            snap["now_playing"] = self._viewer_plays(snap["now_playing"])
         # Which plays are coax channels: Status shows those on the channel's own card.
         for p in (snap or {}).get("now_playing") or []:
             cid = viewers.channel_of(p.get("device_id"), p.get("channel")) if p.get("kind") == "live" else None
             if cid is not None:
                 p["coax_id"] = cid
         return self._named(snap)
+
+    def _viewer_plays(self, plays):
+        """Without coax's and the DVR's own connections to the DVR's stream address: nobody watches those."""
+        match = lazy("app.dvrmon").KEY_STREAM.match
+        direct = [(p, m) for p in plays if str(p.get("key")).startswith("6-stream-") and (m := match(p["key"]))]
+        if not direct:
+            return plays
+        cfg = self.app.store.get()
+        addresses = lazy("app.hdhr").dvr_addresses   # cached; base_url's host is looked up the same way
+        own = {"127.0.0.1"} | (addresses(cfg) or set()) | (
+            addresses({"channels_dvr": {"url": (cfg.get("server") or {}).get("base_url")}}) or set())
+        # In Docker the DVR sees a gateway address coax does not know as its own: a tuner channel coax plays through
+        # the DVR accounts for one connection.
+        # shortcut: with a second device on that channel, the one listed first is taken for coax's
+        dvrs = {str(p.get("id")) for p in cfg.get("providers") or [] if p.get("type") == "dvrhdhr"}
+        hub = self.app.hub
+        pulls = {sid for pid, sid in (hub.playing() if hub is not None else []) if str(pid) in dvrs}
+        drop = []
+        for p, m in sorted(direct, key=lambda pm: pm[1][3] not in own):
+            channel = "%s/%s" % (m[1], m[2])
+            if m[3] in own or channel in pulls:
+                drop.append(p)
+                pulls.discard(channel)
+        return [p for p in plays if p not in drop]
 
     def h_dvrmon_stop(self):
         """Stop a session's playback on its Channels app. The browser names the session; coax knows its address."""
