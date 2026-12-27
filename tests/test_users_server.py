@@ -444,7 +444,7 @@ class UserApiTests(ApiTestCase):
 
     def test_grants_change_keeps_the_user_signed_in(self):
         token = self.login("Dana")
-        grants = {"lineups": ["1"], "add": [], "cut": ["3"]}
+        grants = {"lineups": ["main"], "add": [], "cut": ["3"]}
         self.assertEqual(self.api("PUT", "/users/Dana", {"grants": grants, "name": "Dee"})[0], 200)
         self.assertEqual(self.account("Dee")["grants"], grants)
         self.assertEqual(self.ask("GET", "/me", token)[0], 200)

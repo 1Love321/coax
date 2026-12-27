@@ -223,7 +223,7 @@ class AuthServerTests(ApiTestCase):
         self.assertEqual(self.app.users.list(), ["Dana"])
         for devices, sessions in ((self.app.devices, self.app.sessions),
                                   (auth.Devices(self.store.data_dir), auth.Sessions(self.store.data_dir))):
-            self.assertIsNone(devices.lookup(device))
+            self.assertEqual(devices.lookup(device)["user"], self.app.users.default()["id"])   # a home device follows it
             self.assertIsNone(sessions.user_for(session))
 
     def test_restore_signs_out_ids_in_no_users_file(self):
