@@ -278,15 +278,16 @@ def _shared_line(provider, line):
     return provider.get("type") == "fastchannels" and not fastchannels.is_bridge(line.get("id"))
 
 
-def _tc_preset(cfg, provider, limit=None):
+def _tc_preset(cfg, provider, limit=None, as_sent=False):
     """The transcode preset a session on this provider plays with: the global preset when transcoding
     is on; else "1080p60" (the recommended preset) when the provider is an antenna tuner (MPEG-2) or has
-    "Transcode on input" on, or the session a quality limit; else None (passthrough). One decision, used at
+    "Transcode on input" on, or the session a quality limit; else None (passthrough). as_sent: the player asked for
+    the antenna's own MPEG-2. One decision, used at
     tune, at every spawn and on the Status card."""
     glob = str((cfg or {}).get("transcode") or "off").strip().lower()
     if glob != "off":
         return glob
-    return "1080p60" if limit or _is_tuner(provider) or (provider or {}).get("transcode_input") is True else None
+    return "1080p60" if limit or (_is_tuner(provider) and not as_sent) or (provider or {}).get("transcode_input") is True else None
 
 
 def _is_uhd(provider_id, stream):
@@ -414,6 +415,7 @@ class Session:
         self.stuck_again = None     # (charge, stream, engine) of a stuck-engine call that arrived during a signal check
         self.no_video = 0.0         # seconds the engine has sent none; not the time the DVR takes to read
         self.tc_preset = _tc_preset(hub._config(), provider)   # the preset this session's engine transcodes with (None = passthrough)
+        self.as_sent = False        # the player decodes MPEG-2 itself, see play_as_sent
         self.transcoded = False     # whether the newest engine transcodes; tc_preset can already be the next one's
         self.limit = None           # (max height, max kbps) of this connection for good, 0 for one not set (limit_to)
         self.viewer = None          # (place, limits asked for) of a /stream client, see limit_by
@@ -492,6 +494,13 @@ class Session:
             return False     # passed through they were all there, and the player may be on another than the one left
         return (fmt.get("video") or "").startswith("H.264 ") and ((fmt.get("audio") or "") + " · ").startswith(sound + " · ")
 
+    def play_as_sent(self):
+        """An app of coax decodes the antenna's MPEG-2 itself: pass it through, before the engine starts. Transcode in
+        Settings and a quality limit still win."""
+        self.as_sent = True
+        provider = self.hub._providers(self.hub._config()).get(self.provider_id)
+        self.tc_preset = _tc_preset(self.hub._config(), provider, self.limit, True)
+
     def limit_to(self, limit):
         """Hold this connection to a quality limit, before its engine starts. It is transcoded then, whatever Settings
         say, and the engine picks the step the viewer can keep up with (app/engine/quality.py)."""
@@ -510,7 +519,7 @@ class Session:
         # switch to another provider re-decides; the engine reads it over the config file's preset.
         cfg_now = self.hub._config()
         prov_now = next((p for p in cfg_now.get("providers") or [] if str(p.get("id")) == str(self.provider_id)), None)
-        preset = _tc_preset(cfg_now, prov_now or {}, self.limit)
+        preset = _tc_preset(cfg_now, prov_now or {}, self.limit, self.as_sent)
         # A player that has had transcoded video keeps getting it: a format change mid-stream can freeze it.
         self.tc_preset = preset or (self.tc_preset if self.had_video else None)
         self.transcoded = bool(self.tc_preset)

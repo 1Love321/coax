@@ -3154,6 +3154,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
         if on_tuned is not None:
             on_tuned()
+        if self.query.get("as_sent") == "1":
+            session.play_as_sent()
         session.limit_by(viewer, self.app.limit_of)
         self.close_connection = True
         sent = 0

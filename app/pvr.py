@@ -193,7 +193,11 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
     if not refs or clear is not None:   # added last: the sort keeps it behind the DRM entries of its own place
         kind, ext = ("hls", "m3u8") if hls_served is not None and hls_served(ch.get("id")) else ("ts", "ts")
         address = "%s/stream/%s." % (base, ch.get("uuid") or "")
-        out.append((clear or 0, {"kind": kind, "url": address + ext, "limit_url": address + "ts", "is_realtime": True}))
+        desc = {"kind": kind, "url": address + ext, "limit_url": address + "ts", "is_realtime": True}
+        tuners = importlib.import_module("app.providers.tuners")
+        if str(cfg.get("transcode") or "off") == "off" and any(providers[ref["provider"]].get("type") in tuners.TYPES for ref in refs):
+            desc["source_url"] = address + "ts?as_sent=1"
+        out.append((clear or 0, desc))
     return [desc for _place, desc in sorted(out, key=lambda row: row[0])]
 
 
