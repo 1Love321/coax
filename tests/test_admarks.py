@@ -170,6 +170,12 @@ class ScteTests(unittest.TestCase):
             counts = [out[i + 3] & 15 for i in range(0, len(out), 188) if (out[i + 1] & 31) << 8 | out[i + 2] == VIDEO]
             self.assertEqual(counts, [k % 16 for k in range(len(counts))])
 
+    def test_a_keyframe_that_only_a_recovery_point_tells(self):
+        for more, is_key in ((b"\x06\x04\x02ab\x06\x01\x84\x80", True), (b"\x06\x04\x02\x06\x06\x80", False)):
+            p = picture(101, False).replace(b"\0\0\1\x41slice", b"\0\0\1" + more + b"\0\0\1\x41s")
+            p = p[:4] + bytes([p[4] - (len(p) - 188)]) + p[5:6] + p[6 + len(p) - 188:]
+            self.assertEqual(bool(marks(admarks.Marks().put(tables() + cue(100, 30) + p))[0]), is_key)
+
     def test_a_cancelled_ad_and_one_that_starts_before_any_video(self):
         m = admarks.Marks()
         said = bytearray(splice_insert(104, 30)[:-4])
@@ -202,7 +208,7 @@ class ScteTests(unittest.TestCase):
         self.assertEqual(self.left(marks(again.put(picture(110), 3))), [50.0])
 
     def test_what_another_version_kept_is_ignored(self):
-        for kept in ([1], 5, [{"x": []}, 1, None], [{}, 1, None, 5, [], [1, 2, 3]], {"a": 1}):
+        for kept in ([1], 5, [{"x": []}, 1, None], [{}, 1, None, 5, [], [1, 2, 3], False], {"a": 1}):
             self.assertEqual(admarks.Marks(kept).put(tables() + picture(1)), tables() + picture(1))
 
     def test_segmentation_messages(self):
@@ -305,6 +311,12 @@ class PlaylistTests(unittest.TestCase):
         self.assertEqual([len(m.of[n]) for n in range(5)], [0, 1, 0, 0, 0])
         for more in (',CUE="PRE"', ",X-RESUME-OFFSET=0", ",X-RESUME-OFFSET=0.0"):
             self.assertEqual(self.read(head + start % more + "a\nb")[1], {0: [], 1: []}, more)
+
+    def test_a_break_whose_end_never_comes_is_let_go_once(self):
+        m, got = self.read("#EXT-X-CUE-OUT\n" + "\n#EXT-X-CUE-OUT-CONT\n".join("abcdefghijklmnopqrst"), each=30.0)
+        self.assertEqual([len(got[n]) for n in range(20)], [1] * 13 + [0] * 7)
+        m = admarks.Marks(json.loads(json.dumps(m.keep())))
+        self.assertEqual(self.read("#EXT-X-CUE-OUT-CONT\nu\n#EXT-X-CUE-OUT:60\nv", m, 20, 30.0)[1], {20: [], 21: [60.0]})
 
     def test_a_date_range_of_no_length_and_one_that_the_next_ends(self):
         head = "#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n"

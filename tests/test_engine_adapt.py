@@ -344,13 +344,14 @@ class DrmKeyTest(unittest.TestCase):
 
     def test_a_restarted_engine_goes_on_inside_a_segment_only_where_it_can(self):
         ts, fmp4 = b"G" * 1880, b"\0\0\0\x18styp" * 235
+        marks = type("Marks", (), {"marked": staticmethod(lambda _n, at: at)})      # the segment has no marks of ads
         for transcode, data, part, n, want in (
                 (False, ts, [7, 1000], 7, 940), (True, ts, [7, 1000], 7, 940),      # at a packet, with EXT-X-MAP or not
                 (True, fmp4, [7, 1000], 7, 0), (False, fmp4, [7, 1000], 7, None),   # again, or the rest left out: never back
                 (False, ts, [7, 1880], 7, 0), (True, fmp4, [7, 1880], 7, 0), (False, fmp4, [7, 1880], 7, None),     # all of it sent
                 (False, fmp4, None, 7, 0),
                 (False, ts, [7, 1000], 8, 0), (False, fmp4, [7, 1000], 8, 0)):      # it left the playlist meanwhile
-            ns = extract("hlsloop", {"rejoin"}, {"TRANSCODE": transcode, "rpart": part})
+            ns = extract("hlsloop", {"rejoin"}, {"TRANSCODE": transcode, "rpart": part, "ads": lambda: marks})
             self.assertEqual(ns["rejoin"](data, n), want, (transcode, data[:1], part, n))
             self.assertIsNone(ns["rpart"])
             self.assertEqual(ns["rejoin"](ts, 7), 0)       # a later segment of that number is another one

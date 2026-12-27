@@ -130,6 +130,7 @@ class Marks:
         self.of = {}            # segment number: its ads as (seconds after its start, seconds to the ad's end or None, id)
         self.last = None        # the newest segment number read
         self.open = None        # the ad cue tags opened: [id, seconds left or None, seconds so far]
+        self.lost = False       # that ad went on for MOST: its end was missed
         self.ads = []           # of the SCTE 35 track: [start, end or None, id, kind], clock readings
         self.pmt = self.video = self.cues = None      # PIDs
         self.parts = {}
@@ -139,7 +140,7 @@ class Marks:
         self.cuts = {}          # segment number: where in it marks were put, as it came
         if kept:
             try:
-                of, last, cue, ranges, ads, pids = kept
+                of, last, cue, ranges, ads, pids, self.lost = kept
                 of = {int(n): [(*a,) for a in all_] for n, all_ in of.items()}
                 (self.pmt, self.video, self.cues), self.of, self.last, self.open, self.ranges, self.ads = pids, of, last, cue, dict(ranges), list(ads)
             except (TypeError, ValueError, AttributeError):
@@ -147,7 +148,7 @@ class Marks:
 
     def keep(self):
         """What a restarted engine goes on with: what opened a break may have left the playlist by then."""
-        return [dict(self.of), self.last, self.open, dict(self.ranges), list(self.ads), [self.pmt, self.video, self.cues]]
+        return [dict(self.of), self.last, self.open, dict(self.ranges), list(self.ads), [self.pmt, self.video, self.cues], self.lost]
 
     def plain(self, n, at):
         """The place in segment n as it came, of a place in it with its marks. Inside a mark: where the mark begins."""
@@ -239,6 +240,8 @@ class Marks:
                     so_far, whole = (short[1], short[2]) if short else (so_far and so_far[1], whole and whole[1])
                     whole = _number(whole)
                     left = whole and whole - (_number(so_far) or 0.0)
+                    if self.lost and not left:
+                        continue
                 else:
                     found = re.match(r"(?i)\s*(?:.*?duration=)?\"?([\d.:]+)", value)
                     left = _number(found[1]) if found else None
@@ -246,7 +249,7 @@ class Marks:
                         continue
                 self._start(left)
             elif name == "#EXT-X-CUE-IN":
-                self.open = None
+                self.open, self.lost = None, False
             elif name in ("#EXT-OATCLS-SCTE35", "#EXT-X-SCTE35", "#EXT-X-SPLICEPOINT-SCTE35"):
                 cue = re.search(r'CUE="([^"]+)"', value)
                 try:
@@ -262,7 +265,7 @@ class Marks:
         ident, left, so_far = self.open
         self.open = [ident, None if left is None else left - length, so_far + length]
         if left - length < 0.3 if left is not None else so_far + length > MOST:
-            self.open = None
+            self.open, self.lost = None, left is None
         return [(0.0, left, ident, "cue")]
 
     def _start(self, left):
@@ -270,6 +273,7 @@ class Marks:
             return
         if self.open and left is None:        # a second tag for the same break, which says less
             return
+        self.lost = False
         self.open = [self.open[0] if self.open else "cue-%d" % ((self.last or 0) + 1), left, 0.0]
 
     # --- the video ---
@@ -307,7 +311,7 @@ class Marks:
                 if cut is None and n is None and len(data) - i < AHEAD * 188:
                     end, self.held = i, data[i:]
                     break
-                key = bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or bool(KEY.search(head))
+                key = bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or bool(KEY.search(head)) or _recovers(head)
                 ad = self._ad(at, _since(at, first), given) if key or new else None
                 # A PES can begin with the end of the picture before: no telling then whose slice it is.
                 if ad and cut and head.lstrip(b"\0")[:1] == b"\1" and head[:2] == b"\0\0" and UUID not in head:
@@ -412,6 +416,26 @@ class Marks:
             for a in self.ads:
                 if a[3] == kind and _since(at, a[0]) >= 0 and (a[1] is None or _since(a[1], at) > 0):
                     a[1] = at
+
+
+def _recovers(head):
+    """Whether a message ahead of the slice says that decoding can begin here (recovery point): the players go by that too."""
+    for nal in head.split(b"\0\0\1")[1:]:
+        if nal[:1] != b"\x06":
+            continue
+        s, p = nal.replace(b"\0\0\3", b"\0\0"), 1
+        while p < len(s) - 2 and s[p] != 0x80:
+            said = [0, 0]                           # a message's type and size, each 255 a byte and the rest
+            for k in (0, 1):
+                while p < len(s) - 1 and s[p] == 255:
+                    said[k], p = said[k] + 255, p + 1
+                said[k], p = said[k] + s[p], p + 1
+                if p >= len(s):
+                    return False
+            if said[0] == 6:
+                return True
+            p += said[1]
+    return False
 
 
 def _sei(ident, left):
