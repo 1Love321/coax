@@ -532,8 +532,8 @@ class Session:
         env.pop("COAX_ADAPT", None)
         env.pop("COAX_NO_AV1", None)
         looks = getattr(self, "hls_last_seen", None) is None and not isinstance(self, WatchSession)   # the browser player converts for itself
-        if looks and not preset:
-            env["COAX_NO_AV1"] = "1"        # too much work to convert, unless Settings say to
+        if looks and not _tc_preset(cfg_now, dict(prov_now or {}, type="")):
+            env["COAX_NO_AV1"] = "1"        # too much work to convert, unless Settings say to: not for an antenna or a limit
         if looks and not self.tc_preset and not self.had_video:
             env["COAX_ADAPT"] = "1080p60"   # should the stream turn out to be in a format players cannot decode
         if self.limit:
