@@ -2647,7 +2647,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _profile_fields(self):
         body = self._body_object(limit=64 * 1024)
-        return {k: body[k] for k in ("name", "pin", "role", "cut") if k in body}
+        return {k: body[k] for k in ("name", "pin", "role", "cut", "cut_add", "cut_remove") if k in body}
 
     def _profile_answer(self, uid, pid):
         account = self.app.users.get(uid)

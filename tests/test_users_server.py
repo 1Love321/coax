@@ -529,6 +529,32 @@ class LineupDeleteTests(ApiTestCase):
         self.assertIn("other", self.lineups())
 
 
+class DeltaTests(ApiTestCase):
+    """A page sends what it changed, so its older copy does not undo another admin's change."""
+    def setUp(self):
+        super().setUp()
+        self.users = self.app.users
+        self.users.add("Keith", PASSWORD)
+        self.users.add("Dana", PASSWORD, "viewer")
+        self.dana = self.users.id_of("Dana")
+
+    def test_grant_deltas_apply_to_what_is_stored(self):
+        self.users.update("Dana", grants={"lineups": ["main"], "add": ["9"], "cut": ["1", "2"]})
+        status = self.request("PUT", "/api/users/" + self.dana, {"grants": {
+            "cut_add": ["3", "1"], "cut_remove": ["2"], "add_add": ["8"], "add_remove": ["9"]}})[0]
+        self.assertEqual(status, 200)
+        self.assertEqual(self.users.get("Dana")["grants"], {"lineups": ["main"], "add": ["8"], "cut": ["1", "3"]})
+        self.assertEqual(self.request("PUT", "/api/users/" + self.dana, {"grants": {"cut_add": "3"}})[0], 400)
+
+    def test_profile_cut_deltas_apply_to_what_is_stored(self):
+        pid = self.users.add_profile("Dana", "Kids")
+        self.users.set_profile("Dana", pid, cut=["1", "2"])
+        status = self.request("PUT", "/api/users/%s/profiles/%s" % (self.dana, pid),
+                              {"cut_add": ["3"], "cut_remove": ["1"]})[0]
+        self.assertEqual(status, 200)
+        self.assertEqual(self.users.profile("Dana", pid)["cut"], ["2", "3"])
+
+
 class NoIdTests(ApiTestCase):
     """users.json from before ids, the migration not run (main.migrate_users logs a failure and serves anyway)."""
     ask = UsersServerTests.ask

@@ -268,6 +268,14 @@ paths:
                   type: array
                   items: {type: string}
                   description: "Channels hidden from this profile: their `uid` as strings."
+                cut_add:
+                  type: array
+                  items: {type: string}
+                  description: "Channels to hide besides those already hidden."
+                cut_remove:
+                  type: array
+                  items: {type: string}
+                  description: "Channels to show again."
       responses:
         "200":
           description: The profile as it is now.

@@ -313,7 +313,7 @@ class Users:
         if "role" in fields:
             self._check_role(fields["role"])
         if "grants" in fields:
-            grants = self._clean_grants(fields["grants"])
+            grants, deltas = self._clean_grants(fields["grants"]), self._clean_deltas(fields["grants"], ("cut", "add"))
         if "blocked" in fields and not isinstance(fields["blocked"], bool):   # "false" must not block
             raise ValueError("Blocked is true or false.")
         if "password" in fields:
@@ -338,6 +338,10 @@ class Users:
                     self._check_pin_length(profile, profile_role(fields["role"], profile))
                 user["role"] = fields["role"]
             if "grants" in fields:
+                if deltas:   # onto what is stored now: a page's older copy must not undo another change
+                    held = dict({"lineups": "all", "add": [], "cut": []}, **(user.get("grants") or {}))
+                    held.update((k, v) for k, v in grants.items() if k in fields["grants"])
+                    grants = dict(held, **{k: self._delta(held[k], *v) for k, v in deltas.items()})
                 user["grants"] = grants
             if "blocked" in fields:
                 user["blocked"] = fields["blocked"]
@@ -351,10 +355,21 @@ class Users:
 
     def _clean_grants(self, grants):
         lineups = grants.get("lineups") if isinstance(grants, dict) else None
-        if lineups is None:   # never read as "all": that would widen what the user sees
+        if lineups is None and not (isinstance(grants, dict) and any(
+                k in grants for k in ("cut_add", "cut_remove", "add_add", "add_remove"))):
+            # never read as "all": that would widen what the user sees
             raise ValueError("Grants need the lineups: all, or a list.")
-        return {"lineups": lineups if lineups == "all" else self._ids(lineups),
+        return {"lineups": lineups if lineups in (None, "all") else self._ids(lineups),
                 "add": self._ids(grants.get("add", [])), "cut": self._ids(grants.get("cut", []))}
+
+    def _clean_deltas(self, fields, names):
+        """{name: (ids to add, ids to remove)} for each of names that has a <name>_add or <name>_remove."""
+        return {n: (self._ids(fields.get(n + "_add", [])), self._ids(fields.get(n + "_remove", [])))
+                for n in names if n + "_add" in fields or n + "_remove" in fields}
+
+    @staticmethod
+    def _delta(held, add, remove):
+        return [i for i in dict.fromkeys([*held, *add]) if i not in remove]
 
     def set_grants(self, key, grants):
         return self.update(key, grants=grants)
@@ -405,8 +420,9 @@ class Users:
             raise ValueError("There is already a profile named %s." % name)
 
     def set_profile(self, key, pid, **fields):
-        """Change any of name, role (a ceiling below the user's role, or None), cut and pin (None clears it), all or
-        nothing. Other fields are ignored."""
+        """Change any of name, role (a ceiling below the user's role, or None), cut (the whole list, or cut_add and
+        cut_remove onto the stored one) and pin (None clears it), all or nothing. Other fields are ignored."""
+        deltas = self._clean_deltas(fields, ("cut",))
         pin, digits = fields.get("pin"), 0
         if pin is not None:
             self._check_pin_format(pin)
@@ -421,6 +437,8 @@ class Users:
                 profile["name"] = name
             if "cut" in fields:
                 profile["cut"] = self._ids(fields["cut"])
+            if deltas:
+                profile["cut"] = self._delta(profile.get("cut") or [], *deltas["cut"])
             if "pin" in fields:   # before the role: the length is judged on what both end up as
                 profile["pin"], profile["pin_digits"] = pin, digits
             if "role" in fields:

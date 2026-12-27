@@ -1212,7 +1212,10 @@ Stream ids, URLs and credentials never reach the browser.
   `_allowed` or `_shared`.
 - **Users web API** (admin unless noted): `GET /api/users` answers `{users, apps, accounts}`, `accounts` being each
   user with grants, profiles, device count and last use, never a hash. `POST /api/users`; `PUT /api/users/<id>` saves
-  any of `name`, `role`, `grants`, `blocked`, `password` (role, password and block sign the user out);
+  any of `name`, `role`, `grants`, `blocked`, `password` (role, password and block sign the user out). `grants` also takes
+  `cut_add`, `cut_remove`, `add_add` and `add_remove`, and a profile `cut_add` and `cut_remove` (channel ids), applied
+  to what is stored; with one of them a `grants` key left out stays, without any `lineups` is required and `add` and
+  `cut` left out are emptied;
   `DELETE /api/users/<id>`; `PUT .../role`; `PUT`, `DELETE .../pin` (the main profile's; a viewer for its own);
   `POST`, `DELETE .../app-password`; `POST .../profiles`, `PUT`, `DELETE .../profiles/<pid>`;
   `GET /api/devices?user=<id>` (with each device's profile name; a user for itself). A name is taken wherever an id is.
@@ -1260,7 +1263,7 @@ Stream ids, URLs and credentials never reach the browser.
   `pin`, `owner`), the default user's at home without a token; `profiles/select` takes `id` or `name` (another
   user's is 404). Every user has a main (`owner`) profile. Only from it, and by a request that may change the account,
   do `POST`, `PUT`, `DELETE /client/v1/profiles[/<id>]` change profiles (`POST` takes `name`; `PUT` takes `name`, `pin`,
-  `role` ceiling and `cut`); the
+  `role` ceiling and `cut`, or `cut_add` and `cut_remove`); the
   main one takes no ceiling and cannot be deleted. Deleting a profile revokes its devices. A profile with a PIN
   always needs it. `/me` has `user_id`, `profile` and `profile_id`; the select answer has `profile` and
   `profile_id`. A device may change the account's PIN and devices (`_need_full_account`) only on the main profile
