@@ -4421,6 +4421,11 @@ class Handler(BaseHTTPRequestHandler):
         mail = lazy("app.mail")
         before, was_on = mail.digest(block), block["verify_invites"]
         block.update((k, v) for k, v in new.items() if k in configmod.default_mail() and k != "tested")
+        if "sender" in new:
+            try:
+                block["sender"] = authmod.Users._check_email(block["sender"])
+            except ValueError as exc:
+                raise bad_request("From address: %s" % exc)
         changed = mail.digest(block) != before
         if changed:
             block["tested"] = ""

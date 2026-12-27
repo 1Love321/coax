@@ -6,6 +6,8 @@ import json
 import smtplib
 import ssl
 
+from app.auth import Users
+
 
 class MailError(Exception):
     """Why a mail did not go, in a sentence. Never holds the password or the server's own words, which may echo it."""
@@ -22,6 +24,13 @@ def ready(cfg):
 
 
 def send(cfg, to, subject, body, timeout=15):
+    """Raises MailError, whatever went wrong."""
+    try:
+        if not Users._check_email(cfg.get("sender")):
+            raise ValueError
+    except ValueError:
+        raise MailError("The From address is not an email address.") from None
+    server = None
     try:
         message = email.message.EmailMessage()
         message["From"], message["To"], message["Subject"] = cfg["sender"], to, subject
@@ -33,15 +42,13 @@ def send(cfg, to, subject, body, timeout=15):
             server = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=timeout, context=context)
         else:
             server = smtplib.SMTP(cfg["host"], cfg["port"], timeout=timeout)
-        with server:
-            if not implicit:
-                server.ehlo()
-                if not server.has_extn("starttls"):
-                    raise MailError("The mail server offers no encryption.")
-                server.starttls(context=context)
-            if cfg.get("user"):
-                server.login(cfg["user"], cfg.get("password", ""))
-            server.send_message(message)
+            server.ehlo()
+            if not server.has_extn("starttls"):
+                raise MailError("The mail server offers no encryption.")
+            server.starttls(context=context)
+        if cfg.get("user"):
+            server.login(cfg["user"], cfg.get("password", ""))
+        server.send_message(message)
     except MailError:
         raise
     except smtplib.SMTPAuthenticationError:
@@ -58,3 +65,16 @@ def send(cfg, to, subject, body, timeout=15):
         raise MailError("Could not connect to the mail server.") from None
     except ValueError:   # a line break in an address, a password outside ASCII
         raise MailError("An address or the login has a character mail cannot carry.") from None
+    except Exception:  # noqa: BLE001 - the header parser raises IndexError and others
+        raise MailError("The mail could not be sent.") from None
+    finally:
+        if server is not None:
+            _close(server)
+
+
+def _close(server):
+    """A goodbye that fails changes nothing: the message was taken, or the reason it was not is already on its way."""
+    try:
+        server.quit()
+    except Exception:  # noqa: BLE001
+        server.close()

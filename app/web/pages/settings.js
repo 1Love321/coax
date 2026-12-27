@@ -1855,7 +1855,7 @@ function mailForm(m, to) {
     <div class="field"><label for="mlPass">Password</label><input class="input" id="mlPass" type="password" autocomplete="new-password" placeholder="${m.password ? "Saved" : ""}"></div>
     ${field("mlFrom", "From address", m.sender, 'type="email" placeholder="coax@example.com"')}
     <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" id="mlVerify" ${m.verify_invites ? "checked" : ""} ${locked ? "disabled" : ""}><span class="track"></span><span>Verify email on invites</span></label>
-      ${locked ? `<p class="faint small">Send a test first.</p>` : ""}</div>
+      ${locked ? `<p class="faint small">Send a test first.</p>` : ""}${m.verify_invites && !m.tested ? `<p class="faint small">Email verification is on, but the last test failed. Invites with an email address cannot be accepted until a test passes.</p>` : ""}</div>
     <div class="row" style="gap:8px"><button type="button" class="btn btn-primary btn-sm" data-mlsave>Save</button></div>
     ${field("mlTo", "To", to, 'type="email"')}
     <div class="row" style="gap:8px"><button type="button" class="btn btn-sm" data-mltest>Send a test</button></div>

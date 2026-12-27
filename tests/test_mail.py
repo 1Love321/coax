@@ -21,7 +21,7 @@ BLOCK = {"host": "smtp.example.com", "port": 587, "user": "coax-sender", "passwo
 
 class FakeSMTP:
     """Stands for smtplib.SMTP and SMTP_SSL: records what was asked of it."""
-    log, starttls_offered, failure, contexts = [], True, None, []
+    log, starttls_offered, failure, contexts, quit_failure = [], True, None, [], None
 
     def __init__(self, host, port, timeout=None, context=None):
         self.ssl = context is not None
@@ -33,7 +33,15 @@ class FakeSMTP:
         return self
 
     def __exit__(self, *exc):
+        self.quit()
         return False
+
+    def quit(self):
+        if self.quit_failure:
+            raise self.quit_failure
+
+    def close(self):
+        pass
 
     def ehlo(self):
         self.log.append(("ehlo",))
@@ -61,7 +69,7 @@ class FakeSMTP_SSL(FakeSMTP):
 class Faked(unittest.TestCase):
     def fake(self, offered=True, failure=None):
         FakeSMTP.log, FakeSMTP.contexts = [], []
-        FakeSMTP.starttls_offered, FakeSMTP.failure = offered, failure
+        FakeSMTP.starttls_offered, FakeSMTP.failure, FakeSMTP.quit_failure = offered, failure, None
         for name, cls in (("SMTP", FakeSMTP), ("SMTP_SSL", FakeSMTP_SSL)):
             patch = mock.patch.object(smtplib, name, cls)
             patch.start()
@@ -113,6 +121,31 @@ class SendTests(Faked):
         with self.assertRaises(mail.MailError):
             mail.send(dict(BLOCK, sender="a@example.com\r\nBcc: b@example.com"), "sam@example.com", "Hi", "Hello")
 
+    def test_a_bad_from_address_is_a_mail_error_and_nothing_connects(self):
+        log = self.fake()
+        for sender in ('"', "<", "a@", "[", "<>", "a@b.co, c@d.co", "Coax <a@b.co>", "", None):
+            with self.assertRaises(mail.MailError, msg=sender):
+                mail.send(dict(BLOCK, sender=sender), "sam@example.com", "Hi", "Hello")
+        self.assertNotIn("send", [step[0] for step in log])
+
+    def test_any_exception_is_a_mail_error(self):
+        self.fake(failure=RuntimeError(SECRET))
+        with self.assertRaisesRegex(mail.MailError, "^The mail could not be sent.$"):
+            mail.send(BLOCK, "sam@example.com", "Hi", "Hello")
+
+    def test_a_failed_goodbye_does_not_fail_a_delivered_message(self):
+        for failure in (smtplib.SMTPResponseException(421, b"bye"), smtplib.SMTPServerDisconnected(), OSError()):
+            log = self.fake()
+            FakeSMTP.quit_failure = failure
+            mail.send(BLOCK, "sam@example.com", "Hi", "Hello")
+            self.assertEqual(log[-1][0], "send")
+
+    def test_a_failed_goodbye_does_not_hide_no_encryption(self):
+        self.fake(offered=False)
+        FakeSMTP.quit_failure = smtplib.SMTPResponseException(421, b"bye")
+        with self.assertRaisesRegex(mail.MailError, "^The mail server offers no encryption.$"):
+            mail.send(BLOCK, "sam@example.com", "Hi", "Hello")
+
     def test_ready_needs_a_test_of_these_settings(self):
         block = dict(BLOCK, tested=mail.digest(BLOCK))
         self.assertTrue(mail.ready(block))
@@ -144,6 +177,25 @@ class ServerMailTests(ApiTestCase, Faked):
 
     def send_test(self, to="sam@example.com"):
         return self.request("POST", "/api/mail/test", {"to": to})[:2]
+
+    def test_a_bad_from_address_is_not_saved(self):
+        self.put(BLOCK)
+        for sender in ('"', "<>", "a@b.co, c@d.co", 5):
+            status, answer = self.put({"sender": sender})
+            self.assertEqual(status, 400, sender)
+            self.assertIn("email address", answer["error"])
+        self.assertEqual(self.stored()["sender"], BLOCK["sender"])
+        self.assertEqual(self.put({"sender": " b@example.com "})[0], 200)
+        self.assertEqual(self.stored()["sender"], "b@example.com")
+        self.assertEqual(self.put({"sender": ""})[0], 200)   # removing it is allowed
+
+    def test_a_stored_from_address_the_parser_chokes_on_is_a_400(self):
+        self.put(BLOCK)
+        self.send_test()
+        self.store.update(lambda cfg: cfg["mail"].update(sender='"'))   # a hand edit or a restore
+        with self.assertLogs("coax", logging.WARNING):
+            self.assertEqual(self.send_test()[0], 400)
+        self.assertEqual(self.stored()["tested"], "")
 
     def test_the_password_is_masked_and_kept(self):
         status, cfg = self.put(BLOCK)
