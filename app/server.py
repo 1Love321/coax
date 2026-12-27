@@ -2810,6 +2810,7 @@ class Handler(BaseHTTPRequestHandler):
         """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404. A play stays
         with the stream it started with, whatever the first one is by now: another one has other keys. It starts on the
         first whose source is not full, of those that go with the key fields the channel list gave the app; else 409."""
+        self._drm_asked = time.monotonic()
         pvr, cfg = lazy("app.pvr"), self.app.store.get()
         found = pvr.listed_channel(cfg, int(uid), lazy("app.guide.output"))
         if found is None:
@@ -2847,9 +2848,9 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("this channel is not available with %s" % system)
         return addresses
 
-    def _drm_play(self, uid, channel, system):
+    def _drm_play(self, uid, channel, system, asked=0):
         self._drm_noted = self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system,
-                                            self._drm_stream)
+                                            self._drm_stream, asked)
 
     @contextlib.contextmanager
     def _drm_starting(self):
@@ -2925,7 +2926,7 @@ class Handler(BaseHTTPRequestHandler):
         with contextlib.nullcontext() if own else self._drm_starting():
             with self._drm_step(channel, system, step, repeats=own):
                 url = self.app.drm.manifest(provider, found)
-        self._drm_play(uid, channel, system)
+        self._drm_play(uid, channel, system, self._drm_asked)
         if isinstance(url, bytes):
             if own:
                 return self._send_bytes(200, url, "application/dash+xml", {"Cache-Control": "no-store"})
@@ -3003,7 +3004,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404 if getattr(exc, "status", 0) == 404 else 424, str(exc))
         headers = {"X-Content-Type-Options": "nosniff", **({"Content-Range": part} if part else {})}
         if is_list:
-            self._drm_play(uid, channel, "fairplay")
+            self._drm_play(uid, channel, "fairplay", self._drm_asked)
             headers["Vary"] = "Accept-Encoding"
             # Some list hours of video, a t= on every line, and a player reads them again every few seconds.
             if re.search(r"(?i)\bgzip\b(?!\s*;\s*q=0(\.0*)?\s*(,|$))", self.headers.get("Accept-Encoding") or ""):
@@ -3044,7 +3045,7 @@ class Handler(BaseHTTPRequestHandler):
         key_request = self._key_request()
         channel, provider, entry, _found = self._drm_source(uid, system, "license")
         body = self._license(channel, provider, entry, system, key_request)
-        self._drm_play(uid, channel, system)
+        self._drm_play(uid, channel, system, self._drm_asked)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
     def _recordings_call(self, what, fn, *args):

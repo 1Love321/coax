@@ -235,6 +235,7 @@ class Relay:
         self._certificates = {}   # (provider id, server, source) -> (until, bytes)
         self._cookies = {}        # where a WARP play's stream is from -> [last used, its cookie jar]
         self._plays = {}          # viewer() -> the play
+        self._left = {}           # viewer() -> when it last went on to something else (monotonic)
         self._sources = {}        # (user, device id or address, channel, system) -> (until, the stream it started with)
         self._failures = {}       # a line about a failure -> until when it is not logged again
 
@@ -307,6 +308,7 @@ class Relay:
 
     def _drop_ended(self, now):
         self._plays = {k: p for k, p in self._plays.items() if p["seen"] + HELD_FOR > now}
+        self._left = {k: at for k, at in self._left.items() if at + PLAY_FOR > now}   # no answer takes as long
 
     @staticmethod
     def viewer(user, device, ip):
@@ -317,6 +319,8 @@ class Relay:
         """The device plays something else now, or this play (from note) did not start: a later one stays."""
         key = self.viewer(user, device, ip)
         with self._lock:
+            if play is None:
+                self._left[key] = time.monotonic()
             if play is None or self._plays.get(key) is play:
                 self._plays.pop(key, None)
 
@@ -326,12 +330,15 @@ class Relay:
             self._drop_ended(time.monotonic())
             return [(k, p["channel"], *p["source"]) for k, p in self._plays.items() if p["source"]]
 
-    def note(self, user, device, ip, uid, channel, system, source=None):
+    def note(self, user, device, ip, uid, channel, system, source=None, asked=0):
         """A device starts a play of source (provider id, stream id), or got a manifest or a key. It plays one channel at
-        a time, so another channel takes its row."""
+        a time, so another channel takes its row. asked: when this was asked for (monotonic); an answer to a player the
+        device has left since is no play."""
         key, now = self.viewer(user, device, ip), time.monotonic()
         with self._lock:
             self._drop_ended(now)
+            if self._left.get(key, 0) > asked > 0:
+                return None
             play = self._plays.get(key)
             if play is None or play["uid"] != uid or play["seen"] + PLAY_FOR <= now:
                 play = self._plays[key] = {"uid": uid, "started": now}

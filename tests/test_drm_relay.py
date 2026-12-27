@@ -902,7 +902,7 @@ class StatusTests(RelayCase):
         self.limit_one()
         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
         device = next(d for d in self.app.devices.list() if d["name"] == "Den TV")
-        self.app.devices.set_user(device["id"], "Keith")
+        self.assertTrue(self.app.devices.set_profile(device["id"], self.app.users.add_profile(device["user"], "Kid")))
         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)          # not refused by its own play
         self.assertEqual(len(self.playing()), 1)
         self.ask("GET", "/channels/1/media-token", self.token)
@@ -915,6 +915,16 @@ class StatusTests(RelayCase):
         relay.note("Sam", tv, "ip", 4, "Two", "widevine", ("fc1", "10"))
         relay.ended("Sam", tv, "ip", first)
         self.assertEqual([p[1] for p in relay.held()], ["Two"])
+
+    def test_an_answer_that_comes_after_the_device_left_is_no_play(self):
+        relay, tv = self.app.drm, {"id": "tv", "name": "TV"}
+        asked = drmrelay.time.monotonic()
+        relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"))
+        relay.ended("Sam", tv, "ip")
+        relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"), asked)     # its license, on the way meanwhile
+        self.assertEqual(relay.held(), [])
+        relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"), drmrelay.time.monotonic())
+        self.assertEqual(len(relay.held()), 1)
 
     def test_a_play_that_does_not_start_gives_its_place_back(self):
         self.limit_one()
