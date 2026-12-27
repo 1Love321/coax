@@ -264,7 +264,7 @@ class Trouble(Base):
         tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun", server="http://tuner")
         cfg = config([tuner, provider("p1", 1, fmt="ts")], [channel(1, [("p5", "2.1"), ("p1", "a")])])
         h, eng = make(cfg)
-        h._probe_stream = lambda *a: {"video": "H.264 \u00b7 1280x720"}
+        h._delivers = lambda *a: True
         self.cfg = cfg
         signals = h.signals = tunersignal.Signals(lambda: cfg, self.activity, self.get, lambda: self.now,
                                                   playing=h.playing, path=self.path, trouble=h.signal_trouble)

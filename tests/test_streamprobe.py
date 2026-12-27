@@ -1,6 +1,11 @@
 """Tests for app.streamprobe: which format differences would freeze a passthrough switch, and HLS parsing."""
 
+import functools
 import http.server
+import os
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -110,6 +115,122 @@ class PlaylistTest(unittest.TestCase):
     def test_a_playlist_without_segments_is_a_probe_error(self):
         with self.assertRaisesRegex(streamprobe.ProbeError, "no segments"):
             self._describe("hls", [(b"#EXTM3U\n#EXTINF:6.0,\n", "http://panel/live/u/p/s1.m3u8")])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+class DeliversTest(unittest.TestCase):
+    """delivers(): does a backup send video now? Real samples from ffmpeg, served over 127.0.0.1."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, cls.dir)
+
+        def ffmpeg(*args):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x240:r=30", "-t", "4",
+                            "-c:v", "mpeg2video", "-g", "15"] + list(args), cwd=cls.dir, check=True, timeout=60)
+        hls = ["-f", "hls", "-hls_time", "1", "-hls_list_size", "0", "-hls_flags", "omit_endlist"]
+        ffmpeg("-f", "mpegts", "a.ts")
+        ffmpeg(*hls, "ts.m3u8")
+        ffmpeg(*hls, "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4", "mp4.m3u8")
+        cls.write("k.key", b"0123456789abcdef")
+        cls.write("k.info", ("k.key\n%s\n" % os.path.join(cls.dir, "k.key")).encode())
+        ffmpeg(*hls, "-hls_key_info_file", "k.info", "aes.m3u8")
+        with open(os.path.join(cls.dir, "ts.m3u8")) as f:
+            clear = f.read()
+        cls.write("ended.m3u8", (clear + "#EXT-X-ENDLIST\n").encode())
+        for name, key in (("sample.m3u8", 'METHOD=SAMPLE-AES,URI="k.key"'),
+                          ("fairplay.m3u8", 'METHOD=AES-128,URI="skd://x",KEYFORMAT="com.apple.streamingkeydelivery"')):
+            cls.write(name, clear.replace("#EXTINF", "#EXT-X-KEY:%s\n#EXTINF" % key, 1).encode())
+        cls.write("tables.ts", cls.read("a.ts")[:188 * 3])
+        cls.write("empty.m4s", b"")
+        cls.write("junk.m4s", b"\x00" * 4000)
+        for name in ("empty", "junk"):      # a good init segment alone already states the picture size
+            cls.write(name + ".m3u8", ('#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:1,\n%s.m4s\n' % name).encode())
+        # As hlsloop judges DRM: the whole playlist, not the newest segment (a clear ad in a DRM channel).
+        drm = '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="k.key"\n'
+        seg = "#EXTINF:1,\n" + [line for line in clear.splitlines() if line.endswith(".ts")][0] + "\n"
+        cls.write("ad.m3u8", ("#EXTM3U\n" + drm + seg * 3 + "#EXT-X-KEY:METHOD=NONE\n" + seg).encode())
+        cls.write("stretch.m3u8", ("#EXTM3U\n" + seg * 3 + drm + seg).encode())
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                name = self.path.lstrip("/")
+                if name == "gone.ts":
+                    self.send_response(302)
+                    self.send_header("Location", "/black.ts")
+                    self.end_headers()
+                    return
+                if name in ("stall.ts", "tuning.m3u8", "cut.m3u8", "cut.ts"):
+                    self.send_response(200)
+                    if name == "cut.ts":
+                        self.send_header("Content-Length", "4096")
+                    self.end_headers()
+                if name == "stall.ts":
+                    time.sleep(8)
+                elif name == "tuning.m3u8":        # a bridge still tuning: no segment at first
+                    cls.asked += 1
+                    self.wfile.write(cls.read("ts.m3u8") if cls.asked > 1 else b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n")
+                elif name == "cut.m3u8":
+                    self.wfile.write(b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="k.key"\n#EXTINF:4,\ncut.ts\n')
+                elif name == "cut.ts":
+                    self.wfile.write(b"x" * 1600)  # the connection ends before the segment does
+                else:
+                    super().do_GET()
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=cls.dir))
+        server.daemon_threads, server.block_on_close = True, False
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cls.addClassCleanup(server.server_close)
+        cls.addClassCleanup(server.shutdown)
+        shutil.copy(os.path.join(cls.dir, "a.ts"), os.path.join(cls.dir, "black.ts"))
+        cls.base = "http://127.0.0.1:%d/" % server.server_port
+
+    @classmethod
+    def write(cls, name, data):
+        with open(os.path.join(cls.dir, name), "wb") as f:
+            f.write(data)
+
+    @classmethod
+    def read(cls, name):
+        with open(os.path.join(cls.dir, name), "rb") as f:
+            return f.read()
+
+    def setUp(self):
+        type(self).asked = 0
+
+    def test_video_in_every_form_the_engine_plays(self):
+        for fmt, name in (("ts", "a.ts"), ("hls", "ts.m3u8"), ("hls", "mp4.m3u8"), ("hls", "aes.m3u8"),
+                          ("hls", "tuning.m3u8"), ("hls", "stretch.m3u8")):
+            with self.subTest(name=name, fmt=fmt):
+                self.assertTrue(streamprobe.delivers(fmt, self.base + name))
+
+    def test_no_video(self):
+        for fmt, name, why in (("hls", "ended.m3u8", "offline placeholder"), ("ts", "gone.ts", "offline placeholder"),
+                               ("hls", "sample.m3u8", "license"), ("hls", "fairplay.m3u8", "license"),
+                               ("ts", "tables.ts", "no video|no picture"), ("ts", "no.ts", "HTTP 404"),
+                               ("hls", "cut.m3u8", ""), ("hls", "empty.m3u8", "no media"),
+                               ("hls", "junk.m3u8", "no media"), ("hls", "ad.m3u8", "license"),
+                               ("hls", "a.ts", "not a playlist")):     # the HLS engine cannot play a raw stream
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(streamprobe.ProbeError, why):
+                    streamprobe.delivers(fmt, self.base + name)
+
+    def test_the_whole_check_is_bounded(self):
+        started = time.monotonic()
+        with mock.patch.object(streamprobe, "CHECK_FETCH", 1.0), mock.patch.object(streamprobe, "CHECK_SECONDS", 2.0):
+            with self.assertRaises(streamprobe.ProbeError):
+                streamprobe.delivers("ts", self.base + "stall.ts")
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual((streamprobe.CHECK_FETCH, streamprobe.CHECK_SECONDS), (6.0, 10.0))
+        seen = []
+        with mock.patch("app.engine.fmtprobe.describe",
+                        lambda ff, data, dur, timeout=30: seen.append(timeout) or {"video": "H.264 · 1x1"}):
+            streamprobe.delivers("ts", self.base + "a.ts")
+        self.assertTrue(0 < seen[0] <= 10.0)
 
 
 class ErrorTextTest(unittest.TestCase):

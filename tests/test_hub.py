@@ -9,7 +9,6 @@ import unittest
 from unittest import mock
 
 from app import hub as hubmod
-from app import streamprobe
 from tests.fixtures.hub.support import EngineCommand, Reader, channel, config, fake_stream_url, provider
 
 
@@ -1118,17 +1117,19 @@ class TunerTranscodeTest(unittest.TestCase):
         h.health = health = mock.Mock()
         health.is_blocked.return_value = False
         health.rank.return_value = (0, 0.0)
+        switched = threading.Event()
+        health.switched.side_effect = lambda *a: switched.set()
         s = h.open("uuid-1", "ip", "ua")
         r = Reader(s)
         r.start()
         self.addCleanup(r.finished.wait, 10)
         self.addCleanup(r.stop)
-        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None, 60))
         refs = {sid: sorted(hubmod.url_refs("fake://%s/l1/%s" % (pid, sid)))[0] for pid, sid in streams}
         h.backup_urls(1)
         for line in lines:
             s._watch(line % refs)
-        self.assertTrue(wait_for(lambda: health.switched.called))
+        self.assertTrue(switched.wait(60))     # the event itself; the limit only ends a hung run
         self.assertTrue(h._is_bad("p5", "11.1") or kind == "xtream")
         return [c.args[1:3] for c in health.problem.call_args_list]
 
@@ -1346,10 +1347,8 @@ class SignalSwitchTest(unittest.TestCase):
         health.is_blocked.return_value = False
         health.rank.return_value = (0, 0.0)
         h.signals = mock.Mock(of=lambda *a: None)
-        h._probe_stream = lambda fmt, url, route: self.VIDEO
+        h._delivers = lambda fmt, url, route: True
         return h, eng, health
-
-    VIDEO = {"video": "H.264 \u00b7 1280x720 \u00b7 30 fps"}
 
     def apart(self, probe=None):
         """The antenna and two backups on providers of one line each; `probe` answers for a backup's URL."""
@@ -1359,7 +1358,7 @@ class SignalSwitchTest(unittest.TestCase):
         h, eng, health = self.make()
         h._get_config = lambda: cfg
         if probe:
-            h._probe_stream = lambda fmt, url, route: probe(url)
+            h._delivers = lambda fmt, url, route: probe(url)
         return h, eng, health
 
     @staticmethod
@@ -1377,7 +1376,7 @@ class SignalSwitchTest(unittest.TestCase):
 
         def probe(url):
             probed.append((url, self.used(h), eng.count()))
-            return self.VIDEO if url.endswith("/b") else {"video": "MPEG-2"}   # tables only: no picture
+            return url.endswith("/b")
         h, eng, health = self.apart(probe)
         s = self.play(h)
         self.judged(h, s)
@@ -1408,7 +1407,7 @@ class SignalSwitchTest(unittest.TestCase):
 
     def test_a_line_in_use_is_never_read(self):
         probed = []
-        h, eng, health = self.apart(lambda url: probed.append(url) or self.VIDEO)
+        h, eng, health = self.apart(lambda url: probed.append(url) or True)
         other = h.open("uuid-2", "ip", "ua")                      # holds p1's only line
         self.addCleanup(other.close)
         h._mark_bad_locked(("p2", "b"))
@@ -1445,7 +1444,7 @@ class SignalSwitchTest(unittest.TestCase):
 
     def test_two_sessions_with_a_dead_backup_stay(self):
         h, eng, health = self.make(lines=2)
-        h._probe_stream = lambda *a: self.dead(None)
+        h._delivers = lambda *a: self.dead(None)
         one, two = self.play(h), self.play(h)
         h.signal_trouble("p5", "11.1")
         self.over(one)
@@ -1539,26 +1538,6 @@ class SignalSwitchTest(unittest.TestCase):
         self.over(s)
         self.assertEqual(probed, ["fake://p1/l1/a"])
 
-    def test_a_backup_that_answers_but_cannot_be_described_is_not_marked_bad(self):
-        def unreadable(url):
-            raise streamprobe.Unreadable("its sample had no video or audio")   # fMP4 or encrypted HLS
-        h, eng, health = self.apart(unreadable)
-        s = self.play(h)
-        self.judged(h, s)
-        self.over(s)
-        self.untouched(h, eng, health, s)
-        self.assertFalse(h._is_bad("p1", "a") or h._is_bad("p2", "b"))
-        self.assertEqual(self.used(h), [("p5", 1)])
-
-    def test_the_probe_tells_unreadable_data_from_no_answer(self):
-        from app.engine import fmtprobe
-        for data, unreadable in ((b"not video", True), (b"", False)):
-            with mock.patch.object(streamprobe, "_get", lambda *a: (data, "u")), \
-                    mock.patch.object(fmtprobe, "describe", lambda *a: {}):
-                with self.assertRaises(streamprobe.ProbeError) as caught:
-                    streamprobe.describe("ts", "http://x/1")
-            self.assertEqual(isinstance(caught.exception, streamprobe.Unreadable), unreadable)
-
     def test_the_line_read_is_the_line_taken_and_no_slot_is_left(self):
         tuner = dict(provider("p5", 1, 1, fmt="ts"), type="hdhomerun")
         cfg = config([tuner, provider("p1", 1, fmt="ts")],
@@ -1566,7 +1545,7 @@ class SignalSwitchTest(unittest.TestCase):
         h, eng, health = self.make()
         h._get_config = lambda: cfg
         probed = []
-        h._probe_stream = lambda fmt, url, route: probed.append(url) or self.VIDEO
+        h._delivers = lambda fmt, url, route: probed.append(url) or True
         h._mark_bad_locked(("p5", "11.1"))
         h._mark_bad_locked(("p5", "22.1"))
         s = self.play(h)                                          # tunes p1

@@ -1014,6 +1014,7 @@ class Hub:
         self._stream_url = stream_url or _default_stream_url
         self._engine_command = engine_command or default_engine_command
         self._probe_stream = stream_probe   # None: app.streamprobe.describe (a stream's format before a Switch)
+        self._delivers = None               # None: app.streamprobe.delivers (a backup before a signal switch)
         self._lock = threading.Lock()   # guards _slots and _sessions (ah4c tunerLock)
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
@@ -1725,7 +1726,7 @@ class Hub:
 
     def _check_backup(self, session, cfg, provider, stream_id):
         """(it sends video, the line held for it) of a backup, read on a line no connection is on. It sends video is
-        None if that cannot be told (no such line, then none is held, or data the probe cannot describe). The caller gives the held line to switch() or back (_unhold)."""
+        None if there is no such line (none is held then). The caller gives the held line to switch() or back (_unhold)."""
         with self._lock:
             # "No limit" (0) is no proof that a line in use takes a second connection, as for a hand Switch.
             line = next((l for l in self._lines(provider, stream_id) if self._free_locked(provider, l)
@@ -1744,13 +1745,10 @@ class Hub:
                         and str(r.get("provider")) == str(provider.get("id"))), {"stream_id": stream_id})
             fmt = stream_format(provider, ref) or provider.get("format") or "hls"
             url = self._stream_url(provider, line, stream_id)
-            found = (self._probe_stream or streamprobe.describe)(fmt, url, route) if url else {}
-            # A frame size is read from the pictures themselves; a codec name alone can come from the program table.
-            sends = bool(re.search(r"\d+x\d+", str((found or {}).get("video") or "")))
+            sends = bool(url) and (self._delivers or streamprobe.delivers)(fmt, url, route)
         except Exception as exc:  # noqa: BLE001 - a backup that cannot be read is not one to move to
             log.info("[%s] stream %s showed no video: %s", session.name, stream_id, _redact(str(exc) or type(exc).__name__))
-            # It answered with data the probe cannot describe (fMP4 or encrypted HLS): not used, and not marked dead.
-            sends = None if isinstance(exc, streamprobe.Unreadable) else False
+            sends = False
         return sends, held
 
     def _unhold(self, session, key):
