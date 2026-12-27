@@ -2526,7 +2526,7 @@ class Handler(BaseHTTPRequestHandler):
         return clientapi.capabilities(self.app.store.get(), self.app.catalogs, self._place,
                                       self.app.recorders.store.usable())
 
-    def _drm_source(self, uid, system, starts=False):
+    def _drm_source(self, uid, system, step, starts=False, repeats=False):
         """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404. A play stays
         with the stream it started with, whatever the first one is by now: another one has other keys."""
         pvr, cfg = lazy("app.pvr"), self.app.store.get()
@@ -2537,36 +2537,37 @@ class Handler(BaseHTTPRequestHandler):
         play = (self.user, self.device["id"] if self.device else self.client_address[0], int(uid), system)
         source = self.app.drm.source(play, [row[1] for row in sources], starts)
         if source is None:
-            self._drm_failed(found[1], system, "stream", "the channel has none, or no longer the one this play started with")
+            self._drm_failed(found[1], system, step, "the channel has no such stream, or no longer the one this play started with", repeats)
             raise not_found("this channel is not available with %s" % system)
         provider, entry = next(row[3:] for row in sources if row[1] == source)
         return found[1], provider, entry, drmrelay.addresses(provider, entry, system)
 
-    def _drm_addresses(self, name, provider, entry, system):
+    def _drm_addresses(self, name, provider, entry, system, step):
         addresses = entry and drmrelay.addresses(provider, entry, system)
         if not addresses:
-            self._drm_failed(name, system, "stream", "FastChannels has none for it")
+            self._drm_failed(name, system, step, "FastChannels has no address for it")
             raise not_found("this channel is not available with %s" % system)
         return addresses
 
     def _drm_play(self, uid, channel, system):
         self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
 
-    def _drm_failed(self, name, system, step, why):
+    def _drm_failed(self, name, system, step, why, repeats=False):
+        """repeats: a player asks for it every few seconds, so the same failure is logged once a minute."""
         line = "[%s] %s %s failed for %s: %s" % (name, system, step, self.client_address[0], why)
-        if step not in ("manifest update", "stream") or self.app.drm.is_news(line):   # those two come every few seconds
+        if not repeats or self.app.drm.is_news(line):
             log.warning("%s", line)
 
     @contextlib.contextmanager
-    def _drm_step(self, name, system, step):
+    def _drm_step(self, name, system, step, repeats=False):
         """One line in the log for each step of a protected play, never a source's address, a key or an upstream's answer.
         A failure answers 424, not 502: Cloudflare puts its own page over a 502, and the app never sees why."""
         try:
             yield
         except drmrelay.RelayError as exc:
-            self._drm_failed(name, system, step, exc)
+            self._drm_failed(name, system, step, exc, repeats)
             raise ApiError(424, str(exc))
-        if step != "manifest update":   # a player asks for one every few seconds
+        if not repeats:
             log.info("[%s] %s %s ready for %s", name, system, step, self.client_address[0])
 
     def h_client_drm_manifest(self, uid, system, own=False):
@@ -2574,8 +2575,9 @@ class Handler(BaseHTTPRequestHandler):
         at coax's own .mpd address: a player asks for that without the device's token, so the address carries a t=."""
         if not own and self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
-        channel, provider, _entry, found = self._drm_source(uid, system, starts=not own)
-        with self._drm_step(channel, system, "manifest update" if own else "manifest"):
+        step = "manifest update" if own else "manifest"
+        channel, provider, _entry, found = self._drm_source(uid, system, step, starts=not own, repeats=own)
+        with self._drm_step(channel, system, step, repeats=own):
             url = self.app.drm.manifest(provider, found)
         self._drm_play(uid, channel, system)
         if isinstance(url, bytes):
@@ -2598,11 +2600,12 @@ class Handler(BaseHTTPRequestHandler):
         """As h_client_drm_manifest, for coax's own address of the playlist: the video is read through WARP."""
         if self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
-        channel, provider, _entry, found = self._drm_source(uid, "fairplay", starts=True)
+        step = "manifest through WARP"
+        channel, provider, _entry, found = self._drm_source(uid, "fairplay", step, starts=True)
         if self._warp() is None:
-            self._drm_failed(channel, "fairplay", "manifest through WARP", "no WARP endpoint can be used")
+            self._drm_failed(channel, "fairplay", step, "no WARP endpoint can be used")
             raise not_found("no WARP endpoint can be used")
-        with self._drm_step(channel, "fairplay", "manifest through WARP"):
+        with self._drm_step(channel, "fairplay", step):
             url = self.app.drm.manifest(provider, found)
         token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
         name = self.app.renditions.name("drm/" + uid, url, (provider["id"], url), "m3u8")
@@ -2614,12 +2617,13 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_drm_warp_file(self, uid, name):
         """A playlist, segment or init file of the channel's encrypted stream, read through WARP. Only an address coax
         itself named for this channel."""
-        channel, provider, _entry, _found = self._drm_source(uid, "fairplay")
+        channel, provider, _entry, _found = self._drm_source(uid, "fairplay", "stream", repeats=True)
         found, proxies = self.app.renditions.url("drm/" + uid, name), self._warp()
         if found is None or found[1][0] != provider["id"]:
+            self._drm_failed(channel, "fairplay", "stream", "coax no longer knows this address; the play has to start again", True)
             raise not_found("no such file")
         if proxies is None:   # never by another way: the source would see the address change
-            self._drm_failed(channel, "fairplay", "stream", "no WARP endpoint can be used")
+            self._drm_failed(channel, "fairplay", "stream", "no WARP endpoint can be used", True)
             raise not_found("no WARP endpoint can be used")
         (url, origin), is_list = found, name.endswith(".m3u8")
         asked = self.headers.get("Range") or ""
@@ -2637,7 +2641,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise drmrelay.RelayError("playlist: it names no versions to hold to the quality limit")
                 code, part, body = 200, None, text.encode()
         except (renditions.RenditionError, drmrelay.RelayError) as exc:
-            self._drm_failed(channel, "fairplay", "stream", "not read through WARP: %s" % exc)
+            self._drm_failed(channel, "fairplay", "stream", "not read through WARP: %s" % exc, True)
             raise ApiError(404 if getattr(exc, "status", 0) == 404 else 424, str(exc))
         if is_list:
             self._drm_play(uid, channel, "fairplay")
@@ -2645,7 +2649,7 @@ class Handler(BaseHTTPRequestHandler):
                        {"X-Content-Type-Options": "nosniff", **({"Content-Range": part} if part else {})})
 
     def h_client_drm_certificate(self, uid):
-        channel, provider, entry, found = self._drm_source(uid, "fairplay")
+        channel, provider, entry, found = self._drm_source(uid, "fairplay", "certificate")
         self._send_certificate(channel, provider, entry, found)
 
     def _send_certificate(self, name, provider, entry, found):
@@ -2665,7 +2669,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _license(self, name, provider, entry, system, key_request, refused=None):
         """FastChannels' answer to a player's key request. refused is called when the source says no, not when it fails."""
-        found = self._drm_addresses(name, provider, entry, system)
+        found = self._drm_addresses(name, provider, entry, system, "license")
         with self._drm_step(name, system, "license"):
             try:
                 return self.app.drm.license(provider, found, key_request)
@@ -2676,7 +2680,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_drm_license(self, uid, system):
         key_request = self._key_request()
-        channel, provider, entry, _found = self._drm_source(uid, system)
+        channel, provider, entry, _found = self._drm_source(uid, system, "license")
         body = self._license(channel, provider, entry, system, key_request)
         self._drm_play(uid, channel, system)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
@@ -2828,24 +2832,24 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("no such file")
         self._send_file(path, renditions.TYPES[name.rpartition(".")[2]], ranges=True)
 
-    def _recording_source(self, rec_id, system):
+    def _recording_source(self, rec_id, system, step):
         """(provider, entry) that a certificate or key for the recording comes from."""
         rec = self._own_recording(rec_id)
         self._needs_system(rec, system)
         provider, entry = self._recording_entry(rec)
         if not entry:
-            self._drm_failed("recording " + rec_id, system, "stream", "its channel is gone from FastChannels, or the provider is off")
+            self._drm_failed("recording " + rec_id, system, step, "its channel is gone from FastChannels, or the provider is off")
             raise ApiError(410, "this channel is gone from FastChannels, so its recordings cannot get a key")
         return provider, entry
 
     def h_client_recordings_certificate(self, rec_id):
-        provider, entry = self._recording_source(rec_id, "fairplay")
+        provider, entry = self._recording_source(rec_id, "fairplay", "certificate")
         name = "recording " + rec_id
-        self._send_certificate(name, provider, entry, self._drm_addresses(name, provider, entry, "fairplay"))
+        self._send_certificate(name, provider, entry, self._drm_addresses(name, provider, entry, "fairplay", "certificate"))
 
     def h_client_recordings_license(self, rec_id, system):
         key_request = self._key_request()
-        provider, entry = self._recording_source(rec_id, system)
+        provider, entry = self._recording_source(rec_id, system, "license")
         body = self._license("recording " + rec_id, provider, entry, system, key_request,
                              lambda: self._note_license(rec_id, refused=True))
         self._note_license(rec_id, refused=False)

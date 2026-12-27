@@ -317,7 +317,7 @@ class RelayTests(RelayCase):
         with self.assertLogs("coax.server", "INFO") as logs:
             self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 404)
         self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records], [
-            "widevine stream failed for 127.0.0.1: the channel has none, or no longer the one this play started with"])
+            "widevine license failed for 127.0.0.1: the channel has no such stream, or no longer the one this play started with"])
 
     def test_at_home_without_an_account_the_address_has_no_token(self):
         self.self_served(MPD)
@@ -570,11 +570,17 @@ class WarpTests(RelayCase):
             self.warp(True)
             self.source[CDN] = None
             self.assertEqual([self.get(location)[0] for _ in range(3)], [424] * 3)
+            self.app.renditions._urls.clear()   # a pause that was too long
+            self.assertEqual([self.get(location)[0] for _ in range(3)], [404] * 3)
+            self.fake.set(FP + ".m3u8", (503, {}, b"no"))
+            self.assertEqual([self.drm("/3/fairplay/warp/manifest")[0] for _ in range(2)], [424] * 2)
         self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records if "fairplay" in r.getMessage()], [
             "fairplay manifest through WARP ready for 127.0.0.1",
             "fairplay manifest through WARP failed for 127.0.0.1: no WARP endpoint can be used",
             "fairplay stream failed for 127.0.0.1: no WARP endpoint can be used",
-            "fairplay stream failed for 127.0.0.1: not read through WARP: the source answered HTTP 403"])
+            "fairplay stream failed for 127.0.0.1: not read through WARP: the source answered HTTP 403",
+            "fairplay stream failed for 127.0.0.1: coax no longer knows this address; the play has to start again",
+            *["fairplay manifest through WARP failed for 127.0.0.1: manifest: FastChannels answered HTTP 503"] * 2])
 
     def test_the_warp_manifest_counts_as_the_start_of_a_play(self):
         # A play that asked for keys first, or before the channel's order changed, is not held to that stream.

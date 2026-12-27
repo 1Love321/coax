@@ -352,11 +352,11 @@ class LicenseTests(PlaybackCase):
             self.assertEqual(self.license()[0], status)
         self.assertEqual(self.license()[0], 200)
         self.app.recorders.store.update(self.rec, stream="77")
-        with mock.patch.object(self.app.drm, "is_news", return_value=True), self.assertLogs("coax.server", "WARNING") as logs:
+        with self.assertLogs("coax.server", "WARNING") as logs:
             self.assertEqual(answers(), [(410, GONE)] * 3)
         self.assertEqual([r.getMessage() for r in logs.records], [
-            "[recording %s] %s stream failed for 127.0.0.1: its channel is gone from FastChannels, or the provider is off" % (self.rec, system)
-            for system in ("fairplay", "widevine", "fairplay")])
+            "[recording %s] %s failed for 127.0.0.1: its channel is gone from FastChannels, or the provider is off" % (self.rec, step)
+            for step in ("fairplay license", "widevine license", "fairplay certificate")])
         self.app.recorders.store.update(self.rec, stream="9")
         self.no_provider()
         self.assertEqual(answers(), [(410, GONE)] * 3)
@@ -366,8 +366,16 @@ class LicenseTests(PlaybackCase):
     def test_the_log_says_when_fastchannels_has_no_key_address(self):
         with mock.patch("app.drmrelay.addresses", return_value=None), self.assertLogs("coax.server", "WARNING") as logs:
             self.assertEqual([self.license()[0], self.call("fairplay/certificate", self.pat)[0]], [404] * 2)
-        self.assertEqual([r.getMessage() for r in logs.records],   # one line: the same failure within a minute
-                         ["[recording %s] fairplay stream failed for 127.0.0.1: FastChannels has none for it" % self.rec])
+        self.assertEqual([r.getMessage() for r in logs.records], [
+            "[recording %s] fairplay %s failed for 127.0.0.1: FastChannels has no address for it" % (self.rec, step)
+            for step in ("license", "certificate")])
+
+    def test_a_certificate_that_fails(self):
+        self.fake.set(FP + "/certificate", (503, {}, b"no: token=abc"))
+        with self.assertLogs("coax.server", "WARNING") as logs:
+            self.assertEqual(self.call("fairplay/certificate", self.pat)[0], 424)
+        self.assertEqual([r.getMessage() for r in logs.records], [
+            "[recording %s] fairplay certificate failed for 127.0.0.1: certificate: FastChannels answered HTTP 503" % self.rec])
 
     def test_a_key_is_no_change_in_the_audit_and_no_live_play(self):
         self.license()
