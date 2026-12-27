@@ -695,6 +695,13 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     protected recording made through coax that is older than a few minutes (saved segments of two sources played
     with fresh Widevine licenses about 24 hours later, outside coax);
   - a recording longer than 10 minutes, or two at once.
+  Added for client apps (Dec 27), tested offline only: not run on production, with no client app and with no real
+  source. Every user lists and plays every recording (an account's limits still apply to other users' recordings);
+  starting needs the recorder role, stop and delete are for the owner or an admin; a recording keeps the program and
+  its title, and has the length of what was saved; without an end it ends at the program's end plus the pad after it
+  (`recorder.pad.post`), at most 12 hours ahead; one reader per stream and one recording per program; a stop keeps the
+  recording; a play answer has the addresses a player needs. One test runs two shows back to back from start to
+  delete, on the real server, recorder and store against a made-up source with a fake clock.
   Needs FastChannels: its FairPlay license proxy answers 502 for every source failure, so a FairPlay refusal is never
   marked; a source whose FairPlay server wants the content ID without `skd://` needs `fairplay_content_id` sent.
   To settle before a release:
@@ -710,8 +717,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     hangs holds up every app's start;
   - a playlist coax cannot read for 300 s ends the recording for good, and several missing segments in a row are held
     300 s each;
-  - a stalled track asks FastChannels for the manifest again every 60 s until the end;
-  - two users recording one channel are two streams on the source.
+  - a stalled track asks FastChannels for the manifest again every 60 s until the end.
   Known limits:
   - a gap is marked per track, so one in only the audio or only the video of separate tracks can put them out of line
     on some players;
@@ -719,7 +725,12 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a key group with both systems and a third key line keeps that line as sent, an https key address included;
   - an unreadable FastChannels state answers 410;
   - with sign-in at home off, a request at home without a device token is an admin and can record, list, play and
-    delete every recording.
+    delete every recording;
+  - a recording sharing a reader that waits for a late segment ends up to 300 s after its end time;
+  - with two segments in a row missing on a long playlist, a recording sharing a reader can still lose its tail where a
+    recording alone would not;
+  - a start of the same program while a recording waits past its end extends it, and the tracks that were not waiting
+    have a gap there.
 - Users, profiles and grants (the Users page), Dec 26: tested offline only: the suite, and the Users page rendered and clicked through in
   headless Chromium at phone and desktop width against a server with scratch data. Not run:
   - the installed Apple app and Kodi add-on against a profile picker that lists one user's profiles;
