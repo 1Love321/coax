@@ -76,6 +76,20 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(a["streams"], [{"provider": "p1", "stream_id": "12"}, {"provider": "p2", "stream_id": "21"}])
         self.assertEqual(channels.held(), {"g1": 6000})
 
+    def test_confirmed_streams_lead_across_providers(self):
+        g = game("g1", NOW + 2 * H, sources=[("p1", "guess", "FOX"), ("p2", "slot", "Arsenal v Bournemouth"),
+                                             ("p1", "listed", "FOX 5")])
+        for s in g["sources"]:
+            s["evidence"] = s["stream_id"] != "guess"
+        out = channels.plan(cfg(("league", "l/epl")), NOW, games=[g])
+        self.assertEqual([s["stream_id"] for s in out["6000"]["streams"]], ["listed", "slot", "guess"])
+
+    def test_a_guess_for_the_prelims_confirmed_for_the_main_card_is_confirmed(self):
+        def part(evidence, *ids):
+            return {"sources": [{"provider": "p1", "stream_id": s, "name": s, "evidence": evidence} for s in ids]}
+        got = channels._streams([part(False, "both", "guess"), part(True, "slot", "both")], cfg())
+        self.assertEqual([s["stream_id"] for s in got], ["slot", "both", "guess"])
+
     def own(self):
         """A config with the user's channels 502 and 1215, a disabled and a UHD stream on 502."""
         c = cfg(("league", "l/epl"))

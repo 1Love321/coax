@@ -129,7 +129,8 @@ app/
                      TheSportsDB days as normalized games), justwatch.py (JustWatch Sports, per country),
                      index.py (refresh, merge into canonical leagues, teams and games; tree, league, team,
                      games, search). airs.py: which of the user's own channels list a game (Channels DVR guide and
-                     XMLTV, two-team games), whose streams lead its game channel (channels.py)
+                     XMLTV, two-team games), whose streams lead its game channel (channels.py;
+                     then confirmed sources, then network-name guesses)
                      and which have something else on (other_shows): match.find drops those streams when only the
                      network matched. match._names_game reads a program: this game, two others, or not settled
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,

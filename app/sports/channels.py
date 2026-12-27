@@ -140,7 +140,8 @@ def with_stored(games, stored=None):
 
 def _streams(parts, config, fc_catalogs=None, candidates=None, lead=()):
     """The lead refs (the user's own channels', app.sports.airs) as given, then the parts' sources once each as
-    {provider, stream_id}, in provider priority. Skip even a lone UHD source.
+    {provider, stream_id}: guesses last (a network airs several games at once, so its name alone can be another
+    one), then in provider priority. Skip even a lone UHD source.
     Such feeds are often refused to the device with an error picture that plays as good video (Fubo's
     "Unable to stream in 4K"), so no failover leaves it, and the tune's provider priority put one first. A stream
     disabled on a config channel is left out (Dec 2026 review): match excludes disabled refs when it runs, but its
@@ -152,18 +153,12 @@ def _streams(parts, config, fc_catalogs=None, candidates=None, lead=()):
            if s.get("disabled")}
     fc_catalogs = {} if fc_catalogs is None else fc_catalogs
     fc = {str(p["id"]) for p in config.get("providers") or [] if p.get("type") == "fastchannels"}
-    seen, found = set(), []
-    for g in parts:
-        for s in g.get("sources") or []:
-            k = key(s)
-            if s.get("stream_id") in (None, "") or k in seen or k in off or is_uhd(s):
-                continue
-            seen.add(k)
-            found.append(s)
+    # a stream can be a guess for one part and confirmed for another: the sort puts its best copy first, kept below
+    found = [s for g in parts for s in g.get("sources") or [] if s.get("stream_id") not in (None, "") and not is_uhd(s)]
     # Stored refs carry no name and arrive in the plan's order already, so an all-stored list keeps it (CodeRabbit
     # review).
     if any(s.get("name") for s in found):
-        found.sort(key=lambda s: order.get(str(s.get("provider")), len(order)))
+        found.sort(key=lambda s: (s.get("evidence") is False, order.get(str(s.get("provider")), len(order))))
     refs, seen = [], set()
     for s in [*lead, *found]:
         k = key(s)

@@ -2258,7 +2258,8 @@ Coax leaves gaps for later additions. Existing channels keep their numbers, so a
 outside its group if no number fits between the surrounding leagues.
 
 **Which stream a game channel plays.** Your own channels whose guide lists the game (both teams, starting within
-half an hour of it) come first, lowest channel number first, then every other source as backups. A game that is on
+half an hour of it) come first, lowest channel number first, then every other source as backups: those whose name or guide lists the game
+at that time, then those picked only by their network, each in the provider priority order. A game that is on
 keeps its first stream while that stream is still matched or listed, or is an antenna. A game channel
 tunes and fails over in that order, with blocked and recently failed streams last. The guide read is Channels DVR's,
 and a channel's XMLTV listing; without Channels DVR, only XMLTV channels can come first. 4K and disabled streams
