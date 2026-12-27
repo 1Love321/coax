@@ -119,6 +119,15 @@ class MigrationTests(unittest.TestCase):
         auth.reown_pending(self.dir, lambda mapping: auth.reown_later(self.dir, {"u_old": "u_new"}) or 1)
         self.assertEqual(self.read("users-migrating.json")["reown"]["u_old"], "u_new")
 
+    def test_swapped_and_chained_ids_keep_no_pair_to_itself(self):
+        for moves, want in (((("u_a", "u_b"), ("u_b", "u_a")), {"u_b": "u_a"}),
+                            ((("u_a", "u_b"), ("u_b", "u_c")), {"u_a": "u_c", "u_b": "u_c"})):
+            with self.subTest(moves=moves):
+                self.write("users-migrating.json", {})
+                for old, new in moves:
+                    auth.reown_later(self.dir, {old: new})
+                self.assertEqual(self.read("users-migrating.json")["reown"], want)
+
     def test_startup_does_not_wait_for_the_recordings(self):
         main.migrate_users(self.dir, {"access": {"home_device_admin": True}})
         store, hung = Store(self.dir), threading.Event()

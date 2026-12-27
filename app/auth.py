@@ -659,7 +659,8 @@ def reown_later(data_dir, mapping):
     marker = os.path.join(data_dir, "users-migrating.json")
     kept = _load(marker, {})
     pending = {k: mapping.get(v, v) for k, v in kept.get("reown", {}).items()}   # reown does one lookup, no chains
-    _save(marker, dict(kept, saved=True, reown=dict(pending, **mapping)))
+    # Two swaps leave an id mapped to itself, which would be rewritten at every start: the map is kept for good.
+    _save(marker, dict(kept, saved=True, reown={k: v for k, v in dict(pending, **mapping).items() if k != v}))
 
 
 def reown_pending(data_dir, reown=None):
