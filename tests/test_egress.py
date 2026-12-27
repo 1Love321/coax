@@ -1182,6 +1182,15 @@ class CooldownTest(unittest.TestCase):
                                   side_effect=egressmod.PathError("the sidecar did not answer")):
             prober.run_once()
 
+    def test_the_checks_are_kept_without_a_provider_to_measure(self):
+        store = self._store(0)
+        store.cfg["providers"] = [{"id": "fc", "type": "fastchannels", "enabled": True}]
+        store.cfg["egress"]["endpoints"][0].update(kind="warp")
+        with mock.patch.object(egressmod, "probe_endpoint", lambda e: {"location": "US"}), \
+                mock.patch.object(egressmod, "locate_exit", lambda e, c: {}):
+            self.assertEqual(egressmod.Prober(store).run_once(), {"skipped": "no providers"})
+        self.assertEqual(egressmod.warp_country(store.cfg["egress"]), "US")
+
     def test_one_bad_round_across_many_providers_is_one_strike(self):
         store = self._store(3)
         prober = egressmod.Prober(store)

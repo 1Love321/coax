@@ -1395,9 +1395,6 @@ class Prober:
         providers = [p for p in cfg.get("providers") or [] if p.get("enabled", True) and not direct_only(p)]
         if provider_ids:
             providers = [p for p in providers if p.get("id") in provider_ids]
-        if not providers:
-            _save(self.store, settings, "no enabled provider to measure")
-            return {"skipped": "no providers"}
 
         # Credentials and tunnel state first, once per endpoint (not once per provider): a Gluetun control server
         # answers for the whole container, and the answer is what tells a bad key from a slow path.
@@ -1411,6 +1408,10 @@ class Prober:
                     else {"error": str(exc)}
             if not checks[endpoint["id"]].get("error"):
                 checks[endpoint["id"]]["exit"] = locate_exit(endpoint, checks[endpoint["id"]])
+        settings["checks"] = checks
+        if not providers:   # the checks are kept: the DRM relay reads WARP's country, also with FastChannels only
+            _save(self.store, settings, "no enabled provider to measure")
+            return {"skipped": "no providers"}
         # Where each panel is, so a path's exit can be read against it. Cached per address, so this is one DNS
         # look-up per provider in a normal round.
         known = {p.get("id") for p in cfg.get("providers") or []}
@@ -1576,7 +1577,6 @@ class Prober:
                                 "answers", pid)
         settings["last_run"] = time.time()
         settings["last_error"] = ""
-        settings["checks"] = checks
         _save(self.store, settings)
         self.report = dict(report, _checks=checks)
         return report
