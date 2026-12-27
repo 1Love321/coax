@@ -502,7 +502,7 @@ paths:
                 role:
                   description: The most the TV can do. At most, and by default, the caller's own role (without a sign-in, the default user's).
                   $ref: "#/components/schemas/Role"
-                own: {type: boolean, description: "The welcome page's: link to the account of the browser's session, at home too. Ignored with a token or without a session."}
+                own: {type: boolean, description: "The welcome page's: link to the account of the browser's session, at home too. Ignored with a token. Without a signed-in account's session it is a 401 and nothing is linked."}
                 pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Without a sign-in only: the PIN of the default user's main profile, when it has one."}
       responses:
         "200":

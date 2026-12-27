@@ -28,7 +28,7 @@ async function start() {
   }
   try {
     const me = await ask("/api/welcome");
-    $("address").textContent = me.address || location.origin;
+    $("address").textContent = location.origin;
     $("xtreamUser").textContent = me.xtream_user;
     $("watchHere").hidden = !me.web_player;
     $("welcome").hidden = false;

@@ -2682,12 +2682,8 @@ class Handler(BaseHTTPRequestHandler):
         self._as_cookie_account()
         if not self.account:
             raise ApiError(401, "Sign in first.")
-        try:
-            address = self._xc_base()
-        except ApiError:   # no Base URL or tunnel address yet: the page shows the address it was opened at
-            address = ""
         tv = os.path.join(self.app.store.data_dir, "tv")
-        return {"name": self.account["name"], "address": address, "xtream_user": self.account["name"],
+        return {"name": self.account["name"], "xtream_user": self.account["name"],
                 "web_player": not os.path.islink(tv) and os.path.isfile(os.path.join(tv, "index.html"))}
 
     def _need_device_or_home(self):
@@ -3347,7 +3343,9 @@ class Handler(BaseHTTPRequestHandler):
         is the default user, whatever the body names (a TV on a named user takes a sign-in as them), and a PIN on its
         main profile has to be sent. "own": the welcome page's, for the account of the browser's session at home too."""
         body = self._body_object(limit=4096)
-        if body.get("own") is True:
+        if body.get("own") is True and not self.device:
+            if not self._cookie_account():   # never on to the default user in their place
+                raise ApiError(401, "Sign in first.")
             self._as_cookie_account()
         pin, linked_by, profile = None, None, None
         if self.trusted:

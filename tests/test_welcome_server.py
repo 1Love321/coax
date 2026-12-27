@@ -15,7 +15,6 @@ class WelcomeServerTests(ClientApiCase):
         super().setUp()
         self.app.users.add("Mia", PASSWORD, "viewer")
         self.mia = self.app.users.id_of("Mia")
-        self.store.update(lambda cfg: cfg["server"].update(base_url="http://coax.local:7780/"))
         patch = mock.patch.object(auth, "LINK_POLL", 0)
         patch.start()
         self.addCleanup(patch.stop)
@@ -34,7 +33,7 @@ class WelcomeServerTests(ClientApiCase):
         return self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})[1], answer
 
     def test_welcome_names_the_browsers_account_at_home(self):
-        want = {"name": "Mia", "address": "http://coax.local:7780", "web_player": False, "xtream_user": "Mia"}
+        want = {"name": "Mia", "web_player": False, "xtream_user": "Mia"}
         self.assertEqual(self.welcome(**self.cookie()), (200, want))
         with remote():
             self.assertEqual(self.welcome(**self.cookie()), (200, want))
@@ -46,10 +45,6 @@ class WelcomeServerTests(ClientApiCase):
         headers = self.cookie()
         self.app.users.update("Mia", blocked=True)
         self.assertEqual(self.welcome(**headers), (401, {"error": "Sign in first."}))
-
-    def test_welcome_without_a_base_url(self):
-        self.store.update(lambda cfg: cfg["server"].update(base_url=""))
-        self.assertEqual(self.welcome(**self.cookie())[1]["address"], "")
 
     def test_web_player_follows_the_tv_page(self):
         folder = os.path.join(self.store.data_dir, "tv")
@@ -107,9 +102,18 @@ class WelcomeServerTests(ClientApiCase):
         self.approve(self.cookie())
         self.assertEqual([d["user"] for d in self.app.devices.list()], [self.app.users.default()["id"]])
 
-    def test_own_without_a_session_is_as_before(self):
-        self.approve({}, own=True)
-        self.assertEqual([d["user"] for d in self.app.devices.list()], [self.app.users.default()["id"]])
+    def test_own_without_a_signed_in_account_links_nothing(self):
+        link = self.ask("POST", "/link/start", body={"device_name": "Den TV", "kind": "tv"})[1]
+        ended, blocked = self.cookie(), self.cookie("Sam")
+        self.app.sessions.end_user(self.mia)
+        self.app.users.update("Sam", blocked=True)
+        default = self.app.sessions.create(self.app.users.default()["id"])
+        for headers in ({}, ended, blocked, {"Cookie": "%s=%s" % (auth.COOKIE, default)}):
+            got = self.ask("POST", "/link/approve", body={"user_code": link["user_code"], "own": True}, **headers)
+            self.assertEqual(got, (401, {"error": "Sign in first."}), headers)
+        self.assertEqual(self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})[1],
+                         {"status": "pending"})
+        self.assertEqual(self.app.devices.list(), [])
 
     def test_a_session_that_ends_during_an_own_approval_links_nothing(self):
         link = self.ask("POST", "/link/start", body={"device_name": "Den TV", "kind": "tv"})[1]

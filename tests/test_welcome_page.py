@@ -26,7 +26,7 @@ const submit = async () => { await el("tvCode").listeners.submit({ preventDefaul
 const shown = () => ["welcome", "watchHere", "apple", "android", "kodi", "iptv", "tvCode"].filter((id) => !el(id).hidden);
 """
 
-WELCOME = {"name": "Mia", "address": "http://coax.local:7780", "web_player": False, "xtream_user": "Mia"}
+WELCOME = {"name": "Mia", "web_player": False, "xtream_user": "Mia"}
 NONE = {"APPLE_APP_URL": "", "ANDROID_APP_URL": "", "KODI_ADDON_URL": ""}
 # Ids that start hidden in welcome.html; test_the_markup_hides_what_the_fake_says keeps the two alike.
 HIDDEN = ["welcome", "welcomeError", "watchHere", "apple", "android", "kodi", "codeError", "codeDone", "appOut"]
@@ -48,8 +48,8 @@ class WelcomePageTests(unittest.TestCase):
     def test_no_apps_shows_only_iptv_and_the_code_box(self):
         got = self.run_js("""await click("copyBtn");
 console.log(JSON.stringify([shown(), el("address").textContent, el("xtreamUser").textContent, copied, went]));""")
-        self.assertEqual(got, [["welcome", "iptv", "tvCode"], "http://coax.local:7780", "Mia",
-                               ["http://coax.local:7780"], None])
+        self.assertEqual(got, [["welcome", "iptv", "tvCode"], "http://opened.here", "Mia",
+                               ["http://opened.here"], None])
 
     def test_each_section_follows_its_rule(self):
         got = self.run_js('console.log(JSON.stringify([shown(), el("appleLink").href]));',
@@ -60,11 +60,6 @@ console.log(JSON.stringify([shown(), el("address").textContent, el("xtreamUser")
                           welcome=(200, dict(WELCOME, web_player=True)))
         self.assertEqual(got, [["welcome", "watchHere", "android", "kodi", "iptv", "tvCode"],
                                "https://a.example/x.apk", "https://k.example/"])
-
-    def test_no_base_url_shows_the_address_the_page_was_opened_at(self):
-        got = self.run_js('console.log(JSON.stringify(el("address").textContent));',
-                          welcome=(200, dict(WELCOME, address="")))
-        self.assertEqual(got, "http://opened.here")
 
     def test_the_code_box_links_to_ones_own_account(self):
         got = self.run_js("""el("code").value = "ab cd23"; await submit();
