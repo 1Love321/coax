@@ -520,7 +520,7 @@ class Users:
         if not isinstance(email, str):
             raise ValueError("An email address is text.")
         email = email.strip()
-        if email and (len(email) > 254 or not email.isprintable() or not re.fullmatch(r'[^@\s,;<>()"]+@[^@\s,;<>()"]+', email)):
+        if email and (len(email) > 254 or not email.isprintable() or not re.fullmatch(r'[^@\s,;:<>()"]+@[^@\s,;:<>()"]+', email)):
             raise ValueError("That is not an email address.")
         return email
 
