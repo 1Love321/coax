@@ -1881,24 +1881,30 @@ async function loadMail() {
     cfg.mail = (await api.putConfig({ mail })).mail;
     invalidate("config");
   };
+  // Locked while a request runs: the redraw after it would throw away an edit made meanwhile.
+  const locked = async (call) => {
+    const held = $$("input, button", el).filter((x) => !x.disabled);
+    held.forEach((x) => { x.disabled = true; });
+    try { return await call(); } finally { held.forEach((x) => { x.disabled = false; }); }
+  };
   draw("");
   el.onclick = async (e) => {
     const b = e.target.closest("[data-mlsave], [data-mltest]");
     if (!b) return;
     const to = value("#mlTo").trim();
     if (b.dataset.mlsave != null) {
-      try { await busy(b, () => save()); draw(to); toast("Mail server saved", "", "ok"); } catch (err) { toastError("Save failed", err); }
+      try { await busy(b, () => locked(save)); draw(to); toast("Mail server saved", "", "ok"); } catch (err) { toastError("Save failed", err); }
       return;
     }
     let said = "";
     try {
-      await busy(b, async () => {
+      await busy(b, () => locked(async () => {
         await save(true);   // the test runs with what is stored
         try { await api.testMail({ to }); said = "The test was sent."; }
         catch (err) { said = err.message; }
         cfg.mail = (await api.getConfig()).mail;   // the test stores or clears tested
         invalidate("config");
-      });
+      }));
       draw(to);
       $("#mlResult", el).textContent = said;
     } catch (err) { toastError("Send failed", err); }

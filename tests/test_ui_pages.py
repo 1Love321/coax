@@ -1234,6 +1234,36 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         # after an edit the switch is still on: a save does not mention it
         self.assertEqual(body(dict(form, password="pw", verify=True), {"verify_invites": True}), dict(base, password="pw"))
 
+    def test_the_mail_card_is_locked_while_a_request_runs(self):
+        fn = re.search(r"^async function loadMail\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
+        script = r"""const control = (name, disabled = false) => ({ name, disabled, value: "", dataset: {} });
+const names = ["#mlHost", "#mlPort", "#mlUser", "#mlPass", "#mlFrom", "#mlVerify", "#mlTo", "save", "test", "#mlResult"];
+let parts, draws = 0;
+const el = { set innerHTML(v) { draws++; parts = Object.fromEntries(names.map((n) => [n, control(n, n === "#mlVerify")])); } };
+const controls = () => names.slice(0, -1).map((n) => parts[n]);
+const off = () => controls().filter((c) => c.disabled).map((c) => c.name);
+const $ = (sel) => (sel === "#mlBody" ? el : parts[sel]), $$ = () => controls(), root = {};
+const busy = async (b, call) => { b.disabled = true; try { return await call(); } finally { b.disabled = false; } };
+const mailForm = () => "", mailBody = (f) => f, invalidate = () => {}, toast = () => {}, toastError = () => {};
+const cfg = { mail: {} }, seen = [];
+let fail = false;
+const api = { account: async () => ({}), getConfig: async () => ({ mail: {} }), testMail: async () => { seen.push(off()); },
+  putConfig: async () => { seen.push(off()); if (fail) throw new Error("no"); return { mail: {} }; } };
+const click = (b, key) => { b.dataset[key] = ""; return el.onclick({ target: { closest: () => b } }); };
+""" + fn + r"""
+(async () => {
+  await loadMail();
+  await click(parts.save, "mlsave");
+  await click(parts.test, "mltest");
+  fail = true; const before = draws; parts["#mlHost"].value = "typed";
+  await click(parts.save, "mlsave");
+  console.log(JSON.stringify([seen, off(), draws - before, parts["#mlHost"].value]));
+})();"""
+        seen, after, redraws, kept = run(script)
+        every = ["#mlHost", "#mlPort", "#mlUser", "#mlPass", "#mlFrom", "#mlVerify", "#mlTo", "save", "test"]
+        self.assertEqual(seen, [every] * 4)   # save; the test's save and send; the failed save
+        self.assertEqual((after, redraws, kept), (["#mlVerify"], 0, "typed"))   # the locked switch stays locked
+
     def settings_cards(self):
         """Each card of the Settings form as written in the page: (its section, its source text)."""
         js = source("settings.js")
