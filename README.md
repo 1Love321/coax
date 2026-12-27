@@ -3264,8 +3264,8 @@ provider you use, the latest log lines and a picture of the page you were on. Bo
 included unless you untick them, and you can delete lines from the log first. coax sends nothing itself: GitHub
 opens in your browser, and the picture and the full log are saved to your downloads for you to drag into the issue.
 
-Before they leave coax, logins, tokens, web addresses, IP addresses and your provider's name are removed. FastChannels and
-HDHomeRun are named; any other provider is listed only as *IPTV*. Channel and group names stay, so look over both
+Before they leave coax, logins, tokens, cookies, keys, web addresses, IP addresses and your provider's name are
+removed (a line with a sign-in header or cookie is cut there). FastChannels and HDHomeRun are named; any other provider is listed only as *IPTV*. Channel and group names stay, so look over both
 before you post: issues are public.
 
 A coax app can send a report too. It waits on your server, the bell shows it, and you open it, look it over and
