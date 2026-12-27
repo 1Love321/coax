@@ -2348,7 +2348,7 @@ class Handler(BaseHTTPRequestHandler):
         """The user with this id or name (already unquoted), else 404."""
         account = self.app.users.get(key)
         if not account:
-            raise not_found("no such account")
+            raise not_found("There is no account named %s." % key)
         return account
 
     def h_users_update(self, key):

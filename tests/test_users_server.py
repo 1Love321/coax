@@ -423,7 +423,6 @@ class UserApiTests(ApiTestCase):
         app = self.users.new_app_password("Dana")
         token = self.login("Dana")
         self.login("Dana")
-        self.app.devices.list()
         status, answer = self.api("GET", "/users")
         self.assertEqual(status, 200)
         text = json.dumps(answer)
@@ -461,6 +460,8 @@ class UserApiTests(ApiTestCase):
                                    ("PUT", "/users/nobody/profiles/p_1", {"name": "x"}),
                                    ("DELETE", "/users/nobody/profiles/p_1", None), ("GET", "/devices?user=nobody", None)):
             self.assertEqual(self.api(method, path, body)[0], 404, path)
+        self.assertEqual(self.api("PUT", "/users/nobody", {"password": "another-pass"}),
+                         (404, {"error": "There is no account named nobody."}))
 
     def test_devices_of_one_user_name_their_profile(self):
         keith, dana = self.login("Keith"), self.login("Dana")
