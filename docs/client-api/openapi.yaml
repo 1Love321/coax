@@ -44,7 +44,7 @@ info:
     coax sends the marks on as they are; muting, and a viewer's choice not to, are the player's. A mark is an H.264 SEI
     message in the video, *user data unregistered* (payload type 5) with the UUID `d2c1a7e6-5b3f-4c8e-9a71-c63d85f4b92e`, then
     ASCII JSON: `{"ad":"17983985102423444_1","left":42.345}`. `ad` names the ad. `left` is the seconds from this picture to
-    the ad's end, absent while the end is not known. Ignore keys you do not know.
+    the end of the break (ads within a second of each other are one break), absent while the end is not known. Ignore keys you do not know.
 
     - Every keyframe in an ad has a mark, and from a bridge every other picture too.
     - Read it from the video after the demuxer: MPEG-TS packets split some marks, so a search of the raw bytes misses them.
