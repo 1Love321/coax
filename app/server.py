@@ -2726,6 +2726,8 @@ class Handler(BaseHTTPRequestHandler):
                     or not authmod.role_at_least(self.app.users.role(user), "viewer"):
                 return "expired"
             opened = self.app.users.profile(user, profile)
+            if not opened or profile is not None and opened["id"] != profile:
+                return "expired"   # deleted since the check: never the main one in its place
             device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top, profile=opened["id"])
             self.user = account["name"]
             self._audit("device_added", name=name, kind=kind)

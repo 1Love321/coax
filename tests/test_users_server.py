@@ -189,6 +189,17 @@ class ProfileRouteTests(ApiTestCase):
     def me(self, token=None):
         return self.ask("GET", "/me", token)[1]
 
+    def test_a_profile_deleted_during_a_link_expires_it(self):
+        approver = self.login("Dana")
+        self.assertEqual(self.pick(approver, id=self.kids)[0], 200)
+        link = self.ask("POST", "/link/start", body={"device_name": "Den TV", "kind": "tv"})[1]
+        status, answer = self.ask("POST", "/link/approve", approver, {"user_code": link["user_code"]})
+        self.assertEqual(status, 200, answer)
+        with UsersServerTests.deleted_after_the_check(self, self.kids):
+            status, answer = self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})
+        self.assertEqual((status, answer), (200, {"status": "expired"}))
+        self.assertEqual(len(self.app.devices.list()), 1)
+
     def test_profiles_lists_only_the_callers_user(self):
         status, answer = self.ask("GET", "/profiles", self.login("Dana"))
         owner = self.users.profile("Dana", None)["id"]
