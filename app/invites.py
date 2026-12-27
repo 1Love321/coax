@@ -98,7 +98,8 @@ class Invites:
 
     def take(self, code, use, now=None):
         """use(row) for the one caller who gets the invite; None when there is none. It is deleted before use runs,
-        and put back only when use raises ValueError. use must not call back into Invites: the lock is held."""
+        and put back when use raises, so use must raise only while what it does is not yet written. use must not call
+        anything here that takes self.lock: it is held."""
         with self.lock:
             rows, _ = self._rows(now)
             key = _key(code)
@@ -108,7 +109,7 @@ class Invites:
             auth._save(self.path, rows)
             try:
                 return use(dict(row))
-            except ValueError:
+            except BaseException:
                 rows[key] = row
                 auth._save(self.path, rows)
                 raise

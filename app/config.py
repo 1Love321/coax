@@ -1031,7 +1031,10 @@ def _fsync_dir(path):
     except OSError:
         pass
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError:   # the file is already in place: atomic_write raising must mean nothing was written
+            pass
 
 
 def atomic_write(path, data, mode=0o600):

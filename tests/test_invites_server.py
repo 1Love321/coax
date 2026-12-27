@@ -244,6 +244,36 @@ class AcceptTests(InviteCase):
             self.assertEqual(self.request("GET", "/invite.html")[2].getheader("Referrer-Policy"), "no-referrer")
             self.assertIsNone(self.request("GET", "/login.html")[2].getheader("Referrer-Policy"))
 
+    def test_a_failed_account_write_keeps_the_invite(self):
+        code = self.code()
+        replace = os.replace
+
+        def full(src, dst):
+            if str(dst).endswith("users.json"):
+                raise OSError(28, "No space left on device")
+            return replace(src, dst)
+        with mock.patch("os.replace", full), self.assertLogs("coax", logging.ERROR):
+            self.assertEqual(self.accept(code)[0], 500)
+        self.assertIsNone(self.users.get("Mia"))
+        self.assertEqual(self.accept(code)[0], 200)   # the same name too: nothing was half made
+
+    def test_an_error_after_the_account_is_written_does_not_give_the_link_back(self):
+        code = self.code()
+        replace, close, done = os.replace, os.close, []
+
+        def written(src, dst):
+            replace(src, dst)
+            done.append(str(dst).endswith("users.json"))
+
+        def failing(fd):
+            close(fd)
+            if done and done.pop():   # the first close after users.json is in place: its directory's
+                raise OSError(5, "Input/output error")
+        with mock.patch("os.replace", written), mock.patch("os.close", failing):
+            self.assertEqual(self.accept(code)[0], 200)
+        self.assertIsNotNone(self.users.get("Mia"))
+        self.assertEqual(self.accept(code, "Nia")[:2], self.ENDED)
+
     def test_two_accepts_at_once_make_one_account(self):
         code = self.code()
         got = []

@@ -72,7 +72,7 @@ class InvitesTest(unittest.TestCase):
             raise OSError("disk full")
         with self.assertRaises(OSError):
             self.inv.take(code, crashes)
-        self.assertIsNone(self.inv.look(code))
+        self.assertIsNotNone(self.inv.look(code))
 
     def test_the_fifty_first_is_refused(self):
         for _ in range(50):

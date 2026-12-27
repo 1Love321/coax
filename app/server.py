@@ -2368,7 +2368,7 @@ class Handler(BaseHTTPRequestHandler):
 
         verify = self.app.store.get()["mail"]["verify_invites"]   # read before the invite's lock is taken
 
-        def use(row):   # under the invite's lock; no ValueError once the account is made, or the link works twice
+        def use(row):   # under the invite's lock; nothing may raise once the account is made, or the link works twice
             if not self._invite_open(row):
                 return None
             if verify and row["email"] and not self.app.invites.check_email_code(row["id"], body.get("email_code")):
