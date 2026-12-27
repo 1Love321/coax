@@ -303,28 +303,58 @@ class Users:
             users.append(self._new_user(users, name, role, hash=hash_password(password)))
             _save(self.path, users)
 
-    def rename(self, key, name):
-        name = self._check_name(name)
+    def update(self, key, **fields):
+        """Change any of name, role, grants, blocked and password, all or nothing. Other fields are ignored. Returns the
+        stored name."""
+        name = self._check_name(fields["name"]) if "name" in fields else None
+        if "role" in fields:
+            self._check_role(fields["role"])
+        if "grants" in fields:
+            grants = self._clean_grants(fields["grants"])
+        if "blocked" in fields and not isinstance(fields["blocked"], bool):   # "false" must not block
+            raise ValueError("Blocked is true or false.")
+        if "password" in fields:
+            self._check_password(fields["password"])
+            fresh = hash_password(fields["password"])
         with self.lock:
             users = self._all()
             user = self._need(users, key)
-            self._check_free(users, name, user)
-            user["name"] = name
+            if "password" in fields and user.get("default"):
+                raise ValueError("The default user cannot sign in, so it has no password.")
+            if fields.get("blocked") and user.get("default"):
+                raise ValueError("The default user cannot be blocked.")
+            if fields.get("blocked") or fields.get("role", "admin") != "admin":
+                self._keep_an_admin(users, user)
+            if name is not None and name != user["name"]:
+                if not user.get("id"):   # what is stored under its name would be orphaned, or go to a later namesake
+                    raise ValueError("Restart coax before renaming this account.")
+                self._check_free(users, name, user)
+                user["name"] = name
+            if "role" in fields:
+                for profile in self._profiles(user):   # a ceiling stays, so a later promotion does not lift it
+                    self._check_pin_length(profile, profile_role(fields["role"], profile))
+                user["role"] = fields["role"]
+            if "grants" in fields:
+                user["grants"] = grants
+            if "blocked" in fields:
+                user["blocked"] = fields["blocked"]
+            if "password" in fields:
+                user["hash"] = fresh
             _save(self.path, users)
-        return name
+        return user["name"]
 
-    def set_grants(self, key, grants):
+    def rename(self, key, name):
+        return self.update(key, name=name)
+
+    def _clean_grants(self, grants):
         lineups = grants.get("lineups") if isinstance(grants, dict) else None
         if lineups is None:   # never read as "all": that would widen what the user sees
             raise ValueError("Grants need the lineups: all, or a list.")
-        clean = {"lineups": lineups if lineups == "all" else self._ids(lineups),
-                 "add": self._ids(grants.get("add", [])), "cut": self._ids(grants.get("cut", []))}
-        with self.lock:
-            users = self._all()
-            user = self._need(users, key)
-            user["grants"] = clean
-            _save(self.path, users)
-        return user["name"]
+        return {"lineups": lineups if lineups == "all" else self._ids(lineups),
+                "add": self._ids(grants.get("add", [])), "cut": self._ids(grants.get("cut", []))}
+
+    def set_grants(self, key, grants):
+        return self.update(key, grants=grants)
 
     @staticmethod
     def _ids(value):
@@ -334,16 +364,7 @@ class Users:
 
     def set_blocked(self, key, blocked):
         """A blocked user cannot sign in; nothing is deleted."""
-        with self.lock:
-            users = self._all()
-            user = self._need(users, key)
-            if blocked:
-                if user.get("default"):
-                    raise ValueError("The default user cannot be blocked.")
-                self._keep_an_admin(users, user)
-            user["blocked"] = bool(blocked)
-            _save(self.path, users)
-        return user["name"]
+        return self.update(key, blocked=bool(blocked))
 
     def add_profile(self, key, name):
         name = self._check_name(name, "profile")
@@ -412,15 +433,7 @@ class Users:
                              "role." % (profile["name"], role, LONG_PIN))
 
     def set_password(self, name, password):
-        self._check_password(password)
-        with self.lock:
-            users = self._all()
-            user = self._need(users, name)
-            if user.get("default"):
-                raise ValueError("The default user cannot sign in, so it has no password.")
-            user["hash"] = hash_password(password)
-            _save(self.path, users)
-        return user["name"]
+        return self.update(name, password=password)
 
     def change_password(self, name, current, password, revoke):
         """The stored name once changed, None when current is not the password. As in login, the slow check runs
@@ -473,17 +486,7 @@ class Users:
         return email
 
     def set_role(self, name, role):
-        self._check_role(role)
-        with self.lock:
-            users = self._all()
-            user = self._need(users, name)
-            if role != "admin":
-                self._keep_an_admin(users, user)
-            for profile in self._profiles(user):   # a ceiling stays, so a later promotion does not lift it
-                self._check_pin_length(profile, profile_role(role, profile))
-            user["role"] = role
-            _save(self.path, users)
-        return user["name"]
+        return self.update(name, role=role)
 
     def delete(self, name):
         with self.lock:

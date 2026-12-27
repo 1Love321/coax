@@ -1413,13 +1413,16 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/auth/me", "h_auth_me", "open"),
         ("GET", r"/api/users", "h_users_list", "admin"),
         ("POST", r"/api/users", "h_users_add", "admin"),
-        ("PUT", r"/api/users/([^/]{1,600})", "h_users_password", "admin"),   # 64 characters, up to 9 bytes each encoded
+        ("PUT", r"/api/users/([^/]{1,600})", "h_users_update", "admin"),   # 64 characters, up to 9 bytes each encoded
         ("DELETE", r"/api/users/([^/]{1,600})", "h_users_delete", "admin"),
         ("PUT", r"/api/users/([^/]{1,600})/role", "h_users_role", "admin"),
         ("PUT", r"/api/users/([^/]{1,600})/pin", "h_users_pin", "viewer"),   # its own; an admin any
         ("DELETE", r"/api/users/([^/]{1,600})/pin", "h_users_pin_clear", "viewer"),
         ("POST", r"/api/users/([^/]{1,600})/app-password", "h_users_app_new", "admin"),
         ("DELETE", r"/api/users/([^/]{1,600})/app-password", "h_users_app_revoke", "admin"),
+        ("POST", r"/api/users/([^/]{1,600})/profiles", "h_users_profile_add", "admin"),
+        ("PUT", r"/api/users/([^/]{1,600})/profiles/([A-Za-z0-9_]+)", "h_users_profile_update", "admin"),
+        ("DELETE", r"/api/users/([^/]{1,600})/profiles/([A-Za-z0-9_]+)", "h_users_profile_delete", "admin"),
         ("GET", r"/api/devices", "h_devices_list", "viewer"),
         ("PUT", r"/api/devices/([A-Za-z0-9]+)", "h_devices_rename", "viewer"),
         ("DELETE", r"/api/devices/([A-Za-z0-9]+)", "h_devices_revoke", "viewer"),   # its own; an admin any
@@ -2301,7 +2304,12 @@ class Handler(BaseHTTPRequestHandler):
                          {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
 
     def h_users_list(self):
-        return {"users": self.app.users.list(), "apps": self.app.users.apps(), "accounts": self.app.users.detail()}
+        used = {}
+        for device in self.app.devices.list():
+            used.setdefault(device["user"].casefold(), []).append(device["used"])
+        accounts = [dict(u, devices=len(used.get(u["id"].casefold(), ())), used=max(used.get(u["id"].casefold(), [0])))
+                    for u in self.app.users.detail()]
+        return {"users": self.app.users.list(), "apps": self.app.users.apps(), "accounts": accounts}
 
     def h_users_app_new(self, name):
         """A new app password for IPTV apps away from home, shown this once."""
@@ -2336,10 +2344,33 @@ class Handler(BaseHTTPRequestHandler):
         self.app.links.end_user(uid)
         self.app.devices.end_user(uid, device)   # again: a link collected meanwhile is one of them
 
-    def h_users_password(self, name):
-        name = urllib.parse.unquote(name)
-        self._sign_out(self._users_call(self.app.users.set_password, name, self._body_object().get("password")))
-        return {"users": self.app.users.list()}
+    def _account_of(self, key):
+        """The user with this id or name (already unquoted), else 404."""
+        account = self.app.users.get(key)
+        if not account:
+            raise not_found("no such account")
+        return account
+
+    def h_users_update(self, key):
+        body = self._body_object()   # before the 404: the body is read whatever the answer
+        uid = self._account_of(urllib.parse.unquote(key))["id"]
+        fields = {k: body[k] for k in ("name", "role", "grants", "blocked", "password") if k in body}
+        self._users_call(lambda: self.app.users.update(uid, **fields))
+        if "role" in fields or "password" in fields or fields.get("blocked"):
+            self._sign_out(uid)
+        return self.h_users_list()
+
+    def h_users_profile_add(self, key):
+        name = self._profile_fields().get("name")
+        uid = self._account_of(urllib.parse.unquote(key))["id"]
+        return self._profile_answer(uid, self._users_call(self.app.users.add_profile, uid, name))
+
+    def h_users_profile_update(self, key, pid):
+        fields = self._profile_fields()
+        return self._update_profile(self._account_of(urllib.parse.unquote(key)), pid, fields)
+
+    def h_users_profile_delete(self, key, pid):
+        return self._delete_profile(self._account_of(urllib.parse.unquote(key)), pid)
 
     def h_users_role(self, name):
         name = urllib.parse.unquote(name)
@@ -2388,14 +2419,29 @@ class Handler(BaseHTTPRequestHandler):
         return {"users": self.app.users.list()}
 
     def h_devices_list(self):
+        """Every device for an admin, else the caller's. ?user= asks for one user's, with each profile's name."""
+        if "user" not in self.query:
+            return self._my_devices()
+        key = self.query["user"]
+        if not self.is_admin and self.app.users.id_of(key) != self.account["id"]:   # also for no such user
+            raise ApiError(403, "your account cannot do this")
+        account = self._account_of(key)
+        names = {p["id"]: p["name"] for p in account["profiles"]}
+        main = next(p["name"] for p in account["profiles"] if p["owner"])
+        return {"devices": [dict(d, profile=names.get(d["profile"], main))
+                            for d in self._devices(account["id"])["devices"]]}
+
+    def _my_devices(self):
+        return self._devices(None if self.is_admin else self.account["id"])
+
+    def _devices(self, uid):
         names = {u["id"]: u["name"] for u in self.app.users.detail()}
-        return {"devices": [dict(d, user=names.get(d["user"], d["user"]))
-                            for d in self.app.devices.list(None if self.is_admin else self.account["id"])]}
+        return {"devices": [dict(d, user=names.get(d["user"], d["user"])) for d in self.app.devices.list(uid)]}
 
     def _own_device(self, device_id):
         """The device when the caller may change it: its own, or any for an admin."""
         self._need_full_account()
-        device = next((d for d in self.h_devices_list()["devices"] if d["id"] == device_id), None)
+        device = next((d for d in self._my_devices()["devices"] if d["id"] == device_id), None)
         if not device:
             raise not_found("no such device")
         return device
@@ -2406,13 +2452,13 @@ class Handler(BaseHTTPRequestHandler):
             self.app.devices.rename(device_id, self._body_object().get("name"))
         except ValueError as exc:
             raise bad_request(str(exc))
-        return self.h_devices_list()
+        return self._my_devices()
 
     def h_devices_revoke(self, device_id):
         device = self._own_device(device_id)
         if self.app.devices.revoke(device_id):
             self._audit("device_revoked", name=device["name"], kind=device["kind"])
-        return self.h_devices_list()
+        return self._my_devices()
 
     # -- the client API (app/clientapi.py)
     def h_client_server(self):
@@ -2603,32 +2649,39 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body_object(limit=64 * 1024)
         return {k: body[k] for k in ("name", "pin", "role", "cut") if k in body}
 
-    def _profile_answer(self, pid):
-        account = self.app.users.get(self.account["id"])
+    def _profile_answer(self, uid, pid):
+        account = self.app.users.get(uid)
         return self._profile_item(account, self._find_profile(account, pid))
 
-    def h_client_profile_add(self):
-        self._need_owner_profile()
-        name = self._profile_fields().get("name")
-        return self._profile_answer(self._users_call(self.app.users.add_profile, self.account["id"], name))
+    def _update_profile(self, account, pid, fields):
+        self._find_profile(account, pid)
+        self._users_call(lambda: self.app.users.set_profile(account["id"], pid, **fields))
+        return self._profile_answer(account["id"], pid)
 
-    def h_client_profile_update(self, pid):
-        self._need_owner_profile()
-        fields = self._profile_fields()   # before the 404: the body is read whatever the answer
-        self._find_profile(self.account, pid)
-        self._users_call(lambda: self.app.users.set_profile(self.account["id"], pid, **fields))
-        return self._profile_answer(pid)
-
-    def h_client_profile_delete(self, pid):
-        self._need_owner_profile()
-        self._find_profile(self.account, pid)
-        uid = self.account["id"]
+    def _delete_profile(self, account, pid):
+        self._find_profile(account, pid)
+        uid = account["id"]
         self._users_call(self.app.users.delete_profile, uid, pid)
         for device in self.app.devices.list(uid):
             if device["profile"] == pid:   # the main profile could give them more than they had
                 self.app.devices.revoke(device["id"])
                 self._audit("device_revoked", name=device["name"], kind=device["kind"])
         return {}
+
+    def h_client_profile_add(self):
+        self._need_owner_profile()
+        name = self._profile_fields().get("name")
+        uid = self.account["id"]
+        return self._profile_answer(uid, self._users_call(self.app.users.add_profile, uid, name))
+
+    def h_client_profile_update(self, pid):
+        self._need_owner_profile()
+        fields = self._profile_fields()   # before the 404: the body is read whatever the answer
+        return self._update_profile(self.account, pid, fields)
+
+    def h_client_profile_delete(self, pid):
+        self._need_owner_profile()
+        return self._delete_profile(self.account, pid)
 
     def h_client_link_start(self):
         if not self.app.link_starts.attempt(self.client_address[0]):   # before the body, like _login_body

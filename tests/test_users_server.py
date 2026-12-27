@@ -338,6 +338,159 @@ class ProfileRouteTests(ApiTestCase):
         self.assertEqual(self.me(second)["role"], "viewer")
 
 
+class UserApiTests(ApiTestCase):
+    """The admin routes the Users page calls."""
+    ask = UsersServerTests.ask
+    login = UsersServerTests.login
+
+    def setUp(self):
+        super().setUp()
+        self.users = self.app.users
+        self.users.add("Keith", PASSWORD)
+        self.users.add("Dana", PASSWORD, "recorder")
+        self.dana = self.users.id_of("Dana")
+
+    def api(self, method, path, body=None, token=None):
+        headers = {"Authorization": "Bearer " + token} if token else {}
+        return self.request(method, "/api" + path, body, headers)[:2]
+
+    def account(self, key="Dana"):
+        return self.users.get(key)
+
+    def test_put_changes_only_sent_fields(self):
+        before = self.account()
+        status, answer = self.api("PUT", "/users/" + self.dana, {"name": "Dee"})
+        self.assertEqual((status, set(answer)), (200, {"users", "apps", "accounts"}), answer)
+        self.assertEqual(self.account(self.dana), dict(before, name="Dee"))
+
+    def test_put_ignores_unknown_fields(self):
+        before = self.account()
+        status, _ = self.api("PUT", "/users/Dana", {"default": True, "id": "u_x", "hash": "x", "profiles": []})
+        self.assertEqual((status, self.account()), (200, before))
+
+    def test_put_is_all_or_nothing(self):
+        token, before = self.login("Dana"), self.account()
+        for bad in ({"role": "boss"}, {"blocked": "false"}, {"grants": {}}, {"password": "short"}, {"name": "Keith"}):
+            body = dict({"name": "Dee", "password": "another-pass"}, **bad)
+            self.assertEqual(self.api("PUT", "/users/Dana", body)[0], 400, bad)
+            self.assertEqual(self.account(), before, bad)
+        self.assertEqual(self.ask("GET", "/me", token)[0], 200)
+
+    def test_put_name_and_password_together_signs_out(self):
+        token = self.login("Dana")
+        self.assertEqual(self.api("PUT", "/users/Dana", {"name": "Dee", "password": "another-pass"})[0], 200)
+        self.assertEqual(self.ask("GET", "/me", token)[0], 401)
+        self.assertEqual(self.users.check("Dee", "another-pass"), "Dee")
+
+    def test_grants_change_keeps_the_user_signed_in(self):
+        token = self.login("Dana")
+        grants = {"lineups": ["1"], "add": [], "cut": ["3"]}
+        self.assertEqual(self.api("PUT", "/users/Dana", {"grants": grants, "name": "Dee"})[0], 200)
+        self.assertEqual(self.account("Dee")["grants"], grants)
+        self.assertEqual(self.ask("GET", "/me", token)[0], 200)
+
+    def test_block_signs_out_and_refuses_sign_in(self):
+        self.login("Dana")
+        self.assertEqual(self.api("PUT", "/users/Dana", {"blocked": True})[0], 200)
+        self.assertEqual(self.app.devices.list(), [])
+        self.assertEqual(self.ask("POST", "/login", body={"name": "Dana", "password": PASSWORD,
+                                                          "device_name": "Phone", "kind": "app"})[0], 401)
+        self.assertEqual(self.api("PUT", "/users/Dana", {"blocked": False})[0], 200)
+        self.login("Dana")
+
+    def test_default_user_role_is_editable_but_it_cannot_be_blocked_or_deleted(self):
+        key = self.users.default()["id"]
+        self.assertEqual(self.api("PUT", "/users/" + key, {"role": "viewer"})[0], 200)
+        self.assertEqual(self.users.default()["role"], "viewer")
+        self.assertEqual(self.api("PUT", "/users/" + key, {"blocked": True}),
+                         (400, {"error": "The default user cannot be blocked."}))
+        self.assertEqual(self.api("DELETE", "/users/" + key),
+                         (400, {"error": "The default user cannot be deleted."}))
+
+    def test_an_account_without_an_id_is_not_renamed(self):
+        with open(self.users.path) as handle:
+            records = json.load(handle)
+        for record in records:
+            del record["id"]
+        with open(self.users.path, "w") as handle:
+            json.dump(records, handle)
+        self.assertEqual(self.api("PUT", "/users/Dana", {"name": "Dee"}),
+                         (400, {"error": "Restart coax before renaming this account."}))
+        self.assertEqual(self.api("PUT", "/users/Dana", {"name": "Dana", "role": "viewer"})[0], 200)
+
+    def test_list_never_holds_a_hash_or_pin(self):
+        self.users.set_pin("Dana", "246824")
+        app = self.users.new_app_password("Dana")
+        token = self.login("Dana")
+        self.login("Dana")
+        self.app.devices.list()
+        status, answer = self.api("GET", "/users")
+        self.assertEqual(status, 200)
+        text = json.dumps(answer)
+        with open(self.users.path) as handle:
+            record = next(u for u in json.load(handle) if u["name"] == "Dana")
+        for secret in (app, token, PASSWORD, "246824", record["hash"], record["app"], record["profiles"][0]["pin"],
+                       "pin_digits", '"hash"'):
+            self.assertNotIn(secret, text)
+        dana = next(a for a in answer["accounts"] if a["name"] == "Dana")
+        self.assertEqual((dana["pin"], dana["app"], dana["devices"]), (True, True, 2))
+        self.assertEqual(dana["used"], max(d["used"] for d in self.app.devices.list(self.dana)))
+        keith = next(a for a in answer["accounts"] if a["name"] == "Keith")
+        self.assertEqual((keith["devices"], keith["used"]), (0, 0))
+
+    def test_profile_routes_for_another_user(self):
+        status, made = self.api("POST", "/users/Dana/profiles", {"name": "Kids"})
+        self.assertEqual((status, made["name"], made["owner"]), (200, "Kids", False), made)
+        path = "/users/%s/profiles/%s" % (self.dana, made["id"])
+        status, changed = self.api("PUT", path, {"name": "Guest", "role": "viewer", "pin": "1234", "cut": ["3"]})
+        self.assertEqual((status, changed), (200, dict(made, name="Guest", role="viewer", pin=True)))
+        phone, tv = self.login("Dana"), self.login("Dana")
+        self.app.devices.set_profile(self.app.devices.list()[1]["id"], made["id"])
+        self.assertEqual(self.api("DELETE", path), (200, {}))
+        self.assertEqual((self.ask("GET", "/me", phone)[0], self.ask("GET", "/me", tv)[0]), (200, 401))
+        self.assertEqual(len(self.app.devices.list()), 1)
+        self.assertEqual(self.api("PUT", path, {"name": "x"})[0], 404)
+        self.assertEqual(self.api("DELETE", path)[0], 404)
+        owner = self.users.profile("Dana", None)["id"]
+        self.assertEqual(self.api("DELETE", "/users/Dana/profiles/" + owner),
+                         (400, {"error": "The main profile cannot be deleted."}))
+
+    def test_unknown_user_is_404(self):
+        for method, path, body in (("PUT", "/users/nobody", {"role": "viewer"}), ("PUT", "/users/nobody", {}),
+                                   ("POST", "/users/nobody/profiles", {"name": "x"}),
+                                   ("PUT", "/users/nobody/profiles/p_1", {"name": "x"}),
+                                   ("DELETE", "/users/nobody/profiles/p_1", None), ("GET", "/devices?user=nobody", None)):
+            self.assertEqual(self.api(method, path, body)[0], 404, path)
+
+    def test_devices_of_one_user_name_their_profile(self):
+        keith, dana = self.login("Keith"), self.login("Dana")
+        kids = self.users.add_profile("Dana", "Kids")
+        self.login("Dana")
+        self.app.devices.set_profile(self.app.devices.list()[2]["id"], kids)
+        status, answer = self.api("GET", "/devices?user=" + self.dana)
+        self.assertEqual((status, [(d["user"], d["profile"]) for d in answer["devices"]]),
+                         (200, [("Dana", "Dana"), ("Dana", "Kids")]))
+        self.assertEqual(len(self.api("GET", "/devices")[1]["devices"]), 3)
+        self.assertEqual(len(self.api("GET", "/devices?user=Dana", token=dana)[1]["devices"]), 2)
+        for other in ("Keith", "nobody"):
+            self.assertEqual(self.api("GET", "/devices?user=" + other, token=dana)[0], 403, other)
+        self.assertEqual(len(self.api("GET", "/devices?user=Dana", token=keith)[1]["devices"]), 2)
+
+    def test_non_admin_is_403(self):
+        recorder, admin = self.login("Dana"), self.login("Keith")
+        kids = self.users.add_profile("Keith", "Kids")
+        self.app.devices.set_profile(self.app.devices.list()[1]["id"], kids)
+        before = self.users.detail()
+        for token in (recorder, admin):
+            for method, path, body in (("GET", "/users", None), ("PUT", "/users/Keith", {"blocked": False}),
+                                       ("POST", "/users/Keith/profiles", {"name": "x"}),
+                                       ("PUT", "/users/Keith/profiles/" + kids, {"name": "x"}),
+                                       ("DELETE", "/users/Keith/profiles/" + kids, None)):
+                self.assertEqual(self.api(method, path, body, token)[0], 403, path)
+        self.assertEqual(self.api("GET", "/devices?user=Dana", token=admin)[0], 403)
+        self.assertEqual(self.users.detail(), before)
+
+
 class NoIdTests(ApiTestCase):
     """users.json from before ids, the migration not run (main.migrate_users logs a failure and serves anyway)."""
     ask = UsersServerTests.ask
