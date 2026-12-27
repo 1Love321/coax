@@ -743,12 +743,19 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - unblock, PIN removal and app password revoke clicks in a browser;
   - the Guide page rendered for a filtered viewer;
   - a restore on a real server;
+  - a restore of an old-shape backup while a migration is pending;
+  - resume points kept under the default user's earlier id after a restore;
   - pyflakes (not installed in the venv, never run on this work).
   Known limits, accepted:
   - the `/output` playlists and guides list every channel name to anyone who reads them, a filtered viewer included;
   - deleting every account and then restoring a backup brings those accounts back, and the pre-restore backup does
     not remove them again;
-  - at home without a sign-in grants are not a lock, and the link page there always puts a TV on the default user.
+  - at home without a sign-in grants are not a lock, and with Require sign-in at home off the link page at home
+    always puts a TV on the default user;
+  - a cut on an admin's own profile applies to them;
+  - a filtered viewer loses the Guide page's provider search;
+  - a switched device the migration moved back needs a re-link to regain its role;
+  - non-admins miss older recordings until their owners are moved.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real

@@ -3349,7 +3349,8 @@ an admin. For friends, *Viewer* is the usual choice. Away from home they reach c
 
 **What they may watch.** Under *Access*, leave *All lineups* checked, or check only the lineups to share. *Cut
 channels* takes single channels away from that person. *Add channels* gives single channels from lineups you did not
-check. Managers and admins see every channel. A game channel comes with the lineup that carries it. Someone with a
+check. On their main profile, managers and admins see every channel, except ones cut from that profile; these choices
+apply to their other profiles. A game channel comes with the lineup that carries it. Someone with a
 limit does not get the source-only channels of event groups, and on the Guide page does not get the search over your
 providers' streams or your Channels DVR channels.
 
@@ -3361,6 +3362,8 @@ TV linked at home without a sign-in, and an IPTV app at home with a login that i
 it and set its role, lineups and profiles, but it has no password and cannot be blocked or deleted. On a fresh setup
 it is an Admin. Lower it to Viewer if devices at home should only watch. Changing its role signs its devices out.
 Browsers at home without a sign-in, Channels DVR and player addresses do not go by the default user: they stay open.
+A home device that came from a coax without the Users page stays on the account it was on, with its rights, so check
+each user's devices.
 
 **Profiles** are for a *Who's watching* screen inside one account, and an app shows only that account's profiles.
 Every account has a main profile with the account's role. A profile you add can only have less: at most Recorder
@@ -3372,7 +3375,9 @@ Removing a profile signs its devices out.
 to switch to that profile. **Set one on the main profile** if another profile is meant to limit someone: without it,
 anyone on that account can switch to the main profile and leave the limit behind. A device opened with a PIN has all
 the rights of that profile, even if it was linked or signed in with fewer, until it switches profile or the PIN is
-changed or removed. Without a PIN, switching never gives a device more than it was linked or signed in with. A PIN
+changed or removed. A TV linked from such a device with a lower role picked is held to that role. Without a PIN,
+switching never gives a device a higher role than it was linked or signed in with. It can give more channels: a
+profile's channel limits hold only if every profile with fewer limits, the main one included, has a PIN. A PIN
 never signs in to coax. After 10 wrong PINs an address waits 15 minutes; so do every device of the account they came
 from, and every device that wants that profile.
 
@@ -3384,11 +3389,14 @@ the user, signs out all of their devices and browsers. A device not used for 180
 working away from home. (At home, IPTV apps accept any login, so theirs is treated as the default user's.) Nothing is
 deleted. After you unblock them, each device signs in again.
 
-**At home these limits only hide channels.** They are enforced away from home and for every play by someone signed
-in. At home without a sign-in, anyone can still play any channel by its address and use the web pages as an admin,
+**At home these limits only hide channels.** They are enforced away from home and for every play by an app or device
+signed in as a user; a browser sign-in is ignored at home while *Require sign-in at home* is off.
+At home without a sign-in, anyone can still play any channel by its address and use the web pages as an admin,
 and a PIN keeps honest people out and nobody else. Turn on *Require sign-in at home* (Settings > Access) to make
-browsers, coax's apps and Kodi sign in there too. Stream addresses, playlists, guides, HDHomeRun and IPTV apps at home
-stay open even then. The playlist and guide addresses of your lineups also list every channel name, whoever reads
+browsers, coax's apps and Kodi sign in there too. Stream addresses, playlists, guides and HDHomeRun at home stay
+open even then, and IPTV apps at home stay open without a login: they get the channels of the default user, or of the
+user whose app password they use.
+The playlist and guide addresses of your lineups also list every channel name, whoever reads
 them.
 
 **Backups and restore.** Backups include the accounts: names, roles, what each may watch and profiles, with
@@ -3715,8 +3723,10 @@ and stream address keep working without an account. *Open in VLC* does not: VLC 
 leaves the switch as it is.
 
 **Devices at home without a sign-in.** While sign-in at home is off, a client app picks a profile without signing
-in, and that device keeps working away from home. It can do at most what the [default user](#users) may, and the same
-goes for a TV linked on the *Link a TV* page without a sign-in. The default user's role does not limit browsers at
+in, and that device keeps working away from home. A device added this way can do at most what the
+[default user](#users) may, and the same goes for a TV linked on the *Link a TV* page without a sign-in. A home device
+that came from a coax without the Users page stays on the account it was on, with its rights, so check each user's
+devices. The default user's role does not limit browsers at
 home.
 
 **App passwords.** An account can also have an app password (*App password* on the Users page), for IPTV apps away
@@ -3804,7 +3814,7 @@ data/
   automatch.json         the last finished Auto-match
   users.json             accounts, roles, what each may watch and profiles (mode 0600, passwords and PINs as hashes)
   users.json.bak, devices.json.bak, sessions.json.bak
-                         the account files as they were before coax gave users ids, kept once (mode 0600)
+                         a copy of the account files, made before coax first rewrote them (mode 0600)
   users-migrating.json   which account became which user, kept until recordings have their new owners
   sessions.json          who is signed in with a browser (mode 0600; not in backups)
   devices.json           devices signed in to coax's own apps (mode 0600, keys as hashes only; not in backups)

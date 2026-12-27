@@ -179,8 +179,8 @@ old code.
   password is the cross-user path this design removes.
 - Its role is edited on the Users page like any user's and replaces `access.home_device_admin` (call): the old
   key is read once by the migration and ignored after. `_home_cap` returns the default user's role.
-- With `access.require_signin_at_home` on, the default user is listed but greyed as unused. Nothing new joins it,
-  but devices it already has stay signed in and Xtream Codes logins at home still go by it.
+- With `access.require_signin_at_home` on, the default user is listed but greyed as unused. No home request joins it,
+  but its existing devices stay signed in (and can link a TV to it), and Xtream Codes logins at home still go by it.
 - The web UI at home without a sign-in keeps working exactly as today (admin); it is not the default user.
 - The Xtream Codes output: a login that matches a user's app password is that user, at home and away, so one
   person's lists are the same in both places; any other login at home is the default user (call).
@@ -235,9 +235,10 @@ and stay as open as they are today. So `/output/m3u` and `/output/xmltv` are not
 viewer can read the names of every lineup's channels there, and is refused when playing one.
 
 **Grants hold away from home and for every signed-in play; at home they are not a lock (yours).** A valid media
-token (`t=`) whose user is gone or blocked, or whose channel is not shared, fails with 403 instead of falling back
-to the open home path. One that is not valid (expired, or its device revoked or its profile deleted) counts as
-none, as before. A request at home with no token still plays any address. A household that wants profiles and
+token (`t=`) whose channel is not shared fails with 403 instead of falling back to the open home path. One that is
+not valid (expired, or its device revoked or its profile deleted) counts as none, as before. Block and delete sign
+the user out, which removes its devices, so those tokens count as none too and play at home; the 403 for a gone or
+blocked user is only the fallback for a device that survived. A request at home with no token still plays any address. A household that wants profiles and
 cuts to hold inside the house turns on Require sign-in at home; the Users page says so wherever a cut or a
 profile limit is set while that switch is off.
 
@@ -262,7 +263,7 @@ Dana           Viewer             Friends (-2 channels)  2 devices   2 d ago
 ```
 
 A row opens to: name, role, email, password reset and app password (as today); **Access** (a check per
-lineup or All, then the channels cut and added, picked with the Channels page's existing picker); **Profiles**
+lineup or All, then the channels cut and added, picked in the Users page's own dialog); **Profiles**
 (name, PIN set or not, ceiling, cut channels, add and remove); **Devices** (name, kind, profile open, last used, Rename,
 Sign out); a Blocked switch. Blocking one device and viewing arrive with project 4, Invite with project 2; no
 placeholder UI for either now.
@@ -270,7 +271,7 @@ placeholder UI for either now.
 ### Backups
 
 `users.json` joins the backup archive (`app/snapshots.py`; call), without sessions and devices. It holds scrypt hashes; the archive
-already holds provider logins in plain text. On restore, a server that has any signed-in user keeps its own
+already holds provider logins in plain text. On restore, a server that has any account keeps its own
 `users.json`, the way `access` is kept through a restore today, so on a server with at least one account a
 restore never brings back a deleted user or undoes a block. A server with no accounts takes the backup's, which
 is also true of one whose accounts were all deleted. `users/` (project 3) follows the
@@ -332,5 +333,7 @@ Project 1 (groundwork). Where one of these differs from the plan or an earlier l
 - **Restore:** a server with no accounts takes the backup's. "Never brings back a deleted user or undoes a block"
   holds only for a server with at least one account. A restored old-style `users.json` is migrated with the
   restored server's own setting for the default user's role.
+- **The UI tests are in `tests/test_users_page.py`,** with a hand-written fake DOM (the repo's pattern), not in
+  `tests/web`.
 - **The work builds on the profile code already there** (`profiles/select`, the PIN lift, `_need_profile`,
   `me/password`) and keeps its tests.

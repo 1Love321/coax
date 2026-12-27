@@ -1207,7 +1207,8 @@ Stream ids, URLs and credentials never reach the browser.
   recording-start routes, Xtream Codes, and the viewer web routes (`/api/watch*`, `/api/guide*`, `/livetv`; a cookie
   acts as the main profile). A filtered user below manager also gets no provider or Channels DVR rows on the Guide
   page (`_guide_keep`). Not filtered: requests at home without a sign-in, `/output`,
-  HDHomeRun. A refused play is 403. A route that lists or plays channels calls `_need_channel`, `_need_stream`,
+  HDHomeRun. Xtream Codes at home is open without a login but filtered, by the default user's grants or those of the
+  app password's user. A refused play is 403. A route that lists or plays channels calls `_need_channel`, `_need_stream`,
   `_allowed` or `_shared`.
 - **Users web API** (admin unless noted): `GET /api/users` answers `{users, apps, accounts}`, `accounts` being each
   user with grants, profiles, device count and last use, never a hash. `POST /api/users`; `PUT /api/users/<id>` saves
@@ -1243,7 +1244,8 @@ Stream ids, URLs and credentials never reach the browser.
   approver's own) or, at home without a sign-in, `profiles/select` (cap: the default
   user's role, `_home_cap`; a link approved at home without a sign-in too). devices.json and sessions.json hold user ids,
   and a device the id of its open profile (None: the owner one; a device whose profile was deleted is 401). A blocked user's token is 401, its cookie
-  signed out, its `t=` 403. Its rights are the lowest of the
+  signed out. Blocking or deleting a user removes its devices, so its `t=` then counts as none (at home the stream
+  plays as for any machine); `_media_device`'s 403 is only the fallback for a device that survived. Its rights are the lowest of the
   account's role, the profile's ceiling and the cap (`access.role`; a profile other than the main one is at most a recorder,
   `auth.profile_role`), on every request. While the PIN its profile was opened with is still that profile's, the cap
   alone is lifted (up to `top` when set); the account's role and the profile's ceiling still hold
@@ -1257,7 +1259,8 @@ Stream ids, URLs and credentials never reach the browser.
 - Profiles in `/client/v1` belong to the signed-in user: `GET /client/v1/profiles` lists its own (`id`, `name`, `role`,
   `pin`, `owner`), the default user's at home without a token; `profiles/select` takes `id` or `name` (another
   user's is 404). Every user has a main (`owner`) profile. Only from it, and by a request that may change the account,
-  do `POST`, `PUT`, `DELETE /client/v1/profiles[/<id>]` change profiles (`name`, `pin`, `role` ceiling, `cut`); the
+  do `POST`, `PUT`, `DELETE /client/v1/profiles[/<id>]` change profiles (`POST` takes `name`; `PUT` takes `name`, `pin`,
+  `role` ceiling and `cut`); the
   main one takes no ceiling and cannot be deleted. Deleting a profile revokes its devices. A profile with a PIN
   always needs it. `/me` has `user_id`, `profile` and `profile_id`; the select answer has `profile` and
   `profile_id`. A device may change the account's PIN and devices (`_need_full_account`) only on the main profile
