@@ -47,6 +47,7 @@ server. Everything you set lives in one folder, `./data`.
 - [How playback stays smooth](#how-playback-stays-smooth)
   - [The reserve](#the-reserve)
   - [Keepalive](#keepalive)
+  - [The message on screen](#the-message-on-screen)
   - [Offline placeholders and failover](#offline-placeholders-and-failover)
   - [Tuner sharing](#tuner-sharing)
   - [Recovery](#recovery)
@@ -1694,6 +1695,25 @@ Whenever the engine has no video to send for 2 seconds (3 on MPEG-TS), it sends 
 every player discards, so Channels DVR keeps the connection and a recording keeps going. The log shows
 `sending keepalive packets` and then `video flowing again after Ns`. Occasional short gaps are normal.
 
+### The message on screen
+When a channel fails to tune, or its stream stops and coax has nothing else to play, coax shows a message in place of
+the picture. It gives the reason, such as `The source answered HTTP 403 (Forbidden).`, and one of these:
+
+- **Retune this channel to switch to its backup stream.** coax checked that a backup sends video. The failed stream is
+  skipped for a while, so the next tune starts on the backup.
+- **This channel has a backup stream, but coax cannot check it now.** The backup needs a line that is in use, and coax
+  never opens a second connection on one.
+- **No backup source was found.** coax keeps trying the stream, and the picture comes back by itself when it does. After
+  a failed tune the message then says **The channel is back** and asks for a retune, since the stream's format can differ
+  from the message's and freeze the player.
+
+At a tune the message comes after about 7 seconds when the channel has no other stream. With backups it comes once coax
+has tried them, which can be later than Channels DVR waits. There is no message while Channels DVR records the channel
+(this needs the Channels DVR address in Settings). A recording that starts on a channel that already fails can hold a few
+seconds of it, until coax sees the recording. A 4K HEVC stream that stops shows none, since making one takes too much
+CPU. If another viewer on the same Channels DVR is on the channel, a retune can rejoin the failed stream, because
+Channels DVR shares its tuner. Lineups served as HLS and a tune refused because every line is in use show no message.
+
 ### Offline placeholders and failover
 
 Two feeds of the same channel are separate encodes that can run minutes apart, and providers do not send the
@@ -3158,6 +3178,7 @@ Common lines:
 | `skipped segment N` | A segment could not be downloaded in time. |
 | `stream error (...); reconnect N in Ns` | MPEG-TS: the connection dropped. Normal once in a while. |
 | `engine sent nothing for 25s; restarting it on the same line` | The hub restarted a frozen engine. |
+| `no video for Ns; showing a message: ...` | The channel had nothing to play, so coax put the reason on screen. |
 | `no video for 90s; retuning ...` | The hub retuned a stream that carried only keepalive. |
 | `status: ...` | A summary every 10 minutes: reserve, retries, switches and keepalive time. |
 

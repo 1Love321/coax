@@ -46,6 +46,7 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       ca-certificates tzdata \
+      fonts-dejavu-core \
       mesa-va-drivers \
       tini \
       vainfo \
@@ -84,7 +85,8 @@ RUN set -eux; \
     echo "$encoders" | grep -q ' h264_vaapi '; \
     echo "$encoders" | grep -q ' h264_nvenc '; \
     filters="$(ffmpeg -hide_banner -filters)"; \
-    for f in deinterlace_vaapi scale_vaapi bwdif_cuda scale_cuda; do echo "$filters" | grep -q " $f "; done
+    for f in deinterlace_vaapi scale_vaapi bwdif_cuda scale_cuda drawtext; do echo "$filters" | grep -q " $f "; done; \
+    test -f /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf   # the message on screen, app/screen.py
 
 # cloudflared: coax runs Cloudflare Tunnel itself for remote access (Settings > Access > Tunnel).
 # Pinned by version and SHA-256 per architecture; bump all three together.

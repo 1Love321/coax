@@ -766,6 +766,8 @@ try:
             STEPS[:] = quality.steps(LIMIT, *TCMAX, AOUT[0][0] == "ac3")
 except Exception:
     pass
+if os.environ.get("COAX_OUT_END"):
+    rg, rstk = 0.0, False
 if os.environ.get("COAX_NEWSTREAM"):
     # The hub switched this channel to another stream by hand: keep the output clock, but none of the old
     # stream's failure clock or stuck flag, so the new stream is not judged by what the old one did.
@@ -830,7 +832,7 @@ def feeds(quiet=False):
         out.append(src)
     return out
 stalled = False
-pend = bool(os.environ.get("COAX_NEWSTREAM"))   # a hand switch joins the new stream like a failover
+pend = bool(os.environ.get("COAX_NEWSTREAM") or os.environ.get("COAX_OUT_END"))   # a hand switch, or the hub's message, joins like a failover
 got = mono() - rg
 ost = got
 lv = got
@@ -989,6 +991,8 @@ if (prim if prim is not None else oprim) in dl:
     qend = dl[prim if prim is not None else oprim] + off
 elif XQEND[0] is not None:
     qend = XQEND[0]   # took over from the HLS engine: its output end continues our timeline
+if os.environ.get("COAX_OUT_END"):
+    qend = float(os.environ["COAX_OUT_END"])   # the hub showed its message meanwhile: go on from the message's end
 
 FMTU = [None]
 
@@ -1106,6 +1110,7 @@ def watch():
             if not jfail:
                 jfail = True
                 log("recording: could not check or extend recordings (%s); will keep trying quietly" % str(x)[:80])
+    recd = None
     try:
         uid = str(iapi("/internal/channels/%d" % int(chid))["uuid"])
     except Exception as x:
@@ -1166,6 +1171,9 @@ def watch():
                     nr += 1
                     rj.add(str(x.get("job_id") or ""))
             rj.discard("")
+            if bool(nr) != recd:
+                recd = bool(nr)
+                log("recording: Channels DVR is %srecording this channel" % ("" if recd else "not "))   # the hub reads it
             if rj and mono() - tj > 30 and (not (jt and jt.is_alive())):
                 tj = mono()
                 jt = threading.Thread(target=ext, args=(set(rj),), daemon=True)
@@ -1353,6 +1361,8 @@ try:
             tout = off + last[prim] - 1.4   # a limit set while it passed through: the encoder goes on where the provider's own clock was
 except Exception:
     pass
+if os.environ.get("COAX_OUT_END"):
+    tout = qend - 1.4
 if VIEWER:
     quality.listen(NEWLIM)
 remux()
@@ -1527,6 +1537,8 @@ def conn(r):
             got = mono()
             lv = got
             media += adv
+            if stalled:
+                log("this feed delivers new video, no longer stuck")   # the hub reads it
             stalled = False
             ph = 0
             gap = None

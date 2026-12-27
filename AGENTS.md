@@ -58,6 +58,7 @@ app/
   snapshots.py       backups of /data as .tar.gz (daily, manual, restore); old .json backups still restore
   cleanup.py         daily removal of stale engine files, orphaned caches and guide indexes
   names.py           strips provider prefixes (US|, [US], NFL| ...) from names; always on
+  screen.py          the message shown in place of the video when a channel fails
   streamprobe.py     probes another stream's format before a Switch with transcoding off (one HLS segment or a
                      short MPEG-TS sample through fmtprobe); a different codec, resolution, frame rate or
                      audio format is refused so the picture does not freeze. `delivers()` is the stricter check of a
@@ -252,6 +253,17 @@ own while the DVR is connected:
   provider (`_move_line`, which drops backup slots and keeps the stream that is playing).
 - Between engines the hub sends MPEG-TS null packets (only after video has flowed, only on a 188-byte boundary)
   so the DVR keeps the connection. Backoff doubles to 15 s.
+- **Message on screen** (`screen.py`, `Session._screen_on`): an engine stuck on its stream ("staying on this feed") and
+  `SCREEN_AFTER` (5 s) without video: the hub sends a picture with the reason instead of null packets, made by ffmpeg in
+  the format of the engine's first output (`head`; 1080p H.264 and AAC when nothing played yet) and on its clock (the
+  newest timestamp in `tail`). The engine keeps trying underneath. Its first video ends the message: a new engine
+  starts with `COAX_OUT_END` and goes on from the message's end. `Hub._explain` looks for a backup on a free line when
+  passthrough does not fail over by itself, and keeps the stream marked failed, so a retune lands on the backup.
+  Before any video it comes after `SCREEN_TUNE` (7 s) already when no other stream is left (`_others`), and it stays: when
+  there is video the text says to retune, since the player only knows the message's format. None while Channels DVR
+  records the channel, nor for the first `SCREEN_RECORDING` (15 s) while that is not known (the engines' `recording: Channels DVR is recording this channel` line, read by `_watch`).
+  The message never counts as video (`had_video`, `no_video`). The reasons are fixed sentences (`screen.reason`, or the
+  one from FastChannels' log), never the engine's line. Not on a session that serves HLS, nor in a browser watch.
 - While idle it checks whether the DVR closed the socket (`client_gone`, set by the server), so a slot is never
   held for a client that left.
 - Engine log lines carry `[ref xxxxxxxx]` (md5 of the stream URL). The hub maps refs back to (provider, line,

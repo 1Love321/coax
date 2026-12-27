@@ -1335,6 +1335,11 @@ if os.environ.get("COAX_NEWSTREAM"):
     rcur = None    # nor its last failover stream: the hub's choice is what plays
 cur = src
 pend = bool(os.environ.get("COAX_NEWSTREAM"))   # a hand switch continues the output timeline like a failover
+if os.environ.get("COAX_OUT_END"):
+    # The hub showed its message meanwhile: the output goes on from the message's end, with a whole segment (the
+    # part of one that was sent never reached the player).
+    oend = float(os.environ["COAX_OUT_END"])
+    pend, rpart, rstk = True, None, False
 plost = False   # the pending continuation is over lost video on the same stream, not a new stream
 fbad = {}
 lpr = -1000000000.0
@@ -1684,6 +1689,7 @@ def watch():
             if not jfail:
                 jfail = True
                 log("recording: could not check or extend recordings (%s); will keep trying quietly" % str(x)[:80])
+    recd = None
     try:
         uid = str(iapi("/internal/channels/%d" % int(chid))["uuid"])
     except Exception as x:
@@ -1743,6 +1749,9 @@ def watch():
                     nr += 1
                     rj.add(str(x.get("job_id") or ""))
             rj.discard("")
+            if bool(nr) != recd:
+                recd = bool(nr)
+                log("recording: Channels DVR is %srecording this channel" % ("" if recd else "not "))   # the hub reads it
             if rj and mono() - tj > 30 and (not (jt and jt.is_alive())):
                 tj = mono()
                 jt = threading.Thread(target=ext, args=(set(rj),), daemon=True)
@@ -2023,6 +2032,8 @@ try:
             tout = oend - 1.4   # a limit set while it passed through: the encoder goes on where the provider's own clock was
 except Exception:
     pass
+if os.environ.get("COAX_OUT_END"):
+    tout = oend - 1.4
 if VIEWER:
     quality.listen(NEWLIM)
 remux()
@@ -2333,6 +2344,8 @@ while not gone():
             seen.append(q["p"])
             gap = None
             got = mono()
+            if stalled:
+                log("this feed delivers new video, no longer stuck")   # the hub reads it
             stalled = False
             ph = 0
             if p0 is not None:
