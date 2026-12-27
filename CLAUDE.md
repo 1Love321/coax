@@ -782,6 +782,11 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - the direct-to-DVR routing starts once the direct tuner's catalog has been read (at startup for one saved without
     its device id);
   - idle per-channel figures are read only from a directly added tuner; the 7-day history only while coax plays.
+- FastChannels source limits (Dec 27, 2026): tested offline only, never against a real service's limit. TVE sources that
+  share a TV provider's login are counted one by one; what each network allows is still to be found out. A TVE stream
+  opened with Sling credentials counts as one of Sling's own, which coax does not add up. An app's
+  protected play has no end coax can see: it counts until the device plays something else, or 4 hours, and a restart
+  forgets it. An end signal from the apps would fix both; not tried with a real app.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Shared streams (`app/share.py`), Dec 27: run offline only (real server, hub and engines on local HLS and MPEG-TS feeds:
   a join, the first viewer leaving, an engine killed after that, a Switch, a stalled viewer). Not run: against a real

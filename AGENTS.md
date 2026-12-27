@@ -70,7 +70,7 @@ app/
   reports.py         problem reports apps sent, kept in data/reports until a manager marks them posted or an admin discards them
   report.py          Report a problem (web/report.js): the log and the page's words for a public GitHub issue, with
                      logins, header, cookie and key values, addresses, IPs, the names of devices and every provider's name but FastChannels and
-                     HDHomeRun hidden
+                     HDHomeRun hidden (a name or login of "coax" alone is not matched as private)
   jellyfin.py, emby.py  Jellyfin and Emby live TV: sign-in (Jellyfin Quick Connect), API calls, state files
   livetv.py          adds, syncs and removes each lineup's tuner and guide in Jellyfin and Emby
   plextv.py          the plex.tv sign-in (PIN flow) for guide data from Plex; no Plex Media Server
@@ -240,7 +240,21 @@ their last-seen time on the next start).
    provider's DRM bridge plays uses only its assigned line). Each playlist has a stable line ID
    (`bridge`, `bridge-2`, etc.) and a separate tune limit. Plain channels use the default line.
    `Hub._lines(provider, stream_id)` and `fastchannels.line_serves` enforce this at tune, Switch and
-   `_move_line`. A failover onto or off a bridge, including between bridges, holds the destination slot once reported.
+   `_move_line`. A FastChannels source (its group) also has a limit of its own, bridge lines included
+   (`providers/fcsources.py`: known sources, sign-in kind, `LIMITS` 2 direct and 4 TVE, the provider's `sources` and `source_order` from
+   Providers > Limits). `Hub._source_full_locked` counts sessions by the stream playing (`cur_key`) and is checked in
+   `_open`, `_playing_for`, `_failover_plan`, `_others`, `_any_backup`, `switch`, `feed_disabled` and `open_watch`; two failovers at the same moment can pass a
+   limit by one. `Hub.home_full` keeps an engine from adding the stream it was tuned on back by itself (`only` in
+   `/internal/channels/<id>/streams`). `fcsources.in_order` lets Sling, DirecTV and Fubo trade places before the stable sorts, never on a game
+   channel, and `fcsources.refused` drops Sling's one-device channels. What plays without a session counts through
+   `Hub.outside`, set by `server.App`: `Relay.held()` (an app's protected play, from its manifest request until the
+   device plays something else or `HELD_FOR`, 4 h: players ask for a key once, so there is no later sign of life; lost on
+   a restart) and `Recorders.active()`. A protected play starts on the first stream whose source is not full and whose
+   key fields are those the channel list gave, else 409; a new recorded stream is the main one, or the next while its source is full (a start that joins a
+   recorded stream takes no place).
+   Both take their place with `Hub.claim` (check and take at once) and may stop a browser watch for it (`Hub.make_room`); a
+   play belongs to the device, whatever its profile (`Relay.viewer`). `output.main_ref` is the main stream in this order.
+   A failover onto or off a bridge, including between bridges, holds the destination slot once reported.
    The hub starts playback and returns a `Session`
    (`Hub.open()` returns just that). With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
    "We've reached our stream limit", paced, then the stream ends); an unknown or disabled channel gets 503.
@@ -791,6 +805,7 @@ group is tagged and selected; no catalog, or a renamed group, means an ordinary 
 saved tags; `?dry_run=1` returns `switch_to_xmltv`, the count losing a station) sets guide mode xmltv and drops
 the station (`one_guide`); `channel_fields_from_stream(event=True)` starts new channels as xmltv. Auto-match skips event
 channels (the channels list marks them `event`, the UI shows "XMLTV · event" and does not count them as unmatched).
+`GET`/`PUT /api/providers/<id>/sources` is the Limits page (`{changes: {source: {kind, limit} or null}, order}`, merged).
 `GET .../groups` adds `suggested` (`{kind: slots, zone, why}` or `{kind: teams, league, why}`) to an untagged group
 whose stream names look like one (`events.suggest_group`: `SUGGEST_MIN` streams, `SUGGEST_SHARE` of the names slots,
 under `SUGGEST_LINEAR` 24/7, two names saying an event or "no event"; teams need the league in the group's name and
@@ -1225,7 +1240,7 @@ Stream ids, URLs and credentials never reach the browser.
 ### Recordings of protected channels (app/recordings/)
 
 - Start (`POST /client/v1/recordings`, `server.h_client_recordings_start`): the channel's main stream from FastChannels
-  (`pvr.drm_sources`, the main stream only), an end at most 12 hours ahead (`RECORD_AHEAD`); without `end`, the end
+  (`pvr.drm_sources`), or the next the relay plays while its source is full (409 when all are), an end at most 12 hours ahead (`RECORD_AHEAD`); without `end`, the end
   of the program on now plus `recorder.pad.post`, capped there, and 400 when the guide has none. The program's EPG row is
   kept in `recording.json` (`program`), and `duration` (the longest video track's row durations) is added when it ends. A disk already under `store.FLOOR` (5 GB free) is
   refused before the source is asked. `recorder.shared_copy` needs a license address for FairPlay and for Widevine in the
@@ -1233,9 +1248,11 @@ Stream ids, URLs and credentials never reach the browser.
   every track's playlist (each quality level, and each audio track with a playlist of its own) has both a FairPlay and
   a Widevine key on fMP4; a quality level needs at least one protected segment, and a playlist that lists nothing yet
   is no copy. Else 409 with the reason. A stream that is being
-  recorded is not asked for again, whoever starts: the same program (the same channel, and equal `program.start` or both without one) is the
+  recorded is not asked for again, whoever starts: the same program (the same channel, on any service, and equal `program.start` or both without one) is the
   recording there is, with the later of the two ends and its owner (200, not 201), and another program or channel is a new recording
-  on the running reader. Two starts at once for one stream wait for each other.
+  on the running reader. Only a new reader asks `claim` (`Hub.claim`) for a place on the source, or is refused with
+  `SOURCE_FULL`; `resume_all` asks nothing. Two starts at once for one stream or one channel wait for each other.
+  `Recorders.active()` has one entry for each stream read or being started.
 - One reader per recorded stream (`Recorders._running`, by provider and stream id) feeds every recording of it
   (`_Reader.members`). Each recording has its own folder, rows and `recording.json`: a segment is fetched once, written for the
   first and hard-linked into the others (`Store.link`, a copy where the disk has no hard links). One that joins gets the reader's track

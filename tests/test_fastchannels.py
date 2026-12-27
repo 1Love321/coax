@@ -51,6 +51,18 @@ class ProviderTypeTests(ApiTestCase):
         self.assertEqual((stored["max_streams"], stored["lines"][0]["id"], stored["lines"][0]["max_streams"]),
                          (0, line_id, 0))
 
+    def test_a_save_of_the_provider_keeps_its_source_limits(self):
+        pid = self.request("POST", "/api/providers", FC)[1]["id"]
+        status, data, _ = self.request("PUT", "/api/providers/%s/sources" % pid,
+                                       {"changes": {"fubo": {"limit": 3}}, "order": ["fubo", "sling", "directv"]})
+        self.assertEqual(status, 200, data)
+        shown = next(p for p in self.request("GET", "/api/providers")[1]["providers"] if p["id"] == pid)
+        self.assertEqual(self.request("PUT", "/api/providers/%s" % pid, dict(shown, name="FC 2"))[0], 200)
+        self.assertEqual(self.request("PUT", "/api/providers/%s/groups" % pid, {"groups": ["Fubo TV"]})[0], 200)
+        stored = self.store.get()["providers"][0]
+        self.assertEqual((stored["name"], stored["groups"], stored["sources"], stored["source_order"]),
+                         ("FC 2", ["Fubo TV"], {"fubo": {"limit": 3}}, ["fubo", "sling", "directv"]))
+
     def test_the_drm_bridge_is_a_second_line_with_its_tune_count(self):
         old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir   # a changed bridge drops its addresses from the state
         self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)

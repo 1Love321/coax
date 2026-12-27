@@ -42,6 +42,7 @@ NO_FOLDER = "the recordings folder is not available"
 UNREADABLE = "this channel's stream is in a form coax cannot record yet"
 UNANSWERED = "this channel's stream did not answer, try again"
 FULL = "the recordings disk is full"
+SOURCE_FULL = "this channel's service is at its stream limit"
 LATE = "the end time passed while the stream was read, try again"
 
 _SEQUENCE = re.compile(r"^#EXT-X-MEDIA-SEQUENCE:\s*(\d+)", re.MULTILINE)
@@ -613,7 +614,7 @@ class Recorders:
         self._lock = threading.Lock()
         self._settled = threading.Condition(self._lock)   # a stream has left _starting
         self._running = {}       # (provider id, stream id) -> _Reader
-        self._starting = set()   # (provider id, stream id) being looked at by start()
+        self._starting = set()   # (channel uid, provider id, stream id) being looked at by start()
         self._closed = False
 
     def fetch(self, url, provider, binary):
@@ -622,21 +623,26 @@ class Recorders:
             return PRIVATE, b"" if binary else "", url
         return self._fetch(url, provider, binary)
 
-    def start(self, owner, channel, provider, entry, stream_id, end, program=None):
-        """(the recording, whether it is a new one), or Refused. The same program of the same channel again is
-        the recording there is, with the later end; any other on a stream being recorded is a new one on the same reader."""
+    def start(self, owner, channel, provider, entry, stream_id, end, program=None, claim=lambda take: take() is None):
+        """(the recording, whether it is a new one), or Refused. The same program of the same channel again, from whatever
+        service, is the recording there is, with the later end; any other on a stream being recorded is a new one on the
+        same reader. Only a new reader is one more stream on the source, so only that asks claim(take): take() when the
+        source has room for it, else False."""
         wanted = (provider["id"], str(stream_id))
+        starting = (channel["uid"], *wanted)
         if not self.store.usable():
             raise Refused(NO_FOLDER)
         if self.store.full():
             raise Refused(FULL)
         with self._lock:
-            while wanted in self._starting:
+            # Also a start of the channel from another service: it can turn out to be this very recording.
+            while any(other[0] == starting[0] or other[1:] == wanted for other in self._starting):
                 self._settled.wait()
             found = self._join(wanted, owner, channel, end, program)
             if found:
                 return found
-            self._starting.add(wanted)
+            if not claim(lambda: self._starting.add(starting)):
+                raise Refused(SOURCE_FULL)
         try:
             try:
                 copy = shared_copy(provider, entry, self.fetch, self.relay)
@@ -652,30 +658,42 @@ class Recorders:
                 self._launch([rec], copy, provider, entry)
         finally:
             with self._lock:
-                self._starting.discard(wanted)
+                self._starting.discard(starting)
                 self._settled.notify_all()
         return rec, True
 
     def _join(self, wanted, owner, channel, end, program):
-        """start() on a stream that is being recorded, else None. Called with the lock held."""
-        found = {rec["id"]: rec for rec in self.store.all()
-                 if rec["state"] == "recording" and (rec["provider"], rec["stream"]) == wanted}
-        # Without a reader they are from before a restart, and resume_all has not come to them yet.
-        reader = self._running.get(wanted) or self._launch(
-            [rec for rec in found.values() if rec["end"] > self.clock.time()])
+        """start() of a program or on a stream that is being recorded, else None. Called with the lock held."""
+        going = {}   # stream -> its recordings in progress
+        for rec in self.store.all():
+            if rec["state"] == "recording":
+                going.setdefault((rec["provider"], rec["stream"]), []).append(rec)
+        for stream in sorted(going, key=lambda stream: stream != wanted):   # its own stream first
+            for rec in going[stream]:
+                if (rec.get("channel") or {}).get("uid") != channel["uid"] or _show(rec.get("program")) != _show(program):
+                    continue
+                reader = self._reader_of(stream, going[stream])
+                if reader is None:
+                    break
+                with reader.lock:
+                    member = next((member for member in reader.members if member.id == rec["id"]), None)
+                    if member:
+                        if end > rec["end"]:
+                            rec = self.store.update(rec["id"], end=end)
+                            member.end = end
+                        return rec, False
+        reader = self._reader_of(wanted, going.get(wanted, ()))
         if reader is None:
             return None
         with reader.lock:
-            for member in reader.members:
-                rec = found.get(member.id)
-                if rec and rec["channel"]["uid"] == channel["uid"] and _show(rec.get("program")) == _show(program):
-                    if end > rec["end"]:
-                        rec = self.store.update(rec["id"], end=end)
-                        member.end = end
-                    return rec, False
             rec = self._create(wanted, owner, channel, end, program, [dict(track) for track in reader.stored])
             reader.join(rec)
         return rec, True
+
+    def _reader_of(self, stream, recs):
+        """The reader of a stream with these recordings in progress, or None. Without one they are from before a restart
+        and resume_all has not come to them yet: this goes on with them, and as there no claim is asked."""
+        return self._running.get(stream) or self._launch([rec for rec in recs if rec["end"] > self.clock.time()])
 
     def _create(self, wanted, owner, channel, end, program, tracks=()):
         now = self.clock.time()   # one reading: the check and the start cannot disagree
@@ -688,6 +706,14 @@ class Recorders:
             raise Refused(NO_FOLDER) from None
         log.info("recording %s (%s) started", rec["id"], channel["name"])
         return rec
+
+    def active(self):
+        """[(key, channel name, provider id, stream id)] of what is read from a source now (Hub.outside): one for each
+        stream, however many recordings it feeds. Without the lock: start() and _finish() hold it while they wait for the
+        disk. The starting ones are read first: one that goes on to run meanwhile is never missed."""
+        names = {starting[1:]: "starting" for starting in list(self._starting)}
+        names.update((stream, reader.name) for stream, reader in list(self._running.items()))
+        return [(("recording", *stream), name, *stream) for stream, name in names.items()]
 
     def stop(self, rec_id, state="stopped"):
         """Ends a recording before its end, keeping what is saved. Nothing to do for one that is over or unknown. "done"

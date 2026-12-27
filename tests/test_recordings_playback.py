@@ -319,6 +319,24 @@ class WhoTests(PlaybackCase):
 
 
 class PlayTests(PlaybackCase):
+    def test_the_device_leaves_its_protected_play_with_the_master_only(self):
+        """The addresses of a play can be asked for ahead, and a stop says nothing about what the device plays."""
+        device = next(d for d in self.app.devices.list() if d["user"] == self.app.users.id_of("Pat"))
+
+        def live():
+            self.app.drm.note("Pat", device, "127.0.0.1", 3, "FC One", "widevine", ("fc1", "9"))
+        live()
+        status, body, _ = self.call("play", self.pat)
+        self.assertEqual((status, self.call("stop", self.pat, b"")[0], len(self.app.drm.held())), (200, 200, 1))
+        self.assertEqual(self.call("widevine/master.m3u8", self.rae)[0], 200)    # another device's
+        self.assertEqual(len(self.app.drm.held()), 1)
+        manifest = urllib.parse.urlsplit(json.loads(body)["streams"][0]["drm"]["manifest_url"])
+        self.assertEqual(self.call("%s?%s" % (manifest.path, manifest.query))[0], 200)         # as a player asks: no header
+        self.assertEqual(self.app.drm.held(), [])
+        live()
+        self.assertEqual(self.call("widevine/master.m3u8", self.pat)[0], 200)
+        self.assertEqual(self.app.drm.held(), [])
+
     def play(self, token=None):
         status, body, response = self.call("play", token)
         self.assertEqual((status, response.getheader("Cache-Control")), (200, "no-store"), body)

@@ -338,6 +338,78 @@ class StartTests(RecorderCase):
             thread.join(10)
         self.assertEqual((answers, len(self.store.all())), ([recorder.UNANSWERED, True], 1))
 
+    def claiming(self, answer=True, stream="s1", channel=CHANNEL, program=None):
+        """A start whose source has room or not: (its answer, how often it was asked)."""
+        asked = []
+
+        def claim(take):
+            asked.append(self.recorders._lock.locked())
+            return answer and take() is None
+        try:
+            got = self.recorders.start("sam", channel, PROVIDER, ENTRY, stream, self.clock.now + 900,
+                                       program and {"start": program}, claim)
+        except recorder.Refused as error:
+            got = str(error)
+        return got, asked
+
+    def test_a_new_reader_claims_its_place(self):
+        (rec, created), asked = self.claiming()
+        self.assertEqual((created, asked, rec["stream"]), (True, [True], "s1"))
+
+    def test_a_full_source_refuses_and_leaves_nothing(self):
+        self.assertEqual(self.claiming(False), (recorder.SOURCE_FULL, [True]))
+        self.assertEqual((self.recorders._starting, self.recorders._running, self.recorders.active()), (set(), {}, []))
+        self.assertEqual((self.store.all(), self.source.requests, self.source.asked), ([], [], 0))
+        self.start()
+
+    def test_a_join_and_a_second_recording_on_the_reader_claim_nothing(self):
+        one = self.start()
+        (rec, created), asked = self.claiming(False)
+        self.assertEqual((rec["id"], rec["owner"], rec["end"], created, asked), (one, "pat", self.clock.now + 900, False, []))
+        requests = len(self.source.requests)
+        for channel, program in ((CHANNEL, 2), ({"uid": "c2", "name": "Cat Courtroom"}, None)):
+            (rec, created), asked = self.claiming(False, channel=channel, program=program)
+            self.assertEqual((created, asked, len(self.recorders._running)), (True, [], 1))
+        self.assertEqual(len(self.source.requests), requests)
+        self.assertEqual(self.recorders.active(), [(("recording", "fc1", "s1"), CHANNEL["name"], "fc1", "s1")])
+
+    def test_the_program_from_another_service_is_the_recording_there_is(self):
+        one = self.start(program=1)
+        (rec, created), asked = self.claiming(stream="s2", program=1)
+        self.assertEqual((rec["id"], rec["stream"], rec["end"], created, asked), (one, "s1", self.clock.now + 900, False, []))
+        self.assertEqual(reader_of(self.recorders, one).end, self.clock.now + 900)
+        (rec, created), asked = self.claiming(stream="s2", program=2)
+        self.assertEqual((rec["stream"], created, asked, len(self.recorders.active())), ("s2", True, [True], 2))
+
+    def test_a_program_from_before_a_restart_is_joined_from_another_service(self):
+        one = self.start()
+        self.recorders.close()
+        self.recorders = self.make()
+        (rec, created), asked = self.claiming(stream="s2")
+        self.assertEqual((rec["id"], created, asked, list(self.recorders._running)), (one, False, [], [("fc1", "s1")]))
+
+    def test_two_starts_at_once_from_two_services_are_one_recording(self):
+        inside, go, answers = threading.Event(), threading.Event(), []
+        self.addCleanup(go.set)
+
+        def held(url):
+            inside.set()
+            go.wait(10)
+        self.source.on_fetch = held
+        threads = [threading.Thread(target=lambda stream=stream: answers.append(self.claiming(stream=stream)))
+                   for stream in ("s1", "s2")]
+        threads[0].start()
+        self.assertTrue(inside.wait(10))
+        self.assertEqual(self.recorders.active(), [(("recording", "fc1", "s1"), "starting", "fc1", "s1")])
+        threads[1].start()
+        while threads[1].is_alive() and not self.recorders._settled._waiters:
+            threads[1].join(0.01)
+        go.set()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual([(got[1], len(asked)) for got, asked in answers], [(True, 1), (False, 0)])
+        self.assertEqual((len(self.store.all()), self.masters(), self.recorders._starting), (1, 1, set()))
+
     def test_a_form_it_cannot_read_is_refused(self):
         self.source.extra = "#EXT-X-BYTERANGE:100@0"
         self.refused("this channel's stream is in a form coax cannot record yet")
