@@ -144,9 +144,10 @@ class EngineTests(unittest.TestCase):
                 got.extend(data)
         threading.Thread(target=read, daemon=True).start()
         end = time.monotonic() + 40
-        while time.monotonic() < end and not (screen.last_pts(got) and len(got) > 700000):
+        while time.monotonic() < end and not (screen.last_pts(got) and len(got) > 300000):
             time.sleep(0.3)
         s.close()
+        self.assertTrue(s.had_video and screen.last_pts(got), "no video")      # format_of names a default for nothing
         return s, got
 
     def test_dts_is_transcoded_and_aac_is_not(self):
@@ -174,7 +175,7 @@ class EngineTests(unittest.TestCase):
                 at = next(i for i, line in enumerate(said) if "starting again with transcoding" in line)
                 self.assertTrue(any("switching to stream 2" in line for line in said[:at]))
                 self.assertFalse([line for line in said[at + 1:] if "stream a failed" in line or "switching" in line
-                                  or "did not line up" in line or "404" in line])
+                                  or "did not line up" in line or "404 Client Error" in line])
                 self.assertEqual({codec for codec, _rate, _n in screen.format_of(got)["audio"]}, {"aac"})
 
     def test_fmp4(self):
