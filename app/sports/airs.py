@@ -122,9 +122,9 @@ def _dvr_keys(config, own):
     return found
 
 
-def other_shows(config, reader):
-    """A function of a game: the streams (tuners.keyer) of the user's own channels whose Channels DVR guide has
-    something else on half an hour into it (past a pregame show). On Dec 27, 2026 one Fox station was the first
+def own_shows(config, reader):
+    """A function of a game: the streams (tuners.keyer) of the user's own channels whose Channels DVR guide has the
+    game on half an hour into it (past a pregame show), and of those with something else on. On Dec 27, 2026 one Fox station was the first
     source of three Fox games. A channel with two listings is left out when one of them is the game."""
     own = [ch for ch in config.get("channels") or [] if ch.get("enabled", True) and not output.source_only(config, ch)]
     keys = _dvr_keys(config, own)
@@ -145,7 +145,7 @@ def other_shows(config, reader):
                     here |= refs
                 elif prog.program_id and match.other_show(prog, teams):    # Gracenote's, not a listing coax made
                     other |= refs
-        return other - here
+        return here, other - here
     return of
 
 

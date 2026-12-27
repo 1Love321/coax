@@ -90,6 +90,16 @@ class ChannelsTest(unittest.TestCase):
         got = channels._streams([part(False, "both", "guess"), part(True, "slot", "both")], cfg())
         self.assertEqual([s["stream_id"] for s in got], ["slot", "both", "guess"])
 
+    def test_a_stored_stream_without_proof_never_leads_a_confirmed_one(self):
+        got = channels._streams([{"sources": [{"provider": "p1", "stream_id": "stored"}]},
+                                 {"sources": [{"provider": "p2", "stream_id": "slot", "name": "slot", "evidence": True}]}], cfg())
+        self.assertEqual([s["stream_id"] for s in got], ["slot", "stored"])
+
+    def test_first_streams_names_what_each_channel_starts_on(self):
+        channels.plan(cfg(("league", "l/epl")), NOW, games=[game("g1", NOW + 2 * H, sources=[("p1", "1", "A"), ("p2", "2", "B")]),
+                                                            game("g2", NOW + 2 * H, sources=[])])
+        self.assertEqual(channels.first_streams(), {"g1": {"provider": "p1", "stream_id": "1"}})
+
     def own(self):
         """A config with the user's channels 502 and 1215, a disabled and a UHD stream on 502."""
         c = cfg(("league", "l/epl"))

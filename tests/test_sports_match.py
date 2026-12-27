@@ -96,11 +96,19 @@ class DroppedGuessTest(unittest.TestCase):
     def test_only_a_guess_is_dropped(self):
         cats = {1: {"streams": [stream("10", "FOX"),
                                 stream("11", "NFL 03: Arizona Cardinals vs New Orleans Saints @ 10:00 AM ET")]}}
-        shows = lambda _game: {("1", "10"), ("1", "11")}
+        shows = lambda _game: (set(), {("1", "10"), ("1", "11")})
         self.assertIn("10", self.ids(cats))
-        self.assertNotIn("10", self.ids(cats, other_shows=shows))
-        self.assertIn("11", self.ids(cats, other_shows=shows))
-        self.assertIn("10", self.ids(cats, other_shows=shows, timed=False))
+        self.assertNotIn("10", self.ids(cats, own_shows=shows))
+        self.assertIn("11", self.ids(cats, own_shows=shows))
+        self.assertIn("10", self.ids(cats, own_shows=shows, timed=False))
+
+    def test_own_channel_then_confirmed_then_guess_whatever_the_provider(self):
+        slot = "NFL 03: Arizona Cardinals vs New Orleans Saints @ 10:00 AM ET"
+        cats = {1: {"streams": [stream("guess", "FOX")]}, 2: {"streams": [stream("own", "FOX")]},
+                3: {"streams": [stream("slot", slot), stream("last", "US: FOX")]}}
+        self.assertEqual(self.ids(cats), ["slot", "guess", "own", "last"])
+        self.assertEqual(self.ids(cats, own_shows=lambda _game: ({("2", "own")}, set())),
+                         ["own", "slot", "guess", "last"])
 
     def test_a_stream_whose_provider_guide_names_another_game_is_dropped(self):
         cats = {1: {"streams": [stream("10", "FOX", tvg="other"), stream("11", "FOX", tvg="vague"),

@@ -110,6 +110,12 @@ def held():
     return {p["key"]: int(n) for n, a in _renamed(_load()["channels"]).items() for p in a.get("parts") or []}
 
 
+def first_streams():
+    """{game key: the stream its game channel starts on}, so the Sports page's Watch plays the same one."""
+    return {p["key"]: a["streams"][0] for a in _renamed(_load()["channels"]).values() if a.get("streams")
+            for p in a.get("parts") or []}
+
+
 def _stored_parts(a):
     """A stored game channel's parts as index games, for when the index no longer lists them."""
     league = a.get("league") or {}
@@ -158,7 +164,7 @@ def _streams(parts, config, fc_catalogs=None, candidates=None, lead=()):
     # Stored refs carry no name and arrive in the plan's order already, so an all-stored list keeps it (CodeRabbit
     # review).
     if any(s.get("name") for s in found):
-        found.sort(key=lambda s: (s.get("evidence") is False, order.get(str(s.get("provider")), len(order))))
+        found.sort(key=lambda s: (not s.get("evidence"), order.get(str(s.get("provider")), len(order))))
     refs, seen = [], set()
     for s in [*lead, *found]:
         k = key(s)

@@ -17,7 +17,8 @@ find(config, games) returns {game_key: [source]} where a source is
   card (NOT_CARD: weigh-ins, countdown). A fight named solely for two fighters also matches a dated row
   naming just their surnames. Its broadcasters count as for any game.
 
-Rank: Providers page order, then network channel, event row, guide. badge(sources) is the first source's kind.
+Rank: the user's own channels showing the game, proof, guesses; in each, Providers page order, then network channel,
+event row, guide. badge(sources) is the first source's kind.
 """
 
 import datetime
@@ -441,12 +442,13 @@ def _feed(rec):
 
 
 def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_program=None, on_main=None,
-         on_broadcast=None, other_shows=None):
+         on_broadcast=None, own_shows=None):
     """{game key: [source]} for every game, best first. catalogs ({provider id: catalog}) defaults to the provider
     cache; guide ({provider id: app.guide.index.Reader}) is optional; now (an aware datetime) defaults to now.
     stations ({"calls": {call sign: affiliate network}}) lets a tuner's call-sign channels match the network
     a game names; without it they match nothing by name.
-    other_shows(game) gives the streams (tuners.keyer) of the user's own channels whose guide has something else on.
+    own_shows(game) gives the streams (tuners.keyer) of the user's own channels whose guide has the game on, and of
+    those with something else on.
     on_program(game, program) receives the matching provider airings, also while a game is on.
     on_main(game, utc_seconds, explicit) receives a card's proven main broadcast time, when known.
     on_broadcast(game, start, stop) receives the provider guide's own times for a single proven card airing.
@@ -455,7 +457,8 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
 
     A source's "evidence" is true for proof (an event row with both teams and a time that agrees, a guide program
     naming both teams within 30 min of the start) and false for a guess (broadcaster channel, package group).
-    Within one provider, proof comes before guesses. UHD feeds are never candidates."""
+    The user's own channels showing the game come first, then proof, then guesses, each in provider order: a network
+    airs several games at once, so its name alone can be another one. UHD feeds are never candidates."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     streams = _Streams(config, catalogs, common._zone(config), now, stations)
     if guide:
@@ -546,12 +549,13 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
                 hits.append((rec, True, GUIDE, "guide %s" % prog.title))
             if on_program and game.get("timed", True):
                 on_program(game, prog)
+        here = set()
         if len(teams) == 2 and game.get("timed", True) and ahead <= GUIDE_AHEAD and not game.get("final") \
                 and now.timestamp() < base_end(game):
             # A network airs several games at once, a station one of them. Only a guess goes: an event row or a
             # guide naming both teams stands.
-            elsewhere = _on_provider(guide or {}, [h[0] for h in hits if not h[1]], game, teams, via)
-            elsewhere |= other_shows(game) if other_shows else set()
+            here, other = own_shows(game) if own_shows else (here, set())
+            elsewhere = _on_provider(guide or {}, [h[0] for h in hits if not h[1]], game, teams, via) - here | other
             hits = [h for h in hits if h[1] or via(h[0]) not in elsewhere]
         best = {}
         for hit in hits:
@@ -559,7 +563,7 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
             k = (str(rec["provider"]), str(rec["stream_id"]))
             if k not in best or (not hit[1], hit[2]) < (not best[k][1], best[k][2]):
                 best[k] = hit
-        ranked = sorted(best.values(), key=lambda h: (h[0]["rank"], not h[1], h[2], h[0]["order"]))
+        ranked = sorted(best.values(), key=lambda h: (via(h[0]) not in here, not h[1], h[0]["rank"], h[2], h[0]["order"]))
         out[game["key"]] = [{f: rec[f] for f in ("provider", "provider_name", "provider_kind", "stream_id", "name", "group")}
                             | {"why": why, "evidence": evidence} for rec, evidence, _tier, why in ranked]
     return out

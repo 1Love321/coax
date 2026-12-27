@@ -172,6 +172,8 @@ class SportsApiCase(SportsBase):
         self.assertEqual(pick(src("1", "US: FOX 4K"), src("2", "US: FOX HD")), "2")
         old = servermod.sports_game({**base, "sources": [src("1", "US: FOX UHD"), src("2", "Sky Ultra HD 1")]})
         self.assertIsNone(old["watch"])
+        first = servermod.sports_game({**base, "sources": [src("1", "FOX")]}, first={"provider": "p5", "stream_id": "107/2.1"})
+        self.assertEqual(first["watch"], {"row": "s:p5/107/2.1", "provider": "p5", "stream_id": "107/2.1"})
         self.assertIsNone(old["badge"])
         self.assertEqual(old["sources"], [])
         self.assertEqual(pick(src("3", "Peacock 01"), src("4", "FOX")), "3")
