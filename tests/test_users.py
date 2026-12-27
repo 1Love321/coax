@@ -115,6 +115,19 @@ class UsersTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no such profile"):
             self.users.set_profile("Dana", pid, name="Gone")
 
+    def test_a_cut_list_cannot_grow_without_end(self):
+        pid = self.add()["profiles"][0]["id"]
+        self.users.set_profile("Dana", pid, cut_add=[str(n) for n in range(auth.MAX_IDS)])
+        with self.assertRaisesRegex(ValueError, "at most 5000 channels"):
+            self.users.set_profile("Dana", pid, cut_add=["one more"])
+        self.users.set_profile("Dana", pid, cut_remove=["0"], cut_add=["one more"])   # a swap still fits
+        self.assertEqual(len(self.users.get("Dana")["profiles"][0]["cut"]), auth.MAX_IDS)
+
+    def test_a_profile_name_is_text(self):
+        pid = self.add()["profiles"][0]["id"]
+        with self.assertRaisesRegex(ValueError, "1 to 64 characters"):
+            self.users.set_profile("Dana", pid, name=["a"])
+
     def test_a_user_has_at_most_ten_profiles(self):
         self.add()
         for n in range(9):      # the main profile is the first of the ten

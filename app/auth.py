@@ -106,6 +106,7 @@ def profile_role(user_role, profile):
 
 
 MAX_PROFILES = 10    # per user, the main profile included
+MAX_IDS = 5000       # channels in one add or cut list
 
 
 class Users:
@@ -282,7 +283,7 @@ class Users:
 
     @staticmethod
     def _check_name(name, what="user"):
-        name = str(name or "").strip()
+        name = name.strip() if isinstance(name, str) else ""
         if not name or len(name) > 64:
             raise ValueError("A %s name needs 1 to 64 characters." % what)
         return name
@@ -368,7 +369,11 @@ class Users:
 
     @staticmethod
     def _delta(held, add, remove):
-        return [i for i in dict.fromkeys([*held, *add]) if i not in remove]
+        remove = set(remove)
+        out = [i for i in dict.fromkeys([*held, *add]) if i not in remove]
+        if len(out) > MAX_IDS and len(out) > len(held):   # deltas add up: without a limit any profile grows the file
+            raise ValueError("A list holds at most %d channels." % MAX_IDS)
+        return out
 
     def drop_lineup(self, lineup_id):
         """Takes a lineup being deleted out of every user's grants, in one save: a later one of the same name must not
