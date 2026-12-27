@@ -916,6 +916,21 @@ class StatusTests(RelayCase):
         relay.ended("Sam", tv, "ip", first)
         self.assertEqual([p[1] for p in relay.held()], ["Two"])
 
+    def test_an_older_answer_does_not_take_the_place_of_a_newer_play(self):
+        relay, tv, now = self.app.drm, {"id": "tv", "name": "TV"}, drmrelay.time.monotonic
+        relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"))
+        asked = now()
+        relay.note("Sam", tv, "ip", 4, "Two", "widevine", ("fc1", "10"))
+        relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"), asked)      # One's license
+        self.assertEqual([p[1] for p in relay.held()], ["Two"])
+
+    def test_a_failed_start_leaves_the_retry_of_the_same_channel(self):
+        relay, tv = self.app.drm, {"id": "tv", "name": "TV"}
+        first = relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"))
+        relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"))
+        relay.ended("Sam", tv, "ip", first)
+        self.assertEqual(len(relay.held()), 1)
+
     def test_an_answer_that_comes_after_the_device_left_is_no_play(self):
         relay, tv = self.app.drm, {"id": "tv", "name": "TV"}
         asked = drmrelay.time.monotonic()

@@ -340,8 +340,12 @@ class Relay:
             if self._left.get(key, 0) > asked > 0:
                 return None
             play = self._plays.get(key)
+            if play and play["uid"] != uid and play["started"] > asked > 0:
+                return None     # the device plays another channel since
             if play is None or play["uid"] != uid or play["seen"] + PLAY_FOR <= now:
                 play = self._plays[key] = {"uid": uid, "started": now}
+            elif not asked:     # started once more: when the first start fails, this one stays (ended)
+                play = self._plays[key] = dict(play)
             play.update(user=user, device=device["name"] if device else "", client_ip=ip, channel=channel,
                         system=system, source=source, seen=now)
             return play
