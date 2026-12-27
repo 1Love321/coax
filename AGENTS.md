@@ -1109,7 +1109,7 @@ Stream ids, URLs and credentials never reach the browser.
   it was (`_save_mail`), and turning the switch on needs a passed test. `mail.ready` is a passed test with the settings
   as they are. With the switch on and mail not ready no code is sent, so an invite with an address is accepted only
   with a code sent earlier that is still good. An email address is one recipient everywhere (`Users._check_email`:
-  no spaces and none of `,;<>()"`), and `mail.send` names that one address as the envelope recipient.
+  no spaces and none of `,;:<>()"`), and `mail.send` names that one address as the envelope recipient.
 - **The welcome page's account:** at home without a sign-in a request is the default user, so `/api/welcome`,
   `POST`/`DELETE /client/v1/me/app-password` and `POST /client/v1/link/approve` with `own: true` act for the session
   cookie's account instead (`Handler._cookie_account`, `_as_cookie_account`; a device keeps to its token). With `own`
