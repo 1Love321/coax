@@ -1,0 +1,18 @@
+{
+  "streams": [
+    {
+      "kind": "hls",
+      "drm": {
+        "type": "fairplay",
+        "key_system": "com.apple.fps",
+        "manifest_url": "http://coax:7780/client/v1/recordings/0123456789abcdef0123456789abcdef/fairplay/master.m3u8?t=MEDIA-TOKEN",
+        "certificate_url": "http://coax:7780/client/v1/recordings/0123456789abcdef0123456789abcdef/fairplay/certificate",
+        "license_url": "http://coax:7780/client/v1/recordings/0123456789abcdef0123456789abcdef/fairplay/license",
+        "content_id": "asset-1"
+      }
+    }
+  ],
+  "position": 12.5,
+  "duration": 600.0,
+  "in_progress": false
+}

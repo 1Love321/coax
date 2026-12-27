@@ -90,6 +90,7 @@ KEY_REQUEST = DRM_LICENSE + "|" + RECORDING_LICENSE
 RECORD_AHEAD = 12 * 3600   # how far ahead a recording can end
 # Where a media token (t=) counts, each form in full: "/stream/x/../../index.html" is the web UI.
 MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/init\.mp4|/media/" + renditions.NAME + ")"
+RECORDING_MASTER = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/master\.m3u8"
 RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
 RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
 DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
@@ -1470,9 +1471,9 @@ class Handler(BaseHTTPRequestHandler):
         ("DELETE", r"/client/v1/recordings/([0-9a-f]{32})", "h_client_recordings_delete", "recorder"),
         ("POST", r"/client/v1/recordings/([0-9a-f]{32})/stop", "h_client_recordings_stop", "recorder"),
         ("PUT", RECORDING_POSITION, "h_client_recordings_position", "viewer"),
-        ("GET", r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/master\.m3u8", "h_client_recordings_master",
-         "viewer"),
-        ("GET", RECORDING_TRACK, "h_client_recordings_track", "viewer"),   # a t= or a sign-in: _played_recording
+        ("GET", r"/client/v1/recordings/([0-9a-f]{32})/play", "h_client_recordings_play", "viewer"),
+        ("GET", RECORDING_MASTER, "h_client_recordings_master", "viewer"),   # a t= or a sign-in: _played_recording
+        ("GET", RECORDING_TRACK, "h_client_recordings_track", "viewer"),
         ("GET", RECORDING_FILE, "h_client_recordings_file", "viewer"),
         ("GET", r"/client/v1/recordings/([0-9a-f]{32})/fairplay/certificate", "h_client_recordings_certificate", "viewer"),
         ("POST", RECORDING_LICENSE, "h_client_recordings_license", "viewer"),
@@ -1838,9 +1839,9 @@ class Handler(BaseHTTPRequestHandler):
         return accessmod.role(account, profile, device["cap"], self._pin_lifted(device), device.get("top"))
 
     def _recording_media(self):
-        """The id of the recording whose track or file this address is, or None."""
+        """The id of the recording whose playlist or file this address is, or None."""
         path = urllib.parse.urlsplit(self.path).path
-        at = re.fullmatch(RECORDING_TRACK, path) or re.fullmatch(RECORDING_FILE, path)
+        at = next(filter(None, (re.fullmatch(p, path) for p in (RECORDING_MASTER, RECORDING_TRACK, RECORDING_FILE))), None)
         return at.group(1) if at else None
 
     def _media_device(self):
@@ -3131,7 +3132,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_no_content()
 
     def _played_recording(self, rec_id):
-        """The recording a track or file is asked of. A t= was made for it (_media_device) by a caller who may play it;
+        """The recording a playlist or file is asked of. A t= was made for it (_media_device) by a caller who may play it;
         without one the route's role has checked the caller."""
         if self.media_token:
             # The address outlives a ceiling set since it was made (self.role is "viewer" for any media address).
@@ -3156,22 +3157,56 @@ class Handler(BaseHTTPRequestHandler):
         entry = provider and lazy("app.providers.fastchannels").load_state(provider["id"])["resolved"].get(str(rec["stream"]))
         return (provider, entry) if entry else (None, None)
 
-    def h_client_recordings_master(self, rec_id, system):
+    def _recording_token(self, rec):
+        """The t= for the addresses in an answer about rec: the one asked with, which must not renew itself, else a new
+        one for the caller's device, else "" (at home without a device none is needed)."""
+        if self.media_token or not self.device:
+            return self.media_token
+        return clientapi.mint(self.app.identity["key"], self.device["id"], rec["id"],
+                              rec["end"] - rec["start"] + clientapi.MEDIA_FOR, clientapi.RECORDING)
+
+    def _fairplay_content_id(self, rec):
+        """The content ID FastChannels names for the recording's FairPlay key, or None."""
+        content_id = (self._recording_entry(rec)[1] or {}).get("fairplay_content_id")
+        # It goes into a header.
+        return content_id if isinstance(content_id, str) and re.fullmatch("[!-~]+", content_id) else None
+
+    def h_client_recordings_play(self, rec_id):
         rec = self._any_recording(rec_id)
+        view = self._recording(rec)
+        systems = [system for system, playable in view["playable"].items() if playable]   # FairPlay first
+        if not systems:
+            raise not_found("nothing of this recording can be played yet")
+        base = self._xc_base()
+        token = self._recording_token(rec)
+        streams = []
+        for system in systems:
+            at = "%s/client/v1/recordings/%s/%s/" % (base, rec_id, system)
+            drm = {"type": system, "key_system": lazy("app.pvr").KEY_SYSTEMS[system],
+                   "manifest_url": base + self._recording_address(rec_id, system, token)("master.m3u8")}
+            if system == "fairplay":
+                drm["certificate_url"] = at + "certificate"
+            drm["license_url"] = at + "license"
+            content_id = system == "fairplay" and self._fairplay_content_id(rec)
+            if content_id:
+                drm["content_id"] = content_id
+            streams.append({"kind": "hls", "drm": drm})
+        self._send_json(200, {"streams": streams, "position": view["position"], "duration": view["duration"],
+                              "in_progress": view["state"] == "recording"})
+
+    def h_client_recordings_master(self, rec_id, system):
+        rec = self._played_recording(rec_id)
         self._needs_system(rec, system)
-        token = self.device and clientapi.mint(   # at home without a device none is needed
-            self.app.identity["key"], self.device["id"], rec_id, rec["end"] - rec["start"] + clientapi.MEDIA_FOR,
-            clientapi.RECORDING)
         headers = {"Cache-Control": "no-store"}
-        content_id = system == "fairplay" and (self._recording_entry(rec)[1] or {}).get("fairplay_content_id")
-        if isinstance(content_id, str) and re.fullmatch("[!-~]+", content_id):   # it goes into a header
+        content_id = system == "fairplay" and self._fairplay_content_id(rec)
+        if content_id:
             headers["X-Coax-Fairplay-Content-Id"] = content_id
         # A quality level with nothing saved (never both key systems) would be a variant no player can play.
         store = self.app.recorders.store
         saved = {track["id"] for track in rec["tracks"] if track["kind"] == "video" and self._recordings_call(
             "read recording " + rec_id, store.has_rows, rec_id, track["id"])}
         tracks = [track for track in rec["tracks"] if track["kind"] != "video" or track["id"] in saved or not saved]
-        body = hls.master(tracks, self._recording_address(rec_id, system, token or ""))
+        body = hls.master(tracks, self._recording_address(rec_id, system, self._recording_token(rec)))
         self._send_bytes(200, body.encode(), "application/vnd.apple.mpegurl", headers)
 
     def h_client_recordings_track(self, rec_id, system, track_id):

@@ -127,6 +127,7 @@ MATRIX = {
         "GET /client/v1/recordings/%s/widevine/v0.m3u8" % ("0" * 32), "GET /client/v1/recordings/%s/files/v0-1.mp4" % ("0" * 32),
         "GET /client/v1/recordings", "PUT /client/v1/recordings/%s/position" % ("0" * 32),
         "GET /client/v1/recordings/%s/widevine/master.m3u8" % ("0" * 32),
+        "GET /client/v1/recordings/%s/play" % ("0" * 32),
         "GET /client/v1/recordings/%s/fairplay/certificate" % ("0" * 32),
         "POST /client/v1/recordings/%s/fairplay/license" % ("0" * 32),
         "PUT /api/users/Sam/pin", "DELETE /api/users/Sam/pin",   # its own; an admin any (tests/test_client_api.py)

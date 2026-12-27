@@ -1045,7 +1045,7 @@ Stream ids, URLs and credentials never reach the browser.
   address is true (loopback, RFC 1918, link-local, fc00::/7, fe80::/10, 100.64.0.0/10 for Tailscale) and it has no
   `X-Forwarded-For` or `X-Real-IP` (a proxy in front): a header can only take trust away. Every 7781 request is remote.
   In this order: a bearer token is that device's account (a bad one is 401, never local or the cookie); a valid `t=`
-  on a `/stream` address, or a recording's track or file, is its device's account as a viewer; a local request is user `local`, an admin, with no
+  on a `/stream` address, or a recording's playlist or file, is its device's account as a viewer; a local request is user `local`, an admin, with no
   cookie check (`self.trusted`); else the `coax_session` cookie. Without any of them: 401 (API and app paths) or a 302
   to `/login.html?next=` (page loads), except `OPEN_PATHS` / `OPEN_PREFIXES` (the sign-in page, its CSS, fonts and
   brand, `/healthz`, `/tv`, `/api/auth/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
@@ -1256,9 +1256,12 @@ Stream ids, URLs and credentials never reach the browser.
   writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.
   Of `recorder.pad` only `post` is read;
   `recorder.enabled`, `max_gb`, `keep_days` and `pad.pre` are not. Not in backups.
-- Playback: `<system>/master.m3u8`, then track playlists and files. `hls.media` lists only that system's key lines and
+- Playback: `GET <id>/play` names, per playable key system (FairPlay first), the master, certificate and license
+  addresses with the position and length; then `<system>/master.m3u8`, track playlists and files. `hls.media` lists only that system's key lines and
   has `#EXT-X-ENDLIST` once the recording is over. With a device token the addresses carry a `t=` of the recording's
-  own kind (`clientapi.RECORDING`), good for the recording's length plus 6 hours. The resume position is stored per user.
+  own kind (`clientapi.RECORDING`), good for the recording's length plus 6 hours; the master takes it too, and writes
+  the one it was asked with, so a `t=` never renews itself. It does not reach `play`, the certificate or the license.
+  The resume position is stored per user.
   The master leaves out a quality level with nothing saved, and a track playlist's target duration is the source's as
   first read (`Store.set_target`), so it does not change under a player.
 - License and certificate (`<system>/license`, `fairplay/certificate`) go through the relay with the FastChannels entry

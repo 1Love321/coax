@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import re
+import urllib.parse
 from unittest import mock
 
 from app import audit
@@ -236,7 +237,7 @@ class FileTests(PlaybackCase):
 
 
 class WhoTests(PlaybackCase):
-    PATHS = ("widevine/master.m3u8", "widevine/v0.m3u8", "fairplay/certificate", "fairplay/license", "widevine/license")
+    PATHS = ("play", "widevine/master.m3u8", "widevine/v0.m3u8", "fairplay/certificate", "fairplay/license", "widevine/license")
 
     def ask_all(self, token, query=""):
         paths = self.PATHS + ("files/" + self.file(),)
@@ -259,13 +260,13 @@ class WhoTests(PlaybackCase):
             self.assertEqual(self.call(path, token, KEY_REQUEST if path.endswith("license") else None)[0], 404, path)
         self.assertEqual([self.call(p + query)[0] for p in ("widevine/v0.m3u8", "files/v0-1.mp4")], [404, 404])
 
-    def test_a_token_is_for_the_tracks_and_files_of_one_recording(self):
+    def test_a_token_is_for_the_playlists_and_files_of_one_recording(self):
         self.next_program()
         other = self.started(self.rae)
         with remote():
             answers = self.ask_all(None, "?t=" + self.mint())
             for path, status in answers.items():
-                self.assertEqual(status, 200 if path.startswith("files/") or path.endswith("v0.m3u8") else 401, path)
+                self.assertEqual(status, 200 if path.startswith("files/") or path.endswith(".m3u8") else 401, path)
             self.assertEqual(self.call("/client/v1/recordings?t=" + self.mint())[0], 401)
             self.assertEqual(self.call("widevine/v0.m3u8?t=" + self.mint(), body=b"x")[0], 401)
         uuid = str(self.store.get()["channels"][-1]["uuid"])
@@ -274,6 +275,7 @@ class WhoTests(PlaybackCase):
             self.assertEqual(self.call("files/%s?t=%s" % (self.file(), token))[0], 401)   # at home too
             with remote():
                 self.assertEqual(self.call("widevine/v0.m3u8?t=" + token)[0], 401)
+                self.assertEqual(self.call("widevine/master.m3u8?t=" + token)[0], 401)
                 self.assertEqual(self.call("/stream/%s.m3u8?t=%s" % (uuid, self.mint()))[0], 401)
 
     def test_no_channel_name_makes_one(self):
@@ -314,6 +316,104 @@ class WhoTests(PlaybackCase):
             token = self.addresses(self.text("widevine/master.m3u8", self.pat))[0].partition("?t=")[2]
         found = clientapi.media_device(self.app.identity["key"], token, rec["id"], clientapi.RECORDING)
         self.assertEqual(found[1], 5000 + 9 * 3600 + clientapi.MEDIA_FOR)
+
+
+class PlayTests(PlaybackCase):
+    def play(self, token=None):
+        status, body, response = self.call("play", token)
+        self.assertEqual((status, response.getheader("Cache-Control")), (200, "no-store"), body)
+        return json.loads(body)
+
+    def manifest(self, answer, system=0):
+        """The manifest address without its origin, which is the Base URL and not this test's server."""
+        url = urllib.parse.urlsplit(answer["streams"][system]["drm"]["manifest_url"])
+        self.assertEqual((url.scheme, url.netloc), ("http", "coax:7780"))
+        return url.path + ("?" + url.query if url.query else "")
+
+    def test_play_names_each_playable_system_fairplay_first(self):
+        self.resolve(FAIRPLAY, widevine=BESIDE, fairplay_content_id="made-up-content")
+        fairplay, widevine = self.play(self.pat)["streams"]
+        base = "http://coax:7780/client/v1/recordings/%s/" % self.rec
+        for stream, system, key_system in ((fairplay, "fairplay", "com.apple.fps"),
+                                           (widevine, "widevine", "com.widevine.alpha")):
+            drm = stream["drm"]
+            self.assertEqual((stream["kind"], drm["type"], drm["key_system"], drm["license_url"]),
+                             ("hls", system, key_system, base + system + "/license"))
+            self.assertEqual(drm["manifest_url"].partition("?t=")[0], base + system + "/master.m3u8")
+        self.assertEqual((fairplay["drm"]["certificate_url"], fairplay["drm"]["content_id"]),
+                         (base + "fairplay/certificate", "made-up-content"))
+        self.assertEqual({"certificate_url", "content_id"} & set(widevine["drm"]), set())
+        self.app.recorders.store.update(self.rec, systems=["widevine"])
+        self.assertEqual([s["drm"]["type"] for s in self.play(self.pat)["streams"]], ["widevine"])
+        self.app.recorders.store.update(self.rec, systems=["fairplay"])
+        self.no_provider()   # no entry to name a content id: it still plays as far as the playlists go
+        self.assertNotIn("content_id", self.play(self.pat)["streams"][0]["drm"])
+
+    def test_the_manifest_address_plays_with_no_header(self):
+        answer = self.play(self.pat)
+        for system in (0, 1):
+            with remote():
+                address = self.manifest(answer, system)
+                tracks = self.addresses(self.text(address))
+                # The same t= all the way down: one that got a new one at each master would never end.
+                self.assertEqual({a.partition("?")[2] for a in tracks}, {address.partition("?")[2]})
+                self.assertEqual({self.call(a)[0] for a in tracks}, {200})
+
+    def test_a_t_of_another_recording_is_refused_on_the_master(self):
+        self.next_program()
+        other = self.started(self.rae)
+        with remote():
+            self.assertEqual(self.call("widevine/master.m3u8?t=" + self.mint(other))[0], 401)
+
+    def test_a_signed_out_devices_t_is_refused_on_the_master(self):
+        address = self.manifest(self.play(self.pat))
+        self.app.devices.revoke(next(d["id"] for d in self.app.devices.list() if d["user"] == self.app.users.id_of("Pat")))
+        self.assertEqual(self.call(address)[0], 401)   # at home too
+        with remote():
+            self.assertEqual(self.call(address)[0], 401)
+
+    def test_a_limited_account_gets_404_on_play_and_on_the_master_by_t(self):
+        address = self.manifest(self.play(self.rae))   # Pat made it: the limit hides it from Rae
+        with remote():
+            self.assertEqual(self.call(address)[0], 200)
+            self.app.users.update("Rae", grants={"lineups": "all", "add": [], "cut": ["3"]})
+            self.assertEqual((self.call("play", self.rae)[0], self.call(address)[0]), (404, 404))
+
+    def test_a_profile_cut_hides_it_from_play_and_the_master_by_t(self):
+        address = self.manifest(self.play(self.pat))
+        pid = self.app.users.add_profile("Pat", "Kids")
+        self.app.users.set_profile("Pat", pid, cut=["3"])
+        device = next(d for d in self.app.devices.list() if d["user"] == self.app.users.id_of("Pat"))
+        self.app.devices.set_profile(device["id"], pid)
+        self.assertEqual((self.call("play", self.pat)[0], self.call(address)[0]), (404, 404))
+
+    def test_at_home_without_a_device_there_is_no_t(self):
+        answer = self.play()
+        self.assertNotIn("?", self.manifest(answer))
+        self.text(self.manifest(answer))
+
+    def test_play_gives_this_users_position_and_the_length(self):
+        self.assertEqual(self.position(self.rec, 12.5), 204)
+        for token, position in ((self.pat, 12.5), (self.rae, 0)):
+            answer = self.play(token)
+            row = self.list(token)[0]
+            self.assertEqual((answer["position"], answer["in_progress"]), (position, True))
+            self.assertAlmostEqual(answer["duration"], row["duration"], delta=5)
+        self.app.recorders.stop(self.rec)
+        answer = self.play(self.pat)
+        self.assertEqual((answer["duration"], answer["in_progress"]), (self.list()[0]["duration"], False))
+
+    def test_nothing_saved_yet_is_404(self):
+        self.next_program()
+        self.rec = self.started(self.rae)
+        status, body, _ = self.call("play", self.rae)
+        self.assertEqual((status, json.loads(body)), (404, {"error": "nothing of this recording can be played yet"}))
+
+    def test_the_play_fixture_matches_the_contract(self):
+        self.resolve(FAIRPLAY, widevine=BESIDE, fairplay_content_id="made-up-content")
+        self.assertEqual(self.position(self.rec, 12.5), 204)
+        with remote():
+            self.assertAnswer(self.play(self.pat), "recording-play")
 
 
 class LicenseTests(PlaybackCase):

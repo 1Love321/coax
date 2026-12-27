@@ -913,18 +913,50 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoRecording"}
         "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/play:
+    get:
+      summary: What a player needs to play a recording. Ask it for each play.
+      description: |
+        Also while it still records. One entry of `streams` per key system it plays with, FairPlay first: play the first one
+        the device supports. `manifest_url` needs no header: it carries a `t=` that is good for this recording only, for its
+        length and 6 hours and as long as the device is signed in; then it answers 401, so ask here again. Treat it as a
+        secret. `certificate_url` and `license_url` need the device's token. At home without a token `manifest_url` carries
+        no `t=` and nothing needs one.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+      responses:
+        "200":
+          description: The addresses, where the asking user stopped watching and how long it is.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecordingPlay"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404":
+          description: No such recording, or nothing of it can be played yet.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503":
+          description: The server cannot read its recordings now, or the tunnel has no address yet. Try again.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
   /client/v1/recordings/{id}/{system}/master.m3u8:
     get:
-      summary: Play a recording. Ask it for each play.
+      summary: A recording's master playlist, as `play` names it in `manifest_url`.
       description: |
-        Play it when `playable` says so for the key system, also while it still records. Every address in it carries a `t=`
-        of its own and needs no header. The `t=` is good for this recording only, for its length and 6 hours and as long as
-        the device is signed in; then an address answers 401, so load this one again. Treat it as a secret.
+        Play it when `playable` says so for the key system, also while it still records. Takes the `t=` in the address or
+        the device's token. Every address in it carries a `t=` and needs no header: the one this was asked with, else a new
+        one. The `t=` is good for this recording only, for its length and 6 hours and as long as the device is signed in;
+        then this and every address in it answer 401, so ask `play` again. Treat it as a secret.
         The key is not saved: the device asks for one at each play, see the license address. At home without a token the
         addresses carry no `t=` and need none.
       parameters:
         - {$ref: "#/components/parameters/Recording"}
         - {$ref: "#/components/parameters/System"}
+        - {$ref: "#/components/parameters/MediaToken"}
       responses:
         "200":
           description: The HLS master playlist, with the key lines of this key system only.
@@ -1020,7 +1052,7 @@ paths:
         "503": {$ref: "#/components/responses/RecordingsFolder"}
 components:
   parameters:
-    MediaToken: {name: t, in: query, schema: {type: string}, description: "The media token the playlist's addresses carry."}
+    MediaToken: {name: t, in: query, schema: {type: string}, description: "The media token a recording's `manifest_url` and playlist addresses carry."}
     Recording: {name: id, in: path, required: true, schema: {type: string}, description: "The recording's `id`."}
     Uid: {name: uid, in: path, required: true, schema: {type: integer}, description: "The channel's `uid`."}
     System: {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
@@ -1224,6 +1256,30 @@ components:
         duration: {type: number, description: "Seconds. In progress: since the start. Ended: what was saved."}
         rotating: {type: boolean, description: "The source changed keys during it, as far as it is saved."}
         timer: {type: "null", description: "Always null."}
+    RecordingPlay:
+      type: object
+      required: [streams, position, duration, in_progress]
+      properties:
+        streams:
+          type: array
+          items:
+            type: object
+            required: [kind, drm]
+            properties:
+              kind: {type: string, enum: [hls]}
+              drm:
+                type: object
+                required: [type, key_system, manifest_url, license_url]
+                properties:
+                  type: {type: string, enum: [fairplay, widevine]}
+                  key_system: {type: string, enum: [com.apple.fps, com.widevine.alpha]}
+                  manifest_url: {type: string}
+                  certificate_url: {type: string, description: "FairPlay only."}
+                  license_url: {type: string}
+                  content_id: {type: string, description: "FairPlay only: the content ID for the key request. Absent when the one in the playlist's key line is right."}
+        position: {type: number, description: "Seconds, where the asking user stopped watching. 0: not started."}
+        duration: {type: number, description: "Seconds, as the recording's `duration`."}
+        in_progress: {type: boolean, description: "True: it still records, and the playlists have no end yet."}
     Kind:
       type: string
       enum: [app, tv, home]
