@@ -66,6 +66,7 @@ server. Everything you set lives in one folder, `./data`.
 - [Live TV in Jellyfin](#live-tv-in-jellyfin)
 - [Live TV in Emby](#live-tv-in-emby)
 - [Live TV in Kodi](#live-tv-in-kodi)
+- [Users](#users)
 - [Client apps](#client-apps)
 - [GPU transcoding](#gpu-transcoding)
   - [Presets](#presets)
@@ -1897,7 +1898,7 @@ saved in `data/config.json`.
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
 | Guide | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
-| General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history, the Channels DVR viewing history, the game channels' numbers and Record requests, and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
+| General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history, the Channels DVR viewing history, the game channels' numbers and Record requests, Plex's resume points and watched marks, and the accounts with what each may watch (see [Users](#users)). *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
 | General | Sports schedules | *TheSportsDB API key* (optional): adds leagues ESPN does not cover and is a fallback when ESPN is down, and describes event slots no league covers. A paid (premium) key adds every game of the day and TV listings by country. See [Sports](#sports) and [Event channels](#event-channels). |
 | Transcode | Transcode warning | With an HDHomeRun provider set up and transcoding off, the Transcode section warns that HDHomeRun channels then play straight from the tuner and never fail over — unless that provider has *Transcode on input* on. See [HDHomeRun](#hdhomerun). |
@@ -1909,7 +1910,7 @@ saved in `data/config.json`.
 | Guide | Free Gracenote listings | Lineups from the public listings grid that zap2it became (United States and Canada, no account). Pick a country, type a postal code, press *Find lineups* and add your cable, satellite or antenna lineup; add as many as you like, then save. A channel with a Gracenote station and no programs from another guide then gets that station's next 14 days in the XMLTV coax serves to Kodi, Jellyfin and other players. Each lineup is downloaded in the background twice a day, and at once when a channel gets a station it carries. A failed download keeps the listings already there and is tried again after an hour. Channels DVR keeps using its own Gracenote guide, and the Guide page's search does not include these programs. It is an unofficial web address that the site can change or block at any time. |
 | Outputs | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). *Serve live channels to Jellyfin* (off by default) is separate: same URL and credential (an API key or a Quick Connect sign-in is accepted, but a Quick Connect token may lack the *ManageLiveTV* permission and Jellyfin refuses provisioning then — use an API key if that happens), one tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically. Off is a pause: the tuners stay in Jellyfin. See [Live TV in Jellyfin](#live-tv-in-jellyfin). |
 | Outputs | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). *Serve live channels to Emby* (off by default) is separate and uses the same URL and API key: one tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Emby](#live-tv-in-emby). A lineup added to a live destination carries a block on the lineup in `config.json` (`lineups[].jellyfin` or `lineups[].emby`: `{tuner_id, guide_id, name, added_at, dest_url}`); its presence is the opt-in, and coax only ever removes the tuner and guide whose ids it recorded there. |
-| Access | Accounts | The user names and passwords for signing in (from coax's own apps a signed-in user can change their own password and email address; the email is contact information only, coax sends no mail), each account's role (Viewer, Recorder, Manager or Admin), its *App password* for IPTV apps and its *PIN* for coax's own apps. See [Remote access](#remote-access) and [Client apps](#client-apps). |
+| Users page | Users | Who may sign in: each user's name, password and role, what they may watch, profiles and PINs, *App password* for IPTV apps, devices and Block. From coax's own apps a signed-in user can change their own password and email address; the email is contact information only, coax sends no mail. See [Users](#users). |
 | Access | Require sign-in at home | Off by default. On, browsers, coax's own apps and the Kodi add-on sign in on your home network and Tailscale too. It needs an account first. See [Remote access](#remote-access). |
 | Access | Devices | The devices signed in to coax's own apps and the Kodi add-on, with their account and when each was last used. *Revoke* signs one out, *Link a TV* opens the page where you type a TV's code. See [Client apps](#client-apps). |
 | Access | Tunnel | The Cloudflare Tunnel for reaching coax from anywhere without opening a port. See [Remote access](#remote-access). |
@@ -1934,12 +1935,15 @@ FastChannels has programs for its station.
 **IPTV apps (Xtream Codes).** Apps such as TiviMate, IPTVX and IPTV Smarters can add coax as an Xtream Codes
 server. On your home network and Tailscale the server address is coax's address (`http://<coax>:7780`), with any
 user name and password. Away from home, through the Cloudflare Tunnel, the server address is the tunnel's address and
-the login is an account's name with its *app password*: Settings > Access > Accounts > App password makes one and
+the login is an account's name with its *app password*: on the Users page, open the user and press *App password*,
+which makes one and
 shows it once. The account's own password never works here, because an app puts its password in every stream
 address and playlist it saves, and the account's own password can do everything its role allows; an app password only
 plays channels and reads the guide. Making a new one or Revoke stops the old one in every app. Plays through it are
 listed in Logs > Audit. The app gets every channel of the
-lineups that are switched on, each once, sorted into its group, with the lineups' guide. Streams play through coax
+lineups that are switched on that its user may watch (see [Users](#users)), each once, sorted into its group, with
+the lineups' guide. On your home network an app password picks that user's channels; any other login gets the
+default user's. Streams play through coax
 like a Channels DVR tune, so they use your provider lines the same way. Live channels only: no on demand or
 catch-up through this.
 
@@ -2295,7 +2299,8 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
 - **Who:** an account with the Recorder role or higher. A recording runs from now until a set time, at most 12
   hours ahead, and belongs to the account that started it. An admin sees all of them. At home, while *Require
   sign-in at home* is off, any app can record with no account, and can list, play and delete every recording,
-  everyone's included. Turning it on makes recordings per account.
+  everyone's included. A device signed in as a user, the default user included, records as that user. Turning it on
+  makes every recording belong to an account.
 - **Playing it:** each play asks the source for a license, so a recording plays only as long as the source keeps
   licensing it. How long that is depends on the source. A recording the source has refused on two plays is listed
   as no longer licensed, not deleted. coax can tell only when FastChannels passes the refusal on, which it does
@@ -3325,7 +3330,7 @@ on. The Base URL in coax's Settings must be set.
 
 **Signing in.** At home the add-on needs no account while *Require sign-in at home* is off. With that switch on, and
 away from home through the Cloudflare Tunnel, it signs in with an account's name and password, and a *Viewer* account
-is enough. Type the Server URL yourself then: the add-on never sends a password to an address it found by itself. Kodi
+is enough (it lists the channels that account may watch). Type the Server URL yourself then: the add-on never sends a password to an address it found by itself. Kodi
 is then one of the devices in Settings > Access, where you can sign it out.
 
 **How channels play.** Kodi plays channels as coax's own apps do, see [Client apps](#client-apps). A channel that has
@@ -3333,6 +3338,65 @@ only Widevine needs a Widevine CDM on the device: Kodi has one on Android, and o
 
 Kodi can also read a lineup's playlist and guide with its *IPTV Simple Client*, without the add-on: use the addresses
 in *For other players* in Settings > Outputs.
+
+## Users
+
+The **Users** page (admins only) is for sharing coax with family and friends. Each person gets an account, and you
+choose what they may watch. An account signs in to the web pages, coax's [client apps](#client-apps) and, with an
+app password, IPTV apps.
+
+**Adding someone.** Press *Add user* and give a name, a password and a [role](#remote-access). The first account is
+an admin. For friends, *Viewer* is the usual choice. Away from home they reach coax through the Cloudflare Tunnel.
+
+**What they may watch.** Under *Access*, leave *All lineups* checked, or check only the lineups to share. *Cut
+channels* takes single channels away from that person. *Add channels* gives single channels from lineups you did not
+check. Managers and admins see every channel. A game channel comes with the lineup that carries it. Someone with a
+limit does not get the source-only channels of event groups, and on the Guide page does not get the search over your
+providers' streams or your Channels DVR channels.
+
+A change counts from the next request. A stream that is playing may go on until the app asks coax for something
+again. Recordings someone made stay theirs to play.
+
+**The default user** stands for people at home who do not sign in: an app that picks a profile without signing in, a
+TV linked at home without a sign-in, and an IPTV app at home with a login that is not an app password. You can rename
+it and set its role, lineups and profiles, but it has no password and cannot be blocked or deleted. On a fresh setup
+it is an Admin. Lower it to Viewer if devices at home should only watch. Changing its role signs its devices out.
+Browsers at home without a sign-in, Channels DVR and player addresses do not go by the default user: they stay open.
+
+**Profiles** are for a *Who's watching* screen inside one account, and an app shows only that account's profiles.
+Every account has a main profile with the account's role. A profile you add can only have less: at most Recorder
+(or Viewer), and fewer channels through its own *Cut channels*. Admins manage everyone's profiles on the Users page;
+a user manages their own from an app, on a device that has the main profile open with the account's full rights.
+Removing a profile signs its devices out.
+
+**PINs.** A profile can have a PIN of 4 to 8 digits, at least 6 when it is a Manager or an Admin. A device needs it
+to switch to that profile. **Set one on the main profile** if another profile is meant to limit someone: without it,
+anyone on that account can switch to the main profile and leave the limit behind. A device opened with a PIN has all
+the rights of that profile, even if it was linked or signed in with fewer, until it switches profile or the PIN is
+changed or removed. Without a PIN, switching never gives a device more than it was linked or signed in with. A PIN
+never signs in to coax. After 10 wrong PINs an address waits 15 minutes; so do every device of the account they came
+from, and every device that wants that profile.
+
+**Devices.** Open a user to see their devices, with the profile open on each and when it was last used. *Rename* it
+or *Sign out*; something it is playing may go on until it is stopped. Changing a user's password or role, or deleting
+the user, signs out all of their devices and browsers. A device not used for 180 days has to sign in again.
+
+**Block.** The *Blocked* switch signs a user out everywhere and stops them signing in, and their app password stops
+working away from home. (At home, IPTV apps accept any login, so theirs is treated as the default user's.) Nothing is
+deleted. After you unblock them, each device signs in again.
+
+**At home these limits only hide channels.** They are enforced away from home and for every play by someone signed
+in. At home without a sign-in, anyone can still play any channel by its address and use the web pages as an admin,
+and a PIN keeps honest people out and nobody else. Turn on *Require sign-in at home* (Settings > Access) to make
+browsers, coax's apps and Kodi sign in there too. Stream addresses, playlists, guides, HDHomeRun and IPTV apps at home
+stay open even then. The playlist and guide addresses of your lineups also list every channel name, whoever reads
+them.
+
+**Backups and restore.** Backups include the accounts: names, roles, what each may watch and profiles, with
+passwords and PINs as hashes only, and not who is signed in. Restoring onto a coax with no accounts brings the
+backup's accounts, which is what rebuilding a server needs. A coax with at least one account keeps its own, so a
+restore there never brings back a deleted user or undoes a block. If you delete every account and then restore, they
+come back, and restoring the copy coax saved just before does not remove them again.
 
 ## Client apps
 
@@ -3348,32 +3412,27 @@ them depends on it.
 address.
 
 **Signing in.** Each device signs in once and then has a key of its own, never your password. An app can sign in with
-an account's name and password. What it may do is the account's role (see [Remote access](#remote-access)).
+an account's name and password. What it may do is the account's role (see [Remote access](#remote-access)), and what
+it may watch is set on the [Users](#users) page.
 
 **Linking a TV.** Instead of typing a password with a remote, the TV shows a 6-character code. On a phone or computer
-open *Settings > Access > Link a TV* (or `/link.html` on coax's address), type the code and choose what the TV may do,
-up to the account's own role. On a computer the page also shows a QR code that opens it on your phone, with the code typed
-so far; an app can show one that does the same. The code is only filled in: check that it is the one on the TV, then
-press *Link this TV*. At home without a sign-in you also pick the account the TV is for. The TV
-starts a few seconds later. A code works once and for 10 minutes.
+open *Settings > Access > Link a TV* (or `/link.html` on coax's address), type the code and choose what the TV may do.
+Signed in, the TV joins your account, with at most your own role. **At home without a sign-in the TV always joins the
+default user**, and the page asks for that user's PIN when its main profile has one. To put a TV on someone's account,
+sign in on the TV with their name and password, open the link page through the Cloudflare Tunnel and sign in there as
+them, or turn on *Require sign-in at home*. On a computer the page also shows a QR code that opens it on your phone,
+with the code typed so far; an app can show one that does the same. The code is only filled in: check that it is the
+one on the TV, then press *Link this TV*. The TV starts a few seconds later. A code works once and for 10 minutes.
 
-**Profiles.** Every account is also a profile, for a *Who's watching* screen. A device can switch between profiles
-without a password, but then never gets more rights than it was linked or signed in with. Give an account a *PIN* (4 to
-8 digits, at least 6 for a Manager or an Admin, in Settings > Access) and a device needs it to switch to that profile. Opened with its PIN, a profile has all
-the rights of its role, also on a device that was linked or signed in with fewer. That lasts until the device switches
-to another profile or the PIN is changed or removed, for a TV it linked too. A device cannot switch to a profile above its own rights that has
-no PIN (except back to the one it started with, with the rights it had), and one that switched to a profile without a PIN cannot set that profile's PIN or revoke its devices. A PIN never signs in to coax by itself. After 10 wrong PINs an address waits 15
-minutes; so do every device of the account they came from, and every device that wants that profile.
+**Profiles.** A device shows the profiles of its own account and switches between them, with the PIN where a profile
+has one. See [Users](#users).
 
-At home, while *Require sign-in at home* is off, an app needs no password at all: it picks a profile, with its PIN if
-it has one. *Home devices without a sign-in can be admins* (Settings > Access) decides whether it then has that profile's
-role or is a Viewer. Anyone on your home network can change everything in coax then, PINs included, so a PIN keeps honest
-people out and nobody else.
+At home, while *Require sign-in at home* is off, an app needs no password at all: it picks one of the default user's
+profiles, with its PIN if it has one, and can do at most what the default user may. Anyone on your home network can
+change everything in coax from a browser then, PINs included.
 
-**Devices.** Settings > Access > Devices lists every device with its account and when it was last used. *Revoke* signs
-one out; something it is playing may go on until it is stopped. Changing an account's password or role, or deleting
-it, signs out its devices too. A device not used for 180 days has to sign in again; it
-leaves the list the next time coax starts.
+**Devices.** The Users page lists each user's devices, and Settings > Access > Devices lists them all. *Sign out* or
+*Revoke* ends one; something it is playing may go on until it is stopped.
 
 **How channels play.** A channel plays through coax like a Channels DVR tune, on one of your provider lines, with the
 reserve and recovery. It goes out as MPEG-TS, or as HLS when a lineup serves it that way (see
@@ -3631,12 +3690,13 @@ private ranges 10.x, 172.16-31.x, 192.168.x, link-local and IPv6 local addresses
 Everything else signs in with a user name and password. No header a client sends can make a request count as local.
 Another web page cannot show coax inside a frame, so a dashboard can link to coax but not embed it.
 
-**Accounts.** In Settings > Access, add an account for each person who will use coax from outside or in one of its
-[client apps](#client-apps). The first account is an admin, and an admin stays as long as there are other accounts.
-Until there is an account, nobody can get in from outside. The last account of all can be deleted with the tunnel off, and
-coax then works as before the first one. Changing an account's password or role, or deleting it, signs that person out
-everywhere, their devices included. A new account never takes over what an earlier one of its name had signed in. Accounts are kept in `users.json`, apart
-from your settings, so they are never in a backup and a restore never brings an old account or password back.
+**Accounts.** On the [Users](#users) page, add an account for each person who will use coax from outside or in one
+of its [client apps](#client-apps). The first account is an admin, and an admin stays as long as there are other
+accounts. Until there is an account, nobody can get in from outside. The last account of all can be deleted with the
+tunnel off, and coax then works as before the first one. Changing an account's password or role, blocking it or deleting it
+signs that person out everywhere, their devices included. A new account never takes over what an earlier one of its
+name had signed in. Accounts are kept in `users.json`, apart from your settings; backups include it (see
+[Users](#users) for what a restore does with it).
 A sign-in lasts 30 days from the last visit. After 10 wrong passwords from one address, that address waits 15
 minutes. For IPv6 the whole /64 network counts as one address, so devices sharing it wait together.
 
@@ -3646,7 +3706,7 @@ minutes. For IPv6 the whole /64 network counts as one address, so devices sharin
 | --- | --- |
 | Viewer | The Guide and Watch |
 | Recorder | What a Viewer can, and [recordings of protected channels](#recordings-of-protected-channels) in coax's own apps |
-| Manager | Every page and most settings: channels, lineups, matching, guide sources, provider groups. Not deleting these, adding a provider or changing its address, changing the Base URL, the port or the Channels DVR address, seeing or changing provider logins, downloading, deleting or restoring backups, connecting Plex, Jellyfin or Emby, stopping recordings or doing maintenance in Channels DVR, downloading the log, Settings > VPN, Settings > Access or the audit |
+| Manager | Every page and most settings: channels, lineups, matching, guide sources, provider groups. Not deleting these, adding a provider or changing its address, changing the Base URL, the port or the Channels DVR address, seeing or changing provider logins, downloading, deleting or restoring backups, connecting Plex, Jellyfin or Emby, stopping recordings or doing maintenance in Channels DVR, downloading the log, Settings > VPN, Settings > Access, the Users page or the audit |
 | Admin | Everything |
 
 **Require sign-in at home.** Turn it on in Settings > Access when not everyone on your home network should be able to
@@ -3655,14 +3715,13 @@ know an admin's password first. Channels DVR, Plex, Jellyfin, Emby, HDHomeRun ap
 and stream address keep working without an account. *Open in VLC* does not: VLC cannot sign in. Restoring a backup
 leaves the switch as it is.
 
-**Home devices without a sign-in can be admins.** While sign-in at home is off, a client app picks a profile without
-signing in, and that device keeps working away from home. With this on (the default) it can do everything its profile can.
-With it off the device is a Viewer, whichever profile it picks, unless it types that profile's PIN. The same goes for a TV
-linked on the *Link a TV* page without a sign-in. It counts for new
-devices: the ones you have keep their rights until you revoke them. It does not limit browsers at home.
+**Devices at home without a sign-in.** While sign-in at home is off, a client app picks a profile without signing
+in, and that device keeps working away from home. It can do at most what the [default user](#users) may, unless it
+types a profile's PIN, and the same goes for a TV linked on the *Link a TV* page without a sign-in. It does not limit
+browsers at home.
 
-**App passwords.** An account can also have an app password (App password on its row), for IPTV apps away from
-home through the tunnel (see [IPTV apps](#settings-reference)). It only plays channels and reads the guide; it never
+**App passwords.** An account can also have an app password (*App password* on the Users page), for IPTV apps away
+from home through the tunnel (see [IPTV apps](#settings-reference)). It only plays channels and reads the guide; it never
 signs in to coax. Changing the account's password keeps the app password, so the account's TV apps keep working;
 Revoke or Make a new one stops it. Wrong app passwords have their own 10-in-15-minutes limit, so an app still
 retrying an old one never locks the web sign-in. If you change a password because it leaked, revoke the app
@@ -3744,7 +3803,10 @@ data/
   suggestions.json       Auto-match suggestions waiting for Save or Discard
   ondemand-draft.json    On demand page changes waiting for Save or Dismiss
   automatch.json         the last finished Auto-match
-  users.json             accounts with their roles (mode 0600, passwords and PINs as hashes only; not in backups)
+  users.json             accounts, roles, what each may watch and profiles (mode 0600, passwords and PINs as hashes)
+  users.json.bak, devices.json.bak, sessions.json.bak
+                         the account files as they were before coax gave users ids, kept once (mode 0600)
+  users-migrating.json   which account became which user, kept until recordings have their new owners
   sessions.json          who is signed in with a browser (mode 0600; not in backups)
   devices.json           devices signed in to coax's own apps (mode 0600, keys as hashes only; not in backups)
   server.json            this server's id, how coax's own apps know it, and a secret key (mode 0600; not in backups)

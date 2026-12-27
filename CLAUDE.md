@@ -733,8 +733,22 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - the FairPlay content ID header is never sent until `fastchannels.resolve` keeps the field;
   - a key group with both systems and a third key line keeps that line as sent, an https key address included;
   - an unreadable FastChannels state answers 410;
-  - the owner is the account name (accounts have no id); with sign-in at home off, a request at home without a device
-    token is an admin and can record, list, play and delete every recording.
+  - with sign-in at home off, a request at home without a device token is an admin and can record, list, play and
+    delete every recording.
+- Users, profiles and grants (the Users page), Dec 26: tested offline only: the suite, and the Users page rendered and clicked through in
+  headless Chromium at phone and desktop width against a server with scratch data. Not run:
+  - the installed Apple app and Kodi add-on against a profile picker that lists one user's profiles;
+  - the migration on the production server's real files;
+  - the Users page on a real phone and in the dark theme;
+  - unblock, PIN removal and app password revoke clicks in a browser;
+  - the Guide page rendered for a filtered viewer;
+  - a restore on a real server;
+  - pyflakes (not installed in the venv, never run on this work).
+  Known limits, accepted:
+  - the `/output` playlists and guides list every channel name to anyone who reads them, a filtered viewer included;
+  - deleting every account and then restoring a backup brings those accounts back, and the pre-restore backup does
+    not remove them again;
+  - at home without a sign-in grants are not a lock, and the link page there always puts a TV on the default user.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real

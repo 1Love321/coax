@@ -1,6 +1,7 @@
 # Users as a first-class part of coax
 
-Dec 26, 2026. Status: design, awaiting the maintainer's approval. "Yours" marks what the maintainer decided in the
+Dec 26, 2026. Status: project 1 (groundwork) is built, projects 2 to 4 are not started. "Decided while building"
+at the end lists where the build settled or changed what was written here. "Yours" marks what the maintainer decided in the
 brainstorm; "call" marks a choice made while writing this, open to correction.
 
 ## Intent
@@ -90,9 +91,10 @@ A list, as today. Each user:
 - `role`: the existing ladder (viewer, recorder, manager, admin), unchanged. Recording is granted by the
   `recorder` role; there is no second recording switch (call).
 - `grants.lineups`: `"all"` or a list of lineup ids. `add`: channel ids granted outside those lineups. `cut`:
-  channel ids removed. Unknown ids are ignored and kept. Grants bind viewers and recorders; a manager or admin
-  always has every channel (call).
-- `"all"` with nothing cut means no filter at all: everything today's code lists and plays, game channels and
+  channel ids removed. Unknown ids are ignored and kept. A user's grants bind viewers and recorders, and every
+  profile below manager; a manager or admin on the main profile has every channel (call). A profile's `cut` binds
+  everyone.
+- `"all"` with nothing cut (by the user or the profile) means no filter at all: everything today's code lists and plays, game channels and
   the source-only slot and team channels an older list may still tune included (call), so a migrated account
   loses nothing. With a list of lineups: a game channel follows the lineup that carries it and cannot be cut on
   its own (its id is made up and short-lived); a source-only channel is not granted; `add` takes only channels
@@ -104,7 +106,7 @@ A list, as today. Each user:
   profile is only as closed as the owner profile's PIN makes it; the page says so when the owner profile has
   none and another profile has a limit.
 - `profiles`: at least one, order kept. `pin` and `pin_digits` move here from the user. `role`: null or a role
-  below the user's, a ceiling for that profile. `cut`: channel ids hidden from that profile on top of the
+  below the user's, a ceiling for that profile; only the main profile is ever a manager or an admin. `cut`: channel ids hidden from that profile on top of the
   user's. A profile cannot add anything.
 - The default user has `"default": true` and no `hash`. It cannot sign in, be deleted or be blocked. Exactly
   one exists.
@@ -142,8 +144,10 @@ live, recording; `place` home or away. Kept a year like `dvr-history.jsonl`, wit
 
 ### Migration
 
-Runs once at startup, before the server listens, when any user lacks an `id`. Copies `users.json`,
-`devices.json` and `sessions.json` to `.bak` first, writes users last so a crash reruns it.
+Runs at startup, before the server listens, when a user lacks an `id` or there is no default user (an install
+without accounts included). Copies `users.json`, `devices.json` and `sessions.json` to `.bak` first (once), writes
+users last so a crash reruns it. Recording owners and resume points move in the background afterwards, retried at
+each start until done.
 
 - Every account becomes a user with a new id, `grants` of all lineups, and one profile of the same name that
   takes the account's PIN. Role, password, email and app password are kept.
@@ -155,7 +159,7 @@ Runs once at startup, before the server listens, when any user lacks an `id`. Co
 - A device that signed in with an account (`linked_by`) and sits on it stays on that user, on its one profile,
   with its `cap`, `pin` and `top` as they are.
 - A device that was switched to another account's profile goes back to the user that signed it in, on that
-  user's profile, without the PIN lift (call: cross-account hopping is what this design removes).
+  user's profile, without the PIN lift and with no more rights than it had on the other account (call: cross-account hopping is what this design removes).
 - A device made at home without a sign-in is `kind` `home` with `linked_by` equal to the account it first
   picked, so it cannot be told from a signed-in one by stored fields alone. It stays with that user (call):
   nothing it could do changes, and only devices made after the migration land on the default user.
@@ -169,11 +173,14 @@ old code.
   makes a `home` device on it. Every other route keeps what a tokenless home request can do today (call): this
   project takes nothing away from it.
 - The link page at home without a sign-in approves a TV onto the default user only, at the default user's
-  role. To put a TV on a named user, sign in on the link page as that user (call): naming any account with no
+  role, and asks for that user's main PIN when it has one. coax ignores a browser sign-in at home while Require
+  sign-in at home is off, so putting a TV on a named user takes a sign-in on the TV, the link page through the
+  tunnel, or that switch (call): naming any account with no
   password is the cross-user path this design removes.
 - Its role is edited on the Users page like any user's and replaces `access.home_device_admin` (call): the old
   key is read once by the migration and ignored after. `_home_cap` returns the default user's role.
-- With `access.require_signin_at_home` on, the default user is listed but greyed as unused.
+- With `access.require_signin_at_home` on, the default user is listed but greyed as unused. Nothing new joins it,
+  but devices it already has stay signed in and Xtream Codes logins at home still go by it.
 - The web UI at home without a sign-in keeps working exactly as today (admin); it is not the default user.
 - The Xtream Codes output: a login that matches a user's app password is that user, at home and away, so one
   person's lists are the same in both places; any other login at home is the default user (call).
@@ -202,18 +209,19 @@ owner recreates those people as profiles.
 
 New module `app/access.py`, pure functions over the config and a user record:
 
-- `channels(cfg, user, profile)`: the set of channel ids this user and profile may play. The union of the
-  channels of granted lineups that are switched on, plus `add`, minus the user's `cut`, minus the profile's
-  `cut`. Managers and admins: every channel.
+- `channels(cfg, user, profile)`: the set of channel ids this user and profile may play, or None for no filter.
+  The union of the channels of granted lineups that are switched on, plus `add`, minus the user's `cut`, minus
+  the profile's `cut`. A manager or admin (and `lineups: "all"`) starts from every channel; a cut only removes.
 - `may_play(cfg, user, profile, channel_id)`.
-- `lineups(cfg, user, profile)`: the lineups to list, each with only permitted channels. A channel granted by
+- `lineup_ids(cfg, user, profile)`: the lineups to list, each with only permitted channels. A channel granted by
   `add` appears in the first switched-on lineup that lists it; a lineup with nothing permitted is not listed.
 
 Every signed-in path calls it. The builder greps for the complete list; at least: `h_client_lineups`,
 `h_client_channels`, `h_client_epg`, `h_client_media_token`, every `h_client_drm_*`, `h_client_recordings_start`,
 `_media_device` (a media token is checked again at use,
-so a cut takes effect on the next request), and `xcapi` (login, lists, `/live/...`, its XMLTV). A refused play
-is 403 with words for the user, never 401.
+so a cut takes effect on the next request), and `xcapi` (login, lists, `/live/...`, its XMLTV). The web pages a
+signed-in viewer or recorder uses (Watch, Guide, `/livetv`) are held to the same grants; a browser sign-in acts
+as the main profile. A refused play is 403 with words for the user, never 401.
 
 A grant change takes effect on the next request. A stream already playing runs until its next request for a
 token, playlist or key; nothing is killed (call, in line with "a playing stream keeps going until the next
@@ -223,11 +231,13 @@ A recording made while the channel was granted stays listed and playable by its 
 progress finishes; only new recordings are refused (call).
 
 Not touched: `/stream/<uuid>.ts` without a token, `/output/...`, HDHomeRun. Those are the Channels DVR paths
-and stay as open as they are today.
+and stay as open as they are today. So `/output/m3u` and `/output/xmltv` are not filtered: a signed-in filtered
+viewer can read the names of every lineup's channels there, and is refused when playing one.
 
-**Grants hold away from home and for every signed-in play; at home they are not a lock (yours).** A token that
-is refused fails with 403 instead of falling back to the open home path (`_media_device` today counts a bad
-token as none). A request at home with no token still plays any address. A household that wants profiles and
+**Grants hold away from home and for every signed-in play; at home they are not a lock (yours).** A valid media
+token (`t=`) whose user is gone or blocked, or whose channel is not shared, fails with 403 instead of falling back
+to the open home path. One that is not valid (expired, or its device revoked or its profile deleted) counts as
+none, as before. A request at home with no token still plays any address. A household that wants profiles and
 cuts to hold inside the house turns on Require sign-in at home; the Users page says so wherever a cut or a
 profile limit is set while that switch is off.
 
@@ -253,15 +263,17 @@ Dana           Viewer             Friends (-2 channels)  2 devices   2 d ago
 
 A row opens to: name, role, email, password reset and app password (as today); **Access** (a check per
 lineup or All, then the channels cut and added, picked with the Channels page's existing picker); **Profiles**
-(name, PIN set or not, ceiling, add and remove); **Devices** (name, kind, profile open, last used, Rename,
-Sign out). Block and viewing arrive with project 4, Invite with project 2; no placeholder UI for either now.
+(name, PIN set or not, ceiling, cut channels, add and remove); **Devices** (name, kind, profile open, last used, Rename,
+Sign out); a Blocked switch. Blocking one device and viewing arrive with project 4, Invite with project 2; no
+placeholder UI for either now.
 
 ### Backups
 
 `users.json` joins the backup archive (`app/snapshots.py`; call), without sessions and devices. It holds scrypt hashes; the archive
 already holds provider logins in plain text. On restore, a server that has any signed-in user keeps its own
-`users.json`, the way `access` is kept through a restore today, so a restore never brings back a deleted user
-or undoes a block; a server with only the default user takes the backup's. `users/` (project 3) follows the
+`users.json`, the way `access` is kept through a restore today, so on a server with at least one account a
+restore never brings back a deleted user or undoes a block. A server with no accounts takes the backup's, which
+is also true of one whose accounts were all deleted. `users/` (project 3) follows the
 same rule.
 
 ### Testing
@@ -269,7 +281,7 @@ same rule.
 - Unit tests for the migration (above), `access.py` (grants, cuts, adds, profile ceilings, lineups switched
   off, unknown ids), the default user, profile routes, and each guarded route refusing a cut channel.
 - The recorded client API answers and `openapi.yaml` updated with the added fields.
-- The Users page in jsdom against a fake fetch, then rendered against the real server with scratch data at
+- The Users page in Node against a hand-written fake DOM and fetch, then rendered against the real server with scratch data at
   phone and desktop width.
 - Not possible offline and to be said so at release: the installed Apple app and Kodi add-on against the new
   picker.
@@ -291,3 +303,34 @@ same rule.
 - **Monitoring (4):** shape above. Blocking a device refuses its token and keeps the row; a fresh sign-in with
   the password makes a new device, so keeping a person out means blocking the user. Whether new devices of a
   user should wait for the owner's approval is open, to settle then.
+
+## Decided while building
+
+Project 1 (groundwork). Where one of these differs from the plan or an earlier line, this is what the code does.
+
+- **A cut only removes.** The base set is every channel for a manager, an admin or `lineups: "all"`, else the
+  granted switched-on lineups plus `add`. The user's cut applies below manager, the profile's cut under any role.
+- **Only the main profile can be a manager or admin.** Any other profile is at most a recorder, so a second profile
+  cannot get around the main profile's PIN to the admin routes. This changes the design.
+- **Grants also hold on the web pages** for a signed-in viewer or recorder (Watch, Guide, `/livetv`). A browser
+  sign-in acts as the main profile.
+- **The `/output` lists are not filtered,** since Channels DVR's paths are not touched. Names can be read there;
+  plays are refused.
+- **A filtered user below manager loses the Guide page's provider search and Channels DVR rows.** Those are not
+  coax channels, so a grant cannot judge them.
+- **Devices on a deleted profile are signed out,** not moved to the main profile, which could give them more than
+  they had. A device whose profile is gone is 401.
+- **Linking a TV at home asks for the default user's main PIN** when it has one.
+- **A switched device keeps the lower rights.** A device the migration sends back to the account that signed it in
+  is capped at the lower of its cap and the role of the account it was on.
+- **The migration also runs for installs without accounts.** It runs when there is no default user; that user's
+  role comes from `access.home_device_admin`.
+- **Recording owners move in the background,** retried at each start until it has worked on a usable recordings
+  folder. Live TV does not wait on a share.
+- **A user record without an id reports its name as its id** (a failed migration) until the next start migrates it.
+  It cannot be renamed until then.
+- **Restore:** a server with no accounts takes the backup's. "Never brings back a deleted user or undoes a block"
+  holds only for a server with at least one account. A restored old-style `users.json` is migrated with the
+  restored server's own setting for the default user's role.
+- **The work builds on the profile code already there** (`profiles/select`, the PIN lift, `_need_profile`,
+  `me/password`) and keeps its tests.
