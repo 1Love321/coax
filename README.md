@@ -44,6 +44,7 @@ server. Everything you set lives in one folder, `./data`.
 - [Run it without Compose](#run-it-without-compose)
 - [First run](#first-run)
 - [Settings reference](#settings-reference)
+  - [Mail server](#mail-server)
 - [How playback stays smooth](#how-playback-stays-smooth)
   - [The reserve](#the-reserve)
   - [Keepalive](#keepalive)
@@ -1624,10 +1625,11 @@ saved in `data/config.json`.
 | Guide | Free Gracenote listings | Lineups from the public listings grid that zap2it became (United States and Canada, no account). Pick a country, type a postal code, press *Find lineups* and add your cable, satellite or antenna lineup; add as many as you like, then save. A channel with a Gracenote station and no programs from another guide then gets that station's next 14 days in the XMLTV coax serves to Kodi, Jellyfin and other players. Each lineup is downloaded in the background twice a day, and at once when a channel gets a station it carries. A failed download keeps the listings already there and is tried again after an hour. Channels DVR keeps using its own Gracenote guide, and the Guide page's search does not include these programs. It is an unofficial web address that the site can change or block at any time. |
 | Outputs | Jellyfin | *Serve live channels to Jellyfin* (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full). A Quick Connect token may lack the *ManageLiveTV* permission, and Jellyfin then refuses provisioning: use an API key if that happens. **Disconnect** forgets the Quick Connect sign-in. One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Jellyfin](#live-tv-in-jellyfin). |
 | Outputs | Emby | *Serve live channels to Emby* (off by default): the Emby URL and API key (both required when on; the key is never shown again in full). One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Emby](#live-tv-in-emby). A lineup added to a live destination carries a block on the lineup in `config.json` (`lineups[].jellyfin` or `lineups[].emby`: `{tuner_id, guide_id, name, added_at, dest_url}`); its presence is the opt-in, and coax only ever removes the tuner and guide whose ids it recorded there. |
-| Users page | Users | Who may sign in: each user's name, password and role, what they may watch, profiles and PINs, *App password* for IPTV apps, devices and Block. From coax's own apps a signed-in user can change their own password and email address; the email is contact information only, coax sends no mail. See [Users](#users). |
+| Users page | Users | Who may sign in: each user's name, password and role, what they may watch, profiles and PINs, *App password* for IPTV apps, devices, Block and [invite links](#users). From coax's own apps a signed-in user can change their own password and email address; nobody signs in with the email, and coax sends mail only for invites, through the mail server you set up. See [Users](#users). |
 | Access | Require sign-in at home | Off by default. On, browsers, coax's own apps and the Kodi add-on sign in on your home network and Tailscale too. It needs an account first. See [Remote access](#remote-access). |
 | Access | Devices | The devices signed in to coax's own apps and the Kodi add-on, with their account and when each was last used. *Revoke* signs one out, *Link a TV* opens the page where you type a TV's code. See [Client apps](#client-apps). |
 | Access | Tunnel | The Cloudflare Tunnel for reaching coax from anywhere without opening a port. See [Remote access](#remote-access). |
+| Access | Mail server | Optional, admins only: lets coax mail an invite link and check the email address of the person accepting it. See [Mail server](#mail-server). |
 | VPN | VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves the tunnel, its exit IP and, for WARP, that Cloudflare reports `warp=on`, then measures each provider through it. *Apply location now* moves a Gluetun to another country, city or server without a restart. *Test paths* measures every provider against every endpoint, one at a time. *Automatic* keeps each provider on its own best path, *Fixed* keeps your choice, and *Send every provider through* pins one path for everything. *Measure every* sets how often a round runs (6 hours by default). A new pick applies at the next tune; a playing stream keeps its address until it moves to another provider's stream (a Switch, or an HLS failover), which leaves by that provider's route. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
 
 The **Guide** section shows where each channel's guide comes from. *Where your guide comes from* lists the sources in
@@ -1650,7 +1652,7 @@ FastChannels has programs for its station.
 server. On your home network and Tailscale the server address is coax's address (`http://<coax>:7780`), with any
 user name and password. Away from home, through the Cloudflare Tunnel, the server address is the tunnel's address and
 the login is an account's name with its *app password*: on the Users page, open the user and press *App password*,
-which makes one and shows it once. The account's own password never works here, because an app puts its password in every stream
+which makes one and shows it once. A person can also make their own on the [welcome page](#users). The account's own password never works here, because an app puts its password in every stream
 address and playlist it saves, and the account's own password can do everything its role allows; an app password only
 plays channels and reads the guide. Making a new one or Revoke stops the old one in every app. Plays through it are
 listed in Logs > Audit. The app gets every channel of the
@@ -2664,6 +2666,26 @@ only Widevine needs a Widevine CDM on the device: Kodi has one on Android, and o
 Kodi can also read a lineup's playlist and guide with its *IPTV Simple Client*, without the add-on: use the addresses
 in *For other players* in Settings > Outputs.
 
+### Mail server
+
+Optional. In Settings > Access > Mail server, enter your mail provider's host, port, user name, password and a *From
+address*, and press *Save*. Port 465 is encrypted from the start; any other port has to offer STARTTLS, or coax does
+not send. The password is never shown again and is hidden in the log and in problem reports. Only admins can see or
+change these settings. To try them, type an address under *To* and press *Send a test*, which saves the settings first.
+
+With a passed test:
+
+- **Email it** appears on an invite that has an email address, both in the dialog and in *Waiting invites*. coax mails
+  the person a new link, and the link you had before stops working. The end date stays the same.
+- **Verify email on invites** can be switched on. Each new invite then needs an email address. The person accepting it
+  presses a button to get a six-digit code at that address and types it in; a code works for 10 minutes and 5 tries,
+  and at most 3 are sent per invite in an hour. So a link passed on to someone else is not enough. Invites without an
+  email address, made before the switch was on, need no code.
+
+Changing any mail server setting asks for a new test and switches *Verify email on invites* off. If a later test fails
+with the switch on, no new codes are sent, so **invites with an email address cannot be accepted until a test passes**,
+unless the person already has a code that has not run out.
+
 ## Users
 
 The **Users** page (admins only) is for sharing coax with family and friends. Each person gets an account, and you
@@ -2672,6 +2694,34 @@ app password, IPTV apps.
 
 **Adding someone.** Press *Add user* and give a name, a password and a [role](#remote-access). The first account is
 an admin. For friends, *Viewer* is the usual choice. Away from home they reach coax through the Cloudflare Tunnel.
+
+**Inviting someone.** Instead of making the account yourself, you can send a link and let the person pick their own
+name and password. Press *Invite* on the Users page and fill in a name for them (they can change it), their email
+address (optional), a role, and what they may watch, chosen as below. An admin account has to exist first, and the
+[Base URL](#settings-reference) has to be set. Press *Create*, then *Copy* the link, or *Share* it where the browser
+can. **coax shows the link only once.** A link makes one account and ends after 7 days; up to 50 can be waiting.
+*Waiting invites*, below the users, lists them with who made each one and when it ends; *Revoke* stops one. Blocking
+or deleting the admin who made an invite, or lowering their role, ends it too.
+
+The link uses the tunnel's address when the [Cloudflare Tunnel](#remote-access) is connected, and the Base URL
+otherwise. **Without a tunnel the link only works on your home network**, and the dialog says so. The address is fixed
+when the invite is made: with the free tunnel it changes at every restart, so links already sent stop working.
+
+**What the invited person does.** They open the link, choose a user name and a password of at least 8 characters, and
+press *Accept*. That makes the account, signs the browser in and opens the welcome page.
+
+**The welcome page** shows the server address to type into an app, and the ways to watch:
+
+- **iPhone, iPad, Apple TV:** the app, installed through TestFlight. Enter the server address and sign in with the
+  name and password, or use the code sign-in.
+- **IPTV apps** (TiviMate and the like): an Xtream Codes login with the server address, the user name and an app
+  password, which *Make an app password* creates and shows once. A new one replaces the old one. Admins can also
+  make and revoke it on the Users page.
+- **A TV or app that shows a code:** type that code on the welcome page to sign it in to the account.
+
+To come back to it later, open `/welcome.html` at coax's address. Away from home, or with *Require sign-in at home* on,
+it asks you to sign in first. At home without that switch it only works in a browser that is still signed in, such as
+the one that accepted the invite.
 
 **What they may watch.** Under *Access*, leave *All lineups* checked, or check only the lineups to share. *Cut
 channels* takes single channels away from that person. *Add channels* gives single channels from lineups you did not
@@ -2729,7 +2779,7 @@ The playlist and guide addresses of your lineups also list every channel name, w
 them.
 
 **Backups and restore.** Backups include the accounts: names, roles, what each may watch and profiles, with
-passwords and PINs as hashes only, and not who is signed in. Restoring onto a coax with no accounts brings the
+passwords and PINs as hashes only, and not who is signed in. Waiting invites are not included. Restoring onto a coax with no accounts brings the
 backup's accounts, which is what rebuilding a server needs. A coax with at least one account keeps its own, so a
 restore there never brings back a deleted user or undoes a block. If you delete every account and then restore, they
 come back, and restoring the copy coax saved just before does not remove them again.
@@ -3042,8 +3092,8 @@ private ranges 10.x, 172.16-31.x, 192.168.x, link-local and IPv6 local addresses
 Everything else signs in with a user name and password. No header a client sends can make a request count as local.
 Another web page cannot show coax inside a frame, so a dashboard can link to coax but not embed it.
 
-**Accounts.** On the [Users](#users) page, add an account for each person who will use coax from outside or in one
-of its [client apps](#client-apps). The first account is an admin, and an admin stays as long as there are other
+**Accounts.** On the [Users](#users) page, add an account, or send an invite, for each person who will use coax from
+outside or in one of its [client apps](#client-apps). The first account is an admin, and an admin stays as long as there are other
 accounts. Until there is an account, nobody can get in from outside. The last account of all can be deleted with the
 tunnel off, and coax then works as before the first one. Changing an account's password or role, blocking it or deleting it
 signs that person out everywhere, their devices included. A new account never takes over what an earlier one of its
@@ -3074,7 +3124,7 @@ already on an account belongs to the account it first picked: one that had since
 first one, with the lower of the two accounts' rights. Check each user's devices. The default user's role does not
 limit browsers at home.
 
-**App passwords.** An account can also have an app password (*App password* on the Users page), for IPTV apps away
+**App passwords.** An account can also have an app password (*App password* on the Users page, or *Make an app password* on the [welcome page](#users)), for IPTV apps away
 from home through the tunnel (see [IPTV apps](#settings-reference)). It only plays channels and reads the guide; it never
 signs in to coax. Changing the account's password keeps the app password, so the account's TV apps keep working;
 Revoke or Make a new one stops it. Wrong app passwords have their own 10-in-15-minutes limit, so an app still
@@ -3113,7 +3163,7 @@ through its network without one of its paid video products. Watch through the tu
 Tailscale the video never touches Cloudflare.
 
 **Audit.** Logs > Audit lists every sign-in, failed sign-in (a wrong PIN too), sign-out, change (anything that saves,
-switches or deletes, with the address that was used and its result), Watch play and IPTV app play from
+switches or deletes, with the address that was used and its result), accepted invite, Watch play and IPTV app play from
 outside, and every device that is linked, added or revoked, with the user and where they came from. What coax's own apps play is not listed.
 Sign-ins turned away by the 10-wrong-passwords limit are not listed one by one.
 Requests from your network without a sign-in show as `local`, with the device's name when it has one. Request contents (which can
@@ -3157,6 +3207,7 @@ data/
   suggestions.json       Auto-match suggestions waiting for Save or Discard
   automatch.json         the last finished Auto-match
   users.json             accounts, roles, what each may watch and profiles (mode 0600, passwords and PINs as hashes)
+  invites.json           invite links waiting to be accepted (mode 0600, links as hashes only; not in backups)
   users.json.bak, devices.json.bak, sessions.json.bak
                          a copy of the account files, made before coax first rewrote them (mode 0600)
   users-migrating.json   which account became which user, kept so recordings found later get their owners

@@ -525,7 +525,7 @@ class Users:
         return email
 
     def set_email(self, name, email):
-        """Contact information only: coax sends no mail and nobody signs in with it. Empty removes it."""
+        """Contact information only: nobody signs in with it. Empty removes it."""
         email = self._check_email(email)
         with self.lock:
             users = self._all()
