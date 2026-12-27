@@ -314,7 +314,7 @@ own while the DVR is connected:
   `recent_signal_err_pct` 20 or more twice; strength and quality never count. `Hub.signal_bad` acts only once the
   playing stream has sent video, never on a hand-picked stream. `_engine_stuck(bad_key=)` takes the first enabled,
   unblocked, not recently failed other stream that `streamprobe.delivers` shows video from, read on a line with no connection (or
-  `max_streams` 2 or more with room), held and handed to `switch`. Then `dead` and `switched` are reported. With no
+  `max_streams` 2 or more with room; a tuner or a plain FastChannels line may be in use), held and handed to `switch`. Then `dead` and `switched` are reported. With no
   such backup it stays and waits `SIGNAL_RETRY` (60 s). Each session of a channel is judged on its own.
 - **Catalog and guide calls** (`player_api.php`, `xmltv.php`, Test) use an idle line: `xtream.first_line` asks
   `Hub.busy_lines` (wired in `main.py` through `xtream.BUSY_LINES`) and takes the last idle enabled line, the
