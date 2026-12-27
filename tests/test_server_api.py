@@ -1959,7 +1959,7 @@ class TunerPairRoutes(ApiTestCase):
             for p in cfg["providers"]:
                 p["groups"] = ["G"]
         self.store.update(add)
-        for pid, sid in (self.DIRECT, self.IPTV):
+        for pid, sid in (self.DIRECT, self.THROUGH, self.IPTV):
             real_catalog.atomic_write_json(real_catalog.cache_path(pid), dict(
                 {"streams": [{"stream_id": sid, "name": "WNBC", "group": "G"}]},
                 **({"device_id": "107AD491"} if pid == "p1" else {})))
@@ -1969,7 +1969,7 @@ class TunerPairRoutes(ApiTestCase):
         gracenote.cached_matcher = lambda regions: object()
         gracenote.number_for = gracenote.number_by_name = lambda *a: ""
         gracenote.lineup_stations = lambda *a: [{"number": "4", "name": "WNBC", "ids": [("1", "WNBC")]}]
-        picks = [{"provider": p, "stream_id": s, "name": "WNBC", "score": 1.0} for p, s in (self.DIRECT, self.IPTV)]
+        picks = [{"provider": p, "stream_id": s, "name": "WNBC", "score": 1.0} for p, s in (self.THROUGH, self.IPTV)]
         found = [{"name": "WNBC", "sure": picks, "doubt": [], "station_id": "1", "call_sign": "WNBC",
                   "ids": [("1", "WNBC")], "pacific": set(), "east": "1"}]
         from app import backups

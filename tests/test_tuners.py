@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from app import feedhealth, guide, server, xcapi
-from app.guide import browse, output
+from app.guide import browse, events, output
 from app.providers import catalog, net, tuners
 from app.sports import airs, channels, match
 
@@ -170,12 +170,23 @@ class SavedRefTests(Catalogs):
         found = match._Streams(cfg, cats, now.tzinfo, now)
         self.assertEqual({r["stream_id"] for v in found.by_channel.values() for r in v}, {DEV + "/2.1"})
 
+    def test_group_tags_are_read_from_the_saved_ref_when_it_plays_through_the_dvr(self):
+        catalog.atomic_write_json(catalog.cache_path("p5"), {"device_id": DEV, "streams": [
+            {"stream_id": "11.1", "name": "WNBC", "group": "G"}]})
+        cfg = config([DIRECT])
+        cfg["providers"][0]["tv_only_groups"] = ["G"]
+        self.assertTrue(output.in_tv_only_group(cfg, cfg["channels"][0]))
+
+    def test_the_main_ref_of_a_channel_on_through_the_tuner_is_the_saved_one(self):
+        cfg = self.dvr_provider_off()
+        self.assertEqual(events.main_ref(cfg, cfg["channels"][0]), ref(*THROUGH))
+
     def test_game_streams_hold_the_antenna_once_and_not_when_disabled(self):
         sources = [dict(ref(*DIRECT)), dict(ref(*THROUGH)), dict(ref("ip", "7"))]
         self.assertEqual(refs(channels._streams([{"sources": sources}], config([]))), [DIRECT, ("ip", "7")])
         cfg = config([])
         cfg["channels"][0]["streams"] = [ref(*DIRECT, disabled=True)]
-        self.assertEqual(refs(channels._streams([{"sources": [ref(*DIRECT)]}], cfg, lead=[ref(*DIRECT)])), [])
+        self.assertEqual(refs(channels._streams([{"sources": [ref(*THROUGH)]}], cfg, lead=[ref(*THROUGH)])), [])
 
     def test_an_older_player_link_names_the_other_path(self):
         cfg = config([DIRECT])

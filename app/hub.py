@@ -2635,6 +2635,7 @@ class Hub:
         msg = why or "Switched to stream %s by hand" % stream_id
         # The session lock keeps the copy loop from starting an engine on the old address meanwhile: an engine
         # it already started is in s.proc and gets stopped below, a later one starts on the new address.
+        off_path = self._path(expect_disabled)   # reads config: never under the locks
         with self._lock, s._lock:
             if s.closed:
                 if not same and not reuse:
@@ -2653,7 +2654,7 @@ class Hub:
                 # feed_disabled's own check keeps playback where it is (return "" = no move).
                 fresh_ch = channel_of(self._config(), id=channel_id)
                 if fresh_ch is not None and any(
-                        (str(r.get("provider")), str(r.get("stream_id"))) == self._path(expect_disabled)
+                        (str(r.get("provider")), str(r.get("stream_id"))) == off_path
                         and not r.get("disabled") for r in fresh_ch.get("streams") or []):
                     if not same and not reuse:
                         self._drop_locked(s, new_key)
