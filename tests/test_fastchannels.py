@@ -698,6 +698,7 @@ class CatalogTests(unittest.TestCase):
         self.assertNotIn(sid, fastchannels.bridged(self.provider))
         self.assertTrue(fastchannels.mark_drm(self.provider, sid))
         self.assertEqual(fastchannels.stream_url(self.provider, sid, self.provider["lines"][1]), url)   # at once
+        self.assertEqual(fastchannels.load_state("p9")["bridge_spare"], {})
         ae = self.streams()["A&E"]                                        # and after the next refresh
         self.assertEqual((ae["url"], ae["fc_state"]), (url, ""))
         self.serve_pages()

@@ -568,6 +568,7 @@ def mark_drm(provider, fc_id, seen=None):
         live = drm_marks(state)
         if moved:
             state["bridged"][fc_id], state["bridge_lines"][fc_id] = play, owner
+            del state["bridge_spare"][fc_id]
         if fc_id not in live:
             state["drm"] = {i: t for i, t in state["drm"].items() if i in live}   # lapsed marks go
             state["drm"][fc_id] = time.time()

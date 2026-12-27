@@ -55,7 +55,7 @@ MAX_NOTES = 200
 
 TEXT = {"desync": "its audio was out of sync with the video",
         "placeholder": "the provider showed an offline screen instead of the channel",
-        "drm": "it is DRM-protected and no DRM bridge plays it",
+        "drm": "it is DRM-protected, and coax has no way to play it",
         "bridge_drm": "the DRM bridge sends it still DRM-protected",
         "dead": "it stopped working 3 times in 6 hours while another stream was working",
         "frozen": "it froze 3 times in an hour", "novideo": "it sent no video 3 times in an hour"}
@@ -202,7 +202,7 @@ class FeedHealth:
 
     def lift_drm(self, provider_id, sids, now=None):
         """A DRM bridge plays these streams from now on: end the blocks they got because none did, and no others
-        (one for what a bridge itself sends is "bridge_drm")."""
+        (one for what a bridge itself sends is "bridge_drm"). Their DRM no longer counts in their rank either."""
         now = now or time.time()
         with self.lock:
             lifted = False
@@ -213,6 +213,9 @@ class FeedHealth:
                 for b in rec.get("blocks", []):
                     if b[2] == "drm" and b[1] > now:
                         b[1], lifted = now, True
+                ev = [e for e in rec.get("ev", []) if e[1] != "drm"]
+                if len(ev) != len(rec.get("ev", [])):
+                    rec["ev"], lifted = ev, True
             if lifted:
                 self._persist(now)
 
