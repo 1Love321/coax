@@ -3,7 +3,6 @@ never passes through coax, so only the player knows that it still plays, how far
 
 Quality uses the names and units of CMCD version 2 (CTA-5004-B), each value a plain number. Kept in memory only.
 """
-import math
 import re
 import threading
 import time
@@ -21,7 +20,7 @@ PLAY_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 
 def number(value):
     """A number an app sent, None for anything else: one figure it got wrong must not cost the rest of its report."""
-    if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= MOST:
+    if type(value) not in (int, float) or not 0 <= value <= MOST:   # NaN is in no range
         return None
     return value
 

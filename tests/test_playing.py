@@ -119,6 +119,12 @@ class ReportTests(RelayCase):
         self.assertNotIn("app", next(iter(self.app.drm._plays.values())))
 
 
+class ReadTests(unittest.TestCase):
+    def test_a_wrong_figure_costs_only_itself(self):
+        read = playing.read(report(elapsed=float("nan"), cmcd={"br": 10 ** 400, "tb": -1, "bl": float("inf"), "mtp": True, "ltc": 5}), str)
+        self.assertEqual((read["quality"], "elapsed" in read), ({"ltc": 5}, False))
+
+
 class JoinTests(unittest.TestCase):
     def play(self, ip="10.0.0.5", uid="3", stream="hls", **more):
         return dict({"target": ("channel", uid), "stream": stream, "client_ip": ip, "user": "Sam", "seconds": 5.0}, **more)
