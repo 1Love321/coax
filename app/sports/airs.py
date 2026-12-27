@@ -7,11 +7,10 @@ from app import channels_dvr
 from app.guide import airings, dvrguide, output, xmltv
 from app.providers import catalog, is_enabled, tuners
 
-from . import match
+from . import common, match
 
 log = logging.getLogger("coax.sports.airs")
 
-LIMIT = 200    # one game can be on many of the user's channels, each in two Channels DVR sources
 _failing = set()    # guide sources that failed at the last plan, so a failure is logged once per streak
 
 
@@ -31,22 +30,13 @@ def _channels(config, games):
            if ch.get("enabled", True) and not output.source_only(config, ch)]
     if not own or not games:
         return {}
-    providers = {str(p.get("id")): p for p in config.get("providers") or []}
-    sources = [channels_dvr.device_id(line.get("id"), part)
-               for line in config.get("lineups") or [] for part in ("ts", "hls")]
-    dvr_keys, xmltv_keys = {}, {}    # guide channel key -> channel ids; provider id -> the same
+    dvr_keys = _dvr_keys(config, own)
+    xmltv_keys = {}    # provider id -> guide channel key -> channel ids
     for ch in own:
-        cid = str(ch.get("id"))
-        keys = ["%s/coax-%s" % (device, cid) for device in sources]
-        # a dvrhdhr stream id is its guide key; a tuner's own stream has it through its Channels DVR path
-        keys += [str(s.get("stream_id")) for s in [*(ch.get("streams") or []), *tuners.route(config, ch.get("streams"))]
-                 if not s.get("disabled") and (providers.get(str(s.get("provider"))) or {}).get("type") == "dvrhdhr"]
-        for key in keys:
-            dvr_keys.setdefault(key, set()).add(cid)
         xid = ((ch.get("guide") or {}).get("xmltv_id") or "").strip()
         pid = xmltv._channel_provider(ch)
         if xid and pid:
-            xmltv_keys.setdefault(pid, {}).setdefault(xid, set()).add(cid)
+            xmltv_keys.setdefault(pid, {}).setdefault(xid, set()).add(str(ch.get("id")))
 
     found = {}    # game key -> channel ids
     for source, keys, need_id in [(dvrguide.SOURCE, dvr_keys, True)] + [("xmltv-%s" % p, k, False) for p, k in xmltv_keys.items()]:
@@ -55,9 +45,18 @@ def _channels(config, games):
             hits = {}    # merged only once the whole source was read: a damaged one gives nothing
             if reader is not None:    # None: missing or damaged at open, which ends a failure streak
                 with reader:
+                    # Every program on these channels, not a word search: Gracenote's "Texas vs. Wake Forest" has
+                    # none of the nicknames in "Texas Longhorns" and "Wake Forest Demon Deacons".
+                    near, on = int(common.CLOCK_NEAR.total_seconds()), {}
                     for game in games:
-                        for prog in match.programs_of(reader, list(keys), game, LIMIT):
-                            if prog.program_id or not need_id:
+                        teams, start = match._teams(game), game["start"]
+                        if len(teams) != 2:
+                            continue
+                        if start not in on:
+                            on[start] = [p for ps in reader.programs(list(keys), start - near, start + near + 1).values()
+                                         for p in ps if abs(p.start - start) <= near and (p.program_id or not need_id)]
+                        for prog in on[start]:
+                            if match._names_game(prog, teams):
                                 hits.setdefault(game["key"], set()).update(keys[prog.channel])
                         if reader.damaged:
                             raise OSError("guide %s is damaged" % source)
@@ -93,6 +92,50 @@ def _channels(config, games):
         if hits:
             out[key] = [ch for _num, ch in hits]
     return out
+
+
+def _dvr_keys(config, own):
+    """{channel key in the "dvr" guide index: ids of the channels it is}."""
+    providers = {str(p.get("id")): p for p in config.get("providers") or []}
+    sources = [channels_dvr.device_id(line.get("id"), part)
+               for line in config.get("lineups") or [] for part in ("ts", "hls")]
+    found = {}
+    for ch in own:
+        cid = str(ch.get("id"))
+        keys = ["%s/coax-%s" % (device, cid) for device in sources]
+        # a dvrhdhr stream id is its guide key; a tuner's own stream has it through its Channels DVR path
+        keys += [str(s.get("stream_id")) for s in [*(ch.get("streams") or []), *tuners.route(config, ch.get("streams"))]
+                 if not s.get("disabled") and (providers.get(str(s.get("provider"))) or {}).get("type") == "dvrhdhr"]
+        for key in keys:
+            found.setdefault(key, set()).add(cid)
+    return found
+
+
+def other_shows(config, reader):
+    """A function of a game: the streams (tuners.keyer) of the user's own channels whose Channels DVR guide has
+    something else on half an hour into it (past a pregame show). On Dec 27, 2026 one Fox station was the first
+    source of three Fox games. A channel with two listings is left out when one of them is the game."""
+    own = [ch for ch in config.get("channels") or [] if ch.get("enabled", True) and not output.source_only(config, ch)]
+    keys = _dvr_keys(config, own)
+    via = tuners.keyer(config)    # a tuner known both directly and through Channels DVR is one stream
+    streams = {str(ch.get("id")): {via(s) for s in ch.get("streams") or []} for ch in own}
+
+    on = {}    # half an hour in -> the programs then: many games share a start
+
+    def of(game):
+        teams, at = match._teams(game), game["start"] + int(common.CLOCK_NEAR.total_seconds())
+        here, other = set(), set()
+        if at not in on:
+            on[at] = reader.programs(list(keys), at, at + 1)
+        for key, programs in on[at].items():
+            refs = set().union(*(streams[cid] for cid in keys[key]))
+            for prog in programs:
+                if match._names_game(prog, teams):
+                    here |= refs
+                elif prog.program_id and match.other_show(prog, teams):    # Gracenote's, not a listing coax made
+                    other |= refs
+        return other - here
+    return of
 
 
 def first(config, chans):

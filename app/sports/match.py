@@ -37,6 +37,14 @@ KINDS = {"xtream": "iptv", "m3u": "iptv", "fastchannels": "fastchannels", "hdhom
          "dvrhdhr": "hdhomerun"}   # DVR-proxied tuner plays and matches like the direct tuner
 NETWORK, EVENT, GUIDE = 0, 1, 2
 GUIDE_AHEAD = 24 * 3600
+AT_THE = re.compile(r"\bat the\b|\bbowl\W*$", re.I)      # a place, not a team
+RANKED = re.compile(r"^(?:#|no\.?\s*)?\d{1,2}\s+", re.I)     # "#5 Texas"
+STATE = re.compile(r"\bst\.?$", re.I)     # "Ohio St."
+# The word beside a school's name that makes it another school: Iowa State, Texas A&M, West Virginia.
+SCHOOL_AFTER = {"state", "st", "tech", "a", "am", "southern", "atlantic", "international", "christian", "monroe", "pine"}
+SCHOOL_BEFORE = {"north", "south", "east", "west", "northern", "southern", "eastern", "western", "central", "middle"}
+# Genres of a sport, for guides that say only "Football".
+SPORT_GENRE = re.compile(r"sport|ball|soccer|hockey|cricket|rugby|lacrosse|polo|tennis|curling|deport|futbol")
 
 # Broadcast and stream name words to one spelling ("USA Net", "Golf Chnl", "NBC Sports Phil").
 WORDS = {"net": "network", "ntwk": "network", "chnl": "channel", "chan": "channel", "phil": "philadelphia",
@@ -363,6 +371,7 @@ class _Streams:
                 self.by_group.setdefault(group, []).append(rec)
                 raw = str(s.get("tvg_id") or "").strip()
                 if raw:
+                    rec["tvg"] = raw
                     # The guide index compares channel ids case-sensitively ("TV20WMYD.us"): index
                     # and ask by the id as written, so case variants never merge onto one another.
                     self.by_tvg.setdefault((pid, raw), []).append(rec)
@@ -432,11 +441,12 @@ def _feed(rec):
 
 
 def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_program=None, on_main=None,
-         on_broadcast=None):
+         on_broadcast=None, other_shows=None):
     """{game key: [source]} for every game, best first. catalogs ({provider id: catalog}) defaults to the provider
     cache; guide ({provider id: app.guide.index.Reader}) is optional; now (an aware datetime) defaults to now.
     stations ({"calls": {call sign: affiliate network}}) lets a tuner's call-sign channels match the network
     a game names; without it they match nothing by name.
+    other_shows(game) gives the streams (tuners.keyer) of the user's own channels whose guide has something else on.
     on_program(game, program) receives the matching provider airings, also while a game is on.
     on_main(game, utc_seconds, explicit) receives a card's proven main broadcast time, when known.
     on_broadcast(game, start, stop) receives the provider guide's own times for a single proven card airing.
@@ -451,6 +461,8 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
     if guide:
         guide = {pid: reader for pid, reader in guide.items()
                  if pid in streams.tvgs and getattr(reader, "source", None) != "events"}
+    from app.providers import tuners
+    via = tuners.keyer(config)
     packages = {}
     out = {}
     for game in games:
@@ -534,6 +546,13 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
                 hits.append((rec, True, GUIDE, "guide %s" % prog.title))
             if on_program and game.get("timed", True):
                 on_program(game, prog)
+        if len(teams) == 2 and game.get("timed", True) and ahead <= GUIDE_AHEAD and not game.get("final") \
+                and now.timestamp() < base_end(game):
+            # A network airs several games at once, a station one of them. Only a guess goes: an event row or a
+            # guide naming both teams stands.
+            elsewhere = _on_provider(guide or {}, [h[0] for h in hits if not h[1]], game, teams, via)
+            elsewhere |= other_shows(game) if other_shows else set()
+            hits = [h for h in hits if h[1] or via(h[0]) not in elsewhere]
         best = {}
         for hit in hits:
             rec = hit[0]
@@ -544,6 +563,70 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
         out[game["key"]] = [{f: rec[f] for f in ("provider", "provider_name", "provider_kind", "stream_id", "name", "group")}
                             | {"why": why, "evidence": evidence} for rec, evidence, _tier, why in ranked]
     return out
+
+
+@functools.lru_cache(maxsize=65536)
+def _program_sides(title, subtitle):
+    """((the two sides a program's text names, whether it may name a place instead), ...), subtitle first; () for a
+    replay. Kept: every game of an hour is compared with the same programs."""
+    if not _live_program(title + " " + subtitle):
+        return ()
+    found = []
+    for text in (subtitle, title):
+        sides = _both_women(title + " " + subtitle, _sides(text))
+        if sides:
+            found.append(([STATE.sub("State", RANKED.sub("", side)) for side in sides], bool(AT_THE.search(text))))
+    return tuple(found)
+
+
+def _names_game(prog, teams):
+    """True when a program names these two teams, False when it names two others, None when it does not settle it:
+    no teams, a replay, or a name shared by two schools ("Washington" is no proof for Washington State)."""
+    said = None
+    for sides, place in _program_sides(prog.title, getattr(prog, "subtitle", "") or ""):
+        for x, y in (teams, teams[::-1]):
+            if all(_same_team(a, b) and _same_school(a, b) for a, b in zip(sides, (x, y))):
+                return True
+        # One team in common is this game with the other name written differently: a team plays once at a time.
+        # Two sets of initials ("PHI @ DAL") may be this game too, and "Quarterfinal at the Rose Bowl" names a place.
+        if not place and not re.fullmatch(r"[A-Z]{2,4} [A-Z]{2,4}", " ".join(sides)) and not any(
+                common._same_team(" ".join(_plain(a)), " ".join(_plain(b))) for a in sides for b in teams):
+            said = False
+    return said
+
+
+def _plain(name):
+    return [w for w in _words(name) if w not in SQUAD]
+
+
+def _same_school(side, team):
+    """Not "Washington" for Washington State, nor "Virginia" for West Virginia; "Warriors" is Golden State."""
+    short, long = sorted((_words(side), _words(team)), key=len)
+    if not short or short[0] not in long:
+        return True
+    at = long.index(short[0])
+    return not (SCHOOL_BEFORE.intersection(long[:at][-1:]) or SCHOOL_AFTER.intersection(long[at + len(short):][:1]))
+
+
+def other_show(prog, teams):
+    """Whether a program is certainly not this game: it names two other teams, or its genres name no sport."""
+    said = _names_game(prog, teams)
+    return said is False or (said is None and bool(prog.genres) and not SPORT_GENRE.search(common._key(prog.genres)))
+
+
+def _on_provider(guide, recs, game, teams, via):
+    """The streams among recs whose own provider's guide names two other teams half an hour into the game."""
+    at, elsewhere = game["start"] + int(common.CLOCK_NEAR.total_seconds()), set()
+    for pid, reader in guide.items():
+        mine = {}
+        for rec in recs:
+            if rec["provider"] == pid and rec.get("tvg"):
+                mine.setdefault(rec["tvg"], []).append(rec)
+        for channel, programs in (reader.programs(list(mine), at, at + 1) if mine else {}).items():
+            said = [_names_game(p, teams) for p in programs]
+            if False in said and True not in said:
+                elsewhere.update(map(via, mine.get(channel, [])))
+    return elsewhere
 
 
 def _guide_streams(streams, pid, channel):
@@ -673,12 +756,7 @@ def programs_of(reader, channels, game, limit=20):
         query, channels, game["start"] - near, game["start"] + near, limit))
     out = []
     for prog in programs:
-        subtitle = getattr(prog, "subtitle", "") or ""
-        label = prog.title + " " + subtitle
-        if abs(prog.start - game["start"]) > near or not _live_program(label):
-            continue
-        sides = _both_women(label, _sides(prog.title) or _sides(subtitle))
-        if sides and _same(sides, teams):
+        if abs(prog.start - game["start"]) <= near and _names_game(prog, teams):
             out.append(prog)
     return out
 
