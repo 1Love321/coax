@@ -160,6 +160,30 @@ return [shown, sent, m.parts[".modal-body"].innerHTML, list().innerHTML];""")
         self.assertNotIn("home network", result)
         self.assertIn("Sam", waiting)
 
+    HOLD = """const real = globalThis.fetch; let release;
+const hold = (path) => { globalThis.fetch = async (url, opt) => {
+  if (String(url) === path) { globalThis.fetch = real; await new Promise((ok) => { release = ok; }); }
+  return real(url, opt); }; };
+"""
+
+    def test_a_closed_invite_dialogs_late_lineups_stay_out_of_the_next_one(self):
+        sent = self.run_js(INVITE + self.HOLD + """const a = await openInvite();
+hold("/api/lineups"); change(a, "[data-all]", { checked: false }); await settle(); a.close();
+const b = await openInvite(); fill(b, "", "", "viewer");
+change(b, "[data-all]", { checked: false }); await settle();
+for (const id of ["main", "off"]) change(b, "[data-lineup]", { dataset: { lineup: id }, checked: false });
+release(); await settle();
+await create(b);
+return sent;""")
+        self.assertEqual(sent[0][2]["grants"], {"lineups": ["friends"], "add": [], "cut": []})
+
+    def test_a_closed_invite_dialogs_late_channel_picker_does_not_open(self):
+        got = self.run_js(INVITE + self.HOLD + """const a = await openInvite();
+hold("/api/channels"); hit(a, { pick: "cut" }); await settle(); a.close();
+await openInvite(); release(); await settle();
+return modals.length;""")
+        self.assertEqual(got, 2)
+
     def test_a_link_for_home_only_says_so_and_can_be_shared(self):
         result, copied, shared = self.run_js(INVITE + """const copied = [], shared = []; copyText = (t) => { copied.push(t); };
 Object.defineProperty(globalThis, "navigator", { value: { share: async (d) => { shared.push(d); } } });

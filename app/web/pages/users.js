@@ -12,7 +12,7 @@ const NO_MAIN_PIN = "The main profile has no PIN, so anyone on this account can 
 let root, timer, loadGen = 0;
 let data = { accounts: [], users: [] }, lineups = [], channels = [], signinHome = false;
 let mail = { ready: false, verify: false };   // from the settings an admin reads
-let open = new Set(), drafts = {}, devices = {}, deviceGen = {}, inviteGen = 0, inviteModal;
+let open = new Set(), drafts = {}, devices = {}, deviceGen = {}, inviteGen = 0, inviteSeq = 0, inviteModal;
 
 // ---------- What a row says ----------
 export function accessSummary(u, lineups) {
@@ -208,6 +208,7 @@ async function pickChannels(u, mode, pid, repaint = paintRow) {
   try {
     [lineups, channels] = await Promise.all([api.listLineups(), api.listChannels()]);
   } catch (e) { return toastError("Could not read the channels", e); }
+  if (u.gone?.()) return;   // an invite dialog closed meanwhile
   const d = drafts[u.id] || {};
   const before = mode === "pcut" ? profilesOf(u, d).find((p) => String(p.id) === pid).cut : grantsOf(u, d)[mode];
   const groups = grouped(offered(mode, u, d, pid, lineups, channels), lineups, channels);
@@ -541,8 +542,9 @@ async function onClick(e) {
 // ---------- Dialogs ----------
 // A link for someone to make their own account. Its access is picked as a user's is, and sent as whole lists.
 function inviteDialog() {
-  const u = { id: "invite", name: "this invite", role: "viewer", grants: { lineups: "all", add: [], cut: [] }, profiles: [] };
-  delete drafts.invite;
+  // A draft of its own for each opening: a request a closed dialog left running must not write into the next one's.
+  const u = { id: "invite" + ++inviteSeq, name: "this invite", role: "viewer", grants: { lineups: "all", add: [], cut: [] },
+    profiles: [], gone: () => m.closed };
   const m = inviteModal = openModal({
     title: "Invite someone",
     body: `<div class="stack" style="gap:14px">
@@ -556,7 +558,7 @@ function inviteDialog() {
   const at = (sel) => m.el.querySelector(sel);
   const paint = () => {
     const el = at("[data-access]");   // gone once the link is shown
-    if (el) swap(el, accessHtml(u, drafts.invite, lineups, signinHome));
+    if (el) swap(el, accessHtml(u, drafts[u.id], lineups, signinHome));
   };
   let link = "", sending = false, reading = 0, made;
   const say = (text) => { at("[data-err]").textContent = text; at("[data-err]").hidden = false; };
@@ -580,7 +582,7 @@ function inviteDialog() {
     sending = true;
     try {
       const got = await busy(at("[data-save]"), () => api.addInvite({ name_hint: at("#invName").value.trim(),
-        email: at("#invEmail").value.trim(), role: u.role, grants: grantsOf(u, drafts.invite) }));
+        email: at("#invEmail").value.trim(), role: u.role, grants: grantsOf(u, drafts[u.id]) }));
       link = got.link;
       made = { id: got.invite.id, email: got.invite.email, home_only: got.home_only };
       paintInvites(got.invites);
