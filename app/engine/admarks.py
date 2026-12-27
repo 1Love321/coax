@@ -116,11 +116,12 @@ def _is_ad(text):
     return bool(said and said[0])
 
 
-def _is_replaced(a):
+def _is_replaced(a, r):
     """Whether a date range is Apple's announcement of ads in place of this part of the program (Disney's and ESPN's channels
     say it so), not of something before, after or between it."""
-    return (a.get("CLASS") == '"com.apple.hls.interstitial"' and not re.search("PRE|POST", a.get("CUE", ""))
-            and a.get("X-RESUME-OFFSET", "1").strip("0.") != "")
+    if "X-RESUME-OFFSET" in a:      # a later tag of the same range can leave it out
+        r[5] = _number(a["X-RESUME-OFFSET"])
+    return a.get("CLASS") == '"com.apple.hls.interstitial"' and not re.search("PRE|POST", a.get("CUE", "")) and r[5] != 0
 
 
 class Marks:
@@ -135,7 +136,8 @@ class Marks:
         self.pmt = self.video = self.cues = None      # PIDs
         self.parts = {}
         self.now = None
-        self.ranges = {}        # date range id: [start, seconds or None, whether it is an ad's, class, whether the next of it ends it]
+        self.ranges = {}        # date range id: [start, seconds or None, whether it is an ad's, class, whether the next of it ends it,
+                                # seconds after its start at which the program goes on, or None]
         self.waiting = None     # a cue for now, before any video said when that is
         self.cuts = {}          # segment number: where in it marks were put, as it came
         if kept:
@@ -184,10 +186,10 @@ class Marks:
                     r = ranges.get(a.get("ID", ""))
                     start = r[0] if r and "START-DATE" not in a else _date(a["START-DATE"])
                     if not r or r[0] != start:
-                        r = ranges[a.get("ID", "")] = [start, None, False, a.get("CLASS"), a.get("END-ON-NEXT") == "YES"]
-                    r[2] = r[2] or "SCTE35-OUT" in a and _is_ad(a["SCTE35-OUT"]) or _is_replaced(a)
+                        r = ranges[a.get("ID", "")] = [start, None, False, a.get("CLASS"), a.get("END-ON-NEXT") == "YES", None]
+                    r[2] = r[2] or "SCTE35-OUT" in a and _is_ad(a["SCTE35-OUT"]) or _is_replaced(a, r)
                     said = (_number(a.get("DURATION")), max(_date(a["END-DATE"]) - start, 0.0) if "END-DATE" in a else None,
-                            _number(a.get("PLANNED-DURATION")), r[1])
+                            _number(a.get("PLANNED-DURATION")), r[1], r[5] or None)
                     r[1] = next((x for x in said if x is not None), None)
                 except (KeyError, ValueError):
                     pass
@@ -205,8 +207,8 @@ class Marks:
                 rows.append((q, tags, date))
                 tags, date = [], None if date is None else date + q["d"]
         for q in ranges.values():
-            if q[1] is None and q[4]:
-                q[1] = min((x[0] - q[0] for x in ranges.values() if x[3] == q[3] and x[0] > q[0]), default=None)
+            if q[4]:
+                q[1] = min((x[0] - q[0] for x in ranges.values() if x[3] == q[3] and x[0] > q[0]), default=q[1])
         dates = [date for _, _, date in rows if date is not None]
         if dates:       # the tag of a break can leave the playlist before its last segments
             self.ranges = {i: r for i, r in ranges.items() if r[0] + (r[1] or MOST) > dates[0]}
@@ -399,6 +401,8 @@ class Marks:
         starts, at, length, ident, kind = said
         if kind == "cancel":
             self.ads = [a for a in self.ads if a[2] != ident]
+            if self.waiting and self.waiting[3] == ident:
+                self.waiting = None
             return
         at = self.now if at is None else at
         if at is None:
@@ -439,7 +443,7 @@ def _recovers(head):
 
 
 def _sei(ident, left):
-    body = {"ad": re.sub(r"[^\w:./+=-]", "", str(ident), flags=re.A)[:64]}
+    body = {"ad": re.sub(r"[^\w:./+=-]", "", str(ident), flags=re.A)[:64] or "ad"}
     if left is not None:
         body["left"] = round(left, 3)
     text = UUID + json.dumps(body, separators=(",", ":")).encode()

@@ -1920,7 +1920,9 @@ def admark(d, n):
     try:
         return ads().put(bytes(d), n)
     except Exception as x:
-        log("could not mark the ads of segment %d (%s)" % (n, x))
+        if MARKS[2] != str(x):
+            MARKS[2] = str(x)
+            log("could not mark the ads of segment %d (%s)" % (n, x))
         return d
 
 LOOK = [None, None]     # the stream looked at, and its unusual.Look until that knows

@@ -148,6 +148,16 @@ class ScteTests(unittest.TestCase):
             got = m.put(once[:cut])
             self.assertEqual(got + m.put(m.held + once[cut:]), once, cut)
 
+    def test_a_stream_in_small_pieces_is_marked_as_in_one(self):
+        data = tables() + cue(100, 30) + b"".join(picture(t) + packet(VIDEO, b"x" * 184, False) for t in range(98, 134, 2))
+        whole = admarks.Marks().put(data)
+        for size in (1, 2, 3, 7):
+            m, out, held = admarks.Marks(), b"", b""
+            for i in range(0, len(data), size * 188):
+                out += m.put(held + data[i:i + size * 188])
+                held = m.held
+            self.assertEqual(out + held, whole, size)
+
     def test_the_mark_goes_before_the_first_slice_wherever_that_is(self):
         """Behind the parameters and the buffering period message, which has to be the first of a picture's."""
         head = b"\0\0\0\1\x09\xf0\0\0\0\1\x67" + b"s" * 150 + b"\0\0\0\1\x68pp\0\0\1\x06\0\x03bbb\x80"
@@ -182,6 +192,8 @@ class ScteTests(unittest.TestCase):
         said[18] |= 0x80
         m.put(tables() + picture(100) + cue(104, 30) + packet(CUES, b"\0" + section(bytes(said))))
         self.assertEqual(marks(m.put(picture(110))), [None])
+        said[14:18] = (7).to_bytes(4, "big")
+        self.assertEqual(marks(admarks.Marks().put(tables() + cue(None, 30) + packet(CUES, b"\0" + section(bytes(said))) + picture(100))), [None])
         self.assertEqual(self.left(marks(admarks.Marks().put(tables() + cue(None, 30) + picture(100) + picture(110)))), [30.0, 20.0])
 
     def test_a_long_id_that_is_not_ascii(self):
@@ -309,6 +321,9 @@ class PlaylistTests(unittest.TestCase):
         self.assertEqual(got, {0: [], 1: [18.0], 2: [12.0], 3: [6.0], 4: []})
         self.read(head + start % "" + tag + 'END-DATE="2026-12-27T19:12:12Z",X-RESUME-OFFSET=6\na\nb\nc\nd\ne', m)
         self.assertEqual([len(m.of[n]) for n in range(5)], [0, 1, 0, 0, 0])
+        text = head + start.replace("PLANNED-DURATION=18", "X-RESUME-OFFSET=%s") + tag + 'END-DATE="2026-12-27T19:12:12Z"\na\nb\nc'
+        self.assertEqual(self.read(text % (0, ""))[1], {0: [], 1: [], 2: []}, "the later tag leaves the offset out")
+        self.assertEqual(self.read(head + start.replace("PLANNED-DURATION=18", "X-RESUME-OFFSET=6") % "" + "a\nb\nc")[1], {0: [], 1: [6.0], 2: []})
         for more in (',CUE="PRE"', ",X-RESUME-OFFSET=0", ",X-RESUME-OFFSET=0.0"):
             self.assertEqual(self.read(head + start % more + "a\nb")[1], {0: [], 1: []}, more)
 
@@ -324,7 +339,8 @@ class PlaylistTests(unittest.TestCase):
         for none in ("DURATION=0", 'END-DATE="2026-12-27T19:12:00Z"'):
             self.assertEqual(self.read(head + tag % ("a", "00", none + ",SCTE35-OUT=0xFC30") + "a\nb")[1], {0: [], 1: []}, none)
         both = tag % ("a", "00", "END-ON-NEXT=YES,SCTE35-OUT=0xFC30") + tag % ("b", "06", "END-ON-NEXT=YES")
-        self.assertEqual(self.read(head + both + "a\nb\nc")[1], {0: [6.0], 1: [], 2: []})
+        for more in ("", "PLANNED-DURATION=30,"):
+            self.assertEqual(self.read(head + both.replace("END-ON", more + "END-ON", 1) + "a\nb\nc")[1], {0: [6.0], 1: [], 2: []})
 
     def test_the_messages_that_playlists_carry(self):
         out, back = (base64.b64encode(splice_insert(None, length, out)).decode() for length, out in ((12, True), (None, False)))
@@ -381,10 +397,10 @@ class RealVideoTests(unittest.TestCase):
             m = admarks.Marks()
             m.playlist(["#EXT-X-CUE-OUT:4", "x"], [{"n": 1, "d": 6.0}])
             data = m.put(Path(clean).read_bytes(), 1)
-            self.assertEqual(data.count(admarks.UUID), 4)
+            self.assertEqual(sum(1 for x in marks(data) if x), 4)
             Path(marked).write_bytes(data)
             self.assertEqual(self.run_ff("-i", marked, "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-copyts", copied), "")
-            self.assertEqual(Path(copied).read_bytes().count(b'{"ad":"cue-1"'), 4)
+            self.assertEqual(sum(1 for x in marks(Path(copied).read_bytes()) if x), 4)
             sums = []
             for name in (clean, marked, copied):
                 out = name + ".md5"
