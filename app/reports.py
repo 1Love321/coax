@@ -22,11 +22,17 @@ class Full(Exception):
     pass
 
 
-def text(body, key, limit):
-    """body[key] as a string, its newest limit characters; ValueError when it is something else."""
+def string(body, key):
+    """body[key] as a string; ValueError when it is something else."""
     value = body.get(key) or ""
     if not isinstance(value, str):
         raise ValueError("%s must be a string" % key)
+    return value
+
+
+def text(body, key, limit):
+    """A log: its newest limit characters, from a whole line on."""
+    value = string(body, key)
     if len(value) <= limit:
         return value
     return value[-limit:].partition("\n")[2]   # a half line can carry half of a secret past the cleaner
@@ -34,7 +40,7 @@ def text(body, key, limit):
 
 def picture(body):
     """The PNG as base64, "" for none; ValueError when it is not a PNG or too large."""
-    shot = text(body, "screenshot", SHOT_CHARS + 1)
+    shot = string(body, "screenshot")
     if not shot:
         return ""
     try:

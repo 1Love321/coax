@@ -8509,9 +8509,13 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.app.store.get()
         scrub = report.scrubber(cfg, self.app.users.list())
         try:
-            out = {key: "\n".join(scrub(line) for line in reports.text(body, key, limit).split("\n"))
-                   for key, limit in (("what", 4000), ("log", reports.LOG_CHARS), ("app", 100),
-                                      ("app_version", 100), ("device", 100))}
+            def clean(value):
+                return "\n".join(scrub(line) for line in value.split("\n"))
+
+            out = {"log": clean(reports.text(body, "log", reports.LOG_CHARS))}
+            # Words are cut after cleaning, so no cut leaves half a secret for the cleaner to miss.
+            for key, limit in (("what", 4000), ("app", 100), ("app_version", 100), ("device", 100)):
+                out[key] = clean(reports.string(body, key)[:limit * 10])[:limit]
             return body, out, cfg, scrub
         except ValueError as exc:
             raise bad_request(str(exc))
