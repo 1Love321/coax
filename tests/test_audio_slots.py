@@ -108,6 +108,14 @@ class LanguageTests(unittest.TestCase):
         self.assertEqual(aslots.describe(bytes([0x81, 3, 0, 0, 0x40])), ("", False))   # ATSC bsmod 2
 
 
+class HealthTests(unittest.TestCase):
+    def test_a_status_line_counts_only_its_own_dropouts(self):
+        f = aslots.Feeder("")
+        f.gaps, f.gap_time = 2, 7.0
+        self.assertEqual(f.health(), ", audio dropouts 2 (7s)")
+        self.assertEqual(f.health(), ", audio dropouts 0 (0s)")
+
+
 class ChoiceTests(unittest.TestCase):
     def feeder(self, pref, streams):
         logs = []

@@ -580,6 +580,7 @@ class Feeder:
         self.built_bypass = None    # what the running encoder was built for
         self.revived = None         # when the last silent-audio restart was asked for
         self.gaps, self.gap_time = 0, 0.0   # for the engine's status line: dropouts and their picture seconds
+        self.told = (0, 0.0)        # what the last status line had of them
         self.reset()
 
     def reset(self):
@@ -728,7 +729,10 @@ class Feeder:
         self.lost, self.lost_why, self.lost_said = 0.0, {}, False
 
     def health(self):
-        return ", audio dropouts %d (%.0fs)" % (self.gaps, self.gap_time)
+        """For the status line: the dropouts since the line before."""
+        gaps, seconds = self.gaps - self.told[0], self.gap_time - self.told[1]
+        self.told = (self.gaps, self.gap_time)
+        return ", audio dropouts %d (%.0fs)" % (gaps, seconds)
 
     def wants_more(self, d):
         """Whether the bytes a new encoder is about to get need a different encoder: a format it has no input
