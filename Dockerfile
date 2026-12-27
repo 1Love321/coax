@@ -84,6 +84,7 @@ RUN set -eux; \
     encoders="$(ffmpeg -hide_banner -encoders)"; \
     echo "$encoders" | grep -q ' h264_vaapi '; \
     echo "$encoders" | grep -q ' h264_nvenc '; \
+    echo "$encoders" | grep -q ' dca '; \
     filters="$(ffmpeg -hide_banner -filters)"; \
     for f in deinterlace_vaapi scale_vaapi bwdif_cuda scale_cuda drawtext; do echo "$filters" | grep -q " $f "; done; \
     test -f /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf   # the message on screen, app/screen.py

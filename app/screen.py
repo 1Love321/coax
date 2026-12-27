@@ -20,7 +20,7 @@ FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"     # in the image
 WRAP = 1 << 33
 VIDEO = {"h264": ["libx264", "-preset", "ultrafast"], "hevc": ["libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:bframes=0:pools=2:frame-threads=1"],
          "mpeg2video": ["mpeg2video", "-b:v", "2M"]}
-AUDIO = {"aac": "aac", "ac3": "ac3", "eac3": "eac3", "mp2": "mp2", "mp3": "mp2"}
+AUDIO = {"aac": "aac", "ac3": "ac3", "eac3": "eac3", "mp2": "mp2", "mp3": "mp2", "dts": "dca", "aac_latm": "aac"}
 DEFAULT = {"codec": "h264", "size": "1920x1080", "rate": "30000/1001", "pix": "yuv420p", "audio": [("aac", 48000, 2)]}
 
 # What an engine's log line says of a failure, most telling first. Fixed sentences only: the line can hold an address.
@@ -109,7 +109,9 @@ class Screen:
         self.proc = None
         self.lock = threading.Lock()    # say() and stop() come from different threads
         try:
-            if fmt["codec"] not in VIDEO or any(codec not in AUDIO for codec, _rate, _channels in fmt["audio"]):
+            sound = {codec for codec, _rate, _channels in fmt["audio"]}
+            # ffmpeg writes all AAC of a file as LATM or none of it.
+            if fmt["codec"] not in VIDEO or sound - AUDIO.keys() or sound >= {"aac", "aac_latm"}:
                 raise ValueError("no encoder for this stream's format, and another one can freeze the player")
             if fmt["codec"] == "hevc" and int(fmt["size"].split("x")[0]) > 1920:
                 raise ValueError("4K HEVC takes too much CPU to make")
@@ -145,11 +147,13 @@ class Screen:
         for i, (codec, rate, channels) in enumerate(fmt["audio"]):
             layout = {1: "mono", 2: "stereo", 6: "5.1"}[channels]
             cmd += ["-re", "-f", "lavfi", "-i", "anullsrc=r=%d:cl=%s" % (rate, layout)]
-            maps += ["-map", "%d:a" % (i + 1), "-c:a:%d" % i, AUDIO[codec], "-b:a:%d" % i, "192k"]
+            maps += ["-map", "%d:a" % (i + 1), "-c:a:%d" % i, AUDIO[codec], "-b:a:%d" % i, "768k" if codec == "dts" else "192k"]
         num, den = map(int, fmt["rate"].split("/"))
         return cmd + maps + ["-vf", look, "-c:v"] + VIDEO[fmt["codec"]] + [
             "-threads", "2", "-bf", "0", "-g", str(max(1, round(num / den))), "-output_ts_offset", "%.3f" % start,
-            "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1", "-f", "mpegts", "pipe:1"]
+            "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1", "-strict", "-2",      # ffmpeg calls its DTS encoder experimental
+            "-mpegts_flags", "+latm" if any(codec == "aac_latm" for codec, _rate, _channels in fmt["audio"]) else "0",
+            "-f", "mpegts", "pipe:1"]
 
     def read(self):
         """What it has sent since, in whole packets; None once it has ended."""

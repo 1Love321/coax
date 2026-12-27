@@ -89,7 +89,8 @@ class ReasonTests(unittest.TestCase):
 
 class FormatTests(unittest.TestCase):
     def test_a_format_it_cannot_make_gets_no_message(self):
-        for change in ({"audio": [("aac", 48000, 2), ("dts", 48000, 6)]}, {"codec": "vc1"}):
+        for change in ({"audio": [("aac", 48000, 2), ("truehd", 48000, 6)]}, {"audio": [("aac", 48000, 2), ("aac_latm", 48000, 2)]},
+                       {"codec": "vc1"}):
             with mock.patch.object(screen.subprocess, "Popen") as popen, self.assertRaises(ValueError):
                 screen.Screen("t", "x", 1.0, dict(screen.DEFAULT, **change))
             popen.assert_not_called()
@@ -373,6 +374,21 @@ class RealTests(unittest.TestCase):
             out += made.read()
         self.assertEqual(screen.format_of(out), screen.DEFAULT)
         self.assertGreater(screen.last_pts(out), 95000)
+
+    @unittest.skipUnless(os.path.exists(screen.FONT), "needs the image's font and ffmpeg")
+    def test_the_sound_formats(self):
+        for codec, channels in (("dts", 6), ("dts", 2), ("aac_latm", 2), ("aac_latm", 6), ("eac3", 6), ("mp2", 2)):
+            with self.subTest(codec=codec, channels=channels):
+                fmt = dict(screen.DEFAULT, audio=[(codec, 48000, channels)])
+                made = screen.Screen("Title", "text", 95000.0, fmt)
+                try:
+                    out, end = b"", time.monotonic() + 10
+                    while len(out) < 200000 and time.monotonic() < end:
+                        select.select([made.fd], [], [], 0.5)
+                        out += made.read()
+                finally:
+                    made.stop()
+                self.assertEqual(screen.format_of(out), fmt)
 
     def test_the_engines_go_on_from_the_message(self):
         data = self.sample("-c:a", "aac", secs="12")
