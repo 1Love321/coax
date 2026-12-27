@@ -38,6 +38,18 @@ class ReportScrubTest(unittest.TestCase):
                     self.assertEqual(report.scrubber(CFG)(line % (name + ", tv")), "[News] fairplay license %s for <ip> (tv)%s" % (step, end))
                 self.assertEqual(report.scrubber(CFG)(line % "Kodi/21.2 (Linux)"), "[News] fairplay license %s for <ip> (Kodi/21.2 (Linux))%s" % (step, end))
 
+    def test_header_cookie_and_key_values_are_removed(self):
+        scrub = report.scrubber({})
+        for line in ("Authorization: Bearer SECRET1", "authorization=Basic SECRET1", "{'Authorization': 'Bearer SECRET1'}",
+                     "common_headers=Authorization=Bearer%20SECRET1&User-Agent=x", "cookie: session=SECRET1; a=SECRET1",
+                     "Set-Cookie: id=SECRET1", "x-api-key=SECRET1", "X-Plex-Token: SECRET1", '"access_token": "SECRET1"',
+                     "license_key = https://k.example/l?token=a|Authorization=Bearer SECRET1|R{SSM}|",
+                     "password: SECRET1", "header Bearer SECRET1"):
+            self.assertNotIn("SECRET1", scrub(line + "\nnext line stays"), line)
+            self.assertTrue(scrub(line + "\nnext line stays").endswith("\nnext line stays"), line)
+        for line in ("The token was refused, asking again", "[News] wrong password, HTTP 401", "session 3 ended"):
+            self.assertEqual(scrub(line), line)
+
     def test_a_long_line_is_cleaned_soon(self):
         started = time.monotonic()
         report.scrubber(CFG)("ready for x (" * 40000)
