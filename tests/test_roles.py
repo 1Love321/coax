@@ -142,6 +142,7 @@ MATRIX = {
         "POST /api/sports/guide", "POST /api/sports/record", "PUT /api/suggestions", "POST /api/automatch/start",
         "POST /api/notifications/clear", "GET /api/reports",
         "GET /api/egress", "POST /api/lineups/main/dvr",
+        "GET /api/guide/zap2it", "GET /api/guide/zap2it/providers",   # a lineup's key holds the postal code
         "POST /api/lineups/main/jellyfin", "GET /api/backups", "POST /api/backups"],
     "admin": [
         "POST /api/egress/test", "POST /api/egress/endpoint/test", "POST /api/egress/apply",   # provider logins go there
