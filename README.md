@@ -2066,8 +2066,8 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
   licensing it. How long that is depends on the source. A recording the source has refused on two plays is listed
   as no longer licensed, not deleted. coax can tell only when FastChannels passes the refusal on, which it does
   not do for FairPlay.
-- **On your source account:** each recording is one more stream while it runs, also when two people record the
-  same channel. It uses none of your provider lines.
+- **On your source account:** a channel being recorded is one more stream while it runs, however many recordings
+  of it are in progress. It uses none of your provider lines.
 
 ## Guide
 
