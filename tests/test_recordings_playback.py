@@ -315,13 +315,18 @@ class LicenseTests(PlaybackCase):
     def test_the_key_request_goes_as_it_is(self):
         with remote():
             for system, path, want in (("fairplay", FP + "/license", b"\x00CKC\xff"), ("widevine", "/play/src/license/9", b"KEYS")):
-                with self.assertNoLogs("coax", "INFO"):
+                with self.assertLogs("coax", "INFO") as logs:
                     status, body, response = self.call(system + "/license", self.pat, KEY_REQUEST)
+                self.assertEqual([r.getMessage() for r in logs.records],
+                                 ["[recording %s] %s license ready for 127.0.0.1" % (self.rec, system)])
                 self.assertEqual((status, body, response.getheader("Cache-Control")), (200, want, "no-store"))
                 sent = self.fake.requests[-1]
                 self.assertEqual((sent["key"], sent["body"]), (path, KEY_REQUEST))
                 self.assertEqual(sent["headers"].get("X-Source-Secret"), "s" if system == "widevine" else None)
-            self.assertEqual(self.call("fairplay/certificate", self.pat)[:2], (200, b"CERT"))
+            with self.assertLogs("coax", "INFO") as logs:
+                self.assertEqual(self.call("fairplay/certificate", self.pat)[:2], (200, b"CERT"))
+            self.assertEqual([r.getMessage() for r in logs.records],
+                             ["[recording %s] fairplay certificate ready for 127.0.0.1" % self.rec])
         for folder, _dirs, names in os.walk(self.root):
             for name in names:
                 with open(os.path.join(folder, name), "rb") as handle:
@@ -347,12 +352,30 @@ class LicenseTests(PlaybackCase):
             self.assertEqual(self.license()[0], status)
         self.assertEqual(self.license()[0], 200)
         self.app.recorders.store.update(self.rec, stream="77")
-        self.assertEqual(answers(), [(410, GONE)] * 3)
+        with self.assertLogs("coax.server", "WARNING") as logs:
+            self.assertEqual(answers(), [(410, GONE)] * 3)
+        self.assertEqual([r.getMessage() for r in logs.records], [
+            "[recording %s] %s failed for 127.0.0.1: its channel is gone from FastChannels, or the provider is off" % (self.rec, step)
+            for step in ("fairplay license", "widevine license", "fairplay certificate")])
         self.app.recorders.store.update(self.rec, stream="9")
         self.no_provider()
         self.assertEqual(answers(), [(410, GONE)] * 3)
         self.assertEqual(self.app.recorders.store.get(self.rec)["refused"], [])
         self.text("fairplay/master.m3u8", self.pat)
+
+    def test_the_log_says_when_fastchannels_has_no_key_address(self):
+        with mock.patch("app.drmrelay.addresses", return_value=None), self.assertLogs("coax.server", "WARNING") as logs:
+            self.assertEqual([self.license()[0], self.call("fairplay/certificate", self.pat)[0]], [404] * 2)
+        self.assertEqual([r.getMessage() for r in logs.records], [
+            "[recording %s] fairplay %s failed for 127.0.0.1: FastChannels has no address for it" % (self.rec, step)
+            for step in ("license", "certificate")])
+
+    def test_a_certificate_that_fails(self):
+        self.fake.set(FP + "/certificate", (503, {}, b"no: token=abc"))
+        with self.assertLogs("coax.server", "WARNING") as logs:
+            self.assertEqual(self.call("fairplay/certificate", self.pat)[0], 424)
+        self.assertEqual([r.getMessage() for r in logs.records], [
+            "[recording %s] fairplay certificate failed for 127.0.0.1: certificate: FastChannels answered HTTP 503" % self.rec])
 
     def test_a_key_is_no_change_in_the_audit_and_no_live_play(self):
         self.license()
@@ -414,4 +437,6 @@ class RefusalTests(PlaybackCase):
             with self.assertLogs("coax.server", "WARNING") as logs:
                 self.assertEqual(self.license("widevine"), (200, b"KEYS"))
                 self.assertEqual(self.license(token=self.admin)[0], 424)
-        self.assertEqual(["%s: OSError" % self.rec in line for line in logs.output], [True, True])
+        lines = [r.getMessage() for r in logs.records]
+        self.assertEqual(["%s: OSError" % self.rec in line for line in lines[:2]], [True, True])
+        self.assertEqual(lines[2:], ["[recording %s] fairplay license failed for 127.0.0.1: license: FastChannels answered HTTP 403" % self.rec])
