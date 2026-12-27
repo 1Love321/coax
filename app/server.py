@@ -1641,6 +1641,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/report", "h_report", "manager"),
         ("GET", r"/api/reports", "h_reports", "manager"),
         ("GET", r"/api/reports/([0-9a-f]{32})", "h_reports_get", "manager"),
+        ("POST", r"/api/reports/([0-9a-f]{32})/posted", "h_reports_posted", "manager"),
         ("DELETE", r"/api/reports/([0-9a-f]{32})", "h_reports_delete", "admin"),
     ]
     COMPILED = [(m, re.compile("^" + p + "$"), n, role[0] if role else None) for m, p, n, *role in ROUTES]
@@ -8497,6 +8498,11 @@ class Handler(BaseHTTPRequestHandler):
         if found is None:
             raise not_found("no such report")
         return found
+
+    def h_reports_posted(self, report_id):
+        if not lazy("app.reports").posted(self._reports_dir(), report_id):
+            raise not_found("no such report")
+        self._send_no_content()
 
     def h_reports_delete(self, report_id):
         lazy("app.reports").delete(self._reports_dir(), report_id)

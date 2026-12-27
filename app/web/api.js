@@ -434,6 +434,7 @@ export const api = {
   report: (texts) => post("/api/report", { texts }, { timeout: 30000 }),
   reports: () => get("/api/reports"),
   reportGet: (id) => get(`/api/reports/${id}`, { timeout: 30000 }),
+  reportPosted: (id) => post(`/api/reports/${id}/posted`, {}),
   reportDelete: (id) => del(`/api/reports/${id}`),
   notificationUndo: (id) => post(`/api/notifications/${encodeURIComponent(id)}/undo`, {}),
   notificationDismiss: (id) => post(`/api/notifications/${encodeURIComponent(id)}/dismiss`, {}),

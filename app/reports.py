@@ -1,4 +1,4 @@
-"""Problem reports an app sent (/client/v1/report), kept in <data>/reports until a manager posts or discards them.
+"""Problem reports an app sent (/client/v1/report), kept in <data>/reports until a manager marks them posted or an admin discards them.
 Nothing here goes anywhere by itself. Everything textual is cleaned (app.report) before it is stored."""
 import base64
 import binascii
@@ -83,9 +83,10 @@ def save(folder, report, account, now=None):
     now = time.time() if now is None else now
     with _LOCK:
         kept = _all(folder, now)
-        if sum(1 for r in kept if r["account"] == account) >= PER_ACCOUNT:
-            raise Full("%d reports are already waiting. Post or discard one on coax's web page first." % PER_ACCOUNT)
-        for old in kept[:max(0, len(kept) - KEEP + 1)]:
+        if sum(1 for r in kept if r["account"] == account and not r.get("posted")) >= PER_ACCOUNT:
+            raise Full("%d reports are already waiting. Post one on coax's web page first." % PER_ACCOUNT)
+        by_need = sorted(kept, key=lambda r: not r.get("posted"))   # posted ones make room first
+        for old in by_need[:max(0, len(kept) - KEEP + 1)]:
             _remove(os.path.join(folder, old["id"] + ".json"))
         report = dict(report, id=uuid.uuid4().hex, t=now, account=account)
         atomic_write(os.path.join(folder, report["id"] + ".json"), json.dumps(report).encode("ascii"))
@@ -93,15 +94,25 @@ def save(folder, report, account, now=None):
 
 
 def listing(folder, now=None):
-    """Newest first, without the logs and pictures."""
+    """Those still waiting, newest first, without the logs and pictures."""
     with _LOCK:
         kept = _all(folder, time.time() if now is None else now)
-    return [{k: r.get(k) for k in ("id", "t", "account", "app", "app_version", "device", "what")} for r in reversed(kept)]
+    return [{k: r.get(k) for k in ("id", "t", "account", "app", "app_version", "device", "what")} for r in reversed(kept) if not r.get("posted")]
 
 
 def get(folder, report_id):
     with _LOCK:
         return next((r for r in _all(folder, time.time()) if r["id"] == report_id), None)
+
+
+def posted(folder, report_id):
+    """A manager says it is on GitHub: it waits no longer. False for no such report."""
+    with _LOCK:
+        report = next((r for r in _all(folder, time.time()) if r["id"] == report_id), None)
+        if report is None:
+            return False
+        atomic_write(os.path.join(folder, report_id + ".json"), json.dumps(dict(report, posted=True)).encode("ascii"))
+    return True
 
 
 def delete(folder, report_id):

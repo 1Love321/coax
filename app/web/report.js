@@ -178,13 +178,18 @@ export async function openReport(saved) {
     <label class="row" style="gap:8px;margin:8px 0"><input type="checkbox" class="check" id="rpLogOn" checked> Include log (cleaned; read it below and delete anything you like)</label>
     <textarea class="input mono small" id="rpLog" rows="10" wrap="off" style="width:100%">${esc(info.log)}</textarea>
     <p class="small" id="rpSaved" role="status"></p>`,
-    foot: `${saved && can("admin") ? `<button class="btn" data-discard>Discard report</button>` : ""}<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-send>Open GitHub issue</button>` });
+    foot: `${saved && can("admin") ? `<button class="btn" data-discard>Discard report</button>` : ""}${saved ? `<button class="btn" data-posted>Mark as posted</button>` : ""}<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-send>Open GitHub issue</button>` });
 
   $("#rpShotOn", m.el)?.addEventListener("change", (e) => { $("#rpShot", m.el).style.display = e.target.checked ? "block" : "none"; });
   $("#rpLogOn", m.el).addEventListener("change", (e) => { $("#rpLog", m.el).hidden = !e.target.checked; });
   $("[data-discard]", m.el)?.addEventListener("click", async () => {
     try { await api.reportDelete(saved.id); m.close(); toast("Discarded", "The report is gone.", "ok"); }
     catch (err) { toastError("Could not discard", err); }
+  });
+  // By hand: an opened link does not say that GitHub took the issue.
+  $("[data-posted]", m.el)?.addEventListener("click", async () => {
+    try { await api.reportPosted(saved.id); m.close(); toast("Marked as posted", "It no longer waits.", "ok"); }
+    catch (err) { toastError("Could not mark it", err); }
   });
   $("[data-send]", m.el).addEventListener("click", () => {
     const log = $("#rpLogOn", m.el).checked ? $("#rpLog", m.el).value : "";
@@ -200,7 +205,7 @@ export async function openReport(saved) {
     const files = [];
     if (withShot) files.push(["coax-screenshot.png", shot]);
     if (log) files.push(["coax-log.txt", URL.createObjectURL(new Blob([log], { type: "text/plain" }))]);
-    if (!files.length) { m.close(); return; }
+    if (!files.length) { if (!saved) m.close(); return; }   // a saved one is still to be marked posted
     files.forEach(([name, href]) => save(name, href));
     // A browser may hold back a second download, so the dialog stays with a link for each.
     $("#rpSaved", m.el).innerHTML = `Drag these from your downloads into the issue. If one is missing, save it here: ${
