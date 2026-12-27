@@ -778,8 +778,9 @@ class Recorders:
             with reader.lock if reader else nullcontext():   # no row comes between the length and the end
                 saved = {"end": min(rec["end"], self.clock.time())} if cut else {}
                 try:
-                    video = next((track["id"] for track in rec["tracks"] if track["kind"] == "video"), None)
-                    saved["duration"] = sum(row["duration"] for row in self.store.rows(rec_id, video)) if video else 0
+                    tracks = [track for track in rec["tracks"] if track["kind"] == "video"] or rec["tracks"]
+                    saved["duration"] = max((sum(row["duration"] for row in self.store.rows(rec_id, track["id"]))
+                                             for track in tracks), default=0)
                 except (OSError, KeyError, TypeError) as error:   # it ends all the same
                     log.warning("cannot read the length of recording %s: %s", rec_id, type(error).__name__)
                 try:

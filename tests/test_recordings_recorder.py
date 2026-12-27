@@ -809,6 +809,23 @@ class EndTests(RecorderCase):
         self.assertEqual(self.store.get(rec_id)["duration"], sum(row["duration"] for row in self.rows(rec_id)))
         self.assertGreater(self.store.get(rec_id)["duration"], 0)
 
+    def test_the_length_is_the_longest_quality_levels(self):
+        """The first one saved nothing."""
+        self.source.master = [AUDIO + ',URI="a.m3u8"', VARIANT, "w.m3u8", VARIANT, "v.m3u8"]
+        self.source.broken = {"w-%d.mp4" % n for n in range(100, 110)}
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.recorders.stop(rec_id)
+        self.assertEqual([len(self.rows(rec_id, track)) for track in ("v0", "v1")], [0, 3])
+        self.assertEqual(self.store.get(rec_id)["duration"], 12.0)
+
+    def test_the_length_without_a_video_track_is_the_sounds(self):
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.store.update(rec_id, tracks=[track for track in self.store.get(rec_id)["tracks"] if track["kind"] == "audio"])
+        self.recorders.stop(rec_id)
+        self.assertEqual(self.store.get(rec_id)["duration"], 12.0)
+
     def test_it_ends_when_the_length_cannot_be_read(self):
         rec_id = self.start()
         self.poll(rec_id)

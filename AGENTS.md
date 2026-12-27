@@ -1227,7 +1227,7 @@ Stream ids, URLs and credentials never reach the browser.
 - Start (`POST /client/v1/recordings`, `server.h_client_recordings_start`): the channel's main stream from FastChannels
   (`pvr.drm_sources`, the main stream only), an end at most 12 hours ahead (`RECORD_AHEAD`); without `end`, the end
   of the program on now plus `recorder.pad.post`, capped there, and 400 when the guide has none. The program's EPG row is
-  kept in `recording.json` (`program`), and `duration` (the first video track's row durations) is added when it ends. A disk already under `store.FLOOR` (5 GB free) is
+  kept in `recording.json` (`program`), and `duration` (the longest video track's row durations) is added when it ends. A disk already under `store.FLOOR` (5 GB free) is
   refused before the source is asked. `recorder.shared_copy` needs a license address for FairPlay and for Widevine in the
   FastChannels entry, then asks the relay for the FairPlay play address and takes it only when every protected segment of
   every track's playlist (each quality level, and each audio track with a playlist of its own) has both a FairPlay and
