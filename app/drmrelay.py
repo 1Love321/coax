@@ -345,7 +345,8 @@ class Relay:
             if play is None or play["uid"] != uid or play["seen"] + PLAY_FOR <= now:
                 play = self._plays[key] = {"uid": uid, "started": now}
             elif not asked:     # started once more: when the first start fails, this one stays (ended)
-                play = self._plays[key] = {k: v for k, v in play.items() if k != "app"}
+                play = self._plays[key] = dict(play, app_before=play.get("app"))
+                play.pop("app", None)
             play.update(user=user, device=device["name"] if device else "", client_ip=ip, channel=channel,
                         system=system, source=source, seen=now)
             return play
@@ -361,7 +362,7 @@ class Relay:
                 return
             if not ended:
                 play.update(app=app_play, seen=time.monotonic())
-            elif play.get("app") == app_play:
+            elif play.get("app", app_play) == app_play != play.get("app_before"):
                 self._left[key] = time.monotonic()
                 self._plays.pop(key)
 
@@ -371,5 +372,5 @@ class Relay:
         with self._lock:
             self._drop_ended(now)
             return [{"key": "%s~%s" % (p["user"], k[-1]), "seconds": round(now - p["started"], 1),
-                     **{f: v for f, v in p.items() if f not in ("started", "seen", "source")}}
+                     **{f: v for f, v in p.items() if f not in ("started", "seen", "source", "app_before")}}
                     for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now and "app" not in p]

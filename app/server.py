@@ -2821,6 +2821,7 @@ class Handler(BaseHTTPRequestHandler):
         if type(what) not in (int, str) or not re.fullmatch("[0-9]{1,10}|[0-9a-f]{32}", str(what)):
             raise bad_request("id must be the channel's uid or the recording's id")
         what, ended = str(what), report["state"] == "ended"
+        target = (report["kind"], what)
         if report["kind"] == "recording":
             self._check_role("a recording", "recorder")
             name = (self._own_recording(what).get("channel") or {}).get("name") or ""
@@ -2833,17 +2834,18 @@ class Handler(BaseHTTPRequestHandler):
                 raise not_found("unknown channel %s" % what)
             if found:
                 self._need_channel(what)
+                target = ("channel", str(found[0]["id"]))   # as the hub knows it: a game channel's uid is another number
             name = found[1] if found else ""
         me = (self.user, self.device, self.client_address[0])
-        failed = self.app.playing.note(*me, (report["kind"], what), name, report)
-        if report["kind"] == "channel" and report["stream"] in ("fairplay", "widevine"):
+        failed = self.app.playing.note(*me, target, name, report)
+        if failed is not None and report["kind"] == "channel" and report["stream"] in ("fairplay", "widevine"):
             self.app.drm.reported(*me, int(what), report["play"], ended)
         if failed:
             log.warning("[%s] the player gave up for %s: %s", self._log_name(name), self._log_viewer(),
                         ", ".join(report["quality"].get("ec") or ["no reason given"]))
         self._send_no_content()
         if report["kind"] == "channel" and not ended and self.app.playing.needs_program(*me, report["play"]):
-            self.app.playing.set_program(*me, report["play"], (report["kind"], what), self._program_now(int(what)))
+            self.app.playing.set_program(*me, report["play"], target, self._program_now(int(what)))
 
     def _program_now(self, uid):
         """{"title", "start", "end"} of what the guide has on a channel now, else None."""

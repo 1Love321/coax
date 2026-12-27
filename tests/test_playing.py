@@ -1,4 +1,5 @@
 """What coax's apps report as playing (POST /client/v1/playing), and how Status shows it."""
+import os
 import time
 import types
 import unittest
@@ -84,8 +85,38 @@ class ReportTests(RelayCase):
         self.browser.programmes.return_value = {3: [_prog(now - 600, now + 3000, "The Game", "", "", "", "")]}
         for _ in range(3):
             self.send(report())
-            time.sleep(0.05)
+            deadline = time.time() + 5   # it is read after the answer
+            while "program" not in self.rows()[0] and time.time() < deadline:
+                time.sleep(0.01)
         self.assertEqual(self.browser.programmes.call_count, 1)
+
+    def test_a_game_channel_is_the_hubs_channel_and_ends_after_it_is_gone(self):
+        self.store_game(6000, streams=[{"provider": "fc1", "stream_id": "9"}])
+        uid = "1000006000"
+        self.drm("/%s/fairplay/manifest" % uid)
+        self.assertEqual(self.send(dict(report("p"), id=uid))[0], 204)
+        self.assertEqual(self.app.playing.rows()[0]["target"], ("channel", "900000000"))
+        os.remove(os.path.join(self.store.data_dir, "sports-channels.json"))
+        self.assertEqual(self.send(dict(report("p"), id=uid))[0], 404)
+        self.assertEqual(self.send(dict(report("q"), id=uid))[0], 204)
+        self.assertEqual((self.rows(), self.app.drm.held()), ([], []))
+
+    def test_a_stream_is_its_devices(self):
+        viewer = mock.MagicMock()
+        viewer.iter_bytes.return_value = iter([b"G" * 188])
+        self.app.hub.view = mock.Mock(return_value=(viewer, False))
+        uuid = self.store.get()["channels"][0]["uuid"]
+        self.assertEqual(self.request("GET", "/stream/%s.ts" % uuid, headers={"Authorization": "Bearer " + self.token})[0], 200)
+        self.send(report(stream="ts"))
+        self.assertEqual(viewer.device, self.app.playing.rows()[0]["device_id"])
+
+    def test_a_late_report_of_the_play_before_leaves_the_new_one(self):
+        self.drm("/3/fairplay/manifest")
+        for sta in "pq":
+            self.send(report(sta))
+        self.drm("/3/fairplay/manifest")   # the channel again
+        self.send(report("p"))             # of the first play
+        self.assertNotIn("app", next(iter(self.app.drm._plays.values())))
 
 
 class JoinTests(unittest.TestCase):

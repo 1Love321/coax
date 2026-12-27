@@ -57,18 +57,18 @@ class Plays:
 
     def note(self, user, device, ip, target, name, report):
         """Keep a report. True for the first one of the play that says it failed: an app tries a dead channel again and
-        again. An ended play stays, unlisted,
-        until it runs out, so a report that arrives after its end does not bring it back."""
+        again. None for one that arrives after the end of its play: an ended play stays, unlisted, until it runs out, so
+        that such a report does not bring it back."""
         who, now = device["id"] if device else ip, time.monotonic()
         key = (user, who, report["play"])
         with self._lock:
             self._drop_silent(now)
             old = self._plays.get(key)
             if old and old["state"] == "ended":
-                return False
+                return None
             same = old if old and old["target"] == target else {}
-            row = dict(report, user=user, device=device["name"] if device else "", device_id=device["id"] if device else None, client_ip=ip, target=target,
-                       channel=name, seen=now, started=same.get("started", now), program=same.get("program"))
+            row = dict(report, user=user, device=device["name"] if device else "", device_id=device["id"] if device else None, client_ip=ip,
+                       target=target, channel=name, seen=now, started=same.get("started", now), program=same.get("program"))
             if "elapsed" in report:   # the app's own count: it outlives a coax restart
                 row["started"] = now - report["elapsed"]
             # The start delay is sent once.

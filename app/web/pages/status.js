@@ -226,7 +226,7 @@ function refocus(card, f) {
 function skey(x) { return `${x.uuid || x.channel_id}~${x.instance || 0}`; }
 const DRM_NAMES = { fairplay: "FairPlay", widevine: "Widevine" };
 function drmCardInner(x) {
-  const drm = DRM_NAMES[x.system || x.stream];
+  const drm = x.kind !== "recording" && DRM_NAMES[x.system || x.stream];   // a recording comes from coax
   const badge = drm ? `<span class="badge badge-copper" title="The player gets the video from the source itself, with its ${drm} key through coax. It uses no provider line. ${x.state ? "Its app reports the play every 30 seconds" : "It leaves this page 2 minutes after its last key"}">direct (DRM)</span>` : "";
   return `<div class="head"><span class="play-icon" aria-hidden="true">${icon("signal")}</span><div style="min-width:0;flex:1"><div class="title ellip" data-pop="${esc(x.channel)}">${esc(x.channel)}</div>
       <div class="faint small ellip">${esc([x.user, x.device].filter(Boolean).join(" · "))}</div></div>
