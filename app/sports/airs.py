@@ -51,16 +51,18 @@ def _channels(config, games):
     for source, keys, need_id in [(dvrguide.SOURCE, dvr_keys, True)] + [("xmltv-%s" % p, k, False) for p, k in xmltv_keys.items()]:
         try:
             reader = airings._open(config, source)
-            if reader is None:
-                continue
-            with reader:
-                for game in games:
-                    for prog in match.programs_of(reader, list(keys), game, LIMIT):
-                        if prog.program_id or not need_id:
-                            found.setdefault(game["key"], set()).update(keys[prog.channel])
-                    if reader.damaged:
-                        raise OSError("guide %s is damaged" % source)
+            hits = {}    # merged only once the whole source was read: a damaged one gives nothing
+            if reader is not None:
+                with reader:
+                    for game in games:
+                        for prog in match.programs_of(reader, list(keys), game, LIMIT):
+                            if prog.program_id or not need_id:
+                                hits.setdefault(game["key"], set()).update(keys[prog.channel])
+                        if reader.damaged:
+                            raise OSError("guide %s is damaged" % source)
             _failing.discard(source)
+            for key, cids in hits.items():
+                found.setdefault(key, set()).update(cids)
         except Exception:  # noqa: BLE001 - the other guides still count
             if source not in _failing:
                 _failing.add(source)

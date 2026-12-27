@@ -2,6 +2,7 @@
 
 import contextlib
 import logging
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ from unittest import mock
 from app import channels_dvr, guide
 from app import config as configmod
 from app.guide import dvrguide, index
-from app.sports import airs
+from app.sports import airs, match
 
 NOW = 1797012000    # Fri Dec 11, 2026 18:00 UTC
 H = 3600
@@ -63,6 +64,26 @@ class AirsTest(unittest.TestCase):
     def test_a_dvr_listing_without_a_program_id_does_not_count(self):
         self.write("dvr", (self.coax + "1", TITLE, NOW + H), program_id="")
         self.assertEqual(self.ids(), {})
+
+    def test_a_source_damaged_partway_gives_no_hits_and_a_missing_one_ends_its_streak(self):
+        self.cfg["channels"][0]["guide"]["xmltv_id"] = "fox.us"
+        self.write("dvr", ("107AD491/2.1", TITLE, NOW + H))
+        self.write("xmltv-fc", ("fox.us", TITLE, NOW + H))
+        real = match.programs_of
+
+        def damaged_on_the_second(reader, chans, game, limit):
+            if reader.source == "xmltv-fc" and game["key"] == "g2":
+                reader.damaged = True
+                return []
+            return real(reader, chans, game, limit)
+        with mock.patch.object(match, "programs_of", damaged_on_the_second), \
+                self.assertLogs("coax.sports.airs", logging.ERROR):
+            out = airs.channels(self.cfg, [GAME, dict(GAME, key="g2")])
+        self.assertEqual({k: [c["id"] for c in v] for k, v in out.items()}, {"g1": ["2"], "g2": ["2"]})
+        self.assertEqual(airs._failing, {"xmltv-fc"})
+        os.remove(index.path("xmltv-fc"))
+        self.ids()
+        self.assertEqual(airs._failing, set())
 
     def test_replay_or_other_time_does_not_count(self):
         self.write("dvr", (self.coax + "1", TITLE, NOW + 4 * H))
