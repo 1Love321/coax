@@ -1426,7 +1426,7 @@ class DrmBlameTest(unittest.TestCase):
         cfg = h._config()
         cfg["providers"][0]["type"] = "fastchannels"
         h._config = lambda: cfg
-        for answer, blocked in ((True, []), (False, [("problem", 1, ("p1", "a"), "drm")]),
+        for answer, blocked in ((True, []), (None, []), (False, [("problem", 1, ("p1", "a"), "drm")]),
                                 (OSError("disk full"), [("problem", 1, ("p1", "a"), "drm")])):
             calls = []
             h._health = lambda *a: calls.append(a)
@@ -1434,6 +1434,8 @@ class DrmBlameTest(unittest.TestCase):
                 self.assertTrue(h._mark_drm(("p1", "a"), s))
                 s.drm_mark.join(5)
             self.assertEqual(calls, blocked)
+        self.assertEqual([e["text"] for e in s.events if e["kind"] == "drm"],
+                         ["Stream a plays through the DRM bridge from now on"])
 
 
 class DisabledStreamTest(unittest.TestCase):
@@ -1754,6 +1756,29 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
                 self.assertTrue(wait_for(lambda: (s.line_id, s.fmt) == ("bridge", "ts")))
                 self.assertTrue(wait_for(lambda: engine.count() == 2))
             self.assertEqual(engine.calls[-1][:2], ("ts", url))
+
+    def test_an_engine_that_found_a_backup_is_left_on_it(self):
+        from unittest import mock
+        h, session, _ = self.changed_transport(backup=True)
+        stuck, backup = session.cur_key, ("p9", "y")
+        gate = threading.Event()
+        session.drm_mark = threading.Thread(target=gate.wait, args=(5,), daemon=True)
+        session.drm_mark.start()
+        with mock.patch.object(h, "switch") as switch:
+            h._engine_stuck(session)          # waits for the mark
+            session.cur_key = backup          # and the engine moves meanwhile
+            gate.set()
+            self.assertTrue(wait_for(lambda: not session.auto_switching))
+            switch.assert_not_called()
+        session.stuck_on = stuck              # stuck on it once, but it plays the backup now
+        with mock.patch.object(h, "_engine_stuck") as again, mock.patch.object(self.fastchannels, "mark_drm", return_value=True):
+            self.assertTrue(h._mark_drm(stuck, session))
+            session.drm_mark.join(5)
+            again.assert_not_called()
+            session.cur_key = stuck
+            h._mark_drm(stuck, session)
+            session.drm_mark.join(5)
+            again.assert_called_once_with(session)
 
     def test_changed_transport_cannot_replace_another_sessions_slot(self):
         self.cfg["providers"][0]["max_streams"] = 2

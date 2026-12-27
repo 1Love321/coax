@@ -278,6 +278,11 @@ def publish_routes(pid, changes, commit_catalog=None):
     """Merge only catalog fields so concurrent resolver and sync writes survive."""
     with state_lock(pid):
         state = load_state(pid)
+        # Found DRM since the refresh read the marks: at the bridge already (mark_drm), and it stays there.
+        for sid in drm_marks(state) & set(changes.get("bridge_spare", ())):
+            play, owner = changes["bridge_spare"][sid]
+            changes = {"bridged": {**changes["bridged"], sid: play}, "bridge_lines": {**changes["bridge_lines"], sid: owner},
+                       "bridge_spare": {i: s for i, s in changes["bridge_spare"].items() if i != sid}}
         changed = any(state[key] != value for key, value in changes.items())
         if changed:
             # A tune must keep reading the committed routes while the two files are replaced.
@@ -483,7 +488,8 @@ def _routes(provider, channels, state, keys):
     """(play URLs, their line ids, guide ids, spare, errors). Routed: the channels FC plays through a bridge and those
     coax found DRM itself. A bridge also lists channels FC does not flag (every Fubo channel, clear ones it cannot play
     included): those are spare, for mark_drm."""
-    marked = drm_marks(state) | set(state["bridged"])   # FC's own later flag does not take one off a bridge that lists it
+    live = drm_marks(state)     # read after list_channels: a mark set since is not on its rows yet
+    marked = live | set(state["bridged"])   # FC's own later flag does not take one off a bridge that lists it
     by_id = {str(c["id"]): c for c in channels if c.get("id") is not None
              and (drm(c) != "no bridge" or str(c["id"]) in marked)}
     routes, owners, guides, failed, errors = {}, {}, {}, set(), []
@@ -519,7 +525,8 @@ def _routes(provider, channels, state, keys):
     for sid, (play, owner) in last.items():
         if owner in failed and sid in by_id and sid not in routes:
             routes[sid], owners[sid] = play, owner
-    spare = {sid: [routes.pop(sid), owners.pop(sid)] for sid in list(routes) if not drm(by_id[sid])}
+    spare = {sid: [routes.pop(sid), owners.pop(sid)] for sid in list(routes)
+             if not drm(by_id[sid]) and sid not in live}
     for sid in spare:
         guides.pop(sid, None)
     return routes, owners, guides, spare, "; ".join(errors)
@@ -548,14 +555,13 @@ def mark_drm(provider, fc_id, seen=None):
     Otherwise, from the next catalog refresh, it reads as FC's own DRM flag (list_channels): listed only while a channel
     uses it, never turned on in FC. Playing it is left to the engine and Smart Standby. Lapses after DRM_FOR; Unblock
     or Undo of the stream's block clears it (unmark_drm). seen is unmarks() when the engine found it: a mark the user
-    cleared since, or found before the provider was pointed at another FastChannels server, is not written."""
+    cleared since, or found before the provider was pointed at another FastChannels server, is not written: None."""
     pid, fc_id = provider.get("id"), str(fc_id)
     with state_lock(pid):
         state = load_state(pid)
         if seen is not None and seen != unmarks(provider, fc_id):
-            return False
+            return None
         play, owner = state["bridge_spare"].get(fc_id) or (None, None)
-        # Also when marked already: a refresh begun before the mark publishes without the route.
         moved = fc_id not in state["bridged"] and owner in {line["id"] for line in _active_bridges(provider)}
         live = drm_marks(state)
         if moved:
@@ -577,7 +583,7 @@ def mark_drm(provider, fc_id, seen=None):
 
 def unmark_drm(provider, fc_id):
     """The user lifted the stream's block by hand: drop coax's DRM mark. The catalog lists it again at its next
-    refresh. Returns whether there was a mark."""
+    refresh. Returns whether it was dropped: a stream at a bridge keeps it."""
     pid, fc_id = provider.get("id"), str(fc_id)
     with state_lock(pid):
         UNMARKS[(str(pid), fc_id)] = UNMARKS.get((str(pid), fc_id), 0) + 1

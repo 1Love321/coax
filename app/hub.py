@@ -1500,9 +1500,11 @@ class Hub:
                 at_bridge = fastchannels.mark_drm(provider, key[1], seen)
             except Exception:  # noqa: BLE001
                 log.exception("hub: could not mark stream %s DRM-protected", key)
-            if not at_bridge:
+            if at_bridge is False:   # None: the user lifted the block meanwhile
                 self._health("problem", session.channel_id, key, "drm")
-            elif session.stuck_on == key:
+            elif at_bridge:
+                session.event("drm", "Stream %s plays through the DRM bridge from now on" % key[1], "ok")
+            if at_bridge and session.stuck_on == session.cur_key == key:
                 self._engine_stuck(session)   # stuck already for another reason: the engine will not say so again
         session.drm_mark = threading.Thread(target=mark, name="drm-mark", daemon=True)
         session.drm_mark.start()
@@ -1523,17 +1525,18 @@ class Hub:
             if session.closed or getattr(session, "auto_switching", False):
                 return
             session.auto_switching = True
+            stuck = session.cur_key
 
         def run():
             try:
                 if session.drm_mark:
                     session.drm_mark.join(10)   # it may be moving this very stream to a DRM bridge, or blocking it
                 own, _cfg, plan = self._failover_plan(session.channel_id)
-                if own is not session:
-                    return
+                if own is not session or session.cur_key != stuck:
+                    return   # the engine found a stream meanwhile, or the user switched
                 # The first usable stream in the channel's order: if the engine can play it, the engine still has it
                 # (a busy answer or a probe not reached yet is not a failure) and the order holds; wait for it.
-                old = (str(session.cur_key[0]), str(session.cur_key[1]))
+                old = (str(stuck[0]), str(stuck[1]))
                 retune_refused = False
                 for provider, _l, sid, _r, reach, bad, playing in plan:
                     pid = str(provider.get("id"))

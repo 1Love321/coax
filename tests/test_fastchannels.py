@@ -100,7 +100,9 @@ class ProviderTypeTests(ApiTestCase):
         duplicate = {"url": "http://WV:80/channels.m3u8"}
         self.assertEqual(self.request("PUT", path, {"bridges": [a, duplicate]})[0], 400)
         fastchannels.publish_routes(pid, {"bridged": {"1": "http://wv/a", "2": "http://fc/b"},
-                                          "bridge_lines": {"1": "bridge", "2": "bridge-2"}})
+                                          "bridge_lines": {"1": "bridge", "2": "bridge-2"},
+                                          "bridge_spare": {"3": ["http://wv/c", "bridge"], "4": ["http://fc/d", "bridge-2"]}})
+        spare = lambda: sorted(fastchannels.load_state(pid)["bridge_spare"])  # noqa: E731
 
         def edit(rows):
             status, data, _ = self.request("PUT", path, {"bridges": rows})
@@ -114,13 +116,16 @@ class ProviderTypeTests(ApiTestCase):
         self.assertEqual(providers.stream_format(moved, {"stream_id": "2"}), "ts")
         self.assertEqual([l["id"] for l in moved["lines"][1:]], ["bridge-2", "bridge"])
         self.assertEqual(len(fastchannels.bridged(moved)), 2)
+        self.assertEqual(spare(), ["3", "4"])
         self.app.refreshing.add(pid)
         kept = edit([b])
         self.assertIn(pid, self.app.refresh_pending)
         self.assertEqual(kept["lines"][1]["id"], "bridge-2")
+        self.assertEqual(spare(), ["4"])                     # the removed bridge's are gone
         fastchannels.forget_bridged(pid)
         self.assertEqual(fastchannels.bridged(kept), {"2": "http://fc/b"})
         added = edit([b, {"url": "http://third/playlist"}])
+        self.assertEqual(spare(), ["4"])
         self.assertEqual(added["lines"][2]["id"], "bridge-3")
         edit([b])
         replacement = edit([b, {"url": "http://fourth/playlist"}])
@@ -689,10 +694,16 @@ class CatalogTests(unittest.TestCase):
             fastchannels.save_state("p9", state)
             self.assertEqual(self.streams()["A&E"]["url"], url)           # also once coax's own mark lapsed
             fastchannels.save_state("p9", dict(fastchannels.load_state("p9"), drm=marks))
-        # A refresh begun before the mark published without the route: the next find moves it again.
+        # A refresh that read the marks before this one was set keeps the route: published after it, or its rows read before.
         fastchannels.publish_routes("p9", {"bridged": {}, "bridge_lines": {}, "bridge_spare": {sid: [url, "bridge"]}})
-        self.assertTrue(fastchannels.mark_drm(self.provider, sid))
-        self.assertIn(sid, fastchannels.bridged(self.provider))
+        self.assertEqual(fastchannels.bridged(self.provider), {sid: url})
+        self.assertEqual(fastchannels.load_state("p9")["bridge_spare"], {})
+        self.serve_pages()
+        with patch.object(fastchannels, "list_channels", return_value=[
+                {k: v for k, v in c.items() if k != "disable_reason"} if str(c["id"]) == sid else c
+                for c in fastchannels.list_channels(self.provider)]):
+            self.assertEqual(self.streams()["A&E"]["url"], url)
+        self.assertEqual(fastchannels.bridged(self.provider), {sid: url})
         # Unblock (of any block) does not send it back to the address that is DRM.
         self.assertFalse(fastchannels.unmark_drm(self.provider, sid))
         self.assertEqual(self.streams()["A&E"]["url"], url)
@@ -1597,7 +1608,7 @@ class DrmMarkTests(unittest.TestCase):
         self.channels(1, 2)
         seen = fastchannels.unmarks(self.provider, "1")          # the engine found it DRM
         fastchannels.unmark_drm(self.provider, "1")              # the user unblocked before the mark was written
-        fastchannels.mark_drm(self.provider, "1", seen)
+        self.assertIsNone(fastchannels.mark_drm(self.provider, "1", seen))   # no "no bridge plays it": not blocked again
         self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), set())
         fastchannels.mark_drm(self.provider, "1", fastchannels.unmarks(self.provider, "1"))   # found again: kept
         self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), {"1"})
