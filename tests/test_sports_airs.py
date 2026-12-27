@@ -58,6 +58,21 @@ class AirsTest(unittest.TestCase):
         self.write("dvr", (self.coax + "1", TITLE, NOW + H), ("107AD491/2.1", TITLE, NOW + H))
         self.assertEqual(self.ids(), {"g1": ["2", "1"]})
 
+    def test_an_xmltv_hint_does_not_beat_another_program_in_the_dvr_guide(self):
+        self.cfg["channels"][0] = channel("1", "1215", [("fc", "a")], "espn.us")
+        guide_of = self.cfg["channels"][0]["guide"]
+        guide_of["xmltv_provider"] = "fc"
+        with index.Writer("xmltv-fc", now=NOW) as w:
+            w.program("espn.us", NOW + H, NOW + 4 * H, TITLE)
+            w.commit()
+        self.write("dvr", (self.coax + "1", "Cat Court", NOW))
+        for mode, want in (("gracenote", {}), ("xmltv", {"g1": ["1"]})):
+            guide_of["mode"] = mode
+            self.assertEqual(self.ids(), want, mode)
+        guide_of["mode"] = "gracenote"
+        self.write("dvr", (self.coax + "1", "Cat Court", NOW + 6 * H))    # nothing listed at the game's time
+        self.assertEqual(self.ids(), {"g1": ["1"]})
+
     def test_a_provider_sorted_lineup_numbers_as_its_playlist_does(self):
         data = tempfile.TemporaryDirectory()
         self.addCleanup(data.cleanup)

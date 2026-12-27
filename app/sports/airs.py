@@ -17,7 +17,7 @@ _failing = set()    # guide sources that failed at the last plan, so a failure i
 
 def channels(config, games):
     """{game key: [channel dict]} of the listed channels whose guide has the game, lowest number first. The Channels
-    DVR guide first, else the channel's XMLTV listing. Never raises: a guide that cannot be read gives nothing,
+    DVR guide first; a channel's XMLTV listing too, unless its id is only a hint and Channels DVR lists another program. Never raises: a guide that cannot be read gives nothing,
     the others still count."""
     try:
         return _channels(config, games)
@@ -35,6 +35,7 @@ def _channels(config, games):
     sources = [channels_dvr.device_id(line.get("id"), part)
                for line in config.get("lineups") or [] for part in ("ts", "hls")]
     dvr_keys, xmltv_keys = {}, {}    # guide channel key -> channel ids; provider id -> the same
+    hinted = set()    # channel ids whose XMLTV id is no guide of theirs, only a hint
     for ch in own:
         cid = str(ch.get("id"))
         keys = ["%s/coax-%s" % (device, cid) for device in sources]
@@ -46,9 +47,12 @@ def _channels(config, games):
         xid = ((ch.get("guide") or {}).get("xmltv_id") or "").strip()
         pid = xmltv._channel_provider(ch)
         if xid and pid:
+            if (ch.get("guide") or {}).get("mode") != "xmltv":
+                hinted.add(cid)
             xmltv_keys.setdefault(pid, {}).setdefault(xid, set()).add(cid)
 
     found = {}    # game key -> channel ids
+    other = set()    # (game key, channel id): Channels DVR lists another program then, which beats a hint
     for source, keys, need_id in [(dvrguide.SOURCE, dvr_keys, True)] + [("xmltv-%s" % p, k, False) for p, k in xmltv_keys.items()]:
         try:
             reader = airings._open(config, source)
@@ -59,16 +63,21 @@ def _channels(config, games):
                         for prog in match.programs_of(reader, list(keys), game, LIMIT):
                             if prog.program_id or not need_id:
                                 hits.setdefault(game["key"], set()).update(keys[prog.channel])
+                        if need_id:
+                            on = game["start"] + int(match.common.CLOCK_NEAR.total_seconds())
+                            shown = {cid for key, progs in reader.programs(list(keys), on, on + 1).items()
+                                     if any(p.program_id for p in progs) for cid in keys[key] & hinted}
+                            other.update((game["key"], cid) for cid in shown - hits.get(game["key"], set()))
                         if reader.damaged:
                             raise OSError("guide %s is damaged" % source)
             _failing.discard(source)
             for key, cids in hits.items():
-                found.setdefault(key, set()).update(cids)
+                found.setdefault(key, set()).update(c for c in cids if need_id or (key, c) not in other)
         except Exception:  # noqa: BLE001 - the other guides still count
             if source not in _failing:
                 _failing.add(source)
                 log.exception("guide %s not read for the games' own channels", source)
-    if not found:
+    if not any(found.values()):
         return {}    # numbering can ask Channels DVR for a TV lineup: only when something matched
 
     numbers = {}    # channel id -> (lowest number over the lineups, channel)

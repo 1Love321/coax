@@ -40,8 +40,10 @@ def _direct(config):
     out = {}
     for p in config.get("providers") or []:
         if p.get("type") == "hdhomerun" and is_enabled(p):
-            device = (catalog.load(p.get("id")) or {}).get("device_id")
-            if device:
+            cached = catalog.load(p.get("id")) or {}
+            device = cached.get("device_id")
+            # A catalog read at another address says nothing of the tuner set now (until the next refresh).
+            if device and cached.get("tuner_server", p.get("server")) == p.get("server"):
                 out[str(p.get("id"))] = device
     return out
 

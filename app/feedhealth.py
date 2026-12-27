@@ -348,7 +348,8 @@ class FeedHealth:
                 return None   # duplicated refs: key-based reordering would delete copies — leave the order alone
             if self._fc_main(cfg, ch) == old:
                 return None   # an FC main stream is never moved down
-            if self._top_main(cfg, ch) == old and new[0] != old[0]:
+            home = self._homes(cfg, chan)
+            if self._top_main(cfg, ch) == old and home.get(new) != home.get(old):
                 return None   # a top-priority main is never moved below a lower-priority provider's stream
             if any(s.get("disabled") for s in lead if _key(s) == new):
                 return None   # disabled by hand since: never promoted
@@ -424,6 +425,18 @@ class FeedHealth:
             return None
         p = next((x for x in cfg.get("providers") or [] if str(x.get("id")) == str(main.get("provider"))), None)
         return _key(main) if p is not None and p.get("type") == "fastchannels" else None
+
+    @staticmethod
+    def _homes(cfg, chan):
+        """{path in use: the saved provider its rank comes from}: two tuners can share one path provider (tuners.py)."""
+        from app.providers import tuners
+        key = tuners.keyer(cfg)
+        on = {str(p.get("id")) for p in cfg.get("providers") or [] if p.get("enabled", True)}
+        out = {}
+        for s in chan.get("streams") or []:
+            if str(s.get("provider")) in on:
+                out.setdefault(key(s), str(s.get("provider")))
+        return out
 
     @classmethod
     def _top_main(cls, cfg, ch):
@@ -505,7 +518,8 @@ class FeedHealth:
                 proven = [k for k in working if self._proven(ch, k, now)]
                 if top is not None:
                     # A top-priority main is never moved below a lower-priority provider's stream.
-                    proven = [k for k in proven if k[0] == top[0]]
+                    home = self._homes(cfg, chan)
+                    proven = [k for k in proven if home.get(k) == home.get(top)]
                 if proven:
                     best = min(proven, key=lambda k: (-self._clean(ch, k, now), self._strikes(ch, k, now), keys.index(k)))
                     order = [best] + [k for k in working if k != best] + blocked

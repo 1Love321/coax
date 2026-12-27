@@ -852,6 +852,19 @@ class PassthroughSwitchProbeTest(unittest.TestCase):
         self.assertEqual(s.cur_key, ("p2", "b"))
         self.assertEqual(calls, [], "probed with nothing to compare against")
 
+    def test_a_passthrough_channel_is_not_switched_to_the_antenna(self):
+        cfg = self._cfg()
+        probe, calls = self._spy()
+        h, _, s = self._open(cfg, probe, reading=False)
+        cfg["providers"][1]["type"] = "hdhomerun"      # after the tune, which would take the antenna first
+        slots = {k: len(v) for k, v in h._slots.items() if v}
+        with self.assertRaisesRegex(ValueError, "would freeze"):
+            h.switch(1, 0, "p2", "b")
+        self.assertEqual((s.cur_key, calls, {k: len(v) for k, v in h._slots.items() if v}), (("p1", "a"), [], slots))
+        s.had_video = False          # no player has set its decoders up yet
+        h.switch(1, 0, "p2", "b")
+        self.assertEqual(s.cur_key, ("p2", "b"))
+
     def test_switching_to_the_stream_playing_never_probes(self):
         probe, calls = self._spy()
         h, _, s = self._open(self._cfg(), probe, reading=False)
@@ -1668,7 +1681,32 @@ class SignalSwitchTest(unittest.TestCase):
         s.close()
         self.assertEqual(self.held(h), [])
 
-    def test_a_switch_that_would_keep_its_own_line_after_all_gives_the_checked_one_back(self):
+    def test_a_switch_on_the_sessions_own_provider_takes_the_line_that_was_read(self):
+        # Tuned on IPTV, moved to the antenna by its engine, so it still holds IPTV's first line.
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        cfg = config([tuner, provider("p1", 1, 1, fmt="ts")], [channel(1, [("p1", "a"), ("p5", "11.1"), ("p1", "b")])])
+        h, eng, health = self.make()
+        h._get_config = lambda: cfg
+        h._rank = lambda *a: (0,)
+        read = []
+        h._delivers = lambda fmt, url, route: read.append(url) or url.endswith("/b")
+        h._mark_bad_locked(("p5", "11.1"))
+        s = self.play(h)
+        self.assertEqual((s.provider_id, s.line_id), ("p1", "l1"))
+        h._bad.clear()
+        with h._lock:
+            h._mark_bad_locked(("p1", "a"))
+            h._hold_locked(s, ("p5", "l1"))
+            s.extra_slots = [("p5", "l1")]
+            s.cur_key, s.locking, s.fresh = ("p5", "11.1"), False, False
+        self.judged(h, s)
+        self.over(s)
+        self.assertEqual((read, s.cur_key, s.line_id), (["fake://p1/l2/b"], ("p1", "b"), "l2"))
+        self.assertEqual(self.held(h), [(("p1", "l2"), 1)])
+        s.close()
+        self.assertEqual(self.held(h), [])
+
+    def test_the_own_line_coming_back_does_not_replace_the_one_that_was_read(self):
         tuner = dict(provider("p5", 1, 1, fmt="ts"), type="hdhomerun")
         cfg = config([tuner], [channel(1, [("p5", "11.1"), ("p5", "22.1")])])
         h, eng, health = self.make()
@@ -1678,7 +1716,7 @@ class SignalSwitchTest(unittest.TestCase):
         switch = h.switch
 
         def back_on(*args, **kwargs):
-            own["enabled"] = True       # after run() chose the line: switch() would now stay on its own one
+            own["enabled"] = True       # after run() chose the line
             return switch(*args, **kwargs)
         h.switch = back_on
         s = self.play(h)
@@ -1691,8 +1729,8 @@ class SignalSwitchTest(unittest.TestCase):
         h._failover_plan = then_off
         self.judged(h, s)
         self.over(s)
-        self.untouched(h, eng, health, s)
-        self.assertEqual(self.held(h), [(("p5", "l1"), 1)])
+        self.assertEqual((s.cur_key, s.line_id), (("p5", "22.1"), "l2"))
+        self.assertEqual(self.held(h), [(("p5", "l2"), 1)])
         s.close()
         self.assertEqual(self.held(h), [])
 

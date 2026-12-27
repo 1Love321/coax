@@ -177,25 +177,32 @@ def _drm(key):
 
 
 def _keyed(text, final):
-    """[(init URL or None, segment URL, (key method, key format) or None)] of a media playlist, each key chosen as
-    hlsloop chooses it: of adjacent key lines, a plain AES-128 one beats a DRM one."""
+    """[(init URL or None, segment URL, (key method, key format, key URL, IV) or None)] of a media playlist, each key
+    chosen as hlsloop chooses it: of adjacent key lines, a plain AES-128 one beats a DRM one. IV is the 16 bytes."""
     out = []
     key = init = None
     after_key = segment = False
+    seq = 0
     for line in text.splitlines():
         line = line.strip()
         adjacent, after_key = after_key, line.startswith("#EXT-X-KEY:")
         attrs = {k: v.strip('"') for k, v in re.findall(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)', line.partition(":")[2])}
         if after_key:
-            new = None if attrs.get("METHOD", "NONE") == "NONE" else (attrs["METHOD"], attrs.get("KEYFORMAT", "").lower())
+            new = None if attrs.get("METHOD", "NONE") == "NONE" else (
+                attrs["METHOD"], attrs.get("KEYFORMAT", "").lower(), urllib.parse.urljoin(final, attrs.get("URI", "")),
+                attrs.get("IV"))
             if not (adjacent and key and new and not _drm(key) and _drm(new)):
                 key = new
         elif line.startswith("#EXT-X-MAP:") and attrs.get("URI"):
             init = urllib.parse.urljoin(final, attrs["URI"])
+        elif line.startswith("#EXT-X-MEDIA-SEQUENCE:"):
+            seq = int(line.partition(":")[2])
         elif line.startswith("#EXTINF:"):
             segment = True
         elif segment and line and not line.startswith("#"):
-            out.append((init, urllib.parse.urljoin(final, line), key))
+            iv = int(key[3], 16) if key and key[3] else seq    # without one, the segment's number
+            out.append((init, urllib.parse.urljoin(final, line), key and (*key[:3], iv.to_bytes(16, "big"))))
+            seq += 1
             segment = False
     return out
 
@@ -204,7 +211,7 @@ def delivers(fmt, url, socks=""):
     """True if the stream at `url` sends video now, within CHECK_SECONDS; else a ProbeError. For a switch coax makes
     by itself, so stricter than describe() (which the Switch button uses, and which stays as it was): an offline
     placeholder fails, a picture size must be read (a program table alone names a codec), and fMP4 and AES-128 HLS
-    are understood. An AES-128 segment is not decrypted: arriving whole counts."""
+    are understood (its key is fetched and its segment decrypted, as the engine does)."""
     import requests
 
     from app import egress as egressmod
@@ -239,10 +246,14 @@ def delivers(fmt, url, socks=""):
             init, segment, key = [s for s in segments if not _drm(s[2])][-1]
             if key:
                 data, _ = _get(session, segment, proxies, fetch, WHOLE_BYTES, whole=True)
-                if not data or len(data) % 16:     # AES-CBC comes in whole blocks
-                    raise ProbeError("its encrypted segment is not one")
-                return True
-            data, _ = _get(session, segment, proxies, fetch, SAMPLE_BYTES)
+                secret, _ = _get(session, key[2], proxies, fetch, 64, whole=True)
+                if not data or len(data) % 16 or len(secret) != 16:     # AES-CBC comes in whole blocks
+                    raise ProbeError("its encrypted segment or key is not one")
+                from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+                aes = Cipher(algorithms.AES(secret), modes.CBC(key[3])).decryptor()
+                data = (aes.update(data) + aes.finalize())[:SAMPLE_BYTES]
+            else:
+                data, _ = _get(session, segment, proxies, fetch, SAMPLE_BYTES)
             if init:
                 # The init segment alone states the picture size: the segment has to hold media itself.
                 if b"moof" not in data or b"mdat" not in data:

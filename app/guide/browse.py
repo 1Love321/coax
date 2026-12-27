@@ -1010,6 +1010,7 @@ class _Views:
         self._channels = {ch.get("id"): ch for ch in config.get("channels") or []}
         self._on = {str(p.get("id")) for p in config.get("providers") or [] if p.get("enabled", True) is not False}
         self._fc = {str(p.get("id")) for p in config.get("providers") or [] if p.get("type") == "fastchannels"}
+        self._path = tuners.keyer(config)
 
     def row(self, row):
         channel = self._channels.get(row.channel_id) if row.kind == "stream" else None
@@ -1027,7 +1028,7 @@ class _Views:
         if row.kind == "stream":
             return row.provider in self._on
         ch = self._channels.get(row.channel_id) or {}
-        return any(not r.get("disabled") and str(r.get("provider")) in self._on and r.get("stream_id") not in (None, "")
+        return any(not r.get("disabled") and r.get("stream_id") not in (None, "") and self._path(r)[0] in self._on
                    for r in ch.get("streams") or [])
 
     def program(self, program):

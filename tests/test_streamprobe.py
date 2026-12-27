@@ -3,6 +3,7 @@
 import functools
 import http.server
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -138,6 +139,11 @@ class DeliversTest(unittest.TestCase):
         ffmpeg(*hls, "-hls_key_info_file", "k.info", "aes.m3u8")
         with open(os.path.join(cls.dir, "ts.m3u8")) as f:
             clear = f.read()
+        aes = cls.read("aes.m3u8").decode()
+        cls.write("wrong.key", b"fedcba9876543210")
+        for name in ("no", "wrong"):
+            cls.write(name + "key.m3u8", re.sub(r'URI="[^"]*"', 'URI="%s.key"' % name, aes).encode())
+        cls.write("noiv.m3u8", re.sub(r",IV=0x[0-9a-fA-F]+", "", aes).encode())
         cls.write("ended.m3u8", (clear + "#EXT-X-ENDLIST\n").encode())
         for name, key in (("sample.m3u8", 'METHOD=SAMPLE-AES,URI="k.key"'),
                           ("fairplay.m3u8", 'METHOD=AES-128,URI="skd://x",KEYFORMAT="com.apple.streamingkeydelivery"')):
@@ -203,7 +209,7 @@ class DeliversTest(unittest.TestCase):
         type(self).asked = 0
 
     def test_video_in_every_form_the_engine_plays(self):
-        for fmt, name in (("ts", "a.ts"), ("hls", "ts.m3u8"), ("hls", "mp4.m3u8"), ("hls", "aes.m3u8"),
+        for fmt, name in (("ts", "a.ts"), ("hls", "ts.m3u8"), ("hls", "mp4.m3u8"), ("hls", "aes.m3u8"), ("hls", "noiv.m3u8"),
                           ("hls", "tuning.m3u8"), ("hls", "stretch.m3u8")):
             with self.subTest(name=name, fmt=fmt):
                 self.assertTrue(streamprobe.delivers(fmt, self.base + name))
@@ -213,7 +219,8 @@ class DeliversTest(unittest.TestCase):
                                ("hls", "sample.m3u8", "license"), ("hls", "fairplay.m3u8", "license"),
                                ("ts", "tables.ts", "no video|no picture"), ("ts", "no.ts", "HTTP 404"),
                                ("hls", "cut.m3u8", ""), ("hls", "empty.m3u8", "no media"),
-                               ("hls", "junk.m3u8", "no media"), ("hls", "ad.m3u8", "license"),
+                               ("hls", "junk.m3u8", "no media"), ("hls", "nokey.m3u8", "HTTP 404"),
+                               ("hls", "wrongkey.m3u8", "could not be read|no video|no picture"), ("hls", "ad.m3u8", "license"),
                                ("hls", "a.ts", "not a playlist")):     # the HLS engine cannot play a raw stream
             with self.subTest(name=name):
                 with self.assertRaisesRegex(streamprobe.ProbeError, why):

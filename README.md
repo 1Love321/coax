@@ -1554,6 +1554,7 @@ it unblocks the stream at once. *Disabled* means you turned it off.
   Switch had to stop a browser *Watch* for its line, the switch goes ahead unchecked, as before, and a stream
   whose format cannot be probed still switches (see
   [Offline placeholders and failover](#offline-placeholders-and-failover)).
+  An antenna stream is refused there on a channel that started without transcoding, because coax always converts it.
 - **Disable** turns a stream off without removing it: it stays listed (dimmed), but coax never tunes it, never
   uses it as a backup and never moves it up. Disabling the stream that is playing moves the channel to the
   next enabled stream at once (with transcoding off, when a spare line can be read, coax probes that stream

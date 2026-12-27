@@ -1628,10 +1628,8 @@ class Hub:
                                 with self._lock:
                                     self._mark_bad_locked(marked)
                                 continue
-                            if pid == str(session.provider_id) and any(
-                                    l.get("id") == session.line_id and l.get("enabled", True)
-                                    and self._line_serves(provider, l, sid) for l in provider.get("lines") or []):
-                                self._unhold(session, held)     # switch() stays on its own line
+                            if held == (str(session.provider_id), session.line_id):
+                                self._unhold(session, held)     # read on its own line: switch() stays on it
                                 held = None
                         moved = self.switch(session.channel_id, session.instance, pid, sid, why,
                                             session=session, expect_cur=old, held=held, keep_picked=bool(bad_key))
@@ -2639,14 +2637,13 @@ class Hub:
                     # when a FastChannels stream needs a different bridge line on the same provider.
                     own_line = next((l for l in provider.get("lines") or []
                                      if l.get("id") == s.line_id and l.get("enabled", True)), None)
-                    same = (provider_id == str(s.provider_id) and own_line is not None
+                    same = (not held and provider_id == str(s.provider_id) and own_line is not None
                             and self._line_serves(provider, own_line, stream_id))
                     reuse = False
                     if held:
-                        line = None if same else next((l for l in self._lines(provider, stream_id)
-                                                       if (provider_id, l.get("id")) == held), None)
+                        line = next((l for l in self._lines(provider, stream_id) if (provider_id, l.get("id")) == held), None)
                         if line is None:
-                            raise ValueError("the line that was read is not enabled, or not the one to use")
+                            raise ValueError("the line that was read is not enabled")
                         reuse = True
                     elif same:
                         line = own_line
@@ -2698,6 +2695,14 @@ class Hub:
         cur = (str(s.cur_key[0]), str(s.cur_key[1])) if s.cur_key else None
         moved = expect_cur is not None and cur != (str(expect_cur[0]), str(expect_cur[1]))
         playing = dict(s.input_fmt or {})   # as it is now: a retune or failover during the probe clears it
+        if (not s.closed and not moved and cur != (provider_id, stream_id) and s.had_video and not s.tc_preset
+                and _is_tuner(provider)):
+            if not same and not reuse:
+                with self._lock:
+                    self._drop_locked(s, new_key)
+            raise ValueError("Stream %s was not switched to: the antenna is always converted, and this channel started "
+                             "without conversion, so the picture would freeze. Turn Transcode on and tune the channel again"
+                             % stream_id)
         if (not s.closed and not moved and cur != (provider_id, stream_id) and s.had_video and playing
                 and not s.tc_preset and not _tc_preset(cfg, provider)):
             from app import streamprobe

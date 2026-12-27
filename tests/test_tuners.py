@@ -62,6 +62,41 @@ class RouteTests(Catalogs):
         self.assertEqual(refs(tuners.route(cfg, cfg["channels"][0]["streams"])), [THROUGH, ("ip", "7")])
         self.assertEqual(cfg, before)
 
+    def test_a_tuner_at_a_new_address_is_not_taken_for_the_old_one(self):
+        self.save("p5", ["11.1"], device_id=DEV, tuner_server="http://192.168.1.99")
+        self.assertEqual(refs(tuners.route(config([]), [ref(*DIRECT)])), [DIRECT])
+        self.save("p5", ["11.1"], device_id=DEV, tuner_server="http://192.168.1.50")
+        self.assertEqual(refs(tuners.route(config([]), [ref(*DIRECT)])), [THROUGH])
+
+    def test_two_tuners_on_one_path_provider_keep_their_saved_priority(self):
+        cfg = config([DIRECT, ("p6", "2.1")])
+        cfg["providers"].append({"id": "p6", "name": "Attic", "type": "hdhomerun", "server": "http://192.168.1.51"})
+        self.save("p6", ["2.1"], device_id="OTHER")
+        self.save(DVR_PID, [DEV + "/11.1", "OTHER/2.1"])
+        old, new = THROUGH, (DVR_PID, "OTHER/2.1")
+
+        class Store:
+            def get(self):
+                return cfg
+
+            def update(self, fn):
+                return fn(cfg)
+        with tempfile.TemporaryDirectory() as d:
+            h = feedhealth.FeedHealth(Store(), d)
+            h.problem(1, old, "dead", now=1000)
+            h.switched(1, old, new, now=1010)
+            h.good(1, new, 10, now=1610)
+            self.assertEqual(refs(cfg["channels"][0]["streams"]), [DIRECT, ("p6", "2.1")])
+            h.problem(1, old, "placeholder", now=1700)
+            self.assertEqual(refs(cfg["channels"][0]["streams"]), [DIRECT, ("p6", "2.1")])
+
+    def test_the_guide_plays_a_dvr_ref_through_the_direct_tuner(self):
+        cfg = config([THROUGH])
+        cfg["providers"][1]["enabled"] = False
+        self.assertTrue(browse._Views(cfg)._plays(mock.Mock(kind="coax", channel_id=1)))
+        cfg["providers"][0]["enabled"] = False
+        self.assertFalse(browse._Views(cfg)._plays(mock.Mock(kind="coax", channel_id=1)))
+
     def test_the_direct_ref_alone_goes_through_channels_dvr(self):
         self.assertEqual(tuners.route(config([]), [ref(*DIRECT, disabled=True)]), [ref(*THROUGH, disabled=True)])
 
