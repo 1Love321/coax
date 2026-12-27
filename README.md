@@ -3362,8 +3362,8 @@ TV linked at home without a sign-in, and an IPTV app at home with a login that i
 it and set its role, lineups and profiles, but it has no password and cannot be blocked or deleted. On a fresh setup
 it is an Admin. Lower it to Viewer if devices at home should only watch. Changing its role signs its devices out.
 Browsers at home without a sign-in, Channels DVR and player addresses do not go by the default user: they stay open.
-A home device that came from a coax without the Users page stays on the account it was on, with its rights, so check
-each user's devices.
+A home device already on an account belongs to the account it first picked: one that had since switched to another
+account is on the first one, with the lower of the two accounts' rights. Check each user's devices.
 
 **Profiles** are for a *Who's watching* screen inside one account, and an app shows only that account's profiles.
 Every account has a main profile with the account's role. A profile you add can only have less: at most Recorder
@@ -3378,7 +3378,8 @@ anyone on that account can switch to the main profile and leave the limit behind
 the rights of that profile, even if it was linked or signed in with fewer, until it switches profile or the PIN is
 changed or removed. A TV linked from such a device with a lower role picked is held to that role. Without a PIN,
 switching never gives a device a higher role than it was linked or signed in with. It can give more channels: a
-profile's channel limits hold only if every profile with fewer limits, the main one included, has a PIN. A PIN
+profile's channel limits hold only if every other profile that can play a channel it cannot, the main one included,
+has a PIN. A PIN
 never signs in to coax. After 10 wrong PINs an address waits 15 minutes; so do every device of the account they came
 from, and every device that wants that profile.
 
@@ -3725,9 +3726,9 @@ leaves the switch as it is.
 **Devices at home without a sign-in.** While sign-in at home is off, a client app picks a profile without signing
 in, and that device keeps working away from home. A device added this way can do at most what the
 [default user](#users) may, and the same goes for a TV linked on the *Link a TV* page without a sign-in. A home device
-that came from a coax without the Users page stays on the account it was on, with its rights, so check each user's
-devices. The default user's role does not limit browsers at
-home.
+already on an account belongs to the account it first picked: one that had since switched to another account is on the
+first one, with the lower of the two accounts' rights. Check each user's devices. The default user's role does not
+limit browsers at home.
 
 **App passwords.** An account can also have an app password (*App password* on the Users page), for IPTV apps away
 from home through the tunnel (see [IPTV apps](#settings-reference)). It only plays channels and reads the guide; it never

@@ -237,8 +237,9 @@ viewer can read the names of every lineup's channels there, and is refused when 
 **Grants hold away from home and for every signed-in play; at home they are not a lock (yours).** A valid media
 token (`t=`) whose channel is not shared fails with 403 instead of falling back to the open home path. One that is
 not valid (expired, or its device revoked or its profile deleted) counts as none, as before. Block and delete sign
-the user out, which removes its devices, so those tokens count as none too and play at home; the 403 for a gone or
-blocked user is only the fallback for a device that survived. A request at home with no token still plays any address. A household that wants profiles and
+the user out, which removes its devices, so those tokens count as none too: a live stream then plays at home, while a
+recording address with a `t=` that is not valid answers 401 there too. The 403 for a gone or blocked user is only the
+fallback for a device that survived. A request at home with no token still plays any address. A household that wants profiles and
 cuts to hold inside the house turns on Require sign-in at home; the Users page says so wherever a cut or a
 profile limit is set while that switch is off.
 
