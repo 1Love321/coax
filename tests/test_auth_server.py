@@ -95,7 +95,7 @@ class AuthServerTests(ApiTestCase):
             self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": None, "role": None, "local": False, "accounts": False})
             status, data, _, _ = self.login()
             self.assertEqual(status, 403)
-            self.assertIn("Settings", data["error"])
+            self.assertIn("Users page", data["error"])
         self.app.users.add("Keith", "s3cret-pass")
         with remote():
             status, data, _, cookie = self.login("keith")
