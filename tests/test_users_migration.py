@@ -145,6 +145,13 @@ class MigrationTests(unittest.TestCase):
         with mock.patch.object(auth, "_save", fail), self.assertRaises(OSError):
             auth.migrate(self.dir, True)
 
+    def test_a_cut_short_run_moves_no_recordings(self):
+        self.cut_short()
+        reown = mock.Mock()
+        self.assertFalse(auth.reown_pending(self.dir, reown))
+        reown.assert_not_called()
+        self.assertIn("reown", self.read("users-migrating.json"))
+
     def test_a_default_user_made_after_a_cut_short_run_gets_the_recordings(self):
         for accounts in (True, False):
             with self.subTest(accounts=accounts):

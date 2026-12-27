@@ -677,8 +677,10 @@ def reown_pending(data_dir, reown=None):
     """reown(mapping): {name casefolded, "" for no sign-in: user id}. It returns False when it could not look; then,
     and when it raises, users-migrating.json stays for the next start. True when the file is done with."""
     marker = os.path.join(data_dir, "users-migrating.json")
-    mapping = _load(marker, {}).get("reown")
-    if not mapping or reown and reown(mapping) is False:
+    kept = _load(marker, {})
+    mapping = kept.get("reown")
+    # Until users.json is saved the ids in the map are nobody's.
+    if not mapping or not kept.get("saved") or reown and reown(mapping) is False:
         return False
     os.remove(marker)
     return True
