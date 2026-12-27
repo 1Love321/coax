@@ -1235,8 +1235,8 @@ Stream ids, URLs and credentials never reach the browser.
 - `POST /client/v1/playing` (`app/playing.py`, `server.h_client_playing`): an app's report of its play every `playing.EVERY`
   seconds (`capabilities.playing`) and at each change, in CMCD version 2 names. In memory only, gone 90 seconds after the last
   one (`PLAY_FOR`); an ended play stays unlisted that long, so a late report does not bring it back. A wrong figure is dropped,
-  never the report. `playing.join` puts the play of a clear channel on the viewer at its address (`clients[].app`), or adds a
-  viewer to the channel's session (HLS players share one); protected ones and recordings are rows of `drm_plays`. The program
+  never the report. `playing.join` puts the play of a clear channel on the viewer its device opened, else on one at its address
+  (`clients[].app`), or adds a viewer to the channel's session (HLS players share one); protected ones and recordings are rows of `drm_plays`. The program
   is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
 - The log has one line for each step of a protected play (`_drm_step`: manifest, certificate, license), with the channel,
   or the id of the recording, the viewer's address and app (`_log_viewer`: the name and kind the device signed in with, else
