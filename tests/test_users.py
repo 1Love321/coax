@@ -151,6 +151,8 @@ class UsersTest(unittest.TestCase):
             self.users.set_profile("Dana", pid, role=None)
         self.users.set_role("Dana", "admin")   # the capped profile's PIN stays long enough
         self.users.set_role("Dana", "viewer")
+        demoted = self.users.get("Dana")["profiles"][1]["role"], self.users.profile("Dana", pid)["role"]
+        self.assertEqual(demoted, (None, None))   # never reported above the user's
         self.users.set_role("Dana", "admin")
         self.assertEqual(self.users.profile("Dana", pid)["role"], "viewer")   # a demotion never drops a ceiling
 

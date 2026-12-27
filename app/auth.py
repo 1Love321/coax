@@ -166,13 +166,15 @@ class Users:
         return self._role(user) if user else None
 
     @staticmethod
-    def _shape_profile(profile):
+    def _shape_profile(profile, user_role):
+        role = profile.get("role")   # a ceiling kept through a demotion is not reported: it limits nothing then
+        below = role and user_role in ROLES and not role_at_least(role, user_role)
         return {"id": profile.get("id"), "name": profile["name"], "owner": bool(profile.get("owner")),
-                "pin": bool(profile.get("pin")), "role": profile.get("role"), "cut": list(profile.get("cut") or [])}
+                "pin": bool(profile.get("pin")), "role": role if below else None, "cut": list(profile.get("cut") or [])}
 
     def _shape(self, user):
         """What callers see of a user: never a hash. pin: the owner profile has one."""
-        profiles = [self._shape_profile(p) for p in self._profiles(user)]
+        profiles = [self._shape_profile(p, self._role(user)) for p in self._profiles(user)]
         grants = user.get("grants") or {}
         return {"id": user.get("id"), "name": user["name"], "role": self._role(user), "email": user.get("email") or "",
                 "default": bool(user.get("default")), "blocked": bool(user.get("blocked")), "app": bool(user.get("app")),
@@ -197,7 +199,7 @@ class Users:
         user = self._find(self._all(), key)
         if not user:
             return None
-        return self._shape_profile(self._find_profile(user, pid) or self._find_profile(user, None))
+        return self._shape_profile(self._find_profile(user, pid) or self._find_profile(user, None), self._role(user))
 
     def _new_user(self, users, name, role, **extra):
         ids = {u.get("id") for u in users}
