@@ -140,15 +140,22 @@ class AccountTests(ClientApiCase):
         self.assertEqual(self.ask("GET", "/me", other)[0], 401)
 
     def test_a_sign_in_between_the_sign_outs_does_not_outlast_a_failed_one(self):
-        mine, real, late = self.token(), self.app.devices.end_user, []
+        mine, real, late, stored = self.token(), self.app.sessions.end_user, [], []
 
-        def end_user(name, keep=None):
+        def end_user(name, keep=None):   # the first call of each sign-out
+            stored.append(self.app.users.check("Sam", self.NEW))
             if late:
                 raise OSError("full")
-            real(name, keep=keep)
+            real(name, keep)
+
+        def drop_links(name):
             late.append(self.token(kind="tv"))   # signs in with the old password before the new one is saved
-        with mock.patch.object(self.app.devices, "end_user", end_user), self.assertLogs("coax", "ERROR"):
-            self.assertEqual(self.change(mine)[0], 500)
+        with mock.patch.object(self.app.sessions, "end_user", end_user), \
+                mock.patch.object(self.app.links, "end_user", drop_links), \
+                mock.patch.object(self.app.devices, "end_user"), \
+                mock.patch.object(auth, "FAIL_LIMIT", 2), self.assertLogs("coax", "ERROR"):
+            self.assertEqual([self.change(mine)[0] for _ in range(3)], [500] * 3)   # no 429: the password was right
+        self.assertEqual(stored[:2], [None, "Sam"])       # it failed after the new one was saved
         self.assertEqual(self.app.users.check("Sam", PASSWORD), "Sam")
         self.assertEqual(self.change(mine), (200, {}))
         self.assertEqual(self.ask("GET", "/me", late[0])[0], 401)

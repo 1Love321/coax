@@ -2344,6 +2344,9 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:   # the new one is refused before the current one is looked at
             self.app.fails.refund(ip)
             raise bad_request(str(exc))
+        except Exception:   # a failed write, with the right password
+            self.app.fails.refund(ip)
+            raise
         if not name:
             raise ApiError(403, "The current password is wrong.")
         self.app.fails.refund(ip)
