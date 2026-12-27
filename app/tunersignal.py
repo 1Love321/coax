@@ -43,7 +43,10 @@ def parse_dvr(stream, at=None):
     """A reading from one /dvr/activity stream's tuner.signal, or None."""
     try:
         sig = stream["tuner"]["signal"]
-        figures = [sig[name]["last"] for name in ("strength", "quality", "symbol")]
+        parts = [sig[name] for name in ("strength", "quality", "symbol")]
+        if any(part.get("count") == 0 for part in parts):   # not measured yet: its zeros are no reading
+            return None
+        figures = [part["last"] for part in parts]
         return _reading(*figures, sig.get("recent_signal_err_pct"), at)
     except (KeyError, TypeError, AttributeError):
         return None
@@ -94,6 +97,11 @@ class Signals:
         with self._lock:
             rows = list(self._recent.get((device_id, str(number))) or [])
         return rows if rows and self.clock() - rows[-1]["at"] < STALE else []
+
+    def restart(self, device_id, number):
+        """Forget one channel's recent readings (after a switch); its history stays."""
+        with self._lock:
+            self._recent.pop((device_id, str(number)), None)
 
     def live(self, device_id, number):
         rows = self.recent(device_id, number)
@@ -214,7 +222,8 @@ class Signals:
                 figures = {"strength": _num(ch.get("SignalStrength")), "quality": _num(ch.get("SignalQuality"))}
                 if ch.get("GuideNumber") and None not in figures.values():
                     found[str(ch["GuideNumber"])] = figures
-            self._idle[device] = found
+            if isinstance(answer, list):   # a failed read keeps what is held
+                self._idle[device] = found
 
     def _ask(self, what, read):
         try:
@@ -237,7 +246,10 @@ class Signals:
         day = time.strftime("%Y-%m-%d", time.localtime(r["at"]))
         error = int(r["symbol"] < 90 or (r["recent_err"] or 0) >= 20)
         with self._lock:
-            self._recent.setdefault(key, collections.deque(maxlen=KEEP_READINGS)).append(r)
+            rows = self._recent.get(key)
+            if not rows or r["at"] - rows[-1]["at"] >= STALE:   # across an outage they are not consecutive
+                rows = self._recent[key] = collections.deque(maxlen=KEEP_READINGS)
+            rows.append(r)
             days = self._days.setdefault("%s/%s" % key, {})
             low, total, count, errors = days.get(day) or (r["quality"], 0, 0, 0)
             days[day] = [min(low, r["quality"]), total + r["quality"], count + 1, errors + error]

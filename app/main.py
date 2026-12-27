@@ -445,7 +445,10 @@ def main(argv=None):
             except Exception:  # noqa: BLE001
                 log.exception("error stopping the DVR monitor")
         if app.signals is not None:
-            app.signals.stop()
+            try:
+                app.signals.stop()
+            except Exception:  # noqa: BLE001
+                log.exception("error stopping the tuner signal reader")
         if hub is not None:
             for name in ("shutdown", "close", "stop"):
                 func = getattr(hub, name, None)

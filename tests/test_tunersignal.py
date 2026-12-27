@@ -87,6 +87,7 @@ class Parse(Base):
         for bad in (None, "100", True, float("nan")):
             self.assertIsNone(tunersignal.parse_dvr(stream(quality=bad)), bad)
         self.assertIsNone(tunersignal.parse_dvr(stream(recent="x"))["recent_err"])
+        self.assertIsNone(tunersignal.parse_dvr(stream(count=0)))   # not measured yet
 
     def test_status_skips_idle_tuners_and_keeps_zero(self):
         out = tunersignal.parse_status(STATUS)
@@ -162,11 +163,46 @@ class Poll(Base):
         self.assertIsNone(self.signals.live(DEV, "11.1"))
 
 
+    def test_readings_across_an_outage_are_not_consecutive(self):
+        self.playing = [("dvr", DEV + "/11.1")]
+        self.streams = [stream(recent=25)]
+        self.poll(0)
+        streams, self.streams = self.streams, None
+        for _ in range(60):   # 300 s of a silent DVR
+            self.now += 5
+            self.poll(0)
+        self.streams = [stream(recent=25, count=13)]
+        self.now += 5
+        self.poll(0)
+        self.assertEqual([r["at"] for r in self.signals.recent(DEV, "11.1")], [self.now])
+
+    def test_restart_forgets_the_recent_readings_of_one_channel_only(self):
+        self.playing = [("p5", "2.1"), ("dvr", DEV + "/11.1")]
+        self.poll()
+        self.signals.restart(DEV, "11.1")
+        self.assertEqual(self.signals.recent(DEV, "11.1"), [])
+        self.assertEqual(len(self.signals.recent(DEV, "2.1")), 1)
+        self.assertIsNotNone(self.signals.history(DEV, "11.1"))
+        self.poll()
+        self.assertEqual(self.signals.recent(DEV, "11.1"), [])   # the figures from before the switch stay out
+
+    def test_a_failed_lineup_read_keeps_the_figures_and_tries_at_the_next_due_time(self):
+        self.poll(900)
+        good, self.answers["lineup.json"] = self.answers["lineup.json"], None
+        self.poll(5)
+        self.assertEqual(self.signals.idle(DEV), {"2.1": {"strength": 100, "quality": 100}})
+        self.answers["lineup.json"] = [dict(good[0], SignalQuality=80)]
+        self.poll(900)
+        self.assertEqual(len(self.gets), 2)   # not before it is due
+        self.poll()
+        self.assertEqual(self.signals.idle(DEV)["2.1"]["quality"], 80)
+
+
 class History(Base):
     def test_low_average_errors_and_the_provider_view(self):
         self.playing = [("dvr", DEV + "/11.1")]
         for i, (quality, recent) in enumerate(((63, 0), (81, 0), (72, 25))):
-            self.streams = [stream(quality=quality, recent=recent, count=i)]
+            self.streams = [stream(quality=quality, recent=recent, count=i + 1)]
             self.poll()
         want = {"low": 63, "avg": 72, "errors_pct": 33.3}
         self.assertEqual(self.signals.history(DEV, "11.1"), want)
