@@ -633,6 +633,7 @@ class SharedViewerTest(GuideApiCase):
 
     def test_watch_is_refused_for_what_is_not_shared(self):
         a, b, c = self.ids
+        played = self.fake_watches()
         rows = ["c:%d" % b, "c:%d" % c, "s:p1/5", "d:HDHR/7"]   # cut, not granted, a raw stream, a DVR channel
         for path, method in (("/api/watch", "GET"), ("/api/watch", "HEAD"), ("/api/watch.m3u", "GET"),
                              ("/api/guide/watch", "GET")):
@@ -641,8 +642,35 @@ class SharedViewerTest(GuideApiCase):
                 self.assertEqual(status, 403, (path, method, row))
                 if method == "GET":
                     self.assertIn("This channel is not shared with you.", body)
-            self.assertEqual(self.fetch("Dana", path, method, row="c:%d" % a)[0], 200 if method == "HEAD"
-                             or path != "/api/watch" else 503, (path, method))
+        self.assertEqual(played, [])   # nothing was started for any of them
+        self.assertEqual(self.fetch("Dana", "/api/watch", row="c:%d" % a), (200, "PICTURE"))
+        self.assertEqual([(t["provider"], t["stream_id"]) for t in played], [("p1", "1")])
+        for path, method in (("/api/watch", "HEAD"), ("/api/watch.m3u", "GET"), ("/api/guide/watch", "GET")):
+            self.assertEqual(self.fetch("Dana", path, method, row="c:%d" % a)[0], 200, (path, method))
+
+    def fake_watches(self):
+        """The list of targets /api/watch starts; each plays the bytes PICTURE."""
+        played = []
+
+        def play(wid, target, *args, **kwargs):
+            played.append(target)
+            watch = mock.Mock(reason="engine_ended")
+            watch.pipe.chunks.return_value = iter([b"PICTURE"])
+            watch.done.wait.return_value = True
+            return watch
+        patch = mock.patch.object(self.app.watches, "play", play)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return played
+
+    def test_a_manager_with_a_cut_keeps_the_raw_rows_but_not_the_cut_channel(self):
+        a, b, c = self.ids
+        self.app.users.add("Mia", "s3cret-pass", "manager")
+        self.app.users.set_grants("Mia", {"lineups": "all", "cut": [str(b)]})
+        self.app.users.set_profile("Mia", self.app.users.profile("Mia", None)["id"], cut=[str(b)])
+        keys = [row["key"] for row in self.seen("Mia", "/api/guide/grid")["rows"]]
+        self.assertEqual(("c:%d" % b in keys, "c:%d" % c in keys, "d:HDHR/7" in keys), (False, True, True))
+        self.assertEqual(self.fetch("Mia", "/api/watch", row="s:p1/2")[0], 403)   # the cut channel's own stream
 
     def test_guide_lists_leave_out_what_is_not_shared(self):
         a, _b, _c = self.ids
