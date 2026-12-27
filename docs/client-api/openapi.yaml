@@ -138,6 +138,7 @@ paths:
                           name: {type: string}
                           kind: {$ref: "#/components/schemas/Kind"}
                   home: {type: boolean, description: "The request came from the home network or Tailscale."}
+                  profile_id: {type: string, description: "The profile open on the device. Absent at home without a token and with an older coax."}
                   email:
                     type: string
                     description: >-

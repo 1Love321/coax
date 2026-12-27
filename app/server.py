@@ -29,6 +29,7 @@ import urllib.request
 import zoneinfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from app import access as accessmod
 from app import audit
 from app import auth as authmod
 from app import clientapi
@@ -1670,7 +1671,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _identify(self):
         """Who is asking: a device by its token, local (LAN, Tailscale, loopback on the main port; no header is
-        read) or a signed-in account. Sets self.user (None when not signed in), self.role (auth.ROLES), self.device
+        read) or a signed-in account. Sets self.user (the user's name, None when not signed in), self.account (its
+        Users.get record, None without one), self.profile (the open one), self.role (auth.ROLES), self.device
         (None without a token), self.via, self.trusted (at home, let in without a sign-in) and self.media_token (a
         valid t= of this address, or "")."""
         if self.server.tunnel:
@@ -1687,14 +1689,18 @@ class Handler(BaseHTTPRequestHandler):
         scheme, _, token = (self.headers.get("Authorization") or "").strip().partition(" ")
         if scheme.lower() == "bearer":   # before home's trust: a viewer's device is a viewer at home too
             device = self.app.devices.lookup(token.strip())
-            role = self.app.users.role(device["user"]) if device else None
-            if role is None:   # unknown, revoked or its account is gone: never a fall back to local or the cookie
+            account = self.app.users.get(device["user"]) if device else None
+            # Unknown, revoked, or its user is gone or blocked: never a fall back to local or the cookie.
+            if account is None or account["blocked"]:
                 self.close_connection = True   # the body is left unread
                 raise ApiError(401, "this device is not signed in")
-            self.user, self.role, self.device = device["user"], self._device_role(role, device), device
+            self._set_account(account, device["profile"])
+            self.role, self.device = self._device_role(account, self.profile, device), device
             return
         if media:
-            self.user, self.role, self.device = media["user"], "viewer", media
+            device, account = media
+            self._set_account(account, device["profile"])
+            self.role, self.device = "viewer", device
             return
         if self.query.get("t") and self._recording_media():   # at home too: a player has to learn that it ended
             self.close_connection = True   # the body is left unread
@@ -1703,17 +1709,27 @@ class Handler(BaseHTTPRequestHandler):
             self.user, self.role, self.trusted = "local", "admin", True
             return
         user = self.app.sessions.user_for(self._cookie(authmod.COOKIE))
-        # A session whose account is gone (deleted while it signed in) is no session.
-        self.user = user if user and user in self.app.users.list() else None
-        self.role = self.app.users.role(self.user) if self.user else None
+        account = self.app.users.get(user) if user else None
+        # A session whose account is gone (deleted while it signed in) or blocked is no session.
+        if account and not account["blocked"] and not account["default"]:
+            self._set_account(account)
+            self.role = account["role"]
+
+    def _set_account(self, account, profile_id=None):
+        """The request is this user's, on this profile (the owner one for None or one since deleted)."""
+        self.account, self.user = account, account["name"]
+        self.profile = self.app.users.profile(account["id"], profile_id)
 
     def _pin_lifted(self, device):
         """True while the device's profile was opened with the PIN it has now."""
-        return bool(device["pin"]) and device["pin"] == self.app.users.pin_mark(device["user"])
+        if not device["pin"]:
+            return False
+        profile = self.app.users.profile(device["user"], device.get("profile"))
+        return bool(profile) and device["pin"] == self.app.users.pin_mark(device["user"], profile["id"])
 
-    def _device_role(self, role, device):
-        """What the device may do on its account, which has this role."""
-        return authmod.lower_role(role, (device.get("top") or "admin") if self._pin_lifted(device) else device["cap"])
+    def _device_role(self, account, profile, device):
+        """What the device may do for this user on this profile."""
+        return accessmod.role(account, profile, device["cap"], self._pin_lifted(device), device.get("top"))
 
     def _recording_media(self):
         """The id of the recording whose track or file this address is, or None."""
@@ -1722,8 +1738,8 @@ class Handler(BaseHTTPRequestHandler):
         return at.group(1) if at else None
 
     def _media_device(self):
-        """The device whose t= this stream or recording address carries, or None. One that is not valid counts as none, so
-        at home the stream plays on as for any machine."""
+        """(device, its user) of the t= this stream or recording address carries, or None. One that is not valid counts as
+        none, so at home the stream plays on as for any machine. A valid one whose user is gone or blocked is refused."""
         path = urllib.parse.urlsplit(self.path).path
         at, mpd = re.fullmatch(MEDIA_PATH, path), re.fullmatch(DRM_MPD, path) or re.fullmatch(DRM_WARP, path)
         media = at.group(1) if at else "drm/" + mpd.group(1) if mpd else self._recording_media()
@@ -1732,11 +1748,14 @@ class Handler(BaseHTTPRequestHandler):
             return None
         found = clientapi.media_device(self.app.identity["key"], token, media, "" if at or mpd else clientapi.RECORDING)
         device = found and next((d for d in self.app.devices.list() if d["id"] == found[0]), None)
-        if not device or not authmod.role_at_least(self.app.users.role(device["user"]), "viewer") \
-                or not self.app.media_uses.allow(token, found[1]):
+        if not device or not self.app.media_uses.allow(token, found[1]):
             return None
+        account = self.app.users.get(device["user"])
+        if not account or account["blocked"] or not authmod.role_at_least(account["role"], "viewer"):
+            self.close_connection = True
+            raise ApiError(403, "This channel is not shared with you.")
         self.media_token = token
-        return device
+        return device, account
 
     def _home_signs_in(self):
         """True when this request needs a sign-in on the home network too (Settings > Access)."""
@@ -1852,7 +1871,7 @@ class Handler(BaseHTTPRequestHandler):
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
         is_api = path.startswith(("/api/", "/client/"))
         self.user, self.role, self.device, self.via, self.status_sent, routed = None, None, None, "local", None, False
-        self.trusted, self.media_token = False, ""
+        self.trusted, self.media_token, self.account, self.profile = False, "", None, None
         try:
             self.connection.settimeout(REQUEST_TIMEOUT)   # streaming handlers raise it via _stream_socket()
         except OSError:
@@ -2151,7 +2170,8 @@ class Handler(BaseHTTPRequestHandler):
         return name, made
 
     def h_auth_login(self):
-        name, token = self._login(self._login_body(), self.app.sessions.create)
+        name, token = self._login(self._login_body(),
+                                  lambda name: self.app.sessions.create(self.app.users.id_of(name)))
         cookie = self._session_cookie(token)
         body = json.dumps({"user": name}).encode("utf-8")
         self._send_bytes(200, body, "application/json; charset=utf-8", {"Cache-Control": "no-store", "Set-Cookie": cookie})
@@ -2201,12 +2221,14 @@ class Handler(BaseHTTPRequestHandler):
         self._users_call(self.app.users.add, body.get("name"), body.get("password"), body.get("role", "admin"))
         return {"users": self.app.users.list()}
 
-    def _sign_out(self, name, session=None, device=None):
-        """End the account's sessions, devices and the links it approved, but for the session token and device id given."""
-        self.app.sessions.end_user(name, session)
-        self.app.devices.end_user(name, device)   # before the links: from here on nothing of the account can approve one
-        self.app.links.end_user(name)
-        self.app.devices.end_user(name, device)   # again: a link collected meanwhile is one of them
+    def _sign_out(self, key, session=None, device=None):
+        """End the account's (name or id) sessions, devices and the links it approved, but for the session token and
+        device id given."""
+        uid = self.app.users.id_of(key) or key   # no such user: what is left under this very key
+        self.app.sessions.end_user(uid, session)
+        self.app.devices.end_user(uid, device)   # before the links: from here on nothing of the account can approve one
+        self.app.links.end_user(uid)
+        self.app.devices.end_user(uid, device)   # again: a link collected meanwhile is one of them
 
     def h_users_password(self, name):
         name = urllib.parse.unquote(name)
@@ -2226,14 +2248,14 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(403, "this device cannot do this")
 
     def _full_account(self):
-        return not self.device or bool(self.role == self.app.users.role(self.user) and (
-            self.is_admin or self.device["linked_by"].casefold() == self.user.casefold()
+        return not self.device or bool(self.role == self.account["role"] and (
+            self.is_admin or self.app.users.id_of(self.device["linked_by"]) == self.account["id"]
             or self._pin_lifted(self.device)))
 
     def _own_account(self, name):
         self._need_full_account()
         name = urllib.parse.unquote(name)
-        if not self.is_admin and name.strip().casefold() != self.user.casefold():
+        if not self.is_admin and self.app.users.id_of(name) != self.account["id"]:
             self.close_connection = True   # the body is left unread
             raise ApiError(403, "your account cannot do this")
         return name
@@ -2253,11 +2275,15 @@ class Handler(BaseHTTPRequestHandler):
             # Deleting the last account would leave the tunnel on with nobody able to sign in remotely.
             raise bad_request("this is the only account and remote access (the tunnel) is on: "
                               "turn the tunnel off first, or add another account")
-        self._sign_out(self._users_call(self.app.users.delete, name))
+        uid = self.app.users.id_of(name)   # while there still is one
+        deleted = self._users_call(self.app.users.delete, name)
+        self._sign_out(uid or deleted)
         return {"users": self.app.users.list()}
 
     def h_devices_list(self):
-        return {"devices": self.app.devices.list(None if self.is_admin else self.user)}
+        names = {u["id"]: u["name"] for u in self.app.users.detail()}
+        return {"devices": [dict(d, user=names.get(d["user"], d["user"]))
+                            for d in self.app.devices.list(None if self.is_admin else self.account["id"])]}
 
     def _own_device(self, device_id):
         """The device when the caller may change it: its own, or any for an admin."""
@@ -2299,7 +2325,9 @@ class Handler(BaseHTTPRequestHandler):
             if not authmod.role_at_least(role, "viewer"):
                 raise ApiError(403, "your account cannot do this")
             # Its cap is its account's role now, so only a PIN takes it above who signed it in.
-            return (role,) + self.app.devices.create(name, device_name, kind, role)
+            uid = self.app.users.id_of(name)
+            return (role,) + self.app.devices.create(uid, device_name, kind, role,
+                                                     profile=self.app.users.profile(uid, None)["id"])
         name, (role, device_id, token) = self._login(body, create, via_client=True)
         self._audit("device_added", name=device_name, kind=kind)
         return {"token": token, "device_id": device_id, "user": name, "role": role}
@@ -2314,8 +2342,10 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_me(self):
         device = self.device and {k: self.device[k] for k in ("id", "name", "kind")}
         body = {"user": self.user, "role": self.role, "device": device, "home": self.via == "local"}
+        if self.profile:
+            body["profile_id"] = self.profile["id"]
         if not self.trusted and self._full_account():   # its presence tells an app it may show the profile
-            body["email"] = self.app.users.email(self.user)
+            body["email"] = self.app.users.email(self.account["id"])
         return body
 
     def _need_profile(self):
@@ -2328,7 +2358,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_me_update(self):
         self._need_profile()
         email = self._body_object(limit=64 * 1024).get("email")
-        return {"email": self._users_call(self.app.users.set_email, self.user, email)}
+        return {"email": self._users_call(self.app.users.set_email, self.account["id"], email)}
 
     def h_client_me_password(self):
         self._need_profile()
@@ -2337,10 +2367,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self.app.fails.attempt(ip):   # a stolen token must not be a way to guess the password
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
         def sign_out_others():
-            self._sign_out(self.user, session=None if self.device else self._cookie(authmod.COOKIE),
+            self._sign_out(self.account["id"], session=None if self.device else self._cookie(authmod.COOKIE),
                            device=self.device and self.device["id"])
         try:
-            name = self.app.users.change_password(self.user, body.get("current"), body.get("password"), sign_out_others)
+            name = self.app.users.change_password(self.account["id"], body.get("current"), body.get("password"),
+                                                  sign_out_others)
         except ValueError as exc:   # the new one is refused before the current one is looked at
             self.app.fails.refund(ip)
             raise bad_request(str(exc))
@@ -2396,8 +2427,8 @@ class Handler(BaseHTTPRequestHandler):
         return profile
 
     def _home_cap(self):
-        """The cap of a device made at home without a sign-in (Settings > Access)."""
-        return "admin" if self.app.store.get()["access"]["home_device_admin"] else "viewer"
+        """The cap of a device made at home without a sign-in: the default user's role."""
+        return self.app.users.default()["role"]
 
     def h_client_profiles_select(self):
         """Switch this device to another profile, or at home give a device without a token its first one. Refusals
@@ -2413,23 +2444,26 @@ class Handler(BaseHTTPRequestHandler):
                 device_name = devices.check(body.get("device_name") or "Home device", kind)
             except ValueError as exc:
                 raise bad_request(str(exc))
-        pin = users.pin_mark(name)   # before the check: a PIN changed meanwhile lifts nothing
+        uid = profile["id"]
+        opened = users.profile(uid, None)
+        pin = users.pin_mark(uid, opened["id"])   # before the check: a PIN changed meanwhile lifts nothing
         if pin:
             self._check_pin(name, body.get("pin"))
-        elif device and not authmod.role_at_least(device["cap"], role) and name != device["linked_by"]:
+        elif device and not authmod.role_at_least(device["cap"], role) and uid != users.id_of(device["linked_by"]):
             raise ApiError(403, "This device cannot switch to that profile.")
         out = {}
         if device:
-            devices.set_user(device["id"], name, pin)
+            devices.set_user(device["id"], uid, pin, profile=opened["id"])
             device_id, cap = device["id"], device["cap"]
         else:
             cap = self._home_cap()
-            device_id, out["token"] = devices.create(name, device_name, kind, cap, pin=pin)
+            device_id, out["token"] = devices.create(uid, device_name, kind, cap, pin=pin, profile=opened["id"])
             self._audit("device_added", name=device_name, kind=kind, profile=name)
-        if users.role(name) != profile["role"]:   # deleted or another role meanwhile, which ended its devices before this
+        if users.role(uid) != profile["role"]:   # deleted or another role meanwhile, which ended its devices before this
             devices.revoke(device_id)
             raise ApiError(403, "This profile was just changed. Sign in again.")
-        return dict(out, device_id=device_id, user=name, role=self._device_role(role, {"user": name, "cap": cap, "pin": pin}))
+        opened_by = {"user": uid, "cap": cap, "pin": pin, "profile": opened["id"]}
+        return dict(out, device_id=device_id, user=name, role=self._device_role(profile, opened, opened_by))
 
     def h_client_link_start(self):
         if not self.app.link_starts.attempt(self.client_address[0]):   # before the body, like _login_body
@@ -2449,14 +2483,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_link_poll(self):
         def create(user, name, kind, cap, linked_by, pin, top):
-            role = self.app.users.role(user)
-            if not authmod.role_at_least(role, "viewer"):
+            account = self.app.users.get(user)
+            if not account or account["blocked"] or not authmod.role_at_least(self.app.users.role(user), "viewer"):
                 return "expired"
-            device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top)
-            self.user = user
+            opened = self.app.users.profile(user, None)
+            device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top, profile=opened["id"])
+            self.user = account["name"]
             self._audit("device_added", name=name, kind=kind)
-            return {"token": token, "device_id": device_id, "user": user,
-                    "role": self._device_role(role, {"user": user, "cap": cap, "pin": pin, "top": top})}
+            made = {"user": user, "cap": cap, "pin": pin, "top": top, "profile": opened["id"]}
+            return {"token": token, "device_id": device_id, "user": account["name"],
+                    "role": self._device_role(account, opened, made)}
         answer = self.app.links.poll(self._body_object(limit=4096).get("device_code"), create)
         return {"status": answer} if isinstance(answer, str) else answer
 
@@ -2678,8 +2714,13 @@ class Handler(BaseHTTPRequestHandler):
 
     @property
     def _recorder_user(self):
-        """Whose recordings are this caller's own. "" at home without a sign-in: an account can be called "local"."""
-        return "" if self.trusted else self.user
+        """The id of the user whose recordings are this caller's own: the default user's at home without a sign-in."""
+        if not self.trusted:
+            return self.account["id"]
+        try:
+            return self.app.users.default()["id"]
+        except ValueError as exc:   # users.json cannot be read
+            raise ApiError(503, str(exc))
 
     def _recording(self, rec):
         """One recording as this caller sees it."""
@@ -2701,8 +2742,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_recordings(self):
         found = self._recordings_call("list the recordings", self.app.recorders.store.all)
-        return {"recordings": [self._recording(rec) for rec in found
-                               if self.is_admin or rec["owner"] == self._recorder_user]}
+        mine = None if self.is_admin else self._recorder_user
+        return {"recordings": [self._recording(rec) for rec in found if self.is_admin or rec["owner"] == mine]}
 
     def h_client_recordings_start(self):
         body = self._body_object(limit=4096)
@@ -2846,13 +2887,16 @@ class Handler(BaseHTTPRequestHandler):
         """Link the device that shows user_code to the caller's account. A browser at home has no account (it is
         "local"), so it names one, under the rules of a profile pick."""
         body = self._body_object(limit=4096)
-        user, own, cap, pin, linked_by = self.user, self.role, "admin", None, None
+        user, account_name, own, cap, pin, linked_by = None, self.user, self.role, "admin", None, None
+        if not self.trusted:
+            user = self.account["id"]
         if self.trusted:
             if not body.get("name"):
                 raise bad_request("Choose the account this device is for.")
             profile = self._profile(body["name"])
-            user, own, cap = profile["name"], profile["role"], self._home_cap()
-            pin = self.app.users.pin_mark(user)   # before the check, as in a profile pick
+            user, account_name, own, cap = profile["id"], profile["name"], profile["role"], self._home_cap()
+            # before the check, as in a profile pick
+            pin = self.app.users.pin_mark(user, self.app.users.profile(user, None)["id"])
             if not pin:
                 own = authmod.lower_role(own, cap)
         elif self.device:   # the TV ends as its approver does: with whoever linked that
@@ -2864,7 +2908,7 @@ class Handler(BaseHTTPRequestHandler):
         if not authmod.role_at_least(own, role):
             raise ApiError(403, "This device can be at most a %s." % own)
         if self.trusted and pin:
-            self._check_pin(user, body.get("pin"))
+            self._check_pin(account_name, body.get("pin"))
         fails, address = self.app.fails, self.client_address[0]
         if not fails.reserve(address):
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
@@ -2872,7 +2916,7 @@ class Handler(BaseHTTPRequestHandler):
         def still():
             if self.device:
                 return any(d["id"] == self.device["id"] for d in self.app.devices.list())
-            return self.trusted or self.app.sessions.user_for(self._cookie(authmod.COOKIE)) == user
+            return self.trusted or self.app.users.id_of(self.app.sessions.user_for(self._cookie(authmod.COOKIE))) == user
         cap = authmod.lower_role(role, cap)
         if cap == role:
             pin = None   # else it is above the cap, and only while the PIN holds
@@ -2881,8 +2925,8 @@ class Handler(BaseHTTPRequestHandler):
             self._audit("link_failed")
             raise ApiError(403, "That code is wrong or has expired.")
         fails.refund(address)   # not clear(): linking a device of one's own must give no new password tries
-        self._audit("link_approved", name=device[0], kind=device[1], role=role, account=user)
-        return {"device_name": device[0], "kind": device[1], "user": user, "role": role}
+        self._audit("link_approved", name=device[0], kind=device[1], role=role, account=account_name)
+        return {"device_name": device[0], "kind": device[1], "user": account_name, "role": role}
 
     def h_audit(self):
         try:
@@ -3455,7 +3499,7 @@ class Handler(BaseHTTPRequestHandler):
             self._audit("login_failed", name=self.app.users.find_name(username) or "(unknown)", via_app=True)
             raise ApiError(401, "wrong user name or app password")
         self.app.xc_fails.refund(ip)
-        self.user = name     # audit rows name the account
+        self._set_account(self.app.users.get(name))   # audit rows name the account
 
     def _xc_config(self):
         cfg = self.app.store.get()

@@ -68,7 +68,7 @@ class LinkApiTests(ClientApiCase):
         return self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})
 
     def approve(self, code, user=None, token=None, **body):
-        headers = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))} if user else {}
+        headers = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(user)))} if user else {}
         return self.ask("POST", "/link/approve", token, dict(body, user_code=code), **headers)
 
     def linked(self, user="Sam", **body):
@@ -120,7 +120,7 @@ class LinkApiTests(ClientApiCase):
                 self.app.users.add("Pat", PASSWORD)
             self.app.users.set_role("Pat", "admin")
             self.app.link_starts = auth.FailLimit()
-            phone = self.app.devices.create("Pat", "Phone", "app", "admin")[1]
+            phone = self.app.devices.create(self.app.users.id_of("Pat"), "Phone", "app", "admin")[1]
             self.assertEqual(self.ask("POST", "/profiles/select", phone, {"name": "Sam"})[0], 200)
             token, tokens = phone, []
             for _ in range(2):
@@ -131,7 +131,7 @@ class LinkApiTests(ClientApiCase):
                 tokens.append(token)
             waiting = self.linked(token=phone)   # approved, not collected yet
             own = self.poll(self.linked(None, name="Sam"))[1]["token"]
-            self.assertNotIn("Pat", json.dumps([self.ask("GET", "/me", token), self.app.devices.list("Sam")]))
+            self.assertNotIn("Pat", json.dumps([self.ask("GET", "/me", token), self.app.devices.list(self.app.users.id_of("Sam"))]))
             self.assertEqual(self.request(method, path, body)[0], 200)
             self.assertEqual([self.ask("GET", "/me", t)[0] for t in tokens], [401, 401], path)
             self.assertEqual(self.poll(waiting)[1], {"status": "expired"}, path)
@@ -144,7 +144,7 @@ class LinkApiTests(ClientApiCase):
             for signed_in in ("device", "cookie"):
                 app.link_starts = auth.FailLimit()
                 app.links.items.clear()
-                token = app.devices.create("Mia", "Phone", "app", "manager")[1] if signed_in == "device" else None
+                token = app.devices.create(app.users.id_of("Mia"), "Phone", "app", "manager")[1] if signed_in == "device" else None
                 user = None if token else "Mia"
                 link, done = self.start()[1], []
                 approve = app.links.approve
@@ -213,7 +213,7 @@ class LinkApiTests(ClientApiCase):
 
     def test_a_role_above_the_approver_is_refused_and_costs_no_try(self):
         phone = self.login("Keith")[1]["token"]
-        self.app.devices._set(self.app.devices.list("Keith")[0]["id"], cap="recorder")   # an admin's capped phone
+        self.app.devices._set(self.app.devices.list(self.app.users.id_of("Keith"))[0]["id"], cap="recorder")   # an admin's capped phone
         with remote():
             link = self.start()[1]
             for want, args in ((403, {"user": "Sam", "role": "recorder"}), (403, {"user": "Mia", "role": "admin"}),
@@ -266,9 +266,9 @@ class LinkApiTests(ClientApiCase):
         with remote():
             self.assertEqual((self.start()[0], self.login()[0]), (503, 503))
             self.assertIs(self.ask("GET", "/server")[1]["accounts"], True)
-        phone = self.app.devices.create("Keith", "Phone", "app", "admin")[0]
+        phone = self.app.devices.create(self.app.users.id_of("Keith"), "Phone", "app", "admin")[0]
         self.assertEqual(self.request("POST", "/api/users", {"name": "Keith", "password": PASSWORD})[0], 503)
-        self.assertEqual([d["id"] for d in self.app.devices.list("Keith")], [phone])   # the file may come back
+        self.assertEqual([d["id"] for d in self.app.devices.list(self.app.users.id_of("Keith"))], [phone])   # the file may come back
         with self.assertRaises(ValueError):
             self.app.users.add("Keith", PASSWORD)
         with open(self.app.users.path) as handle:
@@ -284,7 +284,7 @@ class LinkApiTests(ClientApiCase):
             with remote():
                 self.assertEqual(self.poll(link)[1], {"status": "expired"})
                 self.assertIn("token", self.poll(other)[1])
-        self.assertEqual({d["user"] for d in self.app.devices.list()}, {"Sam"})
+        self.assertEqual({d["user"] for d in self.app.devices.list()}, {self.app.users.id_of("Sam")})
 
     def test_at_home_without_a_sign_in_an_account_is_named(self):
         self.app.users.set_pin("Keith", "246824")
@@ -299,8 +299,8 @@ class LinkApiTests(ClientApiCase):
         self.assertEqual((row["user"], row["account"]), ("local", "Keith"))
 
     def test_at_home_without_a_sign_in_a_link_gives_what_a_profile_pick_gives(self):
-        """Settings > Access: Home devices without a sign-in can be admins, off."""
-        self.store.update(lambda cfg: cfg["access"].update(home_device_admin=False))
+        """The default user is a viewer: so is a device made at home without a sign-in."""
+        self.app.users.set_role(self.app.users.default()["id"], "viewer")
         me = lambda got: self.ask("GET", "/me", got["token"])[1]["role"]   # noqa: E731
         link = self.start()[1]
         self.assertEqual(self.approve(link["user_code"], name="Keith", role="admin")[0], 403)
@@ -323,7 +323,7 @@ class LinkApiTests(ClientApiCase):
             self.assertEqual(self.approve(link["user_code"])[0], 401)
             self.assertEqual(self.request("GET", "/link.html")[0], 302)
             for path in ("/link.html", "/link.js"):
-                cookie = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create("Sam"))}
+                cookie = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Sam")))}
                 self.assertEqual(self.request("GET", path, headers=cookie)[0], 200)
 
 

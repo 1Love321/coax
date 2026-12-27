@@ -755,9 +755,10 @@ class Devices:
     def _find(self, device_id):
         return next((k for k, v in self.items.items() if v["id"] == device_id), None)
 
-    def create(self, user, name, kind, cap, linked_by=None, pin=None, top=None):
+    def create(self, user, name, kind, cap, linked_by=None, pin=None, top=None, profile=None):
         """(device id, token). The token is returned this once. linked_by: the account it ends with too, user's own by
-        default. pin: as for set_user; top: the most it can do while that PIN lifts it, None for its account's role."""
+        default. profile: the id of the profile open on it. pin: as for set_user; top: the most it can do while that PIN
+        lifts it, None for its account's role."""
         name = self.check(name, kind)
         Users._check_role(cap)
         token, device_id, now = secrets.token_urlsafe(32), secrets.token_hex(8), time.time()
@@ -765,12 +766,14 @@ class Devices:
             # linked_by: the account it was signed in with (for a TV linked by a device, that device's). "user" is the
             # profile it is on now.
             self.items[Sessions._key(token)] = {"id": device_id, "user": user, "linked_by": linked_by or user, "name": name,
-                                                "kind": kind, "cap": cap, "pin": pin, "top": top, "created": now, "used": now}
+                                                "kind": kind, "cap": cap, "pin": pin, "top": top, "profile": profile,
+                                                "created": now, "used": now}
             _save(self.path, self.items)
         return device_id, token
 
     def lookup(self, token):
-        """The token's device ({"id", "user", "name", "kind", "cap", "linked_by", "pin", "top"}), or None."""
+        """The token's device ({"id", "user", "name", "kind", "cap", "linked_by", "pin", "top", "profile"}),
+        or None."""
         now = time.time()
         with self.lock:
             item = self.items.get(Sessions._key(token))
@@ -780,12 +783,14 @@ class Devices:
                 item["used"] = now
                 _save(self.path, self.items)
             return dict({k: item[k] for k in ("id", "user", "name", "kind", "cap")},
-                        linked_by=item.get("linked_by") or item["user"], pin=item.get("pin"), top=item.get("top"))
+                        linked_by=item.get("linked_by") or item["user"], pin=item.get("pin"), top=item.get("top"),
+                        profile=item.get("profile"))
 
     def list(self, user=None):
         """Every device, or one account's. Never a token or its hash."""
         with self.lock:
-            return [{k: v[k] for k in v if k not in ("linked_by", "pin", "top")} for v in self.items.values()
+            return [dict({k: v[k] for k in v if k not in ("linked_by", "pin", "top")}, profile=v.get("profile"))
+                    for v in self.items.values()
                     if user is None or v["user"].casefold() == user.casefold()]
 
     def _set(self, device_id, **fields):
@@ -797,9 +802,13 @@ class Devices:
                 _save(self.path, self.items)
             return bool(found)
 
-    def set_user(self, device_id, user, pin=None):
+    def set_user(self, device_id, user, pin=None, profile=None):
         """pin: Users.pin_mark() of the PIN the profile was opened with. While it is the profile's, the cap does not hold."""
-        return self._set(device_id, user=user, pin=pin, top=None)
+        return self._set(device_id, user=user, pin=pin, top=None, profile=profile)
+
+    def set_profile(self, device_id, profile, pin=None):
+        """Open another profile of the device's user. pin: as for set_user."""
+        return self._set(device_id, profile=profile, pin=pin, top=None)
 
     def rename(self, device_id, name):
         return self._set(device_id, name=self._name(name))

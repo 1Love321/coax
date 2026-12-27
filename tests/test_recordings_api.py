@@ -86,7 +86,7 @@ class RoleTests(RecordingsCase):
     def test_an_admin_on_a_recorders_device(self):
         """The device's role counts, not the account's."""
         rec_id = self.started()
-        self.app.devices._set(self.app.devices.list("Keith")[0]["id"], cap="recorder")
+        self.app.devices._set(self.app.devices.list(self.app.users.id_of("Keith"))[0]["id"], cap="recorder")
         self.assertEqual(self.list(self.admin), [])
         self.assertEqual(self.delete(rec_id, self.admin), 403)
 

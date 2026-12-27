@@ -167,7 +167,7 @@ class RouteRoleTests(ApiTestCase):
     def ask(self, line, user=None):
         """(status, answer) of "METHOD /path", signed in as user."""
         method, path = line.split()
-        headers = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))} if user else {}
+        headers = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(user)))} if user else {}
         return self.request(method, path, headers=headers)[:2]
 
     def accounts(self):
@@ -219,7 +219,7 @@ class RouteRoleTests(ApiTestCase):
             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
             self.addCleanup(conn.close)
             conn.request("HEAD", "/api/config",
-                         headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create("viewer"))})
+                         headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("viewer")))})
             self.assertEqual(conn.getresponse().status, 403)
         self.assertEqual(ran, [])
 
@@ -313,7 +313,7 @@ class ManagerTests(ApiTestCase):
     def ask(self, method, path, body=None, user="Mia"):
         with remote():
             return self.request(method, path, body,
-                                headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))})[:2]
+                                headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(user)))})[:2]
 
     def refused(self, method, path, body, why):
         before = self.store.snapshot()
@@ -561,7 +561,7 @@ class NamedTests(PvrCase):
     def ask(self, method, path, body=None, user="Mia"):
         with remote():
             return self.request(method, path, body,
-                                headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))})[:2]
+                                headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(user)))})[:2]
 
     def test_no_login_in_a_name(self):
         for path in ("/api/config", "/api/lineupview", "/api/channels", "/api/channels/1", "/api/catalog/streams?all_groups=1",
@@ -838,7 +838,7 @@ class RoleRouteTests(ApiTestCase):
     def test_a_role_change_signs_the_account_out(self):
         self.app.users.add("Keith", "s3cret-pass")
         self.app.users.add("Sam Lee", "s3cret-pass", "viewer")
-        token = self.app.sessions.create("Sam Lee")
+        token = self.app.sessions.create(self.app.users.id_of("Sam Lee"))
         status, answer, _ = self.request("PUT", "/api/users/Sam%20Lee/role", {"role": "manager"})
         self.assertEqual((status, answer["accounts"][1]["role"]), (200, "manager"))
         self.assertIsNone(self.app.sessions.user_for(token))

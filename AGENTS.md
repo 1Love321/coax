@@ -1210,9 +1210,11 @@ Stream ids, URLs and credentials never reach the browser.
   EPG. Every error below `/client/` is JSON, a 401 included;
   the DRM routes answer a redirect or raw bytes.
 - A device token comes from `login` (cap: the account's role), a link (cap: the role picked at the approval, up to the
-  approver's own) or, at home without a sign-in, `profiles/select` (cap: admin, or
-  viewer with `access.home_device_admin` off, `_home_cap`; a link approved at home without a sign-in too). Its rights are the lower of the
-  account's role and the cap, on every request, or the account's role while the PIN its profile was opened with is still
+  approver's own) or, at home without a sign-in, `profiles/select` (cap: the default
+  user's role, `_home_cap`; a link approved at home without a sign-in too). devices.json and sessions.json hold user ids,
+  and a device the id of its open profile (the owner one once that is deleted). A blocked user's token is 401, its cookie
+  signed out, its `t=` 403. Its rights are the lower of the
+  account's role, the profile's ceiling and the cap (`access.role`), on every request, or the account's role while the PIN its profile was opened with is still
   that profile's (`Devices.set_user`'s `pin`, `Handler._device_role`). A TV linked by a device a PIN lifted gets that device's
   cap and PIN mark, and the picked role as its `top` while the PIN holds. It ends with a logout, a revoke or `_sign_out` of its account or of the
   one that signed it in (`linked_by`, which a TV takes from the device that approved it; none on devices stored before
@@ -1298,7 +1300,7 @@ Stream ids, URLs and credentials never reach the browser.
   of the recorded provider and stream id, listed or not. Gone from FastChannels is 410, and the message says so; a
   provider that is switched off gets the same answer. A 4xx from the license relay is noted; two refusals (from two
   users, or more than `ONE_PLAY`, 120 s, apart) make `unlicensed_since`, and a later license clears it.
-- Owner: the account name, `""` for a request at home with no sign-in and no token. Recorder role and above; an admin
+- Owner: the user's id, the default user's for a request at home with no sign-in and no token. Recorder role and above; an admin
   plays, deletes and lists every recording.
 
 ## Web UI (app/web)

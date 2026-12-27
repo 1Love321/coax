@@ -115,20 +115,21 @@ class AccountTests(ClientApiCase):
 
     def test_password_keeps_only_the_caller_signed_in(self):
         mine, other = self.token(), self.token(kind="tv")
-        cookie = self.app.sessions.create("Sam")
+        cookie = self.app.sessions.create(self.app.users.id_of("Sam"))
         self.assertEqual(self.change(mine), (200, {}))
         self.assertEqual([self.ask("GET", "/me", t)[0] for t in (mine, other)], [200, 401])
         self.assertIsNone(self.app.sessions.user_for(cookie))
         self.assertEqual((self.login()[0], self.login(password=self.NEW)[0]), (401, 200))
 
     def test_password_from_a_browser_keeps_its_session(self):
-        cookie, other = self.app.sessions.create("Sam"), self.app.sessions.create("Sam")
+        cookie, other = self.app.sessions.create(self.app.users.id_of("Sam")), self.app.sessions.create(self.app.users.id_of("Sam"))
         token = self.token()
         with remote():
             status = self.ask("PUT", "/me/password", body={"current": PASSWORD, "password": self.NEW},
                               Cookie="%s=%s" % (auth.COOKIE, cookie))[0]
         self.assertEqual(status, 200)
-        self.assertEqual((self.app.sessions.user_for(cookie), self.app.sessions.user_for(other)), ("Sam", None))
+        self.assertEqual((self.app.sessions.user_for(cookie), self.app.sessions.user_for(other)),
+                         (self.app.users.id_of("Sam"), None))
         self.assertEqual(self.ask("GET", "/me", token)[0], 401)
 
     def test_a_sign_out_that_fails_leaves_the_password_to_try_again(self):
@@ -172,7 +173,7 @@ class AccountTests(ClientApiCase):
         self.assertEqual(self.change(None)[0], 403)   # at home without a sign-in
         self.assertEqual(self.ask("PUT", "/me", body={"email": "a@b.c"})[0], 403)
         self.assertNotIn("email", self.ask("GET", "/me")[1])
-        _, token = self.app.devices.create("Keith", "TV", "tv", "viewer")   # an admin's account, linked as a viewer
+        _, token = self.app.devices.create(self.app.users.id_of("Keith"), "TV", "tv", "viewer")   # an admin's account, linked as a viewer
         self.assertEqual(self.change(token)[0], 403)
         self.assertEqual(self.ask("PUT", "/me", token, {"email": "a@b.c"})[0], 403)
         self.assertNotIn("email", self.ask("GET", "/me", token)[1])
@@ -209,7 +210,8 @@ class ClientApiTests(ClientApiCase):
             status, me = self.ask("GET", "/me", answer["token"])
         self.assertAnswer(me, "me")
         self.assertEqual((status, me), (200, {"user": "Sam", "role": "viewer", "home": False, "device": {
-            "id": answer["device_id"], "name": "Sam's phone", "kind": "app"}, "email": ""}))
+            "id": answer["device_id"], "name": "Sam's phone", "kind": "app"}, "email": "",
+            "profile_id": self.app.users.profile("Sam", None)["id"]}))
         self.assertTrue(self.ask("GET", "/me", answer["token"])[1]["home"])
         self.assertEqual([d["cap"] for d in self.app.devices.list()], ["viewer"])   # what its account could grant
         rows = self.events()
@@ -253,7 +255,7 @@ class ClientApiTests(ClientApiCase):
             if not self.app.users.find_name("Pat"):
                 self.app.users.add("Pat", PASSWORD)
             self.app.users.set_role("Pat", "admin")
-            token = self.app.devices.create("Pat", "Phone", "app", "admin")[1]
+            token = self.app.devices.create(self.app.users.id_of("Pat"), "Phone", "app", "admin")[1]
             self.assertEqual(self.ask("POST", "/profiles/select", token, {"name": "Sam"})[0], 200)
             self.assertEqual(self.request(method, path, body)[0], 200)
             self.assertEqual(self.ask("GET", "/me", token)[0], 401, path)
@@ -428,7 +430,7 @@ class ProfileTests(ClientApiCase):
         self.assertEqual((status, answer), (200, want))
         self.assertAnswer(answer, "profiles")
         token = self.login()[1]["token"]
-        cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create("Keith"))
+        cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Keith")))
         with remote():
             self.assertEqual(self.ask("GET", "/profiles", token), (200, want))
             for headers in ({}, {"Cookie": cookie}):   # a browser's session is not a device
@@ -442,13 +444,13 @@ class ProfileTests(ClientApiCase):
         self.assertEqual((answer["user"], answer["role"]), ("Mia", "manager"))
         device, = self.app.devices.list()
         self.assertEqual((device["id"], device["user"], device["name"], device["kind"], device["cap"]),
-                         (answer["device_id"], "Mia", "Den TV", "home", "admin"))
+                         (answer["device_id"], self.app.users.id_of("Mia"), "Den TV", "home", "admin"))
         self.assertEqual(self.role_of(answer["token"]), "manager")
         row = next(r for r in self.events() if r["event"] == "device_added")
         self.assertEqual((row["user"], row["name"], row["kind"], row["profile"]), ("local", "Den TV", "home", "Mia"))
         self.assertNotIn(answer["token"], json.dumps(self.events()))
         self.assertEqual(self.pick(kind="tv")[0], 200)   # no name: a made-up one
-        self.assertEqual(self.app.devices.list("Sam")[0]["kind"], "tv")
+        self.assertEqual(self.app.devices.list(self.app.users.id_of("Sam"))[0]["kind"], "tv")
 
     def test_a_pick_that_is_refused_makes_no_device(self):
         self.app.users.set_pin("Keith", "246824")
@@ -464,11 +466,11 @@ class ProfileTests(ClientApiCase):
         self.assertEqual(self.pick(name="Keith", pin="246824")[0], 200)
 
     def test_a_home_device_as_a_viewer(self):
-        """Settings > Access: a device made at home without a sign-in is a viewer, unless a PIN says otherwise."""
+        """A device made at home without a sign-in is capped at the default user's role, unless a PIN says otherwise."""
         before = self.pick(name="Keith")[1]["token"]
         self.store.update(lambda cfg: cfg["access"].pop("home_device_admin"))   # a config from before the switch
         self.assertEqual(self.role_of(self.pick(name="Keith")[1]["token"]), "admin")
-        cookie = {name: "%s=%s" % (auth.COOKIE, self.app.sessions.create(name)) for name in ("Keith", "Mia")}
+        cookie = {name: "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(name))) for name in ("Keith", "Mia")}
         off = {"access": {"home_device_admin": False}}
         with remote():
             self.assertEqual(self.request("PUT", "/api/config", off, headers={"Cookie": cookie["Mia"]})[0], 200)
@@ -477,6 +479,7 @@ class ProfileTests(ClientApiCase):
                                           headers={"Cookie": cookie["Keith"]})[0], 400)
             self.assertEqual(self.request("PUT", "/api/config", off, headers={"Cookie": cookie["Keith"]})[0], 200)
         self.assertEqual(self.store.get()["access"], {"require_signin_at_home": False, "home_device_admin": False})
+        self.app.users.set_role(self.app.users.default()["id"], "viewer")
         for name in ("Keith", "Mia", "Sam"):
             status, answer = self.pick(name=name)
             self.assertEqual((status, answer["role"], self.role_of(answer["token"])), (200, "viewer", "viewer"), name)
@@ -487,7 +490,7 @@ class ProfileTests(ClientApiCase):
         self.assertEqual(self.pick(answer["token"], "Mia")[0], 403)   # and the cap is there after it
 
     def test_a_capped_home_device_goes_back_to_its_own_profile(self):
-        self.store.update(lambda cfg: cfg["access"].update(home_device_admin=False))
+        self.app.users.set_role(self.app.users.default()["id"], "viewer")
         self.app.users.add("Ann", PASSWORD)
         token = self.pick(name="Keith")[1]["token"]
         self.assertEqual(self.pick(token, "Sam")[0], 200)
@@ -673,7 +676,7 @@ class ProfileTests(ClientApiCase):
 
     def test_an_account_sets_its_own_pin_and_an_admin_any(self):
         def ask(method, name, user, body=None):
-            cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))
+            cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(user)))
             with remote():
                 return self.request(method, "/api/users/%s/pin" % name, body, headers={"Cookie": cookie})[:2]
         self.assertEqual(ask("PUT", "sam", "Sam", {"pin": "1234"}), (200, {"pin": True}))
@@ -728,7 +731,7 @@ class HomeSignInTests(ClientApiCase):
         self.assertEqual(me, {"user": "Keith", "role": "admin", "local": False, "accounts": True})
         self.assertIn("Max-Age", headers.getheader("Set-Cookie"))   # kept 30 days from the last visit, as away from home
         self.assertEqual(self.request("GET", "/api/config", headers=cookie)[0], 200)
-        sam = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create("Sam"))}
+        sam = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Sam")))}
         self.assertEqual(self.request("GET", "/api/config", headers=sam)[0], 403)
         self.assertEqual(self.request("PUT", "/api/config", {"access": {"require_signin_at_home": False}}, headers=cookie)[0], 200)
         self.assertEqual(self.request("GET", "/api/config")[0], 200)
@@ -975,7 +978,7 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
             self.assertEqual(self.get(path)[0], 200)
             self.assertEqual(self.request("GET", "/client/v1/me")[0], 401)
             self.app.users.delete("Sam")   # its device alone is left
-            self.assertEqual(self.get(path)[0], 401)
+            self.assertEqual(self.get(path)[0], 403)
 
     def test_the_log_never_has_it(self):
         lines, handler = [], logging.Handler()

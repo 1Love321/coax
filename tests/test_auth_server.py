@@ -190,7 +190,7 @@ class AuthServerTests(ApiTestCase):
 
     def test_users_never_in_config_or_backup(self):
         self.app.users.add("Keith", "s3cret-pass")
-        self.app.devices.create("Keith", "Den TV", "tv", "viewer")
+        self.app.devices.create(self.app.users.id_of("Keith"), "Den TV", "tv", "viewer")
         self.assertNotIn("scrypt$", json.dumps(self.raw("GET", "/api/config")[1]))
         import io
         import tarfile
@@ -438,7 +438,7 @@ class SecondReviewTests(AuthServerTests):
             ok = real(password, stored)
             if password == "s3cret-pass":
                 self.app.users.set_password("Keith", "brand-new-pass")
-                self.app.sessions.end_user("Keith")
+                self.app.sessions.end_user(self.app.users.id_of("Keith"))
             return ok
         with remote(), mock.patch.object(auth, "verify_password", slow_check):
             status, _, _, cookie = self.login()
@@ -464,7 +464,7 @@ class SecondReviewTests(AuthServerTests):
         self.app.users.add("Sam", "other-pass", "viewer")
         self.store.update(lambda c: c["access"].update(require_signin_at_home=True))
         cookie = {"Cookie": self.login()[3]}
-        device = {"Authorization": "Bearer " + self.app.devices.create("Keith", "Den TV", "tv", "admin")[1]}
+        device = {"Authorization": "Bearer " + self.app.devices.create(self.app.users.id_of("Keith"), "Den TV", "tv", "admin")[1]}
         status, data, _ = self.raw("DELETE", "/api/users/Keith", headers=cookie)
         self.assertEqual((status, "only admin" in data["error"]), (400, True))   # Sam could not manage coax
         self.assertEqual(self.raw("GET", "/api/config", headers=device)[0], 200)
