@@ -201,6 +201,29 @@ class SchedulerTests(CatalogTestCase):
         old = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=25)
         catalog.atomic_write_json(catalog.cache_path("p1"), dict(catalog.load("p1"), fetched_at=old.isoformat()))
 
+    def test_a_tuner_catalog_without_a_device_id_is_read_once_per_start_also_with_refresh_off(self):
+        tuner = {"id": "p1", "type": "hdhomerun", "server": "http://tuner", "refresh_hours": 0}
+        self.config["providers"] = [tuner]
+        catalog.atomic_write_json(catalog.cache_path("p1"), {"fetched_at": catalog.now_iso(), "streams": []})
+        state = {"guide_at": scheduler.clock()}
+        with mock.patch.object(catalog, "refresh", side_effect=ProviderError("no answer")) as refresh, \
+                mock.patch.object(scheduler, "_record"), \
+                mock.patch.object(scheduler.log, "error"):
+            tuner["enabled"] = False
+            scheduler.run_once(lambda: self.config, state)
+            refresh.assert_not_called()                       # off: asked when it is switched on
+            tuner["enabled"] = True
+            scheduler.run_once(lambda: self.config, state)
+            state["next_retry"].clear()                       # past any backoff: still not asked again
+            scheduler.run_once(lambda: self.config, state)
+            self.assertEqual(refresh.call_count, 1)
+            scheduler.run_once(lambda: self.config, {"guide_at": scheduler.clock()})     # the next start
+            self.assertEqual(refresh.call_count, 2)
+            catalog.atomic_write_json(catalog.cache_path("p1"),
+                                      {"fetched_at": catalog.now_iso(), "streams": [], "device_id": "107AD491"})
+            scheduler.run_once(lambda: self.config, {"guide_at": scheduler.clock()})
+            self.assertEqual(refresh.call_count, 2)
+
     def test_superseded_fastchannels_read_does_not_back_off(self):
         fc = {"id": "p9", "type": "fastchannels", "refresh_hours": 24}
         def get_config():
