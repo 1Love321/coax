@@ -138,7 +138,66 @@ paths:
                           name: {type: string}
                           kind: {$ref: "#/components/schemas/Kind"}
                   home: {type: boolean, description: "The request came from the home network or Tailscale."}
+                  email:
+                    type: string
+                    description: >-
+                      The account's email address, "" for none. Present only when this request may change the account
+                      (below): an app shows the profile then, and hides it otherwise or with an older coax.
         "401": {$ref: "#/components/responses/Error"}
+    put:
+      summary: Change the account's email address.
+      description: >-
+        Contact information only: coax sends no mail and nobody signs in with it. 403 without a sign-in, and for a
+        device that is below its account's role or only switched to the profile without its PIN.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: {type: string, maxLength: 254, description: "Empty removes it."}
+      responses:
+        "200":
+          description: The address as stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [email]
+                properties:
+                  email: {type: string}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /client/v1/me/password:
+    put:
+      summary: Change the account's password.
+      description: >-
+        This request's device or browser stays signed in; every other one of the account is signed out. 403 when the
+        current password is wrong (never 401, which means the token is gone), and where the email address cannot be
+        changed either. 429 after too many wrong ones, counted together with failed sign-ins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current, password]
+              properties:
+                current: {type: string}
+                password: {type: string, minLength: 8}
+      responses:
+        "200":
+          description: Changed. An empty object.
+          content:
+            application/json:
+              schema: {type: object}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "429": {$ref: "#/components/responses/Error"}
   /client/v1/profiles:
     get:
       summary: The accounts a "Who's watching" screen lists.

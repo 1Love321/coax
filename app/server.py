@@ -1425,6 +1425,8 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/client/v1/login", "h_client_login", "open"),
         ("POST", r"/client/v1/logout", "h_client_logout", "viewer"),
         ("GET", r"/client/v1/me", "h_client_me", "viewer"),
+        ("PUT", r"/client/v1/me", "h_client_me_update", "viewer"),
+        ("PUT", r"/client/v1/me/password", "h_client_me_password", "viewer"),
         ("GET", r"/client/v1/profiles", "h_client_profiles", "viewer"),
         ("POST", r"/client/v1/profiles/select", "h_client_profiles_select", "viewer"),
         ("POST", r"/client/v1/link/start", "h_client_link_start", "open"),
@@ -2199,12 +2201,12 @@ class Handler(BaseHTTPRequestHandler):
         self._users_call(self.app.users.add, body.get("name"), body.get("password"), body.get("role", "admin"))
         return {"users": self.app.users.list()}
 
-    def _sign_out(self, name):
-        """End the account's sessions, devices and the links it approved."""
-        self.app.sessions.end_user(name)
-        self.app.devices.end_user(name)   # before the links: from here on nothing of the account can approve one
+    def _sign_out(self, name, session=None, device=None):
+        """End the account's sessions, devices and the links it approved, but for the session token and device id given."""
+        self.app.sessions.end_user(name, session)
+        self.app.devices.end_user(name, device)   # before the links: from here on nothing of the account can approve one
         self.app.links.end_user(name)
-        self.app.devices.end_user(name)   # again: a link collected meanwhile is one of them
+        self.app.devices.end_user(name, device)   # again: a link collected meanwhile is one of them
 
     def h_users_password(self, name):
         name = urllib.parse.unquote(name)
@@ -2219,11 +2221,14 @@ class Handler(BaseHTTPRequestHandler):
     def _need_full_account(self):
         """A device below its account's role (a TV linked as a viewer) changes nothing of the account, nor does one that
         only switched to it: that takes a sign-in or link by the account, or its PIN. An admin's changes any account."""
-        if self.device and (self.role != self.app.users.role(self.user) or not (
-                self.is_admin or self.device["linked_by"].casefold() == self.user.casefold()
-                or self._pin_lifted(self.device))):
+        if not self._full_account():
             self.close_connection = True   # the body is left unread
             raise ApiError(403, "this device cannot do this")
+
+    def _full_account(self):
+        return not self.device or bool(self.role == self.app.users.role(self.user) and (
+            self.is_admin or self.device["linked_by"].casefold() == self.user.casefold()
+            or self._pin_lifted(self.device)))
 
     def _own_account(self, name):
         self._need_full_account()
@@ -2308,7 +2313,44 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_me(self):
         device = self.device and {k: self.device[k] for k in ("id", "name", "kind")}
-        return {"user": self.user, "role": self.role, "device": device, "home": self.via == "local"}
+        body = {"user": self.user, "role": self.role, "device": device, "home": self.via == "local"}
+        if not self.trusted and self._full_account():   # its presence tells an app it may show the profile
+            body["email"] = self.app.users.email(self.user)
+        return body
+
+    def _need_profile(self):
+        """A signed-in account that may change itself. 403, not 401: an app takes 401 as signed out."""
+        if self.trusted:   # at home without a sign-in there is no account to change
+            self.close_connection = True   # the body is left unread
+            raise ApiError(403, "sign in to change your account")
+        self._need_full_account()
+
+    def h_client_me_update(self):
+        self._need_profile()
+        email = self._body_object(limit=64 * 1024).get("email")
+        return {"email": self._users_call(self.app.users.set_email, self.user, email)}
+
+    def h_client_me_password(self):
+        self._need_profile()
+        body = self._body_object(limit=64 * 1024)
+        ip = self.client_address[0]
+        if not self.app.fails.attempt(ip):   # a stolen token must not be a way to guess the password
+            raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
+        def sign_out_others():
+            self._sign_out(self.user, session=None if self.device else self._cookie(authmod.COOKIE),
+                           device=self.device and self.device["id"])
+        try:
+            name = self.app.users.change_password(self.user, body.get("current"), body.get("password"), sign_out_others)
+        except ValueError as exc:   # the new one is refused before the current one is looked at
+            self.app.fails.refund(ip)
+            raise bad_request(str(exc))
+        except Exception:   # a failed write, with the right password
+            self.app.fails.refund(ip)
+            raise
+        if not name:
+            raise ApiError(403, "The current password is wrong.")
+        self.app.fails.refund(ip)
+        return {}
 
     def _need_device_or_home(self):
         """The profiles are for a device, and at home for a device about to get its token. Not for a browser."""

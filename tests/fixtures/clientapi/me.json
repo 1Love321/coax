@@ -6,5 +6,6 @@
     "name": "Sam's phone",
     "kind": "app"
   },
-  "home": false
+  "home": false,
+  "email": "sam@example.com"
 }

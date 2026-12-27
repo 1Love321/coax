@@ -152,8 +152,8 @@ class LinkApiTests(ClientApiCase):
                 def late(*args, **kwargs):   # _identify has passed; the password changes now
                     real = getattr(*step)
 
-                    def ended(name):
-                        real(name)
+                    def ended(name, *keep):
+                        real(name, *keep)
                         if not done:
                             done.append(approve(*args, **kwargs))
                             self.poll(link)
