@@ -143,7 +143,7 @@ class StubSession:
 class StubHub:
     def __init__(self, get_config):
         self.get_config = get_config
-        self.closed = []
+        self.closed, self._limited = [], {}
         self.chunks = [b"G" * 188 * 10] * 5
 
     at_limit = False
@@ -157,8 +157,7 @@ class StubHub:
                 return (None, True) if self.at_limit else (StubSession(self.chunks, self), False)
         return None, False
 
-    def view(self, uuid, ip, ua, limited=False):
-        self.limited = limited
+    def view(self, uuid, ip, ua):
         return self.tune(uuid, ip, ua)
 
     def open(self, uuid, ip, ua):

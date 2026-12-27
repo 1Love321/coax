@@ -250,10 +250,14 @@ Follows ah4c (one engine, one line slot, kill then release), except that a strea
 Dec 27, 2026 (`share.py`). It never ends a stream on its own while a viewer is connected:
 - **Sharing.** `h_stream` asks `Hub.view`, which gives a `share.Viewer`. `_playing_for` finds a session to join: one
   playing the very stream this tune would pick, or for a game channel any stream marked `sure` (one of the user's own
-  channels lists the game, or the match has evidence) that is not blocked. Never a session with a quality limit, one
+  channels lists the game, or the match has evidence) that is not blocked. Never a session
   read as HLS, one in trouble (`_takes`), or a browser watch. A channel Channels DVR is due to record now
   (`viewers.recorded`, asked only when there is something to join) tunes its own stream and shares only when no line
   is free.
+- **A quality limit is the viewer's, not the session's.** A limited `share.Viewer` has a `LimitedEngine` beside it: `tsloop.py`
+  with `COAX_LIMIT`, reading that viewer's place in the shared stream (`Viewer.tap`) from `/internal/viewers/<key>` (loopback
+  only). It has no line, no backups (its channel id is not a number) and no reserve of its own (`RES` 0), is in no list of
+  sessions, and charges nothing to a stream. It ends with its viewer or with the shared stream.
 - There is no pump thread: the viewer that has read everything pulls the next chunk out of `Session.iter_bytes`. One
   viewer alone holds the engine back as before; with others, one `share.MAX_BYTES` behind is dropped alone. A joiner
   starts at a keyframe at least `share.START` seconds back in the buffer, with the PAT and PMT sent first.
@@ -445,8 +449,8 @@ threads). `hlsloop.py` is the recommended path.
     before it reaches a live server (`-map 0:a:0` with a short probe crash-looped a live stream).
 - **Quality limits** (`quality.py`): `server._limit()` takes the lower of Settings' `quality.home`/`quality.away` and the
   address's `max_height`/`max_kbps` (home: only with a device token; away: everyone; 400 before any line is taken) and
-  `Session.limit_to` holds the connection to it for good. The hub passes `COAX_LIMIT="<height>:<kbps>"` (0: not set) to every
-  engine of the session, transcoded at `1080p60` when Settings have no preset. Without a limit the variable is absent and the
+  `Viewer.limit_by` holds that connection to it. The hub passes `COAX_LIMIT="<height>:<kbps>"` (0: not set) to the
+  viewer's own engine only (`LimitedEngine`, see The hub), transcoded at `1080p60` when Settings have no preset. Without a limit the variable is absent and the
   engine's commands are what they were (a hash in `tests/test_quality_engine.py` pins them all).
   - `STEPS` are the rungs under the limit; `kbps` is the whole stream, and `video_kbps` takes out sound, MPEG-TS and rate
     control overshoot. The audio codec, layout and rate (`AOUT`) are chosen once per connection: a player froze 11 s on a
@@ -456,11 +460,12 @@ threads). `hlsloop.py` is the recommended path.
     never counts. Only the step that failed last and the better ones wait longer than a minute, and only a
     calm minute there ends that (`failed`). The writer sees `VIEWER.step` change (`qstep`) and restarts the encoder at the next keyframe, as the refill does. `h_stream` gives a
     limited viewer's socket a small send buffer, or seconds of video would hide a slow link.
-  - A saved Settings change goes to every stream playing (`App.relimit`, `Session.relimit`, each with the place and address
+  - A saved Settings change goes to every viewer (`App.relimit`, `share.Viewer.relimit`, each with the place and address
     limits it was opened with). A limited engine reads the new limit from its stdin (`quality.listen`) and steps to it; a
-    lifted limit is `quality.OPEN` until the next tune. An unlimited engine is replaced as for a hand switch and goes on from
-    the old one's output end (`copy` in the state file: it passed through, on the provider's clock). The connection ends
-    instead when the player would get another codec or sound layout, or had a choice of audio tracks (`input_tracks`).
+    lifted limit is `quality.OPEN` until the next tune. A viewer who had no limit gets a `LimitedEngine` in the middle of the
+    stream: `go_on` writes it a state file with the clock and sound the player has had, and it starts at the last keyframe
+    already sent (a few seconds again, never a wait). Only that connection ends instead when the player would get another
+    codec or sound layout, or had a choice of audio tracks (`Hub._sound`).
     An HLS session ends once all its viewers are limited.
   - The step survives an engine restart in the state file (`q`: step, wait, failed step; only with the same limit); a new connection starts at the top.
   - HLS (`/stream/<uuid>.m3u8` and everything under it) is the source's own video, so a limited request gets 404 and the

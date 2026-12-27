@@ -170,7 +170,10 @@ FAILT = 60.0
 QUIET = 4.0
 SIL = 6.0
 RLOW = 4.0
-RES = 20.0
+SHARED = src.startswith(IAPI + "/internal/")   # a viewer's shared stream (hub.LimitedEngine): that one has the reserve, and reconnects
+RES = 0.0 if SHARED else 20.0
+if SHARED:
+    os.environ["no_proxy"] = os.environ["NO_PROXY"] = "127.0.0.1"   # an HTTP_PROXY of the container is no way to this machine
 QMAX = 60.0
 le = {}
 pd = 0.04
@@ -1768,7 +1771,7 @@ def conn(r):
                 gate = None
                 t0 = mono()
                 continue
-        if mono() - got > STALL + 2 and mono() - t0 > STALL + 2 and (not dr):
+        if mono() - got > STALL + 2 and mono() - t0 > STALL + 2 and (not dr) and not SHARED:
             raise ValueError("no new video for %ds" % (mono() - got))
         if media > 0 and mode is not None and (not pend):
             nm = mono()
@@ -1784,7 +1787,7 @@ def conn(r):
                 if dg > 4:
                     lrf = nm
                     raise ValueError("provider fell %.0fs behind live on this connection and the reserve is down to %.1fs; reconnecting for a fresh burst" % (dg, cu))
-        if media > 0:
+        if media > 0 and not SHARED:
             mh.append((mono(), media, ta))
             while mh[0][0] < mono() - 20:
                 mh.popleft()

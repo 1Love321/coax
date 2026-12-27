@@ -1761,12 +1761,13 @@ and so are Channels DVR and Plex on the same channel.
 - A viewer gets the stream their own channel would have started on, never a lower choice because someone else has it
   open. A game channel is less strict: it takes any stream known to have the game.
 - The new viewer starts a few seconds behind live, out of what coax has already received.
-- The stream runs until the last viewer leaves. A viewer whose connection is too slow is dropped without disturbing
-  the others.
+- The stream runs until the last viewer leaves. A viewer whose connection is too slow, or who pauses for long while
+  others watch, is disconnected without disturbing the others.
 - The Status page shows one card with everyone on it. *Stop stream* and *Switch* act on all of them.
 - When Channels DVR tunes a channel to record it, it gets a stream of its own; if no line is free, it shares. Others can
   still join the recording's stream, and a *Switch* then changes the recording too.
-- Not shared: a stream with a quality limit, a stream sent as HLS with a viewer who gets MPEG-TS, the Guide page's
+- A viewer with a quality limit shares too: coax makes the smaller version from the shared stream, for them alone.
+- Not shared: a stream sent as HLS with a viewer who gets MPEG-TS, the Guide page's
   browser player, and protected channels in coax's apps.
 
 ### Tuner sharing
@@ -2824,12 +2825,15 @@ Pick one on the *Settings* page, under *Transcode*. Every channel leaves coax in
   below 3 Mbps half the frame rate) and comes back up a step after each calm minute. A step the connection could not hold is
   tried again later, after 10 minutes at most.
   The change happens in the running stream, without a new connection to the provider. Pausing does not lower the quality.
-- **A change you save reaches the streams playing now.** A stream that had no limit skips about 2 seconds, or stops for a
-  moment while the app connects again when its sound or picture has to change format.
-- **A limited stream is always transcoded,** once for each viewer, even with Transcode off, so every limited viewer
-  costs one encode. The sound keeps one format for the whole stream: Dolby Digital 5.1 when that setting is on and the limit is
+- **A limit is of one viewer, never of the stream.** coax takes the stream from the provider once, at full quality, and
+  encodes it again for the viewer who has the limit. Everyone else on the same stream keeps full quality.
+- **A change you save reaches the streams playing now.** Nobody else notices. A viewer who had no
+  limit sees the last few seconds again; only when their sound or picture has to change format does the app have to connect
+  again.
+- **Every limited viewer costs one encode,** even with Transcode off, and on top of the stream's own encode with Transcode
+  on. The sound keeps one format for the whole stream: Dolby Digital 5.1 when that setting is on and the limit is
   at least 3 Mbps or 720p, else AAC stereo.
-- **Closed captions stay.** The captions carried in the picture (CEA-608 and 708) are in the limited stream too. A separate
+- **Closed captions stay.** The captions carried in the picture (CEA-608 and 708) are in the limited version too. A separate
   subtitle track of the provider's (DVB subtitles, for one) is not, as with any transcoded channel.
 - **Not limited:** *Watch* in the browser (at home and away, also when you open it in VLC), and channels a
   device plays straight from the source because they are encrypted.

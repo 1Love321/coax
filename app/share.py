@@ -7,8 +7,13 @@ it, a viewer that falls MAX_BYTES behind is dropped alone. A new viewer starts a
 buffer, which takes nothing from the engine's reserve. The hub decides who joins what (Hub._playing_for)."""
 
 import collections
+import logging
 import threading
 import time
+
+from app.engine import quality
+
+log = logging.getLogger("coax.hub")
 
 HISTORY = 12.0            # seconds kept for the next viewer: longer than the keyframe distance of a 10 s HLS segment
 START = 4.0               # a new viewer starts at the last keyframe at least this far back, so its player has a buffer
@@ -109,14 +114,15 @@ class Share:
             self.viewers.append(viewer)
             return True
 
-    def place(self, viewer):
-        """Move a viewer that joined to where it starts."""
+    def place(self, viewer, at=None):
+        """Move a viewer to where it starts: the last keyframe up to `at`, by default START seconds back."""
         with self.cond:
             chunks = list(self.chunks)
-        if not chunks:
-            return
+            if not chunks:
+                return
+            viewer.at = chunks[0][0]      # keeps the buffer until its place is found
         base, now = chunks[0][0], time.monotonic()
-        target = next((at for at, t, _ in reversed(chunks) if t <= now - START), base)
+        target = next((o for o, t, _ in reversed(chunks) if t <= now - START), base) if at is None else at
         at, viewer.tables = start_point(b"".join(c for _, _, c in chunks), -base % 188, target - base)
         with self.cond:
             viewer.at = base + at
@@ -137,11 +143,11 @@ class Share:
         """Every viewer's connection is gone (Session.client_gone)."""
         return all(v.gone() for v in self.live)
 
-    def read(self, viewer):
-        """The viewer's next bytes, or None when its stream is over."""
+    def read(self, viewer, turn):
+        """The viewer's next bytes, or None when its stream is over or another reader has taken its place (Viewer.taps)."""
         with self.cond:
             while True:
-                if viewer.dropped or viewer not in self.viewers or self.session.closed:
+                if viewer.dropped or viewer.taps != turn or viewer not in self.viewers or self.session.closed:
                     return None
                 if viewer.at < self.end:
                     for at, _, chunk in reversed(self.chunks):
@@ -167,16 +173,24 @@ class Share:
                     self.ended = True
                 else:
                     self._keep(chunk)
-                    viewer.at = self.end     # it read everything before this chunk, and is given the chunk itself
+                    if viewer.taps == turn:
+                        viewer.at = self.end     # it read everything before this chunk, and is given the chunk itself
                 self.cond.notify_all()
         return chunk
+
+    def clock(self, viewer):
+        """The newest decode time this viewer has been sent, or None. Sound and picture are up to a second apart, so the last
+        one sent is not always it."""
+        with self.cond:
+            sent = [(at, c) for at, _, c in self.chunks if at < viewer.at][-64:]
+        times = [t for at, c in sent if (t := quality.last_time(c, -at % 188)) is not None]
+        return max(times, key=lambda t: (t - times[-1] + quality.WR / 2) % quality.WR) if times else None
 
     def _keep(self, chunk):
         now = self.pulled = time.monotonic()
         self.chunks.append((self.end, now, chunk))
         self.end += len(chunk)
-        # A limited stream is never joined: nothing is kept for the next viewer.
-        old = now - (0 if self.session.limit else HISTORY)
+        old = now - HISTORY
         needed = min((v.at for v in self.live), default=self.end)
         while len(self.chunks) > 1 and (self.end - self.chunks[0][0] > MAX_BYTES
                                         or self.chunks[0][1] <= old and self.chunks[1][0] <= needed):
@@ -196,7 +210,8 @@ class Share:
 
 
 class Viewer:
-    """One /stream connection. For the server it is the session: limit_by, iter_bytes, close."""
+    """One /stream connection. For the server it is the session: limit_by, iter_bytes, close. With a quality limit it has an
+    engine of its own (hub.LimitedEngine), which reads the shared stream in its place (tap) and whose output it gets."""
 
     def __init__(self, session, channel_cfg, client_ip, user_agent):
         self.session = session
@@ -207,7 +222,11 @@ class Viewer:
         self.client_ip, self.user_agent = client_ip, user_agent
         self.started_at = time.time()
         self.bytes_out = 0
-        self.asked = None           # Session.viewer of this connection: whose it is, and the limits it asked for
+        self.asked = None           # whose connection it is, and the limits it asked for (server.App.limit_of)
+        self.engine = None          # its LimitedEngine, once it has a quality limit
+        self.taps = 0
+        self.closed = False
+        self._lock = threading.Lock()
         self.client_gone = None     # set by the server: callable, True once this connection closed
         self.joined = False         # it came to a stream that was already playing
         self.at = 0                 # the offset it reads next
@@ -216,14 +235,28 @@ class Viewer:
 
     @property
     def limit(self):
-        return self.session.limit
+        return self.engine and self.engine.limit
 
     def limit_by(self, asked, limit_of):
+        """asked: whose this connection is, limit_of(*asked): the quality limit it has by the Settings of now."""
         self.asked = asked
-        if not self.joined:
-            self.session.limit_by(asked, limit_of)
-        elif limit_of(*asked):
-            self.drop()      # Settings limited it since the hub looked: its next connection gets a stream of its own
+        self.relimit(limit_of)
+
+    def relimit(self, limit_of):
+        with self._lock:
+            limit = limit_of(*self.asked) if self.asked and not self.closed else None
+            if self.engine:
+                self.engine.relimit(limit)
+            elif limit:
+                self.engine = self.session.hub.limited(self, limit)
+                if self.engine is None:
+                    log.info("[%s] %s has a quality limit now, and its player would get another format: ending its connection",
+                             self.name, self.client_ip)
+                    self.drop()
+
+    def over(self):
+        """The stream has ended for this viewer."""
+        return self.dropped or self.session.closed or self.session.share.ended
 
     def gone(self):
         try:
@@ -237,13 +270,39 @@ class Viewer:
             self.dropped = True
             self.session.share.cond.notify_all()
 
-    def iter_bytes(self):
-        while (data := self.session.share.read(self)) is not None:
+    def tap(self):
+        """The viewer's bytes of the shared stream. A newer reader (its engine was started again) ends an older one."""
+        with self.session.share.cond:
+            self.taps += 1
+            mine = self.taps
+        while (data := self.session.share.read(self, mine)) is not None:
             if self.tables:
                 data, self.tables = self.tables + data, b""
-            self.bytes_out += len(data)
             yield data
+
+    def iter_bytes(self):
+        if self.engine is None:
+            for data in self.tap():
+                self.bytes_out += len(data)
+                yield data
+                if self.engine:         # Settings limited it: its engine goes on from the last keyframe it got, not the next one
+                    pad = b"\xff" * (-self.at % 188)
+                    self.engine.go_on(self.session.share.clock(self))
+                    self.session.share.place(self, self.at)
+                    if pad:
+                        yield pad
+                    break
+        if self.engine:
+            for data in self.engine.iter_bytes():
+                if self.over():
+                    return
+                self.bytes_out += len(data)
+                yield data
 
     def close(self):
         """The connection is over. The last one closes the session: the engine dies, then the line is released."""
         self.session.hub.leave(self)
+        with self._lock:
+            self.closed, engine = True, self.engine
+        if engine:
+            engine.close()

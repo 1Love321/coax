@@ -29,6 +29,8 @@ As built (`app/share.py`, `Hub.view`, AGENTS.md "The hub"). What the draft had d
 - Recordings are looked up in Channels DVR's schedule (`/dvr/jobs`) at the tune, which does not depend on what its
   activity shows yet. A recording that starts later on a channel already sharing is extended by the shared engine.
 - A recording shares when no line is free: worse than its own stream, better than none.
+- A quality limit belongs to the viewer: a limited one shares like anyone, and an engine of their own encodes the shared
+  stream again for them (AGENTS.md "The hub").
 - Not built: an MPEG-TS viewer joining a direct HLS session by reading its segments. Both Dec 26 plays were MPEG-TS.
 
 ## Part 2: a game channel is your own channel

@@ -12,8 +12,13 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 
+from app import config as configmod
+from app import hub as hubmod
+from app import server
+from tests.fixtures.hub.support import channel, config, provider
 from tests.test_engine_adapt import ENGINE_DIR
 
 FFMPEG = shutil.which("ffmpeg")
@@ -211,6 +216,42 @@ class LimitInTheEnginesTest(unittest.TestCase):
         picture, sound = self.cut("ts/map.m3u8")        # MPEG-TS goes on where it was, EXT-X-MAP or not
         self.assertLess(sound, 0.5)
         self.assertLess(picture, 2.2)                   # copied from the next keyframe on
+
+    def test_a_limit_set_while_a_shared_stream_plays(self):
+        """The whole way: hub, server and both engines. The player's sound and picture go on, on one clock."""
+        os.environ["COAX_CONFIG"], before = self.config, os.environ.get("COAX_CONFIG")
+        self.addCleanup(lambda: os.environ.update(COAX_CONFIG=before) if before else os.environ.pop("COAX_CONFIG"))
+        cfg = {**configmod.default_config(), **config([provider("p1", 1)], [channel(1, [("p1", "a")])], transcode="off")}
+        hub = hubmod.Hub(lambda: cfg, stream_url=lambda *_a: self.base + "ts/live.m3u8")
+        self.addCleanup(hub.shutdown)
+        web = server.make_server(server.App(types.SimpleNamespace(get=lambda: cfg, data_dir=self.dir), hub), "127.0.0.1", 0)
+        self.addCleanup(web.server_close)
+        self.addCleanup(web.shutdown)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        hub.port = web.server_address[1]
+        Feed.begun = time.monotonic()
+        viewer, _full = hub.view("uuid-1", "ip", "ua")
+        self.addCleanup(viewer.close)
+        viewer.limit_by(("home", ()), lambda *_a: None)
+        read, write = os.pipe()
+
+        def play():
+            with open(write, "wb", 0) as out:
+                for chunk in viewer.iter_bytes():
+                    out.write(chunk)
+        threading.Thread(target=play, daemon=True).start()
+        proc = types.SimpleNamespace(stdout=open(read, "rb"), stderr=[], poll=lambda: None)
+        out = Output(proc)
+        out.wait(lambda: len(out.times) > 90 and viewer.session.input_fmt)
+        shared, had = viewer.session.proc, len(out.times)
+        hub.relimit(lambda *_a: (0, 1000))
+        out.wait(lambda: viewer.engine and viewer.engine.quality and len(out.times) > had + 150)
+        self.assertFalse(viewer.dropped)
+        self.assertIs(viewer.session.proc, shared)
+        self.assertEqual(out.sound, sorted(out.sound))
+        shown = sorted(out.times)
+        self.assertLess(max(b - a for a, b in zip(shown, shown[1:])), 0.4)
+        self.assertLess(max(max(out.times[:k + 1]) - t for k, t in enumerate(out.times)), 0.3)     # out of order only as encoded
 
     def test_mpegts(self):
         self.play("tsloop", "live.ts")

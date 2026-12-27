@@ -28,11 +28,12 @@ class SharedCase(unittest.TestCase):
         self.addCleanup(h.shutdown)
         return h
 
-    def play(self, h, n, limited=False, delay=0.0):
+    def play(self, h, n, limit=None, delay=0.0):
         """A viewer of channel n that is reading, past its first bytes."""
-        v, full = h.view("uuid-%d" % n, "10.0.0.%d" % n, "app", limited=limited)
+        v, full = h.view("uuid-%d" % n, "10.0.0.%d" % n, "app")
         if v is None:
             return v, full
+        v.limit_by((n, ()), lambda *a: limit)
         r = Reader(v, delay)
         r.start()
         self.assertTrue(wait_for(lambda: r.bytes > 188 * 200))
@@ -91,28 +92,26 @@ class JoinTests(SharedCase):
                 two, _ = self.play(h, 2)
                 self.assertEqual(two.session is one.session, sure)
 
-    def test_a_stream_in_trouble_or_limited_takes_no_one(self):
+    def test_a_stream_in_trouble_takes_no_one(self):
         h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a")])])
         one, _ = self.play(h, 1)
         s = one.session
         cands = list(h._candidates(self.cfg["channels"][1], h._providers(self.cfg)))
         self.assertEqual(h._playing_for(self.cfg["channels"][1], cands), (s, ("p1", "a")))
-        for field, value in (("reserve_empty", True), ("had_video", False), ("limit", (720, 0)), ("hls_last_seen", 1.0),
+        for field, value in (("reserve_empty", True), ("had_video", False), ("hls_last_seen", 1.0),
                              ("switch_msg", "x")):
             with self.subTest(field), mock.patch.object(s, field, value, create=True):
                 self.assertIsNone(h._playing_for(self.cfg["channels"][1], cands))
         now = time.monotonic()
         def takes(**kw):
             left = {"pulled": now, "ended": False, "live": [1], **{k: kw.pop(k) for k in list(kw) if k in ("pulled", "ended", "live")}}
-            return h._takes(mock.Mock(**{"closed": False, "had_video": True, "limit": None, "hls_last_seen": None, "no_video": 0.0,
+            return h._takes(mock.Mock(**{"closed": False, "had_video": True, "hls_last_seen": None, "no_video": 0.0,
                                          "reserve_empty": False, "locking": False, "switch_msg": None,
                                          "share": mock.Mock(**left), **kw}))
         self.assertTrue(takes())
         for kw in ({"no_video": 60.0}, {"pulled": now - 60}, {"ended": True}, {"live": []}, {"closed": True}):
             with self.subTest(kw):                                   # pulled: its one viewer is paused
                 self.assertFalse(takes(**kw))
-        two, _ = self.play(h, 2, limited=True)
-        self.assertIsNot(two.session, s)
 
     def test_a_first_choice_a_browser_watch_holds_is_still_the_first_choice(self):
         h = self.hub([provider("p1", 1), provider("p2", 1)],
@@ -203,17 +202,77 @@ class SlowViewerTests(SharedCase):
 
 
 class LimitTests(SharedCase):
-    def test_a_limit_set_later_ends_only_that_viewer(self):
-        h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a")])])
+    def test_a_limit_is_of_one_viewer_and_ends_nobody(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a")]), channel(3, [("p1", "a")])])
         limits = {}
         one, r1 = self.play(h, 1)
-        two, r2 = self.play(h, 2)
-        one.limit_by((None, ()), lambda *a: None)
-        two.limit_by(("away", ()), lambda *a: None)
-        limits["away"] = (720, 0)
-        h.relimit(lambda place, asked: limits.get(place))
-        self.assertTrue(r2.finished.wait(5))
-        self.assertEqual((one.session.closed, one.session.limit, r1.finished.is_set()), (False, None, False))
+        two, r2 = self.play(h, 2, limit=(480, 0))                  # joins, with an engine of its own beside the shared one
+        three, r3 = self.play(h, 3)                                # and is no obstacle to the next one
+        s, proc = one.session, one.session.proc
+        self.assertEqual({v.session for v in (one, two, three)}, {s})
+        self.assertEqual((self.used(h), self.eng.count(), two.limit), (1, 2, (480, 0)))
+        limits[3] = (720, 0)
+        with mock.patch.object(h, "_sound", return_value=["aac", 2, "stereo"]), \
+                mock.patch.object(s.share, "clock", return_value=100.0):
+            h.relimit(lambda place, asked: limits.get(place))      # three gets one, two loses it
+            self.assertTrue(wait_for(lambda: three.engine.proc is not None))
+        had = [r.bytes for r in (r1, r2, r3)]
+        self.assertTrue(wait_for(lambda: all(r.bytes > n + 188 * 200 for r, n in zip((r1, r2, r3), had))))
+        self.assertEqual((one.limit, two.limit, three.limit), (None, (2160, 0), (720, 0)))
+        self.assertIs(s.proc, proc)
+        self.assertEqual((self.used(h), s.restarts), (1, []))
+        engines = [two.engine, three.engine]
+        r3.stop()
+        self.assertTrue(r3.finished.wait(5))
+        self.assertEqual(list(h._limited.values()), [two])
+        s.close()                                                  # the Stop button: a limited viewer ends with the stream
+        for r in (r1, r2):
+            self.assertTrue(r.finished.wait(5))
+        self.assertEqual((h._limited, [e.proc for e in engines], self.used(h)), ({}, [None, None], 0))
+
+
+class PlaceTests(unittest.TestCase):
+    def setUp(self):
+        self.session = mock.Mock(closed=False)
+        self.share = share.Share(self.session)
+        self.viewer = share.Viewer(self.session, {}, "ip", "ua")
+        self.session.share, self.share.viewers = self.share, [self.viewer]
+
+    def test_a_reader_whose_place_was_taken_moves_nothing(self):
+        """A limited viewer's engine is started again while the old one's request waits for the stream."""
+        def output():
+            new = self.viewer.tap()
+            self.session.iter_bytes = None
+            self.share.pulling, self.share.ended = False, True      # the new one finds nothing yet
+            next(new, None)
+            self.share.ended = False
+            yield b"G" * 188
+        self.session.iter_bytes = output
+        next(self.viewer.tap())
+        self.assertEqual((self.viewer.at, self.share.end), (0, 188))
+
+    def test_its_place_stays_in_the_buffer_while_it_is_looked_for(self):
+        self.share.chunks.extend((k * 188, 0.0, bytes([k]) * 188) for k in range(4))
+        self.share.end = self.viewer.at = 4 * 188
+
+        def scan(_data, _first, _target):
+            self.share._keep(b"x" * 188)        # another viewer's pull: all four are old enough to go
+            return 2 * 188, b""
+        with mock.patch.object(share, "start_point", scan):
+            self.share.place(self.viewer, self.viewer.at)
+        self.assertEqual(self.share.read(self.viewer, 0), b"\x02" * 188)
+
+    def test_a_limited_viewer_goes_on_where_it_was(self):
+        """Others have read further: their place is not its place, and the clock is the newest of sound and picture."""
+        self.share.chunks.extend((k * 188, time.monotonic(), bytes([k]) * 188) for k in range(9))
+        self.share.end, self.viewer.at = 9 * 188, 4 * 188
+        with mock.patch.object(share, "start_point", side_effect=lambda data, first, target: (target, b"")):
+            self.share.place(self.viewer, self.viewer.at)
+        self.assertEqual(self.viewer.at, 4 * 188)
+        with mock.patch.object(share.quality, "last_time", side_effect=lambda c, _start: [5.0, None, 6.2, 5.9][c[0]]):
+            self.assertEqual(self.share.clock(self.viewer), 6.2)
+        with mock.patch.object(share.quality, "last_time", side_effect=lambda c, _start: [share.quality.WR - 1, None, 0.3, 0.1][c[0]]):
+            self.assertEqual(self.share.clock(self.viewer), 0.3)
 
 
 class MoveTests(SharedCase):

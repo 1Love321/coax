@@ -1482,6 +1482,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", HDHR_ROOT, "h_hdhr_root", "machine"),
         ("GET", r"/internal/channels/(\d+)/streams/?", "h_internal_streams", "machine"),
         ("GET", r"/internal/channels/(\d+)/?", "h_internal_channel", "machine"),
+        ("GET", r"/internal/viewers/([0-9a-f]{32})", "h_internal_viewer", "machine"),
         ("GET", r"/api/config", "h_config_get", "manager"),
         ("PUT", r"/api/config", "h_config_put", "manager"),
         ("GET", r"/api/event-leagues", "h_event_leagues", "manager"),
@@ -3147,8 +3148,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(503, "stream hub is not running")
         viewer = self._viewer()      # a bad limit takes no line
         # One attempt says both: the session, or why there is none (every line taken is the stream limit).
-        session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""),
-                                 limited=self.app.limit_of(*viewer) is not None)
+        session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
         if session is None:
             if full:
                 return self._stream_limit()
@@ -3658,6 +3658,23 @@ class Handler(BaseHTTPRequestHandler):
         channel, others = self._engine_channels(self.app.store.get(), int(channel_id))
         return {"id": channel["id"], "uuid": channel["uuid"], "name": channel["name"],
                 "number": channel["number"], "shared": [c["uuid"] for c in others]}
+
+    def h_internal_viewer(self, key):
+        """The shared stream for the engine of one viewer with a quality limit (hub.LimitedEngine)."""
+        viewer = self.app.hub and self.app.hub._limited.get(key)
+        if not viewer or viewer.over():
+            raise ApiError(404, "no such viewer")
+        self.close_connection = True
+        self._stream_socket()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp2t")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for chunk in viewer.tap():
+                self.wfile.write(chunk)
+        except OSError:
+            pass     # its engine ended or was started again
 
     def _engine_instance(self):
         """Which of a channel's engines asks (Session.engine), or None from one that does not say."""

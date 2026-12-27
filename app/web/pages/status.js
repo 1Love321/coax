@@ -268,7 +268,7 @@ function viewerHtml({ c, d }) {
   return `<div class="viewer-row" title="${esc(c.name ? "Watching through Channels DVR" : c.user_agent || "")}">
     ${d ? brandIcon(d.brand) : icon("users", 'class="brand-ic"')}
     <div class="viewer-who">${c.name ? `<span><b>${esc(c.name)}</b>${about ? ` <span class="faint">${esc(about)}</span>` : ""}</span>` : ""}
-      <span><span class="num">${esc(c.ip)}</span>${conn ? ` <span class="faint">${conn}</span>` : ""}</span>${c.channel ? `<span class="faint">On ${esc(c.channel)}</span>` : ""}${viewerAbout(c.host, c.location)}
+      <span><span class="num">${esc(c.ip)}</span>${conn ? ` <span class="faint">${conn}</span>` : ""}</span>${c.channel ? `<span class="faint">On ${esc(c.channel)}</span>` : ""}${c.quality ? `<span class="faint">Limited to ${esc(c.quality)}</span>` : ""}${viewerAbout(c.host, c.location)}
       ${d ? `<span class="row row-wrap" style="gap:6px">${playBadges(d)}</span>` : ""}</div>
     ${d ? dvrStopButton(d) : ""}</div>`;
 }

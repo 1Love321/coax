@@ -217,8 +217,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   held two connections to one source stream for hours, on NFL Network and on that game's channel. Now a tune joins a
   stream that is already playing when it is the one the tune would pick (for a game channel: any stream sure to have
   the game), whoever opened it: Channels DVR, an app, Plex. A recording gets its own stream while a line is free. Not
-  shared: a stream with a quality limit, HLS and MPEG-TS viewers of one channel, a browser watch, a protected (DRM)
-  play.
+  shared: HLS and MPEG-TS viewers of one channel, a browser watch, a protected (DRM)
+  play. A quality limit is the viewer's, never the stream's (the maintainer, Dec 27): the shared stream comes from the
+  provider once and unlimited, and coax encodes it again for that viewer alone.
 - **Auto-match suggestions are a holding pattern, never approval.** Checked suggestions are kept (on the server,
   across reloads, devices and restarts) until Save or Discard; nothing applies them for you. The old autosave
   that applied checked items was removed (it approved checked items instead of just keeping them
@@ -749,6 +750,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - two of the user's own channels airing one game on different source streams, each picked by hand, are two streams;
   - a Switch moves everyone on the stream, a recording included (one others joined, one that started on a channel already
     shared, or one that found no free line);
+  - a limited viewer costs an encode of their own, with Transcode on a second one; with Transcode off the shared stream
+    passes through, so it does not fail over once video has flowed, for a limited viewer either;
+  - the limited viewer's engine (Dec 27) was run with ffmpeg 8.1.3 on a Mac, on the CPU only: no GPU, no player;
   - in passthrough a viewer who is left on a stream its channel does not have stays there when the formats differ.
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real
   engine, a local 4 s HLS feed, a 24 s feed pause), never on a Channels DVR. Not tested on a player: the
