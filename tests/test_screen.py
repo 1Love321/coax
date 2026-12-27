@@ -150,6 +150,7 @@ class ScreenHubTests(unittest.TestCase):
         s = self.play([("p1", "a"), ("p2", "b")])
         shown = self.shown("Retune this channel to switch to its backup stream.")
         self.assertEqual(shown.title, "This stream stopped")
+        self.assertTrue(s.retune)
         self.assertIn("HTTP 403 (Forbidden)", shown.said[-1])
         self.assertNotIn("secret", "".join(shown.said))
         self.assertAlmostEqual(shown.start, 10.1)
@@ -163,8 +164,11 @@ class ScreenHubTests(unittest.TestCase):
     def test_mid_show_without_a_backup_then_video_again(self):
         s = self.play([("p1", "a")])
         shown = self.shown("No backup source was found. coax keeps trying.")
+        self.assertFalse(s.retune)
+        s.reserve_empty = True
         open(self.d + "/back", "w").close()
         self.assertTrue(wait_for(lambda: pes(99.0) in self.got, 10))
+        self.assertFalse(s.reserve_empty)       # or nobody could join it now
         self.assertTrue(shown.stopped)
         self.assertIsNone(s.screen)
         starts = self.starts()

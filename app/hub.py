@@ -431,6 +431,7 @@ class Session:
         self.share = share.Share(self)
         self.proc = None
         self.screen = None          # the message shown in place of the video (app/screen.py)
+        self.retune = False         # the message says to tune again (Hub._explain)
         self.screen_failed = False  # it could not be made: null packets, as without it
         self.out_end = None         # where the message ended on the output's clock, for the next engine
         self.head = bytearray()     # the first output of the newest engine with video, and the newest output:
@@ -807,7 +808,7 @@ class Session:
             if self.closed:
                 shown.stop()
                 return
-            self.screen = shown
+            self.screen, self.retune = shown, False
         log.warning("[%s] no video for %.0fs; showing a message: %s", self.name, self.no_video, why)
         self.event("error", "No video; showing a message on screen: %s" % why, "warn")
         threading.Thread(target=self.hub._explain, args=(self, shown), daemon=True, name="coax-screen-%s" % self.channel_id).start()
@@ -992,6 +993,7 @@ class Session:
                     log.warning("[%s] no video for %.0fs; retuning with a fresh engine", self.name, DEAD_TIMEOUT)
                     self.event("restart", "No video for %.0fs; retuned with a fresh connection" % DEAD_TIMEOUT, "warn")
             elif why == "back" and not self.switch_msg:
+                self.reserve, self.reserve_empty = None, False      # the stuck engine's, and it would keep new viewers out
                 self.stuck_on = None    # or a new engine slow to start would bring the message back, and so on
                 said = "a recording started" if self.recording else "it failed" if self.screen_failed else "video is back"
                 if said == "video is back":
@@ -2030,6 +2032,7 @@ class Hub:
                                        True: "Retune this channel to switch to its backup stream.",
                                        None: "This channel has a backup stream, but coax cannot check it now. Retune this channel to try it.",
                                        False: "No backup source was found. coax keeps trying."}[found]))
+                session.retune = back or found is not False
                 if text != said:
                     shown.say(text)
                     said = text
@@ -2492,11 +2495,10 @@ class Hub:
 
     def _end_message(self, channel_cfg):
         """A viewer who tunes again, as the message on screen says to, needs its line, which the others still on the message
-        hold. They have no picture, and their next tune joins this one. Not a message that gives no reason to tune again,
-        or two players on a dead channel would end each other's for ever. True when a line may be free now."""
-        now = time.monotonic()
+        hold. They have no picture, and their next tune joins this one. Not a message that does not say so: it ends by
+        itself, and two players on a dead channel would end each other's for ever. True when a line may be free now."""
         with self._lock:
-            ending = [s for s in self._sessions if s.screen is not None and (s.had_video or now - s.back_at < 10)
+            ending = [s for s in self._sessions if s.screen is not None and s.retune
                       and any(str(v.channel_id) == str(channel_cfg.get("id")) for v in s.share.live)]
         for s in ending:
             log.info("[%s] tuned again: ending the message the other viewers still have", s.name)

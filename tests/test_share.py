@@ -68,18 +68,18 @@ class AsSentTests(SharedCase):
 class MessageTests(SharedCase):
     """The message on screen, when the stream has several viewers."""
 
-    def shown(self, h, had_video=True):
+    def shown(self, h, retune):
         """A session with two viewers and its message up."""
         v, r = self.play(h, 1)
         other, o = self.play(h, 1)
         s = v.session
         self.assertIs(other.session, s)
-        s.screen, s.had_video = mock.Mock(fd=os.open(os.devnull, os.O_RDONLY), read=lambda: b""), had_video
+        s.screen, s.retune = mock.Mock(fd=os.open(os.devnull, os.O_RDONLY), read=lambda: b""), retune
         return s, r, o
 
     def test_tuning_again_gets_the_line_the_other_viewer_still_holds(self):
         h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a"), ("p1", "b")]), channel(2, [("p1", "b")])])
-        s, first, second = self.shown(h)
+        s, first, second = self.shown(h, True)
         self.assertIsNone(h.view("uuid-2", "ip", "app")[0])        # another channel's tune ends nothing
         self.assertFalse(s.closed)
         first.stop()
@@ -92,15 +92,12 @@ class MessageTests(SharedCase):
         self.assertEqual(self.used(h), 1)
         again.close()
 
-    def test_two_players_on_a_dead_channel_do_not_end_each_others(self):
+    def test_a_message_that_does_not_say_to_tune_again_stays(self):
         h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
-        s, _first, _second = self.shown(h, had_video=False)
+        s, _first, _second = self.shown(h, False)
+        self.assertTrue(s.had_video)
         self.assertIsNone(h.view("uuid-1", "ip", "app")[0])
         self.assertFalse(s.closed)
-        s.back_at = time.monotonic()                               # "The channel is back. Retune this channel to watch it."
-        again, _full = h.view("uuid-1", "ip", "app")
-        self.assertTrue(s.closed)
-        again.close()
 
     def test_a_limited_viewers_own_engine_shows_none_and_looks_for_no_format(self):
         h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])], transcode="off")

@@ -303,7 +303,7 @@ Dec 27, 2026 (`share.py`). It never ends a stream on its own while a viewer is c
   The message never counts as video (`had_video`, `no_video`). The reasons are fixed sentences (`screen.reason`, or the
   one from FastChannels' log), never the engine's line. Not on a session that serves HLS, nor in a browser watch.
   All viewers of the stream see it (a limited one through its own engine). One who tunes again gets the line even while
-  others are still on the message (`Hub._end_message`), unless the channel never played and is not back.
+  others are still on the message, if it says to tune again (`Session.retune`, `Hub._end_message`).
 - While idle it checks whether the DVR closed the socket (`client_gone`, set by the server), so a slot is never
   held for a client that left.
 - Engine log lines carry `[ref xxxxxxxx]` (md5 of the stream URL). The hub maps refs back to (provider, line,
