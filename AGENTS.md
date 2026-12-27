@@ -1110,6 +1110,12 @@ Stream ids, URLs and credentials never reach the browser.
   manifest itself as HLS (`manifest_own`; by its code Amazon's and Hulu's Widevine). This does not wait for FairPlay's own
   manifest check: FastChannels names FairPlay for a whole source, and answers 503 for a channel that has none.
   No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key.
+- The log has one line for each step of a protected play (`_drm_step`: manifest, certificate, license), with the channel,
+  or the id of the recording, and the viewer's address, and why one failed. A name goes in without an address or a login
+  (`_log_name`; "unnamed channel" when nothing is left). A request turned down before its stream is looked for has no line
+  (no such channel or recording, a key system the recording lacks, a broken request). What a player asks for every few seconds
+  (a DASH `manifest update`, a playlist or segment of the `stream` through WARP) is logged only when it fails, the same
+  failure at most once a minute (`Relay.is_news`).
 
 ### Recordings of protected channels (app/recordings/)
 
