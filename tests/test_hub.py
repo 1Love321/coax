@@ -1311,7 +1311,7 @@ class DrmBlameTest(unittest.TestCase):
             def rank(self, *a):
                 return (0, 0.0)
         h.health = Health()
-        h._mark_drm = lambda key, ch: marked.append(key)   # None: not FastChannels', so the caller blocks it
+        h._mark_drm = lambda key, ch: bool(marked.append(key))   # False: not FastChannels', so the caller blocks it
         s = h.open("uuid-1", "ip", "ua")
         h.backup_urls(1)
         ref_b = sorted(hubmod.url_refs("fake://p1/l1/b"))[0]
@@ -1795,6 +1795,15 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         h, s = self.moved_to_an_hls_bridge(backup=True, had_video=True)
         self.assertEqual(s.line_id, "l1")                # its engine and reserve are kept, and it is offered the bridge
         self.assertEqual(h.backup_urls(3)[0], "http://bridge.local:8765/fc/s/a/playlist.m3u8")
+        h.health = mock.Mock(**{"is_blocked.return_value": False, "rank.return_value": (0, 0.0)})   # the playing stream first
+        h._engine_stuck(s)
+        self.assertTrue(wait_for(lambda: not s.auto_switching))
+        self.assertEqual(s.cur_key, ("p9", "a"))
+        with h._lock:
+            h._mark_bad_locked(("p9", "a"))              # the bridge does not answer either
+        h._engine_stuck(s)
+        self.assertTrue(wait_for(lambda: s.cur_key == ("p9", "x")))
+        self.assertEqual((s.line_id, s.fmt), ("bridge-2", "ts"))
 
     def test_the_session_at_the_provider_limit_gives_its_own_slot_for_the_hls_bridge(self):
         for had_video in (False, True):

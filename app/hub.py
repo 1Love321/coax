@@ -1524,6 +1524,8 @@ class Hub:
                                 continue
                             # The stream itself moved to another line (a DRM bridge), so no backup is due.
                             if session.had_video:
+                                if bad:
+                                    continue   # the engine tried it there: no answer
                                 return   # the engine goes there itself, on its reserve
                         # A refreshed bridge can also serve the same channel in the other format.
                         if old != (pid, sid):
