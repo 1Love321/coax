@@ -1140,7 +1140,7 @@ Stream ids, URLs and credentials never reach the browser.
   is no copy. Else 409 with the reason. The same owner and
   stream is refused while the first is still recording; two owners get two recordings.
 - The recorder thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
-  segments with their key lines, starting with the newest 3 and going on by media sequence number. A missing segment
+  segments with their key lines, four tracks at a time (`WORKERS`; one request at a time fell behind a real source), starting with the newest 3 and going on by media sequence number. A missing segment
   and a window that moved past what is saved become a discontinuity. So does a protected segment that arrives later
   without both keys on fMP4 (`hls.on_every_device`): it is not fetched and its key lines are not written; clear segments
   are saved. It asks FastChannels for fresh addresses when a playlist fails or nothing is new for 60 s. It ends at

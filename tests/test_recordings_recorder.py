@@ -215,6 +215,10 @@ class SharedCopyTests(RecorderCase):
         self.source.keys = {0: ()}
         self.assertIsNone(self.copy())
 
+    def test_sound_only(self):
+        self.source.master = [AUDIO + ',URI="a.m3u8"']
+        self.assertIsNone(self.copy())
+
     def test_mpeg_ts_segments(self):
         self.source.inits = {}
         self.assertIsNone(self.copy())
@@ -302,6 +306,23 @@ class PollTests(RecorderCase):
     def test_first_poll_takes_newest_three(self):
         rec_id = self.start()
         self.assertEqual(self.poll(rec_id), recorder.POLL)
+        self.assertEqual(self.saved(rec_id), ["v-103.mp4", "v-104.mp4", "v-105.mp4"])
+        self.assertEqual(self.saved(rec_id, "a0"), ["a-103.mp4", "a-104.mp4", "a-105.mp4"])
+
+    def test_tracks_are_fetched_at_the_same_time(self):
+        # One request at a time took 0.8 s a segment on a real source: 10 tracks were saved at 86% of real time.
+        rec_id, together = self.start(), threading.Barrier(2)
+
+        daemons = set()
+
+        def held(url):
+            if url.split("/")[-1].startswith(("v-103", "a-103")):
+                daemons.add(threading.current_thread().daemon)
+                together.wait(5)   # broken unless the other track's segment is asked for meanwhile
+        self.source.on_fetch = held
+        self.poll(rec_id)
+        self.assertFalse(together.broken)
+        self.assertEqual(daemons, {True})   # a thread still in a request must never hold up coax's exit
         self.assertEqual(self.saved(rec_id), ["v-103.mp4", "v-104.mp4", "v-105.mp4"])
         self.assertEqual(self.saved(rec_id, "a0"), ["a-103.mp4", "a-104.mp4", "a-105.mp4"])
 

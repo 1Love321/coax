@@ -19,6 +19,7 @@ log = logging.getLogger("coax.recordings")
 
 POLL = 4.0                  # seconds between playlist reads
 NEWEST = 3                  # segments a recording starts with
+WORKERS = 4                 # tracks saved at the same time: one request at a time fell behind a real source
 BATCH = 10                  # segments of one track per poll, so a long backlog cannot starve the other tracks
 HOLD = 300                  # seconds a segment that does not come holds up its track before it is skipped
 UNREADABLE_FOR = 300        # seconds a playlist cannot be read before the recording stops
@@ -200,22 +201,31 @@ class _Reader:
         self.systems, self.key_ids = set(rec["systems"]), set(rec["key_ids"])
         self.ask, self.ask_at, self.ask_wait = True, 0.0, POLL
         self.troubles, self.clean = set(), True
+        self.lock = threading.Lock()    # tracks are saved side by side: what they read and then change goes under it
         self.told = False               # the warning about an address inside this network, once per recording
         self.left_out = False           # the warning about segments not every device can play, once per recording
 
     def _fetch(self, url, provider, binary):
         answer = self.owner.fetch(url, provider, binary)
-        if answer[0] == PRIVATE and not self.told:
-            self.told = True
+        if answer[0] == PRIVATE and self._once("told"):
             log.warning("recording %s (%s): the source named an address inside this network", self.id, self.name)
         return answer
+
+    def _once(self, flag):
+        """Whether this warning has not been given yet. It has now."""
+        with self.lock:
+            first = not getattr(self, flag)
+            setattr(self, flag, True)
+        return first
 
     def _trouble(self, text):
         """Logged once until a poll without trouble."""
         self.clean = False
-        if text not in self.troubles:
+        with self.lock:
+            if text in self.troubles:
+                return
             self.troubles.add(text)
-            log.warning("recording %s (%s): %s", self.id, self.name, text)
+        log.warning("recording %s (%s): %s", self.id, self.name, text)
 
     def poll_once(self):
         """Seconds until the next poll, None when the recording is over."""
@@ -299,12 +309,36 @@ class _Reader:
                 self.store.set_target(self.id, track.id, target)
                 track.target = target   # after the write: one that failed is tried again
             new.append((track, track.new(media[0], segments, self.owner.clock.time())))
-        more = [self._save_new(track, segments) for track, segments in new]
+        more = self._side_by_side(new)
         now = self.owner.clock.time()
         self.ask = failed or any(now - track.saved_at >= IDLE for track in self.tracks)
         if not self.ask:
             self.ask_at, self.ask_wait = 0.0, POLL
         return any(more)
+
+    def _side_by_side(self, new):
+        """_save_new of every track, WORKERS at a time; the first error is raised once every thread is back. The threads
+        are daemons (a pool's are not): one still in a request at exit never holds coax up."""
+        todo, more, errors = list(new), [], []
+
+        def work():
+            while todo and not errors:
+                try:
+                    pair = todo.pop()
+                except IndexError:   # another thread took the last one
+                    return
+                try:
+                    more.append(self._save_new(*pair))
+                except BaseException as error:  # noqa: BLE001 - raised below, in the recording's own thread
+                    errors.append(error)
+        threads = [threading.Thread(target=work, daemon=True) for _ in range(min(WORKERS, len(new)))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if errors:
+            raise errors[0]
+        return more
 
     def _track(self, rec, track_id):
         rows = self.store.rows(self.id, track_id)
@@ -369,8 +403,7 @@ class _Reader:
             if track.through >= self.end:
                 return False
             if not hls.on_every_device(segment["keys"], bool(segment["map"])):
-                if not self.left_out:
-                    self.left_out = True
+                if self._once("left_out"):
                     log.warning("recording %s (%s): segments that not every device can play are left out",
                                 self.id, self.name)
                 track.last, track.through, track.gap = number, ended, True
@@ -431,10 +464,11 @@ class _Reader:
         return True
 
     def _learn(self, systems, key_ids):
-        systems, key_ids = self.systems | systems, self.key_ids | key_ids
-        if (systems, key_ids) != (self.systems, self.key_ids):
-            self.store.update(self.id, systems=sorted(systems), key_ids=sorted(key_ids))
-            self.systems, self.key_ids = systems, key_ids
+        with self.lock:
+            systems, key_ids = self.systems | systems, self.key_ids | key_ids
+            if (systems, key_ids) != (self.systems, self.key_ids):
+                self.store.update(self.id, systems=sorted(systems), key_ids=sorted(key_ids))
+                self.systems, self.key_ids = systems, key_ids
 
 
 class Recorders:
