@@ -151,7 +151,7 @@ MATRIX = {
         "POST /api/backups/config-1.json/restore",
         "GET /api/backups/config-1.json",       # the whole config, provider logins included
         "GET /api/users", "POST /api/users", "PUT /api/users/Sam", "DELETE /api/users/Sam",
-        "PUT /api/users/Sam/role",
+        "PUT /api/users/Sam/role", "GET /api/invites", "POST /api/invites", "DELETE /api/invites/0123456789ab",
         "POST /api/users/Sam/app-password", "DELETE /api/users/Sam/app-password", "GET /api/audit",
         "GET /api/log/download", "GET /api/tunnel", "PUT /api/tunnel", "POST /api/tunnel/test",
         "POST /api/tunnel/connect", "POST /api/dvr/maintenance/scan", "POST /api/dvr/clients/remove",

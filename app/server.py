@@ -38,6 +38,7 @@ from app import auth as authmod
 from app import clientapi
 from app import config as configmod
 from app import drmrelay
+from app import invites as invitesmod
 from app import renditions
 from app import viewers
 from app.recordings import hls, recorder
@@ -304,6 +305,7 @@ class App:
         self.started = time.time()
         # sign-in accounts (users.json, outside config)
         self.users = authmod.Users(store.data_dir, lambda: store.get()["access"]["home_device_admin"])
+        self.invites = invitesmod.Invites(store.data_dir)
         store.listeners.append(self._lineup_grants)
         self.sessions = authmod.Sessions(store.data_dir)
         self.devices = authmod.Devices(store.data_dir)
@@ -372,6 +374,7 @@ class App:
         again and a new lineup must not be theirs."""
         for lineup_id in {lu["id"] for lu in old.get("lineups") or []} ^ {lu["id"] for lu in new.get("lineups") or []}:
             self.users.drop_lineup(lineup_id)
+            self.invites.drop_lineup(lineup_id)
 
     @property
     def plex_account(self):
@@ -1435,6 +1438,9 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/users/([^/]{1,600})/profiles", "h_users_profile_add", "admin"),
         ("PUT", r"/api/users/([^/]{1,600})/profiles/([A-Za-z0-9_]+)", "h_users_profile_update", "admin"),
         ("DELETE", r"/api/users/([^/]{1,600})/profiles/([A-Za-z0-9_]+)", "h_users_profile_delete", "admin"),
+        ("GET", r"/api/invites", "h_invites_list", "admin"),
+        ("POST", r"/api/invites", "h_invites_add", "admin"),
+        ("DELETE", r"/api/invites/([0-9a-f]{12})", "h_invites_revoke", "admin"),
         ("GET", r"/api/devices", "h_devices_list", "viewer"),
         ("PUT", r"/api/devices/([A-Za-z0-9]+)", "h_devices_rename", "viewer"),
         ("DELETE", r"/api/devices/([A-Za-z0-9]+)", "h_devices_revoke", "viewer"),   # its own; an admin any
@@ -2351,17 +2357,24 @@ class Handler(BaseHTTPRequestHandler):
         account = self._account_of(urllib.parse.unquote(key))
         uid = account["id"]
         fields = {k: body[k] for k in ("name", "role", "grants", "blocked", "password") if k in body}
-        grants = fields.get("grants")
-        if isinstance(grants, dict) and isinstance(grants.get("lineups"), list):
-            # A lineup since deleted is dropped, not a reason to refuse the save; its id would go to the next one.
-            known = {lu["id"] for lu in self.app.store.get()["lineups"]}
-            fields["grants"] = dict(grants, lineups=[i for i in grants["lineups"] if not isinstance(i, str) or i in known])
+        if "grants" in fields:
+            fields["grants"] = self._known_lineups(fields["grants"])
         self._users_call(lambda: self.app.users.update(uid, **fields))
         # Home devices are the default user's: a new role already holds on their next request, and signing them out
         # would leave every one at home to be set up again. Nothing else here can be done to the default user.
         if ("role" in fields or "password" in fields or fields.get("blocked")) and not account["default"]:
             self._sign_out(uid)
+        if (fields.get("role", "admin") != "admin" or fields.get("blocked")) and not account["default"]:
+            self.app.invites.drop_maker(uid)
         return self.h_users_list()
+
+    def _known_lineups(self, grants):
+        """grants without the lineups this config does not have: a lineup since deleted is dropped, not a reason to
+        refuse the save; its id would go to the next one."""
+        if isinstance(grants, dict) and isinstance(grants.get("lineups"), list):
+            known = {lu["id"] for lu in self.app.store.get()["lineups"]}
+            return dict(grants, lineups=[i for i in grants["lineups"] if not isinstance(i, str) or i in known])
+        return grants
 
     def h_users_profile_add(self, key):
         name = self._profile_fields().get("name")
@@ -2378,8 +2391,11 @@ class Handler(BaseHTTPRequestHandler):
     def h_users_role(self, name):
         name = urllib.parse.unquote(name)
         stored = self._users_call(self.app.users.set_role, name, self._body_object().get("role"))
-        if not self.app.users.get(stored)["default"]:   # as in h_users_update
+        account = self.app.users.get(stored)
+        if not account["default"]:   # as in h_users_update
             self._sign_out(stored)
+            if account["role"] != "admin":
+                self.app.invites.drop_maker(account["id"])
         return self.h_users_list()
 
     def _need_full_account(self):
@@ -2421,7 +2437,44 @@ class Handler(BaseHTTPRequestHandler):
         uid = self.app.users.id_of(name)   # while there still is one
         deleted = self._users_call(self.app.users.delete, name)
         self._sign_out(uid or deleted)
+        self.app.invites.drop_maker(uid or deleted)
         return {"users": self.app.users.list()}
+
+    def h_invites_list(self):
+        return {"invites": self.app.invites.list()}
+
+    def h_invites_add(self):
+        body = self._body_object()
+        self._need_accounts_file()
+        if not any(u["role"] == "admin" and not u["default"] for u in self.app.users.detail()):
+            raise bad_request("Make an admin account first.")
+        base, home_only = self._invite_base()
+        if not base:   # before the invite: its link is shown this once
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+        grants = self._users_call(self.app.users._clean_grants, self._known_lineups(body.get("grants")))
+        if grants["lineups"] is None:   # changes to a user's grants, and a new invite has none to change
+            raise bad_request("Grants need the lineups: all, or a list.")
+        row, code = self._users_call(self.app.invites.make, self._recorder_user, body.get("name_hint", ""),
+                                     body.get("email", ""), body.get("role", "viewer"), grants)
+        return {"invite": row, "link": base + "/invite.html?code=" + code, "home_only": home_only,
+                "invites": self.app.invites.list()}
+
+    def h_invites_revoke(self, invite_id):
+        if not self.app.invites.revoke(invite_id):
+            raise not_found("There is no such invite.")
+        return self.h_invites_list()
+
+    def _invite_base(self):
+        """(address, home_only) of a new invite link: the tunnel's when it is connected, else the Base URL."""
+        status = self.app.tunnel.status() if self.app.tunnel is not None else {}
+        url = status.get("url") if status.get("state") == "connected" else ""
+        base = url or self.app.store.get()["server"].get("base_url") or ""
+        return base.strip().rstrip("/"), not url
+
+    def _invite_maker_ok(self, row):
+        """Whether whoever made this invite may still invite: the default user, or an admin who is not blocked."""
+        maker = self.app.users.get(row["made_by"])
+        return bool(maker and (maker["default"] or (maker["role"] == "admin" and not maker["blocked"])))
 
     def h_devices_list(self):
         """Every device for an admin, else the caller's. ?user= asks for one user's, with each profile's name."""
@@ -7663,6 +7716,7 @@ class Handler(BaseHTTPRequestHandler):
         # Grants first: if either write fails the lineup is still listed and the delete can be tried again, at worst
         # with fewer people seeing it. The other order could leave grants a new lineup of the same name would inherit.
         self._users_call(self.app.users.drop_lineup, lineup_id)
+        self.app.invites.drop_lineup(lineup_id)
         self.app.store.update(mutate)
         for dest in opted:
             syncer = getattr(self.app, dest + "_live", None)
@@ -8068,6 +8122,10 @@ class Handler(BaseHTTPRequestHandler):
                 for lineup_id in {i for u in self.app.users.detail() if u["grants"]["lineups"] != "all"
                                   for i in u["grants"]["lineups"]} - known:
                     self.app.users.drop_lineup(lineup_id)
+                    self.app.invites.drop_lineup(lineup_id)
+                for row in self.app.invites.list():   # a maker the backup removed, blocked or demoted
+                    if not self._invite_maker_ok(row):
+                        self.app.invites.drop_maker(row["made_by"])
                 # Not only the users of a moment ago: a removed users.json leaves its devices and sessions behind.
                 with self.app.sessions.lock:
                     held = {v.get("user") for v in self.app.sessions.items.values()}
