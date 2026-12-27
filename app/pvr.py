@@ -156,14 +156,15 @@ def _drm_only(provider, ref, catalog_lookup):
 
 
 def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=None, output=None, fc_states=None,
-                 warp=False):
+                 warp=False, warp_first=False):
     """Every way to play one channel, in the order of its streams: coax's own clear stream at the place of the first one
     coax can play, and a DRM entry per key system at the place of the first one the relay can play with it (addresses
     under /client/v1/drm). At the same place, of a bridged stream, the clear one is first. Empty when every stream is
     encrypted and the relay completes none.
 
     hls_served(channel id) is hub.channel_hls_direct. fc_states keeps each FastChannels state read, for a caller with
-    many channels. warp: after a FairPlay entry comes the same stream read through WARP (app/drmrelay.py)."""
+    many channels. warp: after a FairPlay entry comes the same stream read through WARP (app/drmrelay.py), or
+    before it with warp_first."""
     base = (base_url or "").rstrip("/")
     refs, providers = _refs(cfg, ch)
     out = []
@@ -184,14 +185,14 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
             drm["certificate_url"] = relay + "certificate"
         drm["license_url"] = relay + "license"
         drm.update((key, wire[key]) for key in _RELAY_KEYS if key in wire)
-        out.append((place, {"kind": kind, "is_realtime": True, "drm": drm}))
+        ways = [drm]
         if warp and system == "fairplay":
-            out.append((place, {"kind": kind, "is_realtime": True,
-                                "drm": dict(drm, manifest_url=relay + "warp/manifest")}))
+            ways.insert(0 if warp_first else 1, dict(drm, manifest_url=relay + "warp/manifest"))
+        out += [(place, {"kind": kind, "is_realtime": True, "drm": way}) for way in ways]
     return [desc for _place, desc in sorted(out, key=lambda row: row[0])]
 
 
-def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=None, warp=False):
+def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=None, warp=False, warp_first=False):
     """Channel records for one lineup: output.numbered() (order, numbers, games) and
     output.grouped() (group lists) verbatim. A disabled lineup numbers to [] here, so the
     answer is 200 []. Unknown lineup: output.numbered raises KeyError (the handler 404s first).
@@ -214,7 +215,7 @@ def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=
         if groups is None:      # game channels are absent from grouped(): their own group only
             groups = [g for g in [ch.get("group") or ""] if g]
         streams = stream_descs(cfg, lineup_id, ch, base, catalog_lookup=catalog_lookup, hls_served=hls_served,
-                               output=output, fc_states=fc_states, warp=warp)
+                               output=output, fc_states=fc_states, warp=warp, warp_first=warp_first)
         out.append({
             "uid": channel_uid(ch, output),
             "number": "" if number is None else str(number),
