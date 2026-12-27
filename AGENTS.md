@@ -66,7 +66,7 @@ app/
                      understood, placeholders and DRM fail)
   reports.py         problem reports apps sent, kept in data/reports until a manager marks them posted or an admin discards them
   report.py          Report a problem (web/report.js): the log and the page's words for a public GitHub issue, with
-                     logins, addresses, IPs, the names of devices and every provider's name but FastChannels and
+                     logins, header, cookie and key values, addresses, IPs, the names of devices and every provider's name but FastChannels and
                      HDHomeRun hidden
   jellyfin.py, emby.py  Jellyfin and Emby live TV: sign-in (Jellyfin Quick Connect), API calls, state files
   livetv.py          adds, syncs and removes each lineup's tuner and guide in Jellyfin and Emby
