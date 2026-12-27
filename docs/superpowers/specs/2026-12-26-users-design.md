@@ -146,8 +146,8 @@ live, recording; `place` home or away. Kept a year like `dvr-history.jsonl`, wit
 
 Runs at startup, before the server listens, when a user lacks an `id` or there is no default user (an install
 without accounts included). Copies `users.json`, `devices.json` and `sessions.json` to `.bak` first (once), writes
-users last so a crash reruns it. Recording owners and resume points move in the background afterwards, retried at
-each start until a pass has moved an owner.
+users last so a crash reruns it. Recording owners and resume points move in the background afterwards, looked at again
+at every start.
 
 - Every account becomes a user with a new id, `grants` of all lineups, and one profile of the same name that
   takes the account's PIN. Role, password, email and app password are kept.
@@ -329,8 +329,8 @@ Project 1 (groundwork). Where one of these differs from the plan or an earlier l
   is capped at the lower of its cap and the role of the account it was on.
 - **The migration also runs for installs without accounts.** It runs when there is no default user; that user's
   role comes from `access.home_device_admin`.
-- **Recording owners move in the background,** retried at each start until a pass has moved an
-  owner: a missing or empty folder can be a share not mounted yet. Live TV does not wait on a share.
+- **Recording owners move in the background,** looked at again at every start,
+  with the name map kept for good: a missing or empty folder can be a share not mounted yet. Live TV does not wait on a share.
 - **A user record without an id reports its name as its id** (a failed migration) until the next start migrates it.
   It cannot be renamed until then.
 - **Restore:** a server with no accounts takes the backup's. "Never brings back a deleted user or undoes a block"

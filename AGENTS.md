@@ -196,9 +196,9 @@ passwords and PINs as scrypt hashes; the default user has no `hash`), 0600 and i
 profile id) and `server.json` (this server's id and signing key, `clientapi.identity`; a new one makes every app see
 another server), all 0600 and never in backups. `auth.migrate` (`main.migrate_users`, before the server listens,
 when a user lacks an id or there is no default user) writes `users.json.bak`, `devices.json.bak` and
-`sessions.json.bak` once, and `users-migrating.json` (the ids and the name to id map), which stays until
-a `main.reown_recordings` pass has moved an owner (a missing or empty folder can be a share not mounted yet); so it
-stays on an install with no older recording, and non-admins miss older recordings until theirs are moved. A restore takes the backup's `users.json` only on a server
+`sessions.json.bak` once, and `users-migrating.json` (the ids and the name to id map), which stays for good:
+`main.reown_recordings` moves recording owners at every start (a share mounted later can still hold names), and
+non-admins miss older recordings until theirs are moved. A restore takes the backup's `users.json` only on a server
 with no account (`snapshots._restore_users`), then migrates it, all or nothing.
 Also `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (static files the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR

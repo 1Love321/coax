@@ -108,10 +108,16 @@ class MigrationTests(unittest.TestCase):
                 with self.assertNoLogs("coax", "INFO"):
                     main.reown_recordings(self.dir, store).join(30)
                 self.assertTrue(os.path.exists(marker))
-        old = self.recording(store, "Dana")
-        main.reown_recordings(self.dir, store).join(30)
-        self.assertEqual(store.get(old)["owner"], dana)
-        self.assertFalse(os.path.exists(marker))
+        for when in ("the share is mounted", "another is, after one was moved"):
+            with self.subTest(when):
+                old = self.recording(store, "Dana")
+                main.reown_recordings(self.dir, store).join(30)
+                self.assertEqual(store.get(old)["owner"], dana)
+
+    def test_a_restore_during_a_pass_keeps_its_pairs(self):
+        auth.migrate(self.dir, True)
+        auth.reown_pending(self.dir, lambda mapping: auth.reown_later(self.dir, {"u_old": "u_new"}) or 1)
+        self.assertEqual(self.read("users-migrating.json")["reown"]["u_old"], "u_new")
 
     def test_startup_does_not_wait_for_the_recordings(self):
         main.migrate_users(self.dir, {"access": {"home_device_admin": True}})
@@ -123,10 +129,7 @@ class MigrationTests(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(self.dir, "users-migrating.json")))
             hung.set()
             thread.join(30)
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "users-migrating.json")))
-        with mock.patch.object(store, "usable") as usable:
-            main.reown_recordings(self.dir, store).join(30)
-        usable.assert_not_called()
+        self.assertFalse(thread.is_alive())
 
     def test_a_switched_device_gains_no_rights(self):
         self.write("devices.json", {"k": dict(OLD_DEVICES["k1"], user="Dana", linked_by="Keith", cap="admin")})
@@ -189,7 +192,6 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(devices, first)
         self.assertEqual((devices["k1"]["user"], devices["k1"]["profile"]), (dana["id"], dana["profiles"][0]["id"]))
         self.assertEqual(self.read("sessions.json")["s1"]["user"], dana["id"])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "users-migrating.json")))
 
     def cut_at_the_marker(self):
         save = auth._save
@@ -272,13 +274,13 @@ class MigrationTests(unittest.TestCase):
             users = auth.Users(empty)
             self.assertEqual((users.default()["role"], users.empty(), users.none_made()), ("viewer", True, True))
             reown.assert_called_once_with({"": users.default()["id"]})
-            self.assertEqual(os.listdir(empty), ["users.json"])
+            self.assertEqual(sorted(os.listdir(empty)), ["users-migrating.json", "users.json"])
             self.assertFalse(auth.migrate(empty, True, reown))
             self.assertEqual(auth.Users(empty).default()["role"], "viewer")
-            reown.assert_called_once()
+            self.assertEqual(reown.call_args_list, [reown.call_args_list[0]] * 2)
 
     def test_recording_owners_are_retried_with_the_same_map(self):
-        reown = mock.Mock(side_effect=[OSError("share"), False, 0])
+        reown = mock.Mock(side_effect=[OSError("share"), False, 1])
         with self.assertRaises(OSError):
             auth.migrate(self.dir, True, reown)
         users = auth.Users(self.dir)
@@ -290,7 +292,6 @@ class MigrationTests(unittest.TestCase):
         self.assertTrue(auth.migrate(self.dir, False, reown))
         self.assertEqual(reown.call_args_list, [reown.call_args_list[0]] * 3)
         self.assertIn("dana", reown.call_args[0][0])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "users-migrating.json")))
         self.assertEqual([self.raw(n) for n in ("users.json", "devices.json", "sessions.json")], written)
 
 

@@ -676,16 +676,12 @@ def reown_later(data_dir, mapping):
 
 
 def reown_pending(data_dir, reown=None):
-    """reown(mapping): {name casefolded, "" for no sign-in: user id}. It returns False when it could not look; then,
-    and when it raises, users-migrating.json stays for the next start. True when the file is done with."""
-    marker = os.path.join(data_dir, "users-migrating.json")
-    kept = _load(marker, {})
+    """reown(mapping): {name casefolded, "" for no sign-in: user id}, true when it moved something, which this answers.
+    The map stays for good: a recordings share mounted later can still hold recordings under names."""
+    kept = _load(os.path.join(data_dir, "users-migrating.json"), {})
     mapping = kept.get("reown")
     # Until users.json is saved the ids in the map are nobody's.
-    if not mapping or not kept.get("saved") or reown and reown(mapping) is False:
-        return False
-    os.remove(marker)
-    return True
+    return bool(mapping and kept.get("saved") and reown and reown(mapping))
 
 
 def _rewrite(obj, users, marker, home_admin):
