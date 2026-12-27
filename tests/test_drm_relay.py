@@ -1,5 +1,6 @@
 """The DRM relay (/client/v1/drm) against the real HTTP server and a fake FastChannels on 127.0.0.1. Public addresses are
 literal IPs, so nothing is looked up, and the relay never opens one."""
+import gzip
 import http.client
 import json
 import socket
@@ -702,6 +703,27 @@ class WarpTests(RelayCase):
         self.assertEqual([p for _, p in self.asked], [self.PROXIES] * 4)
         self.assertEqual(self.sent, [{}] + [{"hdnts": "abc"}] * 3)   # Fubo's CDN refuses the rest without it
         self.assertEqual([p["system"] for p in self.app.drm.plays()], ["fairplay"])
+
+    def test_playlists_are_compressed_for_a_player_that_takes_it(self):
+        def ask(address, accept):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            self.addCleanup(conn.close)
+            conn.request("GET", address[len("http://coax:7780"):], headers={"Accept-Encoding": accept})
+            answer = conn.getresponse()
+            self.assertEqual(answer.getheader("Vary"), None if ".mp4" in address or ".m4s" in address else "Accept-Encoding")
+            return answer.getheader("Content-Encoding"), answer.read()
+        address = self.open()
+        plain = self.get(address)[1]
+        for accept in ("gzip", "br, gzip;q=0.5, deflate"):
+            encoding, body = ask(address, accept)
+            self.assertEqual((encoding, gzip.decompress(body)), ("gzip", plain), accept)
+        for accept in ("identity", "br", "gzip;q=0", "gzip; q=0.0, br", "gzip;Q=0, identity"):
+            self.assertEqual(ask(address, accept), (None, plain), accept)
+        base = urljoin("http://coax:7780/client/v1/drm/3/fairplay/warp/", plain.decode().splitlines()[4])
+        encoding, body = ask(base, "gzip")   # the long one
+        self.assertEqual((encoding, gzip.decompress(body)), ("gzip", self.get(base)[1]))
+        segment = urljoin(base, self.get(base)[1].decode().splitlines()[-1])
+        self.assertEqual(ask(segment, "gzip"), (None, b"ENCRYPTED"))   # video does not get smaller
 
     def test_who_gets_a_file(self):
         address = self.open()
