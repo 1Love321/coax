@@ -2487,7 +2487,7 @@ class Handler(BaseHTTPRequestHandler):
             served = None      # only MPEG-TS can be held to a limit: an app that knows nothing of limits gets it too
         return self._named(lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
                                                     output=lazy("app.guide.output"), hls_served=served,
-                                                    warp=self._warp() is not None))
+                                                    warp=self._warp() is not None, warp_first=self._abroad()))
 
     def h_client_epg(self, lineup_id):
         cfg = self.app.store.get()
@@ -2576,6 +2576,17 @@ class Handler(BaseHTTPRequestHandler):
     def _warp(self):
         egress = lazy("app.egress")
         return egress.proxies_of(egress.warp_socks(self.app.store.get().get("egress")))
+
+    def _abroad(self):
+        """Whether the viewer is known to be in another country than the WARP endpoint: a source that refuses the place
+        is not asked directly first. Never waits: an address not looked up yet, and one at home (Tailscale too), is not."""
+        ours = lazy("app.egress").warp_country(self.app.store.get().get("egress"))
+        if self.via == "local" or not ours:   # nobody's address is looked up for nothing
+            return False
+        country = (self.headers.get("CF-IPCountry") or "").strip().upper() if self.server.tunnel else ""
+        if country in ("", "XX", "T1"):   # Cloudflare does not say or know, or it is Tor
+            country = (viewers.describe(self.client_address[0]).get("location") or {}).get("country")
+        return bool(country) and country != ours
 
     def h_client_drm_warp(self, uid):
         """As h_client_drm_manifest, for coax's own address of the playlist: the video is read through WARP."""
