@@ -1936,8 +1936,7 @@ FastChannels has programs for its station.
 server. On your home network and Tailscale the server address is coax's address (`http://<coax>:7780`), with any
 user name and password. Away from home, through the Cloudflare Tunnel, the server address is the tunnel's address and
 the login is an account's name with its *app password*: on the Users page, open the user and press *App password*,
-which makes one and
-shows it once. The account's own password never works here, because an app puts its password in every stream
+which makes one and shows it once. The account's own password never works here, because an app puts its password in every stream
 address and playlist it saves, and the account's own password can do everything its role allows; an app password only
 plays channels and reads the guide. Making a new one or Revoke stops the old one in every app. Plays through it are
 listed in Logs > Audit. The app gets every channel of the
@@ -2299,8 +2298,8 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
 - **Who:** an account with the Recorder role or higher. A recording runs from now until a set time, at most 12
   hours ahead, and belongs to the account that started it. An admin sees all of them. At home, while *Require
   sign-in at home* is off, any app can record with no account, and can list, play and delete every recording,
-  everyone's included. A device signed in as a user, the default user included, records as that user. Turning it on
-  makes every recording belong to an account.
+  everyone's included. A device signed in as a user, the default user included, records as that user. With it
+  on, an app has to sign in before it can record.
 - **Playing it:** each play asks the source for a license, so a recording plays only as long as the source keeps
   licensing it. How long that is depends on the source. A recording the source has refused on two plays is listed
   as no longer licensed, not deleted. coax can tell only when FastChannels passes the refusal on, which it does
@@ -3716,9 +3715,9 @@ and stream address keep working without an account. *Open in VLC* does not: VLC 
 leaves the switch as it is.
 
 **Devices at home without a sign-in.** While sign-in at home is off, a client app picks a profile without signing
-in, and that device keeps working away from home. It can do at most what the [default user](#users) may, unless it
-types a profile's PIN, and the same goes for a TV linked on the *Link a TV* page without a sign-in. It does not limit
-browsers at home.
+in, and that device keeps working away from home. It can do at most what the [default user](#users) may, and the same
+goes for a TV linked on the *Link a TV* page without a sign-in. The default user's role does not limit browsers at
+home.
 
 **App passwords.** An account can also have an app password (*App password* on the Users page), for IPTV apps away
 from home through the tunnel (see [IPTV apps](#settings-reference)). It only plays channels and reads the guide; it never

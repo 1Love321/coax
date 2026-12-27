@@ -199,7 +199,8 @@ when a user lacks an id or there is no default user) writes `users.json.bak`, `d
 `sessions.json.bak` once, and `users-migrating.json` (the ids and the name to id map), which stays until
 `main.reown_recordings` has moved recording owners in a usable recordings folder; so it stays on an install without
 one, and non-admins miss older recordings until then. A restore takes the backup's `users.json` only on a server
-with no account (`snapshots._restore_users`), then migrates it, all or nothing. `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (static files the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
+with no account (`snapshots._restore_users`), then migrates it, all or nothing.
+Also `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (static files the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
 guide refresh, numbers channels left, source-clash refused parts and their held numbers, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
 as a renumber anyway, and refused parts are re-judged against the restored config), `cache/` (catalogs, XMLTV,
@@ -1205,7 +1206,7 @@ Stream ids, URLs and credentials never reach the browser.
   (`Handler._shared`). Enforced for every signed-in list and play: the client API, `t=` media addresses, the DRM and
   recording-start routes, Xtream Codes, and the viewer web routes (`/api/watch*`, `/api/guide*`, `/livetv`; a cookie
   acts as the main profile). A filtered user below manager also gets no provider or Channels DVR rows on the Guide
-  page (`_guide_keep`). Not filtered: requests at home without a sign-in, `/stream` without a token, `/output`,
+  page (`_guide_keep`). Not filtered: requests at home without a sign-in, `/output`,
   HDHomeRun. A refused play is 403. A route that lists or plays channels calls `_need_channel`, `_need_stream`,
   `_allowed` or `_shared`.
 - **Users web API** (admin unless noted): `GET /api/users` answers `{users, apps, accounts}`, `accounts` being each
