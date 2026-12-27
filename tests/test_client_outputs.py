@@ -158,6 +158,12 @@ class XcOutputTests(unittest.TestCase):
         self.assertEqual(len(audit.read(self.store.data_dir)), before)
         self.assertEqual(self.app.xc_fails.fails, {})
 
+    def test_xtream_at_home_stays_open_when_the_users_cannot_be_used(self):
+        for failure in (OSError("full"), ValueError("unreadable")):
+            with mock.patch.object(self.app.users, "default", side_effect=failure), self.assertLogs("coax", "WARNING"):
+                status, streams = self.get("/player_api.php?username=u&password=p&action=get_live_streams")
+            self.assertEqual((status, [s["stream_id"] for s in streams]), (200, [1, 2, 3]))
+
     def test_remote_needs_app_password(self):
         from app import audit
         self.app.users.add("Keith", "s3cret-pass")

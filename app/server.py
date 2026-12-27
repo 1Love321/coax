@@ -2692,7 +2692,7 @@ class Handler(BaseHTTPRequestHandler):
         if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
             cfg = self.app.with_provider_numbers(cfg)
         rows = lazy("app.pvr").epg(cfg, lineup_id, programmes or {}, only_uid=only_uid,
-                                    output=lazy("app.guide.output"), start=start, end=end)
+                                   output=lazy("app.guide.output"), start=start, end=end)
         return [row for row in rows if keep(row["channel_uid"])]
 
     def h_client_media_token(self, uid):
@@ -3639,7 +3639,7 @@ class Handler(BaseHTTPRequestHandler):
             name = self.app.users.check_app(username, password)
             try:
                 self._xc_account(self.app.users.get(name) if name else self.app.users.default())
-            except ValueError:   # users.json cannot be read: home stays as open as it was
+            except (OSError, ValueError):   # users.json cannot be read or written: home stays as open as it was
                 log.warning("Xtream Codes: the users cannot be read, so no grants apply at home")
             return
         if self.via != "tunnel":   # port 7780 reached from outside: its stream addresses would be the LAN Base URL

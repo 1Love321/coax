@@ -471,6 +471,7 @@ class EnforcementTests(RecordingsCase):
                     for path in ("u2.ts", "u2.m3u8?t=1", "u4.ts"):
                         self.assertEqual(self.stream(path, self.dana, method), 403, (method, path))
                 self.assertEqual(self.stream("u1.ts", self.dana), 200)
+                self.assertEqual(self.stream("u2", self.dana), 404)   # no address without an extension
 
     def test_tokenless_stream_at_home_still_plays(self):
         for path in ("u2.ts", "u4.ts", "u2.ts?t=junk"):
