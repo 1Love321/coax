@@ -1928,6 +1928,65 @@ class TunerPairRoutes(ApiTestCase):
             self.assertEqual([ref for ref, _off in self.saved(cid)], [self.IPTV] + before[:-1])
 
 
+    def test_automatch_counts_the_tuner_saved_twice_as_one_feed_and_offers_no_twin(self):
+        def add(cfg):
+            for streams in ([self.DIRECT, self.THROUGH], [self.DIRECT]):
+                ch = configmod.new_channel(cfg, {"name": "WNBC"})
+                ch["streams"] = [{"provider": p, "stream_id": s} for p, s in streams]
+                cfg["channels"].append(ch)
+        self.store.update(add)
+        ids = [c["id"] for c in self.store.get()["channels"]][-2:]
+        catalogs = sys.modules["app.providers.catalog"]
+        real_catalog.atomic_write_json(catalogs.cache_path("p3"), {"streams": [{"stream_id": "a", "name": "WNBC"}]})
+        iptv = {"provider": "p3", "stream_id": "a", "name": "WNBC", "score": 1.0, "sure": True}
+        twin = {"provider": "dvr-hdhr", "stream_id": "107AD491/11.1", "name": "WNBC", "score": 1.0, "sure": True}
+        from app import backups
+        answers = {ids[0]: [iptv], ids[1]: [twin, iptv]}
+        with unittest.mock.patch.dict(sys.modules, {"app.backups": backups}), \
+                unittest.mock.patch.object(backups, "suggest", lambda ch, catalogs, **kw: answers[ch["id"]]):
+            status, result = self.automatch(ids)
+        self.assertEqual(status, 200, result)
+        for cid in ids:
+            self.assertEqual([r["provider"] for r in result[str(cid)]["backups"]], ["p3"], result[str(cid)])
+
+    def test_tv_lineup_match_offers_no_twin_of_a_tuner_a_channel_has(self):
+        def add(cfg):
+            cfg["channels"] = cfg["channels"][:0]
+            ch = configmod.new_channel(cfg, {"name": "Other"})
+            ch["streams"] = [dict(zip(("provider", "stream_id"), self.DIRECT))]
+            cfg["channels"].append(ch)
+            cfg["lineups"] = [{"id": "tv", "name": "TV", "number_lineup": "USA-X", "channels": []}]
+            for p in cfg["providers"]:
+                p["groups"] = ["G"]
+        self.store.update(add)
+        for pid, sid in (self.DIRECT, self.IPTV):
+            real_catalog.atomic_write_json(real_catalog.cache_path(pid), dict(
+                {"streams": [{"stream_id": sid, "name": "WNBC", "group": "G"}]},
+                **({"device_id": "107AD491"} if pid == "p1" else {})))
+        gracenote = sys.modules["app.guide.gracenote"]
+        gracenote.lineup_numbers = lambda *a: {"stations": {"1": "4"}}
+        gracenote.regions_of = lambda cfg: []
+        gracenote.cached_matcher = lambda regions: object()
+        gracenote.number_for = gracenote.number_by_name = lambda *a: ""
+        gracenote.lineup_stations = lambda *a: [{"number": "4", "name": "WNBC", "ids": [("1", "WNBC")]}]
+        picks = [{"provider": p, "stream_id": s, "name": "WNBC", "score": 1.0} for p, s in (self.DIRECT, self.IPTV)]
+        found = [{"name": "WNBC", "sure": picks, "doubt": [], "station_id": "1", "call_sign": "WNBC",
+                  "ids": [("1", "WNBC")], "pacific": set(), "east": "1"}]
+        from app import backups
+        with unittest.mock.patch.dict(sys.modules, {"app.backups": backups}), \
+                unittest.mock.patch.object(backups, "for_lineup", lambda *a, **kw: found):
+            status, data, _ = self.request("POST", "/api/lineups/tv/match")
+            self.assertEqual(status, 200, data)
+            for _ in range(200):
+                status, job, _ = self.request("GET", "/api/lineups/tv/match")
+                if job["state"] != "running":
+                    break
+                time.sleep(0.05)
+        self.assertEqual((job["state"], job["created"]), ("done", 1), job)
+        new = self.store.get()["channels"][-1]
+        self.assertEqual([r["provider"] for r in new["streams"]], ["p3"])
+
+
 class InEventGroupTests(unittest.TestCase):
     def test_tag_on_deselected_group_has_no_effect(self):
         from app.server import in_event_group

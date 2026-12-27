@@ -356,7 +356,7 @@ class Browser:
         channels, likely = [], {}
         for ch in config.get("channels") or []:
             on = streams_on_channels({"channels": [ch]}, {row.provider: entry})
-            if (output.listed(ch, off) and not configmod.lineups_off(config, ch)
+            if (output.listed(config, ch, off) and not configmod.lineups_off(config, ch)
                     and str(ch.get("id")) not in hidden_tv_only
                     and (row.provider, row.stream_id) not in on):
                 name, g = channel_name(ch, logins), ch.get("guide") or {}
@@ -1336,7 +1336,7 @@ def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False):
     rows = []
     for ch in config.get("channels") or []:
         copies = dvr.copies.get("coax-%s" % ch.get("id"), [])
-        if not output.listed(ch, off) or configmod.lineups_off(config, ch) or (
+        if not output.listed(config, ch, off) or configmod.lineups_off(config, ch) or (
                 not include_dvr_hidden and not copies and "coax-%s" % ch.get("id") in dvr.hidden) \
                 or str(ch.get("id")) in hidden_tv_only:
             continue

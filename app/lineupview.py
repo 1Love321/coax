@@ -9,6 +9,7 @@ from app import channels_dvr
 from app.guide import output
 from app.guide.dvrguide import _station, _text
 from app.guide.events import stream_in_event_group
+from app.providers import tuners
 
 log = logging.getLogger(__name__)
 
@@ -267,7 +268,7 @@ def _not_sent(cfg, sent):
             out[cid] = "event"
         elif not ch.get("enabled", True):
             out[cid] = "off"
-        elif refs and all(str(r.get("provider")) in off for r in refs):
+        elif tuners.all_off(cfg, refs, off):
             out[cid] = "providers_off"
         elif not held_by:
             out[cid] = "no_lineup"

@@ -79,19 +79,28 @@ def keyer(config):
 
 def route(config, streams):
     """The stream refs on the path in use, a tuner channel once, in order, other fields kept (those of the ref that
-    leads). Returns copies of the refs it changes; never edits the given ones."""
+    leads), disabled only when every saved ref of it is. Returns copies of the refs it changes; never edits the given
+    ones."""
     key = keyer(config)
-    out, seen = [], set()
+    out, at = [], {}    # path: its place in out
     for ref in streams or []:
         if str(ref.get("provider")) in key.kinds:
             pid, sid = k = key(ref)
-            if k in seen:
+            if k in at:
+                if not ref.get("disabled") and out[at[k]].get("disabled"):
+                    out[at[k]] = {f: v for f, v in out[at[k]].items() if f != "disabled"}
                 continue
-            seen.add(k)
+            at[k] = len(out)
             if k != (str(ref.get("provider")), str(ref.get("stream_id"))):
                 ref = dict(ref, provider=pid, stream_id=sid)
         out.append(ref)
     return out
+
+
+def all_off(config, streams, off):
+    """Whether there are streams and every one, on the path in use, is on a provider in off (the ids switched off)."""
+    refs = route(config, streams)
+    return bool(refs) and all(str(r.get("provider")) in off for r in refs)
 
 
 def unique(config, refs, skip=()):
@@ -104,14 +113,6 @@ def unique(config, refs, skip=()):
             seen.add(k)
             out.append(ref)
     return out
-
-
-def saved(config, channel, provider_id, stream_id):
-    """(provider id, stream id) as the channel has it saved, for an edit made on a routed ref."""
-    key = keyer(config)
-    want = key({"provider": provider_id, "stream_id": stream_id})
-    return next(((str(r.get("provider")), str(r.get("stream_id"))) for r in channel.get("streams") or []
-                 if key(r) == want), (str(provider_id), str(stream_id)))
 
 
 def dvr_url(config, ref):

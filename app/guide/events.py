@@ -1735,7 +1735,8 @@ def main_ref(config, ch):
     """The channel's main stream ref: the first one not disabled and not on a provider switched off, or None."""
     from app.guide import output
     off = output.off_providers(config)
-    return next((r for r in ch.get("streams") or []
+    from app.providers import tuners
+    return next((r for r in tuners.route(config, ch.get("streams"))
                  if not r.get("disabled") and str(r.get("provider")) not in off), None)
 
 

@@ -1439,7 +1439,7 @@ class Hub:
             self._refs[ref] = (provider_id, line_id, str(stream_id))
 
     def _is_bad(self, provider_id, stream_id):
-        entry = self._bad.get((provider_id, str(stream_id)))
+        entry = self._bad.get(self._path((provider_id, stream_id)))
         return bool(entry) and entry[0] > time.monotonic()
 
     def _note_bad(self, ref, session=None, charge=True):
@@ -1512,6 +1512,7 @@ class Hub:
         threading.Thread(target=mark, name="drm-mark", daemon=True).start()
 
     def _mark_bad_locked(self, key):
+        key = self._path(key)
         strikes = (self._bad.get(key) or [0, 0])[1]
         self._bad[key] = [time.monotonic() + min(60 * 2 ** strikes, 600), strikes + 1]
 
@@ -1581,7 +1582,7 @@ class Hub:
                     if playing:
                         if bad:
                             with self._lock:
-                                self._bad.pop(old, None)
+                                self._bad.pop(self._path(old), None)
                         return   # a format change is not a takeover
                     if not retune_refused:
                         with self._lock:
@@ -1619,6 +1620,14 @@ class Hub:
         log.info("stream %s of channel %s unblocked by hand", key[1], channel_id)
         return True
 
+    def _path(self, key, cfg=None):
+        """(provider id, stream id) of the path in use for a stream a session or engine names: a session keeps the
+        one it tuned when Channels DVR goes on or off, while the channel's refs, health and marks follow the config."""
+        if not key:
+            return None
+        from app.providers import tuners
+        return tuners.keyer(cfg or self._config())({"provider": key[0], "stream_id": key[1]})
+
     def _blocked(self, channel_id, stream_provider):
         """Feed health blocked this stream (it still plays if every stream of the channel is blocked)."""
         health = self.health
@@ -1626,7 +1635,7 @@ class Hub:
             return False
         stream, provider = stream_provider
         try:
-            return health.is_blocked(channel_id, (str(provider.get("id")), str(stream.get("stream_id"))))
+            return health.is_blocked(channel_id, self._path((provider.get("id"), stream.get("stream_id"))))
         except Exception:  # noqa: BLE001
             log.exception("feed health: could not read whether a stream is blocked")
             return False
@@ -1636,7 +1645,7 @@ class Hub:
         if self.health is None:
             return (0, 0.0)
         try:
-            return self.health.rank(channel_id, (str(provider.get("id")), str(stream.get("stream_id"))))
+            return self.health.rank(channel_id, self._path((provider.get("id"), stream.get("stream_id"))))
         except Exception:  # noqa: BLE001
             log.exception("feed health: could not rank a stream")
             return (0, 0.0)
@@ -1646,6 +1655,9 @@ class Hub:
         if health is None:
             return
         try:
+            key = self._path(key)
+            if kind == "switched":
+                args = (self._path(args[0]),) + args[1:]
             getattr(health, kind)(channel_id, key, *args)
         except Exception:  # noqa: BLE001 - feed health never breaks streaming
             log.exception("feed health %s failed", kind)
@@ -1669,7 +1681,7 @@ class Hub:
             if route is not None:
                 session.egress_socks = route or None
                 session.egress_name = "direct" if not route else ("live" if pid == session.provider_id else "failover")
-            self._bad.pop((pid, sid), None)
+            self._bad.pop(self._path((pid, sid)), None)
             for key in list(session.extra_slots):
                 self._drop_locked(session, key)
             session.extra_slots = []
@@ -1689,8 +1701,9 @@ class Hub:
             except Exception:  # noqa: BLE001 - a probe that is not stopped only costs one request
                 pass
         channel = channel_of(self._config(), id=session.channel_id)
+        playing = self._path((pid, sid))
         for i, st in enumerate((channel or {}).get("streams") or []):
-            if st.get("provider") == pid and str(st.get("stream_id")) == sid:
+            if (str(st.get("provider")), str(st.get("stream_id"))) == playing:
                 session.stream_no = i + 1
                 break
 
@@ -2279,6 +2292,15 @@ class Hub:
         providers = self._providers(cfg)
         # One snapshot for the format map and the plan.
         snap = list(self._candidates(channel_cfg, providers))
+        with self._lock:
+            tuned = [s.cur_key for s in self._sessions if str(s.channel_id) == str(channel_id)]
+        if len(tuned) == 1:
+            # A path that changed under a running session: its entry stays the stream the session runs.
+            was = (str(tuned[0][0]), str(tuned[0][1]))
+            now_on = self._path(was, cfg)
+            if now_on != was and was[0] in providers:
+                snap = [(dict(st, provider=was[0], stream_id=was[1]), providers[was[0]])
+                        if (str(p.get("id")), str(st.get("stream_id"))) == now_on else (st, p) for st, p in snap]
         ts = {}   # outside the lock: the format may need a catalog lookup
         uhd = set()
         grp = {}  # (provider, group) per stream: what a stream of the same source shares with the playing one
@@ -2388,7 +2410,7 @@ class Hub:
         from the stream playing now, so a tune that skipped a blocked main, a drag or a promotion cannot leave
         the badge stale."""
         ch = channel_of(cfg, id=s.channel_id) or {}
-        cur = (str(s.cur_key[0]), str(s.cur_key[1])) if s.cur_key else None
+        cur = self._path(s.cur_key, cfg)
         enabled = [(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []
                    if not r.get("disabled")]
         if cur in enabled:
@@ -2404,7 +2426,7 @@ class Hub:
                 from app.providers import catalog as cat
             except Exception:  # noqa: BLE001
                 cat = None
-            cur = (str(s.cur_key[0]), str(s.cur_key[1])) if s.cur_key else None
+            cur = self._path(s.cur_key, cfg)
             out = []
             for ref in ch.get("streams") or []:
                 pid, sid = str(ref.get("provider")), str(ref.get("stream_id"))
@@ -2621,8 +2643,7 @@ class Hub:
                 # feed_disabled's own check keeps playback where it is (return "" = no move).
                 fresh_ch = channel_of(self._config(), id=channel_id)
                 if fresh_ch is not None and any(
-                        (str(r.get("provider")), str(r.get("stream_id")))
-                        == (str(expect_disabled[0]), str(expect_disabled[1]))
+                        (str(r.get("provider")), str(r.get("stream_id"))) == self._path(expect_disabled)
                         and not r.get("disabled") for r in fresh_ch.get("streams") or []):
                     if not same and not reuse:
                         self._drop_locked(s, new_key)
@@ -2689,8 +2710,8 @@ class Hub:
     def feed_disabled(self, channel_id, provider_id, stream_id):
         """A stream was disabled: a session of its channel playing it (or tuned to it) moves to an enabled stream at
         once."""
-        key = (str(provider_id), str(stream_id))
         cfg = self._config()
+        key = self._path((provider_id, stream_id), cfg)
         by_id = {str(c.get("id")): c for c in cfg.get("channels") or []}
         if str(channel_id) not in by_id:
             return None
@@ -2701,7 +2722,7 @@ class Hub:
         providers = self._providers(cfg)
 
         def cur_of(x):
-            return (str(x.cur_key[0]), str(x.cur_key[1])) if x.cur_key else None
+            return self._path(x.cur_key, cfg)
 
         def owned(ch):
             """The channel's own enabled streams."""
@@ -2709,7 +2730,8 @@ class Hub:
                     if not r.get("disabled")}
 
         def affected(x):
-            return str(x.channel_id) == str(channel_id) and key in (cur_of(x), (str(x.provider_id), str(x.stream_id)))
+            return str(x.channel_id) == str(channel_id) and key in (cur_of(x),
+                                                                    self._path((x.provider_id, x.stream_id), cfg))
         with self._lock:
             mine = [x for x in self._sessions if not x.closed and str(x.channel_id) in by_id and affected(x)]
         said = []

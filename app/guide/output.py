@@ -93,11 +93,11 @@ def off_providers(config):
     return {str(p.get("id")) for p in config.get("providers") or [] if p.get("enabled", True) is False}
 
 
-def listed(ch, off):
+def listed(config, ch, off):
     """Whether a channel goes into a playlist: enabled, and not one whose every stream is on a provider that is
     switched off (a channel without streams is listed as before)."""
-    refs = ch.get("streams") or []
-    return ch.get("enabled", True) and not (refs and all(str(r.get("provider")) in off for r in refs))
+    from app.providers import tuners
+    return ch.get("enabled", True) and not tuners.all_off(config, ch.get("streams"), off)
 
 
 def find_lineup(config, lineup_id):
@@ -288,7 +288,7 @@ def listing(config, lineup, tv_excluded=None, *, table=None):
     seen, candidates = set(), []
     for cid in ordered_ids(lineup, channels):
         ch = channels.get(str(cid))
-        if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
+        if ch is None or str(cid) in seen or not listed(config, ch, off) or not ch.get("uuid"):
             continue
         seen.add(str(cid))
         candidates.append(ch)

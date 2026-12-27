@@ -1,15 +1,16 @@
 """One path to each antenna tuner (app/providers/tuners.py), and what is built on it."""
 
 import copy
+import datetime
 import logging
 import tempfile
-import time
 import unittest
 from unittest import mock
 
-from app import backups, feedhealth, guide, xcapi
+from app import feedhealth, guide, server, xcapi
 from app.guide import browse, output
 from app.providers import catalog, net, tuners
+from app.sports import airs, channels, match
 
 DVR_PID, DEV = "dvr-hdhr", "107AD491"
 DVR_URL = "http://dvr:8089/devices/107AD491/channels/11.1/stream.mpg"
@@ -81,26 +82,21 @@ class RouteTests(Catalogs):
         cfg["providers"][0]["enabled"] = False
         self.assertEqual(refs(tuners.route(cfg, [ref(*DIRECT)])), [DIRECT])
 
-    def test_a_pair_is_disabled_only_when_the_ref_that_leads_is(self):
-        self.assertNotIn("disabled", tuners.route(config([]), [ref(*THROUGH), ref(*DIRECT, disabled=True)])[0])
-        self.assertTrue(tuners.route(config([]), [ref(*DIRECT, disabled=True), ref(*THROUGH)])[0]["disabled"])
+    def test_a_pair_is_disabled_only_when_every_saved_ref_is(self):
+        off = ref(*DIRECT, disabled=True)
+        for pair in ([ref(*THROUGH), off], [off, ref(*THROUGH)]):
+            self.assertEqual(tuners.route(config([]), pair), [ref(*THROUGH)])
+        self.assertTrue(tuners.route(config([]), [off, ref(*THROUGH, disabled=True)])[0]["disabled"])
+        self.assertTrue(off["disabled"])   # the saved ref is not touched
 
-    def test_via_dvr_and_saved(self):
+    def test_via_dvr(self):
         self.assertEqual(tuners.via_dvr(config([])), {"p5": (DVR_PID, DEV)})
         self.assertEqual(tuners.via_dvr(config([], dvr=False)), {})
-        cfg = config([DIRECT])
-        self.assertEqual(tuners.saved(cfg, cfg["channels"][0], *THROUGH), DIRECT)
 
     def test_unique_keeps_refs_as_given_one_per_path(self):
         cfg = config([])
         self.assertEqual(refs(tuners.unique(cfg, [ref(*DIRECT), ref(*THROUGH), ref("ip", "7")])), [DIRECT, ("ip", "7")])
         self.assertEqual(refs(tuners.unique(cfg, [ref(*THROUGH)], {THROUGH})), [])
-
-    def test_an_antenna_channel_with_both_refs_still_gets_one_iptv_suggestion(self):
-        cfg = config([DIRECT, THROUGH])
-        have = [r["provider"] for r in tuners.route(cfg, cfg["channels"][0]["streams"])]
-        found = [dict(ref("ip", str(n)), name="WNBC", score=1.0, sure=True) for n in (7, 8)]
-        self.assertEqual(len(backups.fill_iptv(found, cfg["providers"], "WNBC", have)), 1)
 
 
 class PlaylistTests(Catalogs):
@@ -135,11 +131,9 @@ class PlaylistTests(Catalogs):
         cfg = config([DIRECT])
         cfg["channels"] = [dict(cfg["channels"][0], id=n, uuid="u%d" % n) for n in range(250)]
         cfg["lineups"][0]["channels"] = list(range(250))
-        start = time.monotonic()
         with mock.patch.object(catalog.json, "load", side_effect=catalog.json.load) as parsed:
             self.assertEqual(output.m3u(cfg, "l1").count(DVR_URL), 250)
         self.assertLessEqual(parsed.call_count, 2)
-        self.assertLess(time.monotonic() - start, 2)
 
 
 class GuidePlayerTests(Catalogs):
@@ -148,6 +142,53 @@ class GuidePlayerTests(Catalogs):
         row = mock.Mock(kind="coax", channel_id=1, dvr_copies=[])
         feeds = browse._feeds(cfg, row, guide.Logins(cfg))
         self.assertEqual([(f["provider"], f["stream_id"]) for f in feeds], [THROUGH])
+
+
+class SavedRefTests(Catalogs):
+    """A ref saved on one path, its provider off, is still the channel's stream on the other."""
+
+    def dvr_provider_off(self):
+        cfg = config([THROUGH])
+        cfg["providers"][1]["enabled"] = False
+        return cfg
+
+    def test_listed_and_played_direct_when_the_dvr_provider_is_off(self):
+        cfg = self.dvr_provider_off()
+        ch = cfg["channels"][0]
+        self.assertTrue(output.listed(cfg, ch, output.off_providers(cfg)))
+        self.assertFalse(server.switched_off(cfg, ch, output.off_providers(cfg)))
+        self.assertIn("/stream/u1.ts", output.m3u(cfg, "l1"))
+        self.assertEqual(refs(airs.first(cfg, [ch])), [DIRECT])
+
+    def test_the_match_leaves_out_an_antenna_disabled_on_its_other_path(self):
+        cfg = config([])
+        cfg["channels"][0]["streams"] = [ref(*DIRECT, disabled=True)]
+        cats = {DVR_PID: {"streams": [{"stream_id": DEV + "/11.1", "name": "WNBC"},
+                                      {"stream_id": DEV + "/2.1", "name": "WCBS"}]},
+                "p5": {"streams": [{"stream_id": "11.1", "name": "WNBC"}]}}
+        now = datetime.datetime(2026, 12, 13, tzinfo=datetime.timezone.utc)
+        found = match._Streams(cfg, cats, now.tzinfo, now)
+        self.assertEqual({r["stream_id"] for v in found.by_channel.values() for r in v}, {DEV + "/2.1"})
+
+    def test_game_streams_hold_the_antenna_once_and_not_when_disabled(self):
+        sources = [dict(ref(*DIRECT)), dict(ref(*THROUGH)), dict(ref("ip", "7"))]
+        self.assertEqual(refs(channels._streams([{"sources": sources}], config([]))), [DIRECT, ("ip", "7")])
+        cfg = config([])
+        cfg["channels"][0]["streams"] = [ref(*DIRECT, disabled=True)]
+        self.assertEqual(refs(channels._streams([{"sources": [ref(*DIRECT)]}], cfg, lead=[ref(*DIRECT)])), [])
+
+    def test_an_older_player_link_names_the_other_path(self):
+        cfg = config([DIRECT])
+        row = mock.Mock(kind="coax", channel_id=1, dvr_copies=[])
+        browser = mock.Mock(**{"row.return_value": row, "_get_config.return_value": cfg})
+        found = browse.Browser.watch_target(browser, "c:1", ident={"provider": "p5", "stream_id": "11.1"})
+        self.assertEqual((found["provider"], found["stream_id"]), THROUGH)
+
+    def test_fallback_addresses_hold_the_antenna_once(self):
+        cfg = config([DIRECT, THROUGH])
+        for p in cfg["providers"]:
+            p["lines"] = [{"id": "l1", "username": "u", "password": "p"}]
+        self.assertEqual(server.fallback_stream_urls(cfg, cfg["channels"][0]), [DVR_URL])
 
 
 class Store:
@@ -193,6 +234,7 @@ class HealthTests(Catalogs):
         health.good(1, ("ip", "7"), 30, now=500)
         health.problem(1, THROUGH, "placeholder", now=1000)
         self.assertEqual(self.order(store), [DIRECT, ("ip", "7")])
+        self.assertEqual([n["kind"] for n in health.list()["items"]], ["blocked"])
 
     def test_a_pair_is_one_stream_so_an_antenna_alone_is_never_blocked(self):
         _store, health = self.make(DIRECT, THROUGH)

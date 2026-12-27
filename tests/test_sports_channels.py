@@ -47,6 +47,20 @@ class ChannelsTest(unittest.TestCase):
         with open(channels.path(), encoding="utf-8") as f:
             return json.load(f)
 
+    def test_a_kept_first_stream_survives_its_provider_going_off_when_the_tuner_is_on(self):
+        from app.providers import catalog
+        catalog.atomic_write_json(catalog.cache_path("p5"),
+                                  {"device_id": "107AD491", "streams": [{"stream_id": "11.1"}]})
+        catalog.atomic_write_json(catalog.cache_path("dvr-hdhr"), {"streams": [{"stream_id": "107AD491/11.1"}]})
+        config = cfg(("league", "l/epl"))
+        config["channels_dvr"] = {"url": "http://dvr:8089"}
+        config["providers"] = [{"id": "p5", "type": "hdhomerun"}, {"id": "dvr-hdhr", "type": "dvrhdhr"}, {"id": "p1"}]
+        first = game("g1", NOW - H, sources=[("dvr-hdhr", "107AD491/11.1", "WNBC")])
+        channels.plan(config, NOW, games=[first])
+        config["providers"][1]["enabled"] = False
+        channels.plan(config, NOW + 60, games=[dict(first, sources=[{"provider": "p1", "stream_id": "9"}])])
+        self.assertEqual([s["provider"] for s in self.stored()["channels"]["6000"]["streams"]], ["dvr-hdhr", "p1"])
+
     def test_due_game_is_stored_with_its_streams_ranked(self):
         g = game("g1", NOW + 2 * H, sources=[("p1", "11", "US: FOX 4K"), ("p1", "12", "US: FOX"),
                                              ("p2", "21", "Arsenal v Bournemouth"), ("p2", "22", "UHD Arsenal"),

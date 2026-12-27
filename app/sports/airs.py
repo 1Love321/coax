@@ -96,7 +96,7 @@ def first(config, chans):
     on = {str(p.get("id")) for p in config.get("providers") or [] if is_enabled(p)}
     refs = []
     for ch in chans:
-        for s in ch.get("streams") or []:
+        for s in tuners.route(config, ch.get("streams")):
             pid, sid = str(s.get("provider")), s.get("stream_id")
             if s.get("disabled") or pid not in on or sid in (None, ""):
                 continue

@@ -595,6 +595,73 @@ class TunerPathTest(unittest.TestCase):
                          [("dvr-hdhr", "107AD491/11.1"), ("p1", "a")])
 
 
+    def tuned(self, dvr_at_tune, transcode="1080p60"):
+        """A session of a channel saved with the tuner's own ref, and the config, whose DVR switch a test flips."""
+        from app.providers import catalog
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(catalog, "DATA_DIR", tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        catalog.atomic_write_json(catalog.cache_path("p5"),
+                                  {"device_id": "107AD491", "streams": [{"stream_id": "11.1"}]})
+        catalog.atomic_write_json(catalog.cache_path("dvr-hdhr"), {"streams": [{"stream_id": "107AD491/11.1"}]})
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        through = dict(provider("dvr-hdhr", 0, fmt="ts"), type="dvrhdhr")
+        cfg = config([tuner, through, provider("p1", 1, fmt="ts")], [channel(1, [("p5", "11.1"), ("p1", "a")])],
+                     transcode=transcode)
+        cfg["channels_dvr"] = {"url": "http://dvr:8089", "enabled": dvr_at_tune}
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        return h, s, cfg
+
+    def check_after_the_path_changed(self, h, s, cfg, ref):
+        """ref: the antenna on the path now in use; the session stays on the one it tuned."""
+        was = s.cur_key
+        feeds = h._feeds_view(cfg, s)
+        self.assertEqual([(f["provider"], f["stream_id"]) for f in feeds if f["playing"]], [ref])
+        self.assertEqual(h._stream_no(cfg, s), 1)
+        plan = h._failover_plan(1)[2]
+        playing = [(p["id"], sid) for p, _l, sid, _r, _reach, _bad, on in plan if on]
+        self.assertEqual(playing, [was])
+        self.assertEqual(len(plan), 2)   # the antenna once, on the stream that runs, and the backup
+
+    def test_channels_dvr_turned_on_mid_play(self):
+        h, s, cfg = self.tuned(False)
+        self.assertEqual(s.cur_key, ("p5", "11.1"))
+        cfg["channels_dvr"]["enabled"] = True
+        self.check_after_the_path_changed(h, s, cfg, ("dvr-hdhr", "107AD491/11.1"))
+
+    def test_channels_dvr_turned_off_mid_play(self):
+        h, s, cfg = self.tuned(True)
+        self.assertEqual(s.cur_key, ("dvr-hdhr", "107AD491/11.1"))
+        cfg["channels_dvr"]["enabled"] = False
+        self.check_after_the_path_changed(h, s, cfg, ("p5", "11.1"))
+
+    def test_passthrough_after_video_still_knows_the_playing_stream_on_the_new_path(self):
+        h, s, cfg = self.tuned(False, transcode="off")
+        s.had_video, s.encoder = True, ""
+        cfg["channels_dvr"]["enabled"] = True
+        self.assertEqual([(p["id"], sid) for p, _l, sid, *_ in h._failover_plan(1)[2]], [("p5", "11.1")])
+
+    def test_health_is_recorded_under_the_path_in_use(self):
+        h, s, cfg = self.tuned(False)
+        cfg["channels_dvr"]["enabled"] = True
+        h.health = mock.Mock()
+        h._health("problem", 1, s.cur_key, "dead")
+        h._health("switched", 1, s.cur_key, ("p1", "a"))
+        through = ("dvr-hdhr", "107AD491/11.1")
+        self.assertEqual(h.health.problem.call_args.args, (1, through, "dead"))
+        self.assertEqual(h.health.switched.call_args.args, (1, through, ("p1", "a")))
+
+    def test_disabling_the_antenna_moves_a_session_tuned_before_channels_dvr_came_on(self):
+        h, s, cfg = self.tuned(False)
+        cfg["channels_dvr"]["enabled"] = True
+        cfg["channels"][0]["streams"][0]["disabled"] = True
+        self.assertIsNotNone(h.feed_disabled(1, "dvr-hdhr", "107AD491/11.1"))
+        self.assertEqual(s.cur_key, ("p1", "a"))
+
     def test_disabling_the_saved_tuner_ref_moves_a_session_playing_it_through_channels_dvr(self):
         from app.providers import catalog
         tmp = tempfile.TemporaryDirectory()

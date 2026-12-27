@@ -8549,8 +8549,7 @@ def fallback_stream_urls(cfg, channel):
 def switched_off(cfg, channel, off):
     """A channel hidden because of the on/off switches: every stream is on a provider switched off, or it is only in
     lineups switched off. off is the set of provider ids switched off."""
-    refs = channel.get("streams") or []
-    if refs and all(str(r.get("provider")) in off for r in refs):
+    if lazy("app.providers.tuners").all_off(cfg, channel.get("streams"), off):
         return True
     return configmod.lineups_off(cfg, channel)
 
