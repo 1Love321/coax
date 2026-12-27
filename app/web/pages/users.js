@@ -374,9 +374,10 @@ function onChange(e) {
 async function setAllLineups(uid, box) {
   if (box.checked) draft(uid).lineups = "all";
   else {
+    const mine = drafts;
     try { lineups = await api.listLineups(); }
     catch (e) { box.checked = true; return toastError("Could not read the lineups", e); }
-    if (box.checked) return;   // ticked again meanwhile
+    if (box.checked || mine !== drafts) return;   // ticked again meanwhile, or the page was left and opened again
     draft(uid).lineups = lineups.map((l) => l.id);
   }
   paintRow(uid);
