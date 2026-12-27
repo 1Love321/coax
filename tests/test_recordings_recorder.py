@@ -1079,6 +1079,91 @@ class MemberTests(RecorderCase):
         self.assertEqual((rec["systems"], rec["key_ids"]), (["fairplay", "widevine"], ["11" * 16]))
         self.assertEqual(sum("v-init-" in url for url in self.source.requests), 1)
 
+    def starts(self, rec_id):
+        """The number of the first segment of each track, the sound and the pictures."""
+        return [int(self.files(rec_id, track)[0].rpartition("-")[2][:-4]) for track in ("v0", "a0")]
+
+    def test_a_join_while_one_track_is_held_starts_both_at_the_same_place(self):
+        self.source.count, self.source.broken = 70, {"v-170.mp4"}
+        one = self.start(seconds=6000, program=1)
+        self.poll(one)
+        for _ in range(60):
+            self.poll(one, 1)
+        self.assertEqual((self.saved(one)[-1], self.saved(one, "a0")[-1]), ("v-169.mp4", "a-229.mp4"))
+        two = self.start(seconds=6000, program=2)
+        self.poll(one, 1)
+        self.source.broken = set()
+        while self.poll(one, 1) == 0:
+            pass
+        self.assertEqual(self.starts(two), [230, 230])
+        self.assertEqual(self.saved(two)[-1], self.saved(one)[-1])
+        self.assertEqual((self.gaps(one), self.gaps(two, "a0")),
+                         ([False] * len(self.rows(one)), [False] * len(self.rows(two, "a0"))))
+
+    def test_a_held_track_starts_at_the_same_place_whenever_its_segment_comes(self):
+        """The polls drift against the source: a segment listed again later did not end later."""
+        self.source.broken = {"v-106.mp4"}
+        one = self.start(program=1)
+        self.poll(one)
+        self.poll(one, 1)            # 106 ends at 1004
+        self.clock.now += 1
+        two = self.start(program=2)
+        self.source.broken = set()
+        self.wait(one, 2.5)          # 106 comes, still the newest, at 1007.5
+        self.source.first += 1
+        self.wait(one, 0.5)
+        self.assertEqual(self.starts(two), [107, 107])
+        self.assertEqual(self.saved(one), ["v-%d.mp4" % n for n in range(103, 108)])
+
+    def test_a_join_after_an_outage_gets_nothing_from_before_it(self):
+        self.source.count = 46
+        one = self.start(seconds=6000, program=1)
+        self.poll(one)
+        self.source.down = True
+        for _ in range(40):
+            self.poll(one, 1)
+        two = self.start(seconds=6000, program=2)
+        self.source.down = False
+        while self.poll(one, 1) == 0:
+            pass
+        self.assertEqual(self.starts(two), [186, 186])
+        self.assertEqual(self.gaps(one), [False] * len(self.rows(one)))
+
+    def test_a_join_during_a_poll_starts_every_track_at_the_same_place(self):
+        """Between two playlists, or between two segments."""
+        for name in ("a.m3u8", "v.m3u8", "v-106.mp4", "a-106.mp4"):
+            self.source.first = 100
+            one, joined = self.start(program=1), []
+            self.poll(one)
+
+            def join(url):
+                self.clock.now += 0.1
+                if name in url and not joined:
+                    joined.append(self.start(program=2))
+                    self.clock.now += 0.1
+            self.source.on_fetch = join
+            self.poll(one, 1)
+            self.source.on_fetch = None
+            self.poll(one, 1)
+            two, = joined
+            self.assertEqual(*self.starts(two), name)
+            self.assertEqual(self.kept(one)[0][0], ["v-%d.mp4" % n for n in range(103, 108)])
+            self.recorders.stop(one)
+            self.recorders.stop(two)
+
+    def test_a_restart_gives_a_joined_recording_nothing_from_before_it(self):
+        self.source.count, self.source.broken = 30, {"v-130.mp4"}
+        one = self.start(program=1)
+        self.poll(one)
+        self.poll(one, 10)
+        two = self.start(program=2)
+        self.recorders.close()
+        self.recorders, self.source.broken = self.make(), set()
+        self.recorders.resume_all()
+        while self.poll(one, 1) == 0:
+            pass
+        self.assertEqual(self.starts(two), [140, 140])
+
     def test_a_segment_is_one_file_in_both_recordings(self):
         one, two = self.pair()
         self.poll(one, 1)
@@ -1274,9 +1359,8 @@ class MemberTests(RecorderCase):
             pair = self.pair()
             gone, kept = pair[deleted], pair[1 - deleted]
             self.source.on_fetch = lambda url: "-107" in url and self.store.delete(gone)
-            self.source.count, self.source.first = 6, 102
             with self.assertNoLogs("coax.recordings", "WARNING"):
-                self.poll(kept)
+                self.poll(kept, 2)
                 self.source.on_fetch = None
                 self.poll(kept, 1)
             self.assertEqual(self.saved(kept)[-3:], ["v-106.mp4", "v-107.mp4", "v-108.mp4"])

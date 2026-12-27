@@ -151,6 +151,7 @@ class _Track:
         self.url = None         # None until a master lists this track
         self.last = last        # the number of the last segment saved
         self.through = through  # about when that segment ended on the source
+        self.ends = {}          # number -> about when it ended, of the segments last listed
         self.offset = 0         # file number minus the source's, once the source has started over
         self.gap = False        # the next segment does not follow the last one
         self.init = ("", "", b"")   # (address, file name, bytes) of the init segment last read
@@ -170,8 +171,11 @@ class _Track:
         newest = first + len(segments) - 1
         if not segments:
             return []
+        if self.last is None or newest >= self.last:   # listed again later, a segment did not end later
+            ends = [min(end, self.ends.get(first + i, end)) for i, end in enumerate(ends)]
         if self.last is not None and first <= self.last + 1 <= newest + 1:
             self.behind = None
+            self.ends = dict(enumerate(ends, first))
             return [(first + i, segments[i], ends[i]) for i in range(self.last + 1 - first, len(segments))]
         if self.last is None:
             at = max(0, len(segments) - NEWEST)
@@ -184,6 +188,7 @@ class _Track:
                 self.offset += self.last + 2 - (first + at)
                 first = self.last + 2 - at
             self.gap, self.behind = True, None
+        self.ends = dict(enumerate(ends, first))
         self.last, self.through = first + at - 1, ends[at] - segments[at]["duration"]
         return [(first + i, segments[i], ends[i]) for i in range(at, len(segments))]
 
@@ -193,6 +198,7 @@ class _Member:
 
     def __init__(self, rec):
         self.id, self.start, self.end = rec["id"], rec["start"], rec["end"]
+        self.joined = rec["start"]      # what ended by then is not part of it; -inf: it began with the reader
         self.listed = {track["id"] for track in rec["tracks"]}
         self.last, self.keys = {}, {}   # track id -> the number and the key lines of its last segment here
         self.inits = set()              # the init segments put in its folder
@@ -366,6 +372,9 @@ class _Reader:
             self._ask()
         with self.lock:
             self._each(self._list)
+            if all(track.last is None for track in self.tracks):   # nothing read yet: these all start with NEWEST
+                for member in self.members:
+                    member.joined = -math.inf
         failed, new = not self.tracks, []
         for track in self.tracks:
             if self.stopped.is_set():
@@ -392,8 +401,9 @@ class _Reader:
                     target = kept.setdefault("target", target)   # a recording that joins later gets it too
                     self._each(lambda member: self.store.set_target(member.id, track.id, target))
                 track.target = target   # after the write: one that failed is tried again
-            new.append((track, track.new(media[0], segments, self.owner.clock.time())))
-        more = self._side_by_side(new)
+            new.append((track, media[0], segments))
+        now = self.owner.clock.time()   # one for all tracks: a recording that joins meanwhile starts them at one place
+        more = self._side_by_side([(track, track.new(text, segments, now)) for track, text, segments in new])
         now = self.owner.clock.time()
         self.ask = failed or any(now - track.saved_at >= IDLE for track in self.tracks)
         if not self.ask:
@@ -546,15 +556,16 @@ class _Reader:
         if body is None:
             return False
         with self.lock:
-            self._each(lambda member: self._keep(member, track, number, segment, body))
+            self._each(lambda member: self._keep(member, track, number, segment, body, end))
             track.last, track.through, track.gap = number, end, False
         track.saved_at = self.owner.clock.time()
         return True
 
-    def _keep(self, member, track, number, segment, body):
-        """Puts the segment in one recording, if it begins before the recording's end."""
+    def _keep(self, member, track, number, segment, body, ended):
+        """Puts the segment in one recording, if it ends after the recording joined and begins before its end."""
         before, held = member.last.get(track.id), member.keys.get(track.id)
-        if track.through >= member.end or (before is not None and before >= number):   # there from a try cut short
+        if ended <= member.joined or track.through >= member.end \
+                or (before is not None and before >= number):   # there from a try cut short
             return
         name, init, keys = "%s-%d.mp4" % (track.id, number), "", list(segment["keys"])
         systems, key_ids, rotating = member.known
