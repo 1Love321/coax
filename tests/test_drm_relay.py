@@ -591,6 +591,16 @@ class WarpTests(RelayCase):
             "fairplay stream failed for 127.0.0.1: coax no longer knows this address; the play has to start again",
             *["fairplay manifest through WARP failed for 127.0.0.1: manifest: FastChannels answered HTTP 503"] * 2])
 
+    def test_the_log_names_a_stream_that_goes_while_it_is_read_through_warp(self):
+        location = self.open()
+        self.resolve(WIDEVINE)
+        with self.assertLogs("coax.server", "INFO") as logs:
+            self.assertEqual([self.get(location)[0] for _ in range(3)], [404] * 3)
+            self.assertEqual(self.drm("/3/fairplay/warp/manifest")[0], 404)
+        self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records], [
+            "fairplay %s failed for 127.0.0.1: the channel has no such stream, or no longer the one this play started with" % step
+            for step in ("stream", "manifest through WARP")])
+
     def test_the_warp_manifest_counts_as_the_start_of_a_play(self):
         # A play that asked for keys first, or before the channel's order changed, is not held to that stream.
         started, real = [], self.app.drm.source
