@@ -470,7 +470,7 @@ class SecondReviewTests(AuthServerTests):
         def slow_check(password, stored):   # the password changes while the old one is being checked
             ok = real(password, stored)
             if password == "s3cret-pass":
-                self.app.users.set_password("Keith", "brand-new-pass")
+                self.app.users.update("Keith", password="brand-new-pass")
                 self.app.sessions.end_user(self.app.users.id_of("Keith"))
             return ok
         with remote(), mock.patch.object(auth, "verify_password", slow_check):

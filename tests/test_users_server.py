@@ -48,20 +48,20 @@ class UsersServerTests(ApiTestCase):
 
     def test_blocked_user_token_is_refused(self):
         token = self.login()
-        self.users.set_blocked("Sam", True)
+        self.users.update("Sam", blocked=True)
         self.assertEqual(self.ask("GET", "/me", token), (401, {"error": "this device is not signed in"}))
 
     def test_blocked_user_session_is_signed_out(self):
         cookie = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.sam))}
         with remote():
             self.assertEqual(self.request("GET", "/api/auth/me", headers=cookie)[1]["user"], "Sam")
-            self.users.set_blocked("Sam", True)
+            self.users.update("Sam", blocked=True)
             self.assertIsNone(self.request("GET", "/api/auth/me", headers=cookie)[1]["user"])
 
     def test_a_device_that_survived_a_block_is_refused_its_media_address(self):
         device_id, _ = self.app.devices.create(self.sam, "TV", "tv", "viewer")
         t = clientapi.mint(self.app.identity["key"], device_id, "abc")
-        self.users.set_blocked("Sam", True)
+        self.users.update("Sam", blocked=True)
         status, data, _ = self.request("GET", "/stream/abc.m3u8?t=" + t)
         self.assertEqual(status, 403)
         self.assertIn("This channel is not shared with you.", str(data))
@@ -151,7 +151,7 @@ class UsersServerTests(ApiTestCase):
 
     def test_rename_keeps_devices_signed_in(self):
         token = self.login()
-        self.users.rename("Sam", "Samantha")
+        self.users.update("Sam", name="Samantha")
         status, me = self.ask("GET", "/me", token)
         self.assertEqual((status, me["user"]), (200, "Samantha"))
 
@@ -250,7 +250,7 @@ class ProfileRouteTests(ApiTestCase):
 
         def slow(*args, **kwargs):
             made = real(*args, **kwargs)
-            self.users.set_blocked("Dana", True)
+            self.users.update("Dana", blocked=True)
             return made
         with mock.patch.object(self.app.devices, "set_profile", slow):
             self.assertEqual(self.pick(token, id=self.kids)[0], 403)
@@ -308,7 +308,7 @@ class ProfileRouteTests(ApiTestCase):
         token = self.login("Keith")
         owner = self.users.profile("Keith", None)["id"]
         kids = self.users.add_profile("Keith", "Kids")
-        self.users.set_grants("Keith", {"lineups": [], "add": [], "cut": []})
+        self.users.update("Keith", grants={"lineups": [], "add": [], "cut": []})
         self.assertEqual([p["role"] for p in self.ask("GET", "/profiles", token)[1]], ["admin", "recorder"])
         for pid, role, free in ((kids, "recorder", False), (owner, "admin", True)):
             self.assertEqual(self.pick(token, id=pid)[1]["role"], role)
@@ -377,7 +377,7 @@ class ProfileRouteTests(ApiTestCase):
         self.assertFalse({"user_id", "profile", "profile_id"} & set(self.me()))   # at home, no token
 
     def test_home_link_goes_to_the_default_user(self):
-        self.users.set_blocked("Dana", True)
+        self.users.update("Dana", blocked=True)
         for name in ("Keith", "Dana"):   # ignored, whoever it names
             self.assertEqual(self.me(self.link(name=name))["user"], "default")
 
@@ -561,7 +561,7 @@ class LineupDeleteTests(ApiTestCase):
         self.assertEqual(self.request("POST", "/api/lineups", {"name": "Other"})[0], 200)
         self.default = self.users.default()["id"]
         for who in ("Dana", self.default):
-            self.users.set_grants(who, {"lineups": ["other", "kept"], "add": [], "cut": []})
+            self.users.update(who, grants={"lineups": ["other", "kept"], "add": [], "cut": []})
 
     def lineups(self):
         return [lineup["id"] for lineup in self.store.get()["lineups"]]
@@ -752,7 +752,7 @@ class EnforcementTests(RecordingsCase):
         self.dana, self.device_id = made["token"], made["device_id"]
 
     def grant(self, lineups=("main",), add=(), cut=()):
-        self.users.set_grants("Dana", {"lineups": lineups if lineups == "all" else list(lineups),
+        self.users.update("Dana", grants={"lineups": lineups if lineups == "all" else list(lineups),
                                        "add": [str(c) for c in add], "cut": [str(c) for c in cut]})
 
     def uids(self, lineup="main"):

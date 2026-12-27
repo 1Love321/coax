@@ -610,7 +610,7 @@ class SharedViewerTest(GuideApiCase):
         users = self.app.users
         users.add("Keith", "s3cret-pass")
         users.add("Dana", "s3cret-pass", "viewer")
-        users.set_grants("Dana", {"lineups": ["main"], "cut": [str(b)]})
+        users.update("Dana", grants={"lineups": ["main"], "cut": [str(b)]})
 
     def fetch(self, user, path, method="GET", **query):
         """(status, body text) away from home with this user's cookie, or at home with none for None."""
@@ -666,7 +666,7 @@ class SharedViewerTest(GuideApiCase):
     def test_a_manager_with_a_cut_keeps_the_raw_rows_but_not_the_cut_channel(self):
         a, b, c = self.ids
         self.app.users.add("Mia", "s3cret-pass", "manager")
-        self.app.users.set_grants("Mia", {"lineups": "all", "cut": [str(b)]})
+        self.app.users.update("Mia", grants={"lineups": "all", "cut": [str(b)]})
         self.app.users.set_profile("Mia", self.app.users.profile("Mia", None)["id"], cut=[str(b)])
         keys = [row["key"] for row in self.seen("Mia", "/api/guide/grid")["rows"]]
         self.assertEqual(("c:%d" % b in keys, "c:%d" % c in keys, "d:HDHR/7" in keys), (False, True, True))

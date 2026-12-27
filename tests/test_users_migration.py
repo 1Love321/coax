@@ -285,7 +285,7 @@ class MigrationTests(unittest.TestCase):
             auth.migrate(self.dir, True, reown)
         users = auth.Users(self.dir)
         self.assertEqual(users.get("Dana")["id"], self.read("devices.json")["k1"]["user"])
-        users.rename("Dana", "Dee")
+        users.update("Dana", name="Dee")
         written = [self.raw(n) for n in ("users.json", "devices.json", "sessions.json")]
         self.assertFalse(auth.migrate(self.dir, False, reown))   # the folder is missing
         self.assertTrue(os.path.exists(os.path.join(self.dir, "users-migrating.json")))

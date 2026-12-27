@@ -155,7 +155,7 @@ class CutTests(RecordingsCase):
 
     def test_a_cut_on_the_user_does_not_hide_their_own(self):
         rec_id = self.started()
-        self.app.users.set_grants("Pat", {"lineups": "all", "add": [], "cut": ["3"]})
+        self.app.users.update("Pat", grants={"lineups": "all", "add": [], "cut": ["3"]})
         self.assertEqual([row["id"] for row in self.list()], [rec_id])
         self.assertEqual(self.delete(rec_id), 204)
 

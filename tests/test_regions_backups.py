@@ -223,7 +223,7 @@ class UsersBackupTests(unittest.TestCase):
     def test_restore_keeps_a_block_made_after_the_backup(self):
         self.make("Keith", "Dana")
         b = snapshots.create(self.store)
-        self.users.set_blocked("Dana", True)
+        self.users.update("Dana", blocked=True)
         snapshots.restore(self.store, b["name"])
         self.assertTrue(self.users.get("Dana")["blocked"])
         self.assertIsNone(self.users.check("Dana", "s3cret-pass"))

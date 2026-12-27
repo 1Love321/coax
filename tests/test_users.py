@@ -41,13 +41,13 @@ class UsersTest(unittest.TestCase):
 
     def test_rename_keeps_id_and_password(self):
         before = self.add()["id"]
-        self.assertEqual(self.users.rename(before, " Dee "), "Dee")
+        self.assertEqual(self.users.update(before, name=" Dee "), "Dee")
         self.assertEqual(self.users.get("Dee")["id"], before)
         self.assertEqual(self.users.check("Dee", PW), "Dee")
-        self.assertEqual(self.users.rename("dee", "DEE"), "DEE")   # only the case of its own name
+        self.assertEqual(self.users.update("dee", name="DEE"), "DEE")   # only the case of its own name
         for taken in ("admin", self.users.id_of("Admin"), ""):
             with self.assertRaises(ValueError):
-                self.users.rename(before, taken)
+                self.users.update(before, name=taken)
 
     def test_default_user_is_made_once_and_cannot_sign_in(self):
         self.add()
@@ -61,8 +61,8 @@ class UsersTest(unittest.TestCase):
         self.assertIsNone(self.users.check("default", PW))
         self.assertEqual(self.users.login("default", PW, lambda name: name), (None, None))
         self.assertIsNone(self.users.change_password("default", PW, PW, lambda: None))
-        for refused in (lambda: self.users.delete(first["id"]), lambda: self.users.set_blocked("default", True),
-                        lambda: self.users.set_password("default", PW),
+        for refused in (lambda: self.users.delete(first["id"]), lambda: self.users.update("default", blocked=True),
+                        lambda: self.users.update("default", password=PW),
                         lambda: self.users.new_app_password("default")):
             with self.assertRaisesRegex(ValueError, "default user"):
                 refused()
@@ -168,24 +168,24 @@ class UsersTest(unittest.TestCase):
     def test_blocked_user_cannot_sign_in(self):
         self.add()
         app = self.users.new_app_password("Dana")
-        self.users.set_blocked("Dana", True)
+        self.users.update("Dana", blocked=True)
         self.assertTrue(self.users.get("Dana")["blocked"])
         self.assertIsNone(self.users.check("Dana", PW))
         self.assertIsNone(self.users.check_app("Dana", app))
         self.assertEqual(self.users.login("Dana", PW, lambda name: name), (None, None))
-        self.users.set_blocked("Dana", False)
+        self.users.update("Dana", blocked=False)
         self.assertEqual(self.users.check("Dana", PW), "Dana")
         with self.assertRaisesRegex(ValueError, "only admin"):
-            self.users.set_blocked("Admin", True)
+            self.users.update("Admin", blocked=True)
 
     def test_grants_drop_unknown_keys_and_keep_unknown_ids(self):
         self.add()
-        self.users.set_grants("Dana", {"lineups": ["gone"], "add": ["999"], "cut": [], "extra": 1})
+        self.users.update("Dana", grants={"lineups": ["gone"], "add": ["999"], "cut": [], "extra": 1})
         self.assertEqual(self.users.get("Dana")["grants"], {"lineups": ["gone"], "add": ["999"], "cut": []})
         self.assertEqual(self.stored()[1]["grants"], {"lineups": ["gone"], "add": ["999"], "cut": []})
         for bad in (None, {}, {"cut": ["1"]}, {"lineups": "none"}, {"lineups": [1]}, {"lineups": "all", "cut": "1"}):
             with self.assertRaises(ValueError):
-                self.users.set_grants("Dana", bad)
+                self.users.update("Dana", grants=bad)
 
     def test_a_record_from_before_ids_still_reads(self):
         old = {"name": "Keith", "hash": auth.hash_password(PW), "pin": auth.hash_password("123456"), "pin_digits": 6}

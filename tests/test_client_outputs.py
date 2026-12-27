@@ -105,7 +105,7 @@ class XcOutputTests(unittest.TestCase):
         """(app password, tunnel port) of a viewer with lineup main without channel 2."""
         self.app.users.add("Keith", "s3cret-pass")
         self.app.users.add("Dana", "s3cret-pass", "viewer")
-        self.app.users.set_grants("Dana", {"lineups": ["main"], "cut": ["2"]})
+        self.app.users.update("Dana", grants={"lineups": ["main"], "cut": ["2"]})
         for lineup, ids in (("main", (1, 2)), ("ev", (3,))):
             with open(xmltv.guide_path(lineup), "w", encoding="utf-8") as f:
                 f.write(GUIDE % "".join('  <channel id="coax-%d"/>\n' % i for i in ids))
@@ -148,7 +148,7 @@ class XcOutputTests(unittest.TestCase):
         self.dana()
         default = self.app.users.default()["id"]
         self.app.users.set_role(default, "viewer")
-        self.app.users.set_grants(default, {"lineups": ["ev"]})
+        self.app.users.update(default, grants={"lineups": ["ev"]})
         before = len(audit.read(self.store.data_dir))
         for query in ("?username=u&password=p", "?username=Dana&password=wrong"):
             status, streams = self.get("/player_api.php" + query + "&action=get_live_streams")

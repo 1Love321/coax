@@ -309,8 +309,8 @@ class Users:
             _save(self.path, users)
 
     def update(self, key, **fields):
-        """Change any of name, role, grants, blocked and password, all or nothing. Other fields are ignored. Returns the
-        stored name."""
+        """Change any of name, role, grants, blocked and password, all or nothing. Other fields are ignored. A blocked
+        user cannot sign in; nothing is deleted. Returns the stored name."""
         name = self._check_name(fields["name"]) if "name" in fields else None
         if "role" in fields:
             self._check_role(fields["role"])
@@ -352,9 +352,6 @@ class Users:
             _save(self.path, users)
         return user["name"]
 
-    def rename(self, key, name):
-        return self.update(key, name=name)
-
     def _clean_grants(self, grants):
         lineups = grants.get("lineups") if isinstance(grants, dict) else None
         if lineups is None and not (isinstance(grants, dict) and any(
@@ -372,9 +369,6 @@ class Users:
     @staticmethod
     def _delta(held, add, remove):
         return [i for i in dict.fromkeys([*held, *add]) if i not in remove]
-
-    def set_grants(self, key, grants):
-        return self.update(key, grants=grants)
 
     def drop_lineup(self, lineup_id):
         """Takes a lineup being deleted out of every user's grants, in one save: a later one of the same name must not
@@ -397,10 +391,6 @@ class Users:
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise ValueError("A list of ids is expected.")
         return list(value)
-
-    def set_blocked(self, key, blocked):
-        """A blocked user cannot sign in; nothing is deleted."""
-        return self.update(key, blocked=bool(blocked))
 
     def add_profile(self, key, name):
         name = self._check_name(name, "profile")
@@ -472,9 +462,6 @@ class Users:
         if profile.get("pin") and role_at_least(role, "manager") and profile.get("pin_digits", 0) < LONG_PIN:
             raise ValueError("%s's PIN is too short for a %s: set one of at least %d digits or remove it, then change the "
                              "role." % (profile["name"], role, LONG_PIN))
-
-    def set_password(self, name, password):
-        return self.update(name, password=password)
 
     def change_password(self, name, current, password, revoke):
         """The stored name once changed, None when current is not the password. As in login, the slow check runs
