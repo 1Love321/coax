@@ -2523,7 +2523,9 @@ class Handler(BaseHTTPRequestHandler):
     def _log_text(self, text):
         """A channel's, a device's or a player's own name on one line, without a URL or a login."""
         text = "".join(c for c in " ".join(text.split()) if c.isprintable())
-        return lazy("app.guide").Logins(self.app.store.get()).text(text)
+        cfg, hub = self.app.store.get(), lazy("app.hub")
+        hub._learn_secrets(cfg)
+        return hub._redact(lazy("app.guide").Logins(cfg).text(text))
 
     def _log_name(self, name):
         """A channel without a name in its M3U is named by its address, so nothing of that is left."""

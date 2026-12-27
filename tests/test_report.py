@@ -34,9 +34,14 @@ class ReportScrubTest(unittest.TestCase):
         for end in ("", ": license: FastChannels answered HTTP 403"):
             for step in ("ready", "failed"):
                 line = "[News] fairplay license %s for 192.168.1.9 (%%s)%s" % (step, end)
-                for name in ("Sam's (old) phone", "Den, TV"):
+                for name in ("Sam's (old) phone", "Den, TV", "Den password=********"):
                     self.assertEqual(report.scrubber(CFG)(line % (name + ", tv")), "[News] fairplay license %s for <ip> (tv)%s" % (step, end))
                 self.assertEqual(report.scrubber(CFG)(line % "Kodi/21.2 (Linux)"), "[News] fairplay license %s for <ip> (Kodi/21.2 (Linux))%s" % (step, end))
+
+    def test_a_long_line_is_cleaned_soon(self):
+        started = time.monotonic()
+        report.scrubber(CFG)("ready for x (" * 40000)
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_ordinary_log_text_survives(self):
         scrub = report.scrubber(CFG)
