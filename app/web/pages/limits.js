@@ -97,7 +97,7 @@ async function saveNow(list, key, body, focus) {
 function redraw(list, key, focus, saved) {
   const typing = document.activeElement?.closest?.("[data-limit]"), row = typing && root.contains(typing) ? found(typing) : null;
   // A limit being typed: taking its field away would save what is there so far. Its own save redraws the page.
-  if (row?.list && typing.value !== String(row.list.d.sources.find((s) => s.key === row.key)?.limit)
+  if (row?.list && typing.value !== typing.defaultValue && typing.value !== String(row.list.d.sources.find((s) => s.key === row.key)?.limit)
     && (saved || row.list !== list || row.key !== key || focus !== "[data-limit]")) return;
   const open = [...root.querySelectorAll("details[open]")].map((d) => d.closest("[data-id]").dataset.id);
   const at = (id, k, what) => root.querySelector(`[data-id="${CSS.escape(id)}"] [data-key="${CSS.escape(k)}"] ${what}`);
