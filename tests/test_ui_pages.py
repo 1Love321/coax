@@ -2075,6 +2075,8 @@ console.log(JSON.stringify([dirty, draft]));""" % handler)
             (dict(event="link_started", user="-", name="Den TV", kind="tv"), ["Link started", "Den TV"]),
             (dict(event="link_approved", name="Den TV", kind="tv", role="viewer", account="Sam"), ["Link approved", "Den TV · for Sam · viewer"]),
             (dict(event="link_failed"), ["badge-warn", "Wrong link code"]),
+            (dict(event="invite_failed"), ["badge-warn", "Wrong or ended invite link"]),
+            (dict(event="invite_code_failed"), ["badge-warn", "Wrong email code"]),
             (dict(event="login_failed", name="Kid", pin=True), ["badge-warn", "as Kid (wrong PIN)"]),
         ]
         rows = run(ui_esc() + fn + "console.log(JSON.stringify(%s.map(auditRow)))" % json.dumps([dict(base, **c) for c, _ in cases]))

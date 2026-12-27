@@ -2331,6 +2331,7 @@ class Handler(BaseHTTPRequestHandler):
             self.app.invites.revoke(row["id"])
             row = None
         if row is None:
+            self._audit("invite_failed")
             raise not_found(INVITE_ENDED)
         self.app.fails.refund(self.client_address[0])
         return row
@@ -2379,11 +2380,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             made = self.app.invites.take(body.get("code"), use)
         except invitesmod.WrongCode:
+            self._audit("invite_code_failed")
             raise ApiError(403, "That code is wrong.")   # stays counted with the failed sign-ins
         except ValueError as exc:
             self.app.fails.refund(self.client_address[0])   # the code was good
             raise bad_request(str(exc))
         if made is None:
+            self._audit("invite_failed")
             raise not_found(INVITE_ENDED)
         self.app.fails.refund(self.client_address[0])
         self.user, role = made

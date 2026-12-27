@@ -215,6 +215,35 @@ class AcceptTests(InviteCase):
         self.assertEqual(self.look("wrong")[0], 429)
         self.assertEqual(self.accept(code)[0], 429)
 
+    def audit(self):
+        with open(os.path.join(self.store.data_dir, "audit.jsonl")) as handle:
+            return handle.read()
+
+    def test_failed_tries_are_audited_without_secrets(self):
+        code = self.code()
+        self.assertEqual(self.accept(code, "Keith")[0], 400)   # a taken name and a short password are not failed tries
+        self.assertEqual(self.accept(code, password="short")[0], 400)
+        self.assertNotIn("invite_failed", self.audit())
+        self.look("wrong-link")
+        self.away("/api/invite/code", {"code": "wrong-link"})
+        self.accept("wrong-link")
+        rows = [json.loads(line) for line in self.audit().splitlines()]
+        failed = [r for r in rows if r["event"] == "invite_failed"]
+        self.assertEqual(len(failed), 3)
+        self.assertTrue(all(r["ip"] for r in failed))
+        self.store.update(lambda cfg: cfg["mail"].update(verify_invites=True))
+        code = self.code(email="mia@example.com")
+        mailed = self.app.invites.email_code(self.app.invites.look(code)["id"])
+        wrong = "000000" if mailed != "000000" else "111111"
+        with remote():
+            status = self.request("POST", "/api/invite/accept", {"code": code, "name": "Mia", "password": "a-long-pass",
+                                                                  "email_code": wrong})[0]
+        self.assertEqual(status, 403)
+        text = self.audit()
+        self.assertEqual(text.count("invite_code_failed"), 1)
+        for secret in ("wrong-link", code, wrong, mailed, "mia@example.com"):
+            self.assertNotIn(secret, text)
+
     def test_an_invite_of_a_demoted_admin_is_refused(self):
         self.users.add("Max", PASSWORD)
         for path in ("/api/invite/look", "/api/invite/accept"):
