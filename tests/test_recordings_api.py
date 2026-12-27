@@ -161,6 +161,21 @@ class CutTests(RecordingsCase):
 
 
 class StartTests(RecordingsCase):
+    def test_one_without_an_owner_is_nobodys(self):
+        rec_id = self.started()
+        path = os.path.join(self.root, rec_id, "recording.json")
+        with open(path) as handle:
+            recording = json.load(handle)
+        del recording["owner"]
+        with open(path, "w") as handle:
+            json.dump(recording, handle)
+        self.assertEqual(self.list(), [])
+        keith = self.ask("GET", "/recordings", self.admin)
+        self.assertEqual((keith[0], [(row["id"], row["mine"]) for row in keith[1]["recordings"]]),
+                         (200, [(rec_id, False)]))
+        self.assertEqual(self.delete(rec_id), 403)
+        self.assertEqual(self.start()[0], 201)   # no duplicate of a recording that is nobody's
+
     def test_started_saved_and_listed(self):
         before = int(time.time())
         status, answer = self.start(comment="ignored")

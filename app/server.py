@@ -3000,7 +3000,7 @@ class Handler(BaseHTTPRequestHandler):
     def _own_recording(self, rec_id):
         """The recording when the caller may play and change it: their own, or any for an admin."""
         rec = self._any_recording(rec_id)
-        if rec["owner"] != self._recorder_user and not self.is_admin:
+        if rec.get("owner") != self._recorder_user and not self.is_admin:
             raise ApiError(403, "this is another user's recording")
         return rec
 
@@ -3008,7 +3008,7 @@ class Handler(BaseHTTPRequestHandler):
         found = self._recordings_call("list the recordings", self.app.recorders.store.all)
         mine = None if self.is_admin else self._recorder_user
         return {"recordings": [self._recording(rec) for rec in found
-                               if (self.is_admin or rec["owner"] == mine) and not self._cut_from_profile(rec)]}
+                               if (self.is_admin or rec.get("owner") == mine) and not self._cut_from_profile(rec)]}
 
     def h_client_recordings_start(self):
         body = self._body_object(limit=4096)
