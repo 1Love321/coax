@@ -1081,19 +1081,22 @@ class XmltvSourcesAndLineupGuide(ApiTestCase):
         self.assertEqual(status, 400)
 
 
+class ParseRange(unittest.TestCase):
+    def test_single_byte_ranges_only(self):
+        for text, want in (("bytes=100-", (100, None)), ("bytes=100-199", (100, 199)), ("bytes=-500", (None, 500)),
+                           ("bytes=-", None), ("bytes=5-4", None), ("bytes=0-1,3-4", None), ("items=0-1", None),
+                           ("", None), (None, None)):
+            self.assertEqual(servermod.parse_range(text), want, text)
+
+
 class StatusAndLog(ApiTestCase):
     def test_status_names_and_places_each_viewer(self):
         known = {"192.168.1.20": {"host": "appletv.lan", "location": None},
                  "8.8.8.8": {"host": "dns.google", "location": {"city": "Mountain View", "region": "California",
                                                                 "country": "US"}}}
 
-        class Plays:
-            def status(self):
-                return [{"provider_id": "p1", "client_ip": "8.8.8.8", "name": "Heat", "kind": "movie",
-                         "item_id": "1", "started": servermod.time.time(), "sent": 0, "streaming": True}]
         self.hub.status = lambda: [{"channel_id": 1, "channel": "One",
                                     "clients": [{"ip": "192.168.1.20", "connected": 5}, {"ip": "10.9.9.9"}]}]
-        self.app.vod_plays = Plays()
         with unittest.mock.patch.object(servermod.viewers, "describe", side_effect=lambda ip: dict(known.get(ip, {}))):
             status, st, _ = self.request("GET", "/api/status")
         self.assertEqual(status, 200)
@@ -1101,9 +1104,6 @@ class StatusAndLog(ApiTestCase):
         self.assertEqual((clients[0]["host"], clients[0]["location"]), ("appletv.lan", None))
         self.assertEqual(clients[0]["connected"], 5)
         self.assertNotIn("host", clients[1])                  # not looked up yet: shown bare
-        play = st["vod_plays"][0]
-        self.assertEqual(play["client_host"], "dns.google")
-        self.assertEqual(play["client_location"]["city"], "Mountain View")
 
     def test_status_keeps_an_apps_own_row_on_a_channel_the_dvr_plays_itself(self):
         cfg = {"channels_dvr": {"url": "http://192.168.1.10:8089"}, "lineups": [{"id": "main"}],

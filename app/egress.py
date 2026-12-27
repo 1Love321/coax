@@ -29,7 +29,7 @@ consistency, not speed, and above all by whether the provider's own video arrive
     a 509 or a stall; the path that recovers in 200 ms costs no reserve, the one that takes 8 s costs the stream.
 
 Two things it deliberately does not do: it never opens a second connection on a line that has a stream on it
-(the video sample holds an idle line like an on-demand play, and a tune takes it back at once), and it never
+(the video sample holds an idle line, and a tune takes it back at once), and it never
 switches a provider whose stream is live (the hub asks once at tune time and the engine keeps that address for its
 whole life).
 """
@@ -76,7 +76,7 @@ STREAM_SLOW_FLOOR = 0.9
 STREAM_VIDEO_MARGIN = 0.1
 # One segment may take at most this long, so a starved path is measured as starved rather than waited on.
 STREAM_SEGMENT_BUDGET = 12.0
-# Connect and per-read timeouts while a provider line is borrowed. A tune that needs the line waits VOD_STOP_WAIT
+# Connect and per-read timeouts while a provider line is borrowed. A tune that needs the line waits HOLD_STOP_WAIT
 # (8 s) for it; the cut only reaches a response that has started, so a request still waiting for its headers must
 # give up well inside that wait on its own.
 STREAM_TIMEOUT = (3, 4)
@@ -479,12 +479,22 @@ def endpoint_for(settings, provider_id, kind=None):
 
 
 def warp_socks(settings):
-    """The SOCKS address of the first WARP endpoint that can be used now, or None. Only for the DRM relay's retry
+    """The SOCKS address of the first WARP endpoint that can be used now, or None. Only for the DRM relay's WARP entry
     (app/drmrelay.py): FastChannels itself, and what the hub plays from it, stay direct (direct_only)."""
+    return _warp(settings)[1]
+
+
+def warp_country(settings):
+    """The country code (US) that endpoint leaves from, as last measured, or None."""
+    check = ((settings or {}).get("checks") or {}).get(_warp(settings)[0]) or {}
+    return check.get("location") or (check.get("exit") or {}).get("country")
+
+
+def _warp(settings):
     if not (settings or {}).get("enabled"):
-        return None
-    found = (_usable(settings, e.get("id"))[1] for e in endpoints_of(settings) if e.get("kind") == "warp")
-    return next(filter(None, found), None)
+        return DIRECT, None
+    found = (_usable(settings, e.get("id")) for e in endpoints_of(settings) if e.get("kind") == "warp")
+    return next((row for row in found if row[1]), (DIRECT, None))
 
 
 def _usable(settings, endpoint_id):
@@ -1052,8 +1062,8 @@ def _ts_host(socks, url, user_agent, on_response):
 def probe_stream(hub, cfg, provider, socks, cancel=None):
     """Measure one provider's video segments through one path, on an idle line held for the length of it.
 
-    The line is taken like an on-demand play takes one (`Hub.vod_hold`), so it counts as busy for every other use,
-    and a tune that needs it stops this probe and gets it back at once, exactly as it would stop a movie. No line
+    The line is taken as a hold (`Hub.line_hold`), so it counts as busy for every other use,
+    and a tune that needs it stops this probe and gets it back at once, as it stops a browser watch. No line
     free, no channel of that provider, or no hub: the segments are not measured and the reason is returned instead.
     """
     if hub is None:
@@ -1072,7 +1082,7 @@ def probe_stream(hub, cfg, provider, socks, cancel=None):
         if current["resp"] is not None:
             _cut(current["resp"], threading.Event())
 
-    hold = hub.vod_hold(provider.get("id"), "egress probe", stop)
+    hold = hub.line_hold(provider.get("id"), "egress probe", stop)
     if hold is None:
         return {"error": "every line of this provider is in use, so its video was not sampled"}
     try:
@@ -1096,7 +1106,7 @@ def probe_stream(hub, cfg, provider, socks, cancel=None):
     except Exception as exc:  # noqa: BLE001 - a URL that cannot be built is a gap, not a failed path
         return {"error": _explain(exc)}
     finally:
-        hub.vod_release(hold)
+        hub.line_release(hold)
 
 
 def _explain(exc):
@@ -1385,9 +1395,6 @@ class Prober:
         providers = [p for p in cfg.get("providers") or [] if p.get("enabled", True) and not direct_only(p)]
         if provider_ids:
             providers = [p for p in providers if p.get("id") in provider_ids]
-        if not providers:
-            _save(self.store, settings, "no enabled provider to measure")
-            return {"skipped": "no providers"}
 
         # Credentials and tunnel state first, once per endpoint (not once per provider): a Gluetun control server
         # answers for the whole container, and the answer is what tells a bad key from a slow path.
@@ -1401,6 +1408,10 @@ class Prober:
                     else {"error": str(exc)}
             if not checks[endpoint["id"]].get("error"):
                 checks[endpoint["id"]]["exit"] = locate_exit(endpoint, checks[endpoint["id"]])
+        settings["checks"] = checks
+        if not providers:   # the checks are kept: the DRM relay reads WARP's country, also with FastChannels only
+            _save(self.store, settings, "no enabled provider to measure")
+            return {"skipped": "no providers"}
         # Where each panel is, so a path's exit can be read against it. Cached per address, so this is one DNS
         # look-up per provider in a normal round.
         known = {p.get("id") for p in cfg.get("providers") or []}
@@ -1566,7 +1577,6 @@ class Prober:
                                 "answers", pid)
         settings["last_run"] = time.time()
         settings["last_error"] = ""
-        settings["checks"] = checks
         _save(self.store, settings)
         self.report = dict(report, _checks=checks)
         return report

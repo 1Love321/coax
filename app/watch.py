@@ -18,7 +18,7 @@ import time
 import urllib.parse
 import uuid
 
-from app.plexserver import transcode
+from app import ffvideo
 
 log = logging.getLogger("coax.watch")
 
@@ -139,9 +139,9 @@ def _plan(info):
 def attempts(info, hw):
     """The ways to run this stream, in order (a GPU way can fail; the CPU is the last). An HEVC copy that ffmpeg cannot
     make is followed by the ways to convert it."""
-    ways = transcode.attempts(_plan(info), hw)
+    ways = ffvideo.attempts(_plan(info), hw)
     if info.get("browser_hevc") and ways == [("copy", False)] and (info.get("video") or "").lower() == "hevc":
-        ways += transcode.attempts(_plan(dict(info, browser_hevc=False)), hw)
+        ways += ffvideo.attempts(_plan(dict(info, browser_hevc=False)), hw)
     return ways
 
 
@@ -152,7 +152,7 @@ def command(info, hw, fmt, n=0, ways=None):
         ways = attempts(info, hw)
     way, tonemap = ways[min(n, len(ways) - 1)]
     plan = _plan(info if way == "copy" else dict(info, browser_hevc=False))
-    pre, out = transcode.video_args(plan, way, tonemap)
+    pre, out = ffvideo.video_args(plan, way, tonemap)
     cmd = [_ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + pre
     cmd += ["-drc_scale:a", "0", "-fflags", "+discardcorrupt", "-probesize", str(PROBE_BYTES), "-analyzeduration", "3000000",
             "-i", "pipe:0"]
@@ -547,7 +547,7 @@ class Watches:
     def _hw(self):
         if self.hw is None:
             try:
-                self.hw = transcode.detect_hw(_ffmpeg())
+                self.hw = ffvideo.detect_hw(_ffmpeg())
             except Exception:  # noqa: BLE001
                 self.hw = "cpu"
         return self.hw
