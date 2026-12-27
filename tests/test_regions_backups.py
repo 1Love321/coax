@@ -7,6 +7,7 @@ import os
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 from app import config as configmod
 from app import auth
@@ -218,6 +219,54 @@ class UsersBackupTests(unittest.TestCase):
             self.assertIn("users.json", r["errors"], bad)
             with open(self.path, "rb") as handle:
                 self.assertEqual(handle.read(), mine, bad)
+
+    def test_restore_keeps_a_block_made_after_the_backup(self):
+        self.make("Keith", "Dana")
+        b = snapshots.create(self.store)
+        self.users.set_blocked("Dana", True)
+        snapshots.restore(self.store, b["name"])
+        self.assertTrue(self.users.get("Dana")["blocked"])
+        self.assertIsNone(self.users.check("Dana", "s3cret-pass"))
+
+    def data_files(self):
+        out = {}
+        for name in os.listdir(self.dir):
+            if name.startswith(("users", "devices", "sessions")):
+                with open(os.path.join(self.dir, name), "rb") as handle:
+                    out[name] = handle.read()
+        return out
+
+    def failed_restore(self, blob, server_files):
+        self.put("users.json", blob)
+        b = snapshots.create(self.store)
+        os.remove(self.path)
+        for name, text in server_files.items():
+            self.put(name, text)
+        before = self.data_files()
+        r = snapshots.restore(self.store, b["name"])
+        self.assertIn("users.json", r["errors"])
+        self.assertNotIn("users.json", r["files"])
+        self.assertEqual(self.data_files(), before)
+
+    def test_a_users_file_that_fails_to_migrate_changes_nothing(self):
+        default = '[{"name": "default", "default": true, "id": "u_mine"}]'
+        self.failed_restore('[{"name": 5, "hash": "x"}]', {"users.json": default})
+        self.failed_restore('[{"name": "x", "hash": "h", "profiles": 5}]', {"users.json": default})
+        self.failed_restore('[{"name": "x", "hash": "h", "profiles": 5}]', {})   # no file before: none after
+
+    def test_a_migration_that_fails_midway_changes_nothing(self):
+        save = auth._save
+
+        def fail(path, data):   # devices, sessions and the marker are written by then
+            if path.endswith("users.json"):
+                raise OSError("disk")
+            save(path, data)
+
+        devices = {"k": {"id": "d", "user": "u_mine", "name": "TV", "kind": "tv", "cap": "viewer"}}
+        with mock.patch.object(auth, "_save", fail):
+            self.failed_restore('[{"name": "Dana", "hash": "h"}]', {
+                "users.json": '[{"name": "default", "default": true, "id": "u_mine"}]',
+                "devices.json": json.dumps(devices), "sessions.json": '{"s": {"user": "u_mine"}}'})
 
     def test_restore_of_a_backup_without_users_leaves_them(self):
         b = snapshots.create(self.store)

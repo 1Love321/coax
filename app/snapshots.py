@@ -20,9 +20,10 @@ restored config, held numbers only decide the retry's guide refresh) is left out
 a restore is a config change, which the DVR sync compares with the numbers it last synced, so a restore that moves
 numbers asks for the refresh by itself (unless coax restarts before that sync runs).
 
-A restore takes the backup's users.json only on a server where no account that can sign in was ever added (the
-default user alone, or no file): it never brings back a deleted account or lifts a block. So undoing such a restore
-with the pre-restore backup does not remove the accounts it brought in.
+A restore takes the backup's users.json only on a server with no account that can sign in now (none added, or all
+deleted: the default user alone, or no file), which is what rebuilding a server needs. A server with at least one
+account keeps its own, so there a restore never brings back a deleted user or undoes a block. Undoing a restore that
+brought accounts in with the pre-restore backup therefore does not remove them.
 
 Restoring first saves the current state as a "pre-restore" backup, so a restore can always be undone.
 Older backups that are a plain config.json are still listed and restore the config only.
@@ -180,6 +181,35 @@ def _write_file(path, data):
     configmod.atomic_write(path, data)   # 0600 + fsync, like every other sensitive write
 
 
+# every file auth.migrate() can write
+_USER_FILES = ("users.json", "devices.json", "sessions.json", "users.json.bak", "devices.json.bak",
+               "sessions.json.bak", "users-migrating.json")
+
+
+@contextlib.contextmanager
+def _all_or_nothing(paths):
+    """Puts the files back as they were (or removes new ones) when the block raises."""
+    before = {}
+    for path in paths:
+        try:
+            with open(path, "rb") as handle:
+                before[path] = handle.read()
+        except FileNotFoundError:
+            before[path] = None
+    try:
+        yield
+    except BaseException:
+        for path, data in before.items():
+            try:
+                if data is not None:
+                    _write_file(path, data)
+                elif os.path.exists(path):
+                    os.remove(path)
+            except OSError:   # the others still go back
+                log.exception("could not put %s back", os.path.basename(path))
+        raise
+
+
 def _restore_users(store, users, blob):
     """Writes the backup's users.json, migrated, unless the server has accounts of its own. True when written."""
     with users.lock:   # an account added meanwhile must not be overwritten
@@ -188,14 +218,16 @@ def _restore_users(store, users, blob):
             return False
         data = json.loads(blob.decode("utf-8-sig"))
         if not isinstance(data, list) or not all(
-                isinstance(u, dict) and u.get("name") and (u.get("hash") or u.get("default")) for u in data):
+                isinstance(u, dict) and isinstance(u.get("name"), str) and u["name"]
+                and (u.get("hash") or u.get("default")) for u in data):
             raise ValueError("the backup's users.json is not a list of accounts")
         old = next((u.get("id") for u in users._all() if u.get("default")), None)
-        _write_file(users.path, blob)
-        auth.migrate(store.data_dir, store.get()["access"]["home_device_admin"], defer=True)
-        new = next((u.get("id") for u in users._all() if u.get("default")), None)
-        if old and new and old != new:
-            auth.reown_later(store.data_dir, {old: new})
+        with _all_or_nothing([os.path.join(store.data_dir, n) for n in _USER_FILES]):
+            _write_file(users.path, blob)
+            auth.migrate(store.data_dir, store.get()["access"]["home_device_admin"], defer=True)
+            new = next((u.get("id") for u in users._all() if u.get("default")), None)
+            if old and new and old != new:
+                auth.reown_later(store.data_dir, {old: new})
     return True
 
 
