@@ -1,6 +1,8 @@
 """app.sports.airs: which of the user's own channels has a game in its guide."""
 
+import contextlib
 import logging
+import sqlite3
 import tempfile
 import unittest
 from unittest import mock
@@ -34,9 +36,9 @@ class AirsTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        patch = mock.patch.object(guide, "CACHE_DIR", tmp.name)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(guide, "CACHE_DIR", tmp.name), mock.patch.object(airs, "_failing", set())):
+            patch.start()
+            self.addCleanup(patch.stop)
         self.cfg = config(channel("1", "1215", [("fc", "a")]), channel("2", "502", [("dvr-hdhr", "107AD491/2.1")]))
         self.coax = channels_dvr.device_id("l1") + "/coax-"
 
@@ -82,7 +84,22 @@ class AirsTest(unittest.TestCase):
         with mock.patch.object(index.Reader, "search", side_effect=OSError("disk")), \
                 self.assertLogs("coax.sports.airs", logging.ERROR) as logs:
             self.assertEqual(self.ids(), {})
+            self.assertEqual(self.ids(), {})     # the next plan: the same failure, not logged again
         self.assertEqual(len(logs.records), 1)
+        self.assertEqual(self.ids(), {"g1": ["1"]})
+        with mock.patch.object(index.Reader, "search", side_effect=OSError("disk")), \
+                self.assertLogs("coax.sports.airs", logging.ERROR):     # a new streak is logged
+            self.ids()
+
+    def test_a_damaged_xmltv_index_keeps_the_dvr_hit(self):
+        self.cfg["channels"][0]["guide"]["xmltv_id"] = "fox.us"
+        self.write("dvr", ("107AD491/2.1", TITLE, NOW + H))
+        self.write("xmltv-fc", ("fox.us", TITLE, NOW + H))
+        with contextlib.closing(sqlite3.connect(index.path("xmltv-fc"))) as db:
+            db.execute("DROP TABLE search")    # opens, then fails in the query
+            db.commit()
+        with self.assertLogs("coax", logging.WARNING):
+            self.assertEqual(self.ids(), {"g1": ["2"]})
 
 
 if __name__ == "__main__":

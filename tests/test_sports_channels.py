@@ -87,17 +87,32 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual([s["stream_id"] for s in out["6000"]["streams"]], ["near", "far", "m", "n"])
 
     def test_first_stream_is_kept_once_the_game_is_on(self):
+        """Kept while something still says it is this game (a listing or the matcher), else today's order."""
         c, own = self.own()
         start = NOW + 2 * H
-        g = game("g1", start, sources=[("p1", "m", "Matched")])
 
-        def plan(at, *airing):
+        def plan(at, airing=(), matched=("m",)):
+            g = game("g1", start, sources=[("p1", s, "Slot " + s) for s in matched])
             with mock.patch("app.sports.airs.channels", return_value={"g1": [own[i] for i in airing]}):
                 return [s["stream_id"] for s in channels.plan(c, at, games=[g])["6000"]["streams"]]
-        self.assertEqual(plan(start - H, "1"), ["far", "m"])
-        self.assertEqual(plan(start + 600, "2"), ["far", "near", "m"])      # kept, though its listing went
-        own["1"]["streams"][0]["disabled"] = True
-        self.assertEqual(plan(start + 900, "2"), ["near", "m"])
+        self.assertEqual(plan(start - H), ["m"])
+        self.assertEqual(plan(start + 600, ("2",)), ["m", "near"])         # still matched: a new listing waits
+        self.assertEqual(plan(start + 900, ("2",), ("n",)), ["near", "n"])      # the slot moved on: today's order
+        own["2"]["streams"][0]["disabled"] = True
+        self.assertEqual(plan(start + 1200, ("1",), ("n", "near")), ["far", "n"])   # disabled is never kept
+
+    def test_a_tuner_first_stream_is_kept_without_a_listing(self):
+        for kind in ("hdhomerun", "dvrhdhr"):
+            with self.subTest(kind):
+                c, own = self.own()
+                c["providers"][0]["type"] = kind
+                start = NOW + 2 * H
+                g = game("g1", start, sources=[("p2", "m", "Matched")])
+                for at, airing, want in ((start - H, [own["1"]], ["far", "m"]), (start + 600, [], ["far", "m"])):
+                    with mock.patch("app.sports.airs.channels", return_value={"g1": airing}):
+                        out = channels.plan(c, at, games=[g])["6000"]["streams"]
+                    self.assertEqual([s["stream_id"] for s in out], want)
+                os.remove(channels.path())
 
     def test_a_game_with_only_4k_streams_keeps_its_number_without_a_feed(self):
         channels.plan(cfg(("league", "l/epl")), NOW, games=[game("g1", NOW + 2 * H, sources=[("p1", "11", "US: FOX 4K")])])

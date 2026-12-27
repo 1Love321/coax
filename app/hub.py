@@ -2321,6 +2321,7 @@ class Hub:
             # the engine knows where it is; the engine tries the rest in this order. Within a provider type the
             # streams of the playing stream's own group (same provider) go after the others, whatever their
             # score: one source's feeds tend to fail together (DAZN UK 08 and 09 dead beside a working DAZN CA).
+            # A game channel is the exception to the type, group and score parts: it keeps its stored order.
             if self.health is not None:
                 game = channel_cfg.get("game") is not None    # its own order also beats the group and the score
                 here = None if game else grp.get(playing)

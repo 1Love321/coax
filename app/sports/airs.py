@@ -12,11 +12,13 @@ from . import match
 log = logging.getLogger("coax.sports.airs")
 
 LIMIT = 200    # one game can be on many of the user's channels, each in two Channels DVR sources
+_failing = set()    # guide sources that failed at the last plan, so a failure is logged once per streak
 
 
 def channels(config, games):
     """{game key: [channel dict]} of the listed channels whose guide has the game, lowest number first. The Channels
-    DVR guide first, else the channel's XMLTV listing. Never raises: a guide that cannot be read gives {}."""
+    DVR guide first, else the channel's XMLTV listing. Never raises: a guide that cannot be read gives nothing,
+    the others still count."""
     try:
         return _channels(config, games)
     except Exception:  # noqa: BLE001 - the games keep their matched streams
@@ -47,16 +49,22 @@ def _channels(config, games):
 
     found = {}    # game key -> channel ids
     for source, keys, need_id in [(dvrguide.SOURCE, dvr_keys, True)] + [("xmltv-%s" % p, k, False) for p, k in xmltv_keys.items()]:
-        reader = airings._open(config, source)
-        if reader is None:
-            continue
-        with reader:
-            for game in games:
-                for prog in match.programs_of(reader, list(keys), game, LIMIT):
-                    if prog.program_id or not need_id:
-                        found.setdefault(game["key"], set()).update(keys[prog.channel])
-                if reader.damaged:
-                    raise OSError("guide %s is damaged" % source)
+        try:
+            reader = airings._open(config, source)
+            if reader is None:
+                continue
+            with reader:
+                for game in games:
+                    for prog in match.programs_of(reader, list(keys), game, LIMIT):
+                        if prog.program_id or not need_id:
+                            found.setdefault(game["key"], set()).update(keys[prog.channel])
+                    if reader.damaged:
+                        raise OSError("guide %s is damaged" % source)
+            _failing.discard(source)
+        except Exception:  # noqa: BLE001 - the other guides still count
+            if source not in _failing:
+                _failing.add(source)
+                log.exception("guide %s not read for the games' own channels", source)
     if not found:
         return {}    # numbering can ask Channels DVR for a TV lineup: only when something matched
 

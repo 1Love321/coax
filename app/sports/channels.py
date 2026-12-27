@@ -261,6 +261,8 @@ def _plan(config, now, health, games):
     airing = airs.channels(config, [g for members in units.values() for g, _ in members])
     on = {str(p.get("id")) for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     before = {a.get("game_key"): a for a in stored.values()}
+    # a tuner number never comes to mean another event
+    tuners = {str(p.get("id")) for p in config.get("providers") or [] if p.get("type") in ("hdhomerun", "dvrhdhr")}
     for key, members in units.items():
         parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
         p = members[0][1]
@@ -291,8 +293,13 @@ def _plan(config, now, health, games):
         candidates = []
         lead_refs = airs.first(config, list({c["id"]: c for g in parts for c in airing.get(g["key"], [])}.values()))
         if now >= parts[0]["start"]:    # a game that is on keeps its first stream (its playlist address can depend on it)
-            kept = (before.get(game_key) or {}).get("streams") or []
-            lead_refs = [s for s in kept[:1] if str(s.get("provider")) in on] + lead_refs
+            # only while something still says it is this game: an event slot can be renamed to another one
+            still = {(str(s.get("provider")), str(s.get("stream_id")))
+                     for s in lead_refs + [s for g in parts for s in g.get("sources") or [] if not is_uhd(s)]}
+            kept = [s for s in ((before.get(game_key) or {}).get("streams") or [])[:1]
+                    if str(s.get("provider")) in on and (str(s.get("provider")) in tuners
+                                                         or (str(s.get("provider")), str(s.get("stream_id"))) in still)]
+            lead_refs = kept + lead_refs
         streams = _streams(parts, config, fc_catalogs, candidates, lead_refs)
         channels[str(number)] = {
             **({"candidates": candidates} if candidates != streams else {}),
