@@ -95,7 +95,7 @@ class RelayTests(RelayCase):
             self.drm("/3/fairplay/certificate")
         name = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)["name"]
         self.assertEqual([r.getMessage() for r in logs.records], [
-            "[%s] fairplay %s 127.0.0.1%s" % (name, what, why) for what, why in (
+            "[%s] fairplay %s 127.0.0.1 (Den TV, app)%s" % (name, what, why) for what, why in (
                 ("manifest ready for", ""), ("certificate ready for", ""), ("license ready for", ""),
                 *[("license failed for", ": license: FastChannels answered HTTP 403")] * 2,
                 ("certificate failed for", ": certificate: FastChannels answered HTTP 503"))])
@@ -312,7 +312,7 @@ class RelayTests(RelayCase):
         with self.assertLogs("coax.server", "INFO") as logs:
             self.assertEqual([self.get(location)[0] for _ in range(3)], [424] * 3)
         self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records],
-                         ["widevine manifest update failed for 127.0.0.1: manifest: FastChannels answered HTTP 503"])
+                         ["widevine manifest update failed for 127.0.0.1 (Den TV, app): manifest: FastChannels answered HTTP 503"])
 
     def test_a_failure_is_news_again_after_a_minute(self):
         relay = drmrelay.Relay()
@@ -328,7 +328,7 @@ class RelayTests(RelayCase):
         with self.assertLogs("coax.server", "INFO") as logs:
             self.assertEqual([self.get(location)[0] for _ in range(3)], [404] * 3)
         self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records], [
-            "widevine manifest update failed for 127.0.0.1: the channel has no such stream, or no longer the one this play started with"])
+            "widevine manifest update failed for 127.0.0.1 (Den TV, app): the channel has no such stream, or no longer the one this play started with"])
 
     def test_a_channel_named_by_its_address_is_not_named_in_the_log(self):
         for name, logged in (("http://source.example/live/1.m3u8?hdnts=abc", "unnamed channel"), ("One\r\nTwo", "One Two"),
@@ -338,13 +338,22 @@ class RelayTests(RelayCase):
                 self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
                 self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 404)
             self.assertEqual([r.getMessage().partition(" failed")[0] for r in logs.records],
-                             ["[%s] fairplay manifest ready for 127.0.0.1" % logged, "[%s] widevine license" % logged])
+                             ["[%s] fairplay manifest ready for 127.0.0.1 (Den TV, app)" % logged, "[%s] widevine license" % logged])
+
+    def test_the_log_names_the_app_of_a_player_without_a_device(self):
+        """By its User-Agent, which is any text: on one line, not endless, and without an address."""
+        for agent, logged in ((None, ""), ("Kodi/21.2 (Linux)", " (Kodi/21.2 (Linux))"), ("A\tB\x1b[31mC", " (A B[31mC)"),
+                              ("x" * 200, " (%s)" % ("x" * 100)), ("App http://source.example/u/p", " (App)"),
+                              ("http%3A%2F%2Fsource.example%2F1", "")):
+            with self.assertLogs("coax.server", "INFO") as logs:
+                self.assertEqual(self.drm("/3/fairplay/certificate", token=False, **{"User-Agent": agent} if agent else {})[0], 200)
+            self.assertEqual([r.getMessage().partition("ready for ")[2] for r in logs.records], ["127.0.0.1" + logged])
 
     def test_the_log_names_a_stream_that_is_not_there(self):
         with self.assertLogs("coax.server", "INFO") as logs:
             self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 404)
         self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records], [
-            "widevine license failed for 127.0.0.1: the channel has no such stream, or no longer the one this play started with"])
+            "widevine license failed for 127.0.0.1 (Den TV, app): the channel has no such stream, or no longer the one this play started with"])
 
     def test_at_home_without_an_account_the_address_has_no_token(self):
         self.self_served(MPD)
@@ -602,12 +611,12 @@ class WarpTests(RelayCase):
             self.fake.set(FP + ".m3u8", (503, {}, b"no"))
             self.assertEqual([self.drm("/3/fairplay/warp/manifest")[0] for _ in range(2)], [424] * 2)
         self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records if "fairplay" in r.getMessage()], [
-            "fairplay manifest through WARP ready for 127.0.0.1",
-            "fairplay manifest through WARP failed for 127.0.0.1: no WARP endpoint can be used",
-            "fairplay stream failed for 127.0.0.1: no WARP endpoint can be used",
-            "fairplay stream failed for 127.0.0.1: not read through WARP: the source answered HTTP 403",
-            "fairplay stream failed for 127.0.0.1: coax no longer knows this address; the play has to start again",
-            *["fairplay manifest through WARP failed for 127.0.0.1: manifest: FastChannels answered HTTP 503"] * 2])
+            "fairplay manifest through WARP ready for 127.0.0.1 (Den TV, app)",
+            "fairplay manifest through WARP failed for 127.0.0.1 (Den TV, app): no WARP endpoint can be used",
+            "fairplay stream failed for 127.0.0.1 (Den TV, app): no WARP endpoint can be used",
+            "fairplay stream failed for 127.0.0.1 (Den TV, app): not read through WARP: the source answered HTTP 403",
+            "fairplay stream failed for 127.0.0.1 (Den TV, app): coax no longer knows this address; the play has to start again",
+            *["fairplay manifest through WARP failed for 127.0.0.1 (Den TV, app): manifest: FastChannels answered HTTP 503"] * 2])
 
     def test_the_log_names_a_stream_that_goes_while_it_is_read_through_warp(self):
         location = self.open()
@@ -616,7 +625,7 @@ class WarpTests(RelayCase):
             self.assertEqual([self.get(location)[0] for _ in range(3)], [404] * 3)
             self.assertEqual(self.drm("/3/fairplay/warp/manifest")[0], 404)
         self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records], [
-            "fairplay %s failed for 127.0.0.1: the channel has no such stream, or no longer the one this play started with" % step
+            "fairplay %s failed for 127.0.0.1 (Den TV, app): the channel has no such stream, or no longer the one this play started with" % step
             for step in ("stream", "manifest through WARP")])
 
     def test_it_comes_first_for_a_viewer_in_another_country(self):

@@ -2520,13 +2520,23 @@ class Handler(BaseHTTPRequestHandler):
     def _drm_play(self, uid, channel, system):
         self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
 
+    def _log_text(self, text):
+        """A text from outside on one line, without an address or a login: a channel without a name in its M3U has those there."""
+        text = "".join(c for c in " ".join(text.split()) if c.isprintable())
+        return lazy("app.guide").Logins(self.app.store.get()).text(text)
+
     def _log_name(self, name):
-        """A channel's name on one line, without an address or a login: one without a name in its M3U has those there."""
-        return lazy("app.guide").Logins(self.app.store.get()).text(" ".join(name.split())) or "unnamed channel"
+        return self._log_text(name) or "unnamed channel"
+
+    def _log_viewer(self):
+        """The viewer's address and app: the name and kind its device signed in with, else what the player calls itself."""
+        app = "%s, %s" % (self.device["name"], self.device["kind"]) if self.device else self.headers.get("User-Agent") or ""
+        app = self._log_text(app[:100])
+        return self.client_address[0] + (" (%s)" % app if app else "")
 
     def _drm_failed(self, name, system, step, why, repeats=False):
         """repeats: a player asks for it every few seconds, so the same failure is logged once a minute."""
-        line = "[%s] %s %s failed for %s: %s" % (self._log_name(name), system, step, self.client_address[0], why)
+        line = "[%s] %s %s failed for %s: %s" % (self._log_name(name), system, step, self._log_viewer(), why)
         if not repeats or self.app.drm.is_news(line):
             log.warning("%s", line)
 
@@ -2540,7 +2550,7 @@ class Handler(BaseHTTPRequestHandler):
             self._drm_failed(name, system, step, exc, repeats)
             raise ApiError(424, str(exc))
         if not repeats:
-            log.info("[%s] %s %s ready for %s", self._log_name(name), system, step, self.client_address[0])
+            log.info("[%s] %s %s ready for %s", self._log_name(name), system, step, self._log_viewer())
 
     def h_client_drm_manifest(self, uid, system, own=False):
         """A redirect to the manifest (with as=json its address in a 200). One FastChannels serves itself is answered
