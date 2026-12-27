@@ -14,7 +14,10 @@ async function ask(url, method = "GET", body) {
     ...(body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) })
     .catch(() => { throw new Error("Could not reach the coax server."); });
   // No ?next=: at home without a sign-in the sign-in page sends straight on, and back here would loop.
-  if (res.status === 401) location.replace("/login.html");
+  if (res.status === 401) {
+    location.replace("/login.html");
+    return new Promise(() => {});   // the page is leaving: the caller must not go on or show an error
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Failed (${res.status}).`);
   return data;

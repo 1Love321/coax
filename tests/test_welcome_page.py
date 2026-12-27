@@ -81,8 +81,9 @@ sent.filter((s) => s[0].endsWith("app-password"))]));""")
                                [["/client/v1/me/app-password", "POST", None]]])
 
     def test_signed_out_goes_to_the_sign_in_page(self):
-        got = self.run_js("console.log(JSON.stringify([went, shown()]));", welcome=(401, {"error": "Sign in first."}))
-        self.assertEqual(got, ["/login.html", ["iptv", "tvCode"]])   # both inside #welcome, which stays hidden
+        got = self.run_js("console.log(JSON.stringify([went, shown(), el('welcomeError').textContent]));",
+                          welcome=(401, {"error": "Sign in first."}))
+        self.assertEqual(got, ["/login.html", ["iptv", "tvCode"], ""])   # no error flashes while the page leaves   # both inside #welcome, which stays hidden
 
     def test_the_markup_hides_what_the_fake_says(self):
         page = read("welcome.html")
