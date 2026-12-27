@@ -1135,7 +1135,9 @@ Stream ids, URLs and credentials never reach the browser.
   (`pvr.drm_sources`, the main stream only), an end at most 12 hours ahead (`RECORD_AHEAD`). A disk already under `store.FLOOR` (5 GB free) is
   refused before the source is asked. `recorder.shared_copy` needs a license address for FairPlay and for Widevine in the
   FastChannels entry, then asks the relay for the FairPlay play address and takes it only when every protected segment of
-  the first video playlist has both a FairPlay and a Widevine key on fMP4. Else 409 with the reason. The same owner and
+  every track's playlist (each quality level, and each audio track with a playlist of its own) has both a FairPlay and
+  a Widevine key on fMP4; a quality level needs at least one protected segment, and a playlist that lists nothing yet
+  is no copy. Else 409 with the reason. The same owner and
   stream is refused while the first is still recording; two owners get two recordings.
 - The recorder thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
   segments with their key lines, starting with the newest 3 and going on by media sequence number. A missing segment

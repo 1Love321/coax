@@ -102,9 +102,9 @@ def _playlist(fetch, url, provider):
 
 
 def shared_copy(provider, entry, fetch, relay):
-    """The source playlist address when both key systems have a license address and every protected segment in the first
-    video playlist has both on fMP4, else None. Refused or RelayError when the source does not answer, ValueError when
-    it cannot be read."""
+    """The source playlist address when both key systems have a license address and every protected segment of every
+    track has both on fMP4, else None: a track that only one system can play would be saved empty. Refused or
+    RelayError when the source does not answer, ValueError when it cannot be read."""
     found = drmrelay.addresses(provider, entry, hls.FAIRPLAY)
     if not (found and drmrelay.addresses(provider, entry, hls.WIDEVINE)):
         return None
@@ -114,15 +114,21 @@ def shared_copy(provider, entry, fetch, relay):
     master = _playlist(fetch, url, provider)
     if master is None:
         raise Refused(UNANSWERED)
-    video = next((track for track in hls.tracks(*master) if track["kind"] == "video"), None)
-    if video is None:
-        return None
-    media = _playlist(fetch, video["url"], provider)
-    if media is None:
-        raise Refused(UNANSWERED)
-    groups = {(segment["keys"], bool(segment["map"])) for segment in hls.segments(*media)
-              if hls.protected(segment["keys"])}
-    return url if groups and all(hls.on_every_device(keys, fmp4) for keys, fmp4 in groups) else None
+    listed, read = [track for track in hls.tracks(*master) if track["url"]], set()
+    for track in listed:
+        if (track["kind"], track["url"]) in read:   # a master lists a quality level once for each audio group
+            continue
+        read.add((track["kind"], track["url"]))
+        media = _playlist(fetch, track["url"], provider)
+        if media is None:
+            raise Refused(UNANSWERED)
+        segments = hls.segments(*media)
+        groups = {(segment["keys"], bool(segment["map"])) for segment in segments if hls.protected(segment["keys"])}
+        # Nothing listed yet says nothing about its keys; clear sound beside protected pictures plays everywhere.
+        if not segments or not all(hls.on_every_device(keys, fmp4) for keys, fmp4 in groups) \
+                or (track["kind"] == "video" and not groups):
+            return None
+    return url if any(track["kind"] == "video" for track in listed) else None
 
 
 def _since(track, name, now):
