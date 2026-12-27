@@ -255,6 +255,14 @@ def _is_tuner(provider):
     return (provider or {}).get("type") in tuners.TYPES
 
 
+def _shared_line(provider, line):
+    """Whether a line takes another connection while in use: a tuner's, or a FastChannels line that is no DRM bridge."""
+    if _is_tuner(provider):
+        return True
+    from app.providers import fastchannels
+    return provider.get("type") == "fastchannels" and not fastchannels.is_bridge(line.get("id"))
+
+
 def _tc_preset(cfg, provider, limit=None):
     """The transcode preset a session on this provider plays with: the global preset when transcoding
     is on; else "1080p60" (the recommended preset) when the provider is an antenna tuner (MPEG-2) or has
@@ -1728,9 +1736,10 @@ class Hub:
         """(it sends video, the line held for it) of a backup, read on a line no connection is on. It sends video is
         None if there is no such line (none is held then). The caller gives the held line to switch() or back (_unhold)."""
         with self._lock:
-            # "No limit" (0) is no proof that a line in use takes a second connection, as for a hand Switch.
+            # "No limit" (0) is no proof that a line in use takes a second connection, as for a hand Switch. A tuner
+            # and FastChannels' plain line are no panel login: they take one (the tuner count is in _free_locked).
             line = next((l for l in self._lines(provider, stream_id) if self._free_locked(provider, l)
-                         and (_int(l.get("max_streams")) > 1
+                         and (_int(l.get("max_streams")) > 1 or _shared_line(provider, l)
                               or not self._slots.get((provider.get("id"), l.get("id"))))), None)
             if line is None:
                 return None, None
@@ -2962,22 +2971,38 @@ class Hub:
         with self._lock:
             return [s.cur_key for s in self._sessions]
 
+    @staticmethod
+    def _shown(providers, s):
+        """(provider name, type, line name) of what a session plays now: after a Switch or an engine failover
+        that is not the provider it tuned on."""
+        cur = getattr(s, "cur_key", None)
+        p = providers.get(cur[0]) if cur else None
+        if p is None:
+            return s.provider_name, getattr(s, "provider_type", None), s.line_name
+        line = s.line_name
+        held = next((k[1] for k in list(s.extra_slots) if k[0] == cur[0]), None)
+        if held is not None:
+            line = next((l.get("name") or held for l in p.get("lines") or [] if l.get("id") == held), held)
+        return p.get("name") or p.get("id"), p.get("type"), line
+
     def status(self):
         now = time.time()
         cfg = self._config()
+        providers = self._providers(cfg)
         with self._lock:
             sessions = list(self._sessions)
         out = []
         for s in sessions:
+            name, kind, line = self._shown(providers, s)
             up = max(now - s.started_at, 0.001)
             proc = s.proc
             out.append({
                 "channel_id": s.channel_id, "uuid": s.uuid, "instance": s.instance, "channel": s.name, "state": "running",
-                "provider_id": s.provider_id, "provider": s.provider_name,
-                "provider_type": getattr(s, "provider_type", None),
+                "provider_id": s.provider_id, "provider": name,
+                "provider_type": kind,
                 "egress": getattr(s, "egress_name", "direct"),
                 "signal": self.signals.of(*s.cur_key) if self.signals else None,
-                "line_id": s.line_id, "line": s.line_name, "stream_id": s.stream_id,
+                "line_id": s.line_id, "line": line, "stream_id": s.stream_id,
                 "uptime": round(now - s.started_at, 1), "bytes": s.bytes_out,
                 "bitrate_bps": int(s.bytes_out * 8 / up), "restarts": len(s.restarts),
                 "transcode": {"on": bool(s.encoder), "profile": getattr(s, "quality", None) or getattr(s, "tc_preset", None) or (self._config().get("transcode") or "off"),

@@ -1113,7 +1113,7 @@ class TunerTranscodeTest(unittest.TestCase):
     def refused(self, kind, streams, lines):
         """Feed a session on a busy first stream the engine's lines; what Smart Standby was told."""
         cfg = self.cfg(self.tuner(kind=kind), provider("p1", 0, fmt="ts"), provider("p2", 0), streams=streams)
-        h, eng = make(cfg)
+        h, eng = make(cfg, "--nulls-only")     # no video, or a passthrough session would rightly keep its stream
         h.health = health = mock.Mock()
         health.is_blocked.return_value = False
         health.rank.return_value = (0, 0.0)
@@ -1452,6 +1452,89 @@ class SignalSwitchTest(unittest.TestCase):
         self.assertEqual((one.cur_key, two.cur_key, eng.count()), (("p5", "11.1"), ("p5", "11.1"), 2))
         self.assertEqual(self.used(h), [("p5", 2)])
         health.problem.assert_not_called()
+
+    def check(self, h, cfg, session, pid, sid):
+        """What _check_backup says of this stream: it sends video, or None if no line may be read."""
+        sends, held = h._check_backup(session, cfg, h._providers(cfg)[pid], sid)
+        if held:
+            h._unhold(session, held)
+        return sends
+
+    def lineup(self, backup, *channels):
+        """The antenna on a tuner of two, `backup` providers, channel 1 as its antenna alone, plus `channels`."""
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun", tuners=2)
+        cfg = config([tuner] + backup, [channel(1, [("p5", "11.1")])] + list(channels))
+        h, eng, health = self.make()
+        h._get_config = lambda: cfg
+        return h, cfg
+
+    def viewer(self, h, uuid):
+        other = h.open(uuid, "ip", "ua")
+        self.addCleanup(other.close)
+        return other
+
+    def test_a_plain_fastchannels_line_others_are_on_is_checked(self):
+        fc = dict(provider("p9", 0, fmt="ts"), type="fastchannels")
+        h, cfg = self.lineup([fc], channel(2, [("p9", "a")]))
+        self.viewer(h, "uuid-2")
+        s = self.viewer(h, "uuid-1")
+        self.assertIs(self.check(h, cfg, s, "p9", "b"), True)
+        self.assertEqual(self.used(h), [("p5", 1), ("p9", 1)])
+
+    def test_a_second_antenna_channel_is_checked_while_a_tuner_is_free(self):
+        h, cfg = self.lineup([], channel(2, [("p5", "2.1")]))
+        s = self.viewer(h, "uuid-1")
+        self.assertIs(self.check(h, cfg, s, "p5", "12.1"), True)
+        self.viewer(h, "uuid-2")                                  # both tuners in use
+        self.assertIsNone(self.check(h, cfg, s, "p5", "12.1"))
+        self.assertEqual(self.used(h), [("p5", 2)])
+
+    def test_a_signal_switch_to_another_antenna_channel_holds_one_tuner(self):
+        h, cfg = self.lineup([])
+        cfg["channels"][0] = channel(1, [("p5", "11.1"), ("p5", "12.1")])
+        s = self.play(h)
+        self.assertTrue(self.judged(h, s))
+        self.assertTrue(wait_for(lambda: s.cur_key == ("p5", "12.1")))
+        self.over(s)
+        self.assertEqual(self.used(h), [("p5", 1)])
+
+    def test_an_iptv_line_with_no_limit_in_use_is_not_checked(self):
+        h, cfg = self.lineup([provider("p1", 0, fmt="ts")], channel(2, [("p1", "c")]))
+        self.viewer(h, "uuid-2")
+        s = self.viewer(h, "uuid-1")
+        self.assertIsNone(self.check(h, cfg, s, "p1", "a"))
+
+    def test_a_drm_bridge_line_in_use_is_not_checked(self):
+        from app.providers import fastchannels
+        fc = dict(provider("p9", 0, fmt="ts"), type="fastchannels")
+        fc["lines"].append({"id": "bridge", "server": "http://bridge.local:8765", "max_streams": 0})
+        fastchannels._bridged["p9"] = fastchannels.BridgeRoutes(
+            {x: "http://bridge.local:8765/fc/s/%s/playlist.m3u8" % x for x in "xy"}, {})
+        self.addCleanup(fastchannels._bridged.pop, "p9", None)
+        h, cfg = self.lineup([fc], channel(2, [("p9", "x")]))
+        self.assertEqual(self.viewer(h, "uuid-2").line_id, "bridge")
+        s = self.viewer(h, "uuid-1")
+        self.assertIsNone(self.check(h, cfg, s, "p9", "y"))
+
+    def test_the_status_card_names_the_provider_playing(self):
+        fc = dict(provider("p9", 0, fmt="ts"), type="fastchannels", name="FastChannels")
+        h, cfg = self.lineup([fc, provider("p1", 1, fmt="ts")])
+        cfg["channels"][0] = channel(1, [("p5", "11.1"), ("p9", "a"), ("p1", "b")])
+        s = self.play(h)
+
+        def card():
+            row = next(r for r in h.status() if r["channel_id"] == 1)
+            return row["provider"], row["provider_type"], row["line"]
+        h.switch(1, 0, "p9", "a")
+        self.assertEqual(card(), ("FastChannels", "fastchannels", "Line 1"))
+        h.switch(1, 0, "p1", "b")
+        self.assertEqual(card(), ("Provider p1", "xtream", "Line 1"))
+        h.switch(1, 0, "p9", "a")
+        # the engine fails over by itself: the session stays p9's, the card names what plays
+        cfg["providers"][2]["lines"][0]["name"] = "Second login"
+        h._remember("fake://p1/l1/b", "p1", "l1", "b")
+        h._follow(s, sorted(hubmod.url_refs("fake://p1/l1/b"))[0])
+        self.assertEqual(card(), ("Provider p1", "xtream", "Second login"))
 
     def test_a_stream_chosen_by_hand_is_not_left_for_its_signal(self):
         h, eng, health = self.make()
