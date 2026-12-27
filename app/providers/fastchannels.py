@@ -208,6 +208,7 @@ def list_channels(provider):
     marked = drm_marks(load_state(provider.get("id")))
     for channel in channels:
         if str(channel.get("id")) in marked and not drm(channel):
+            channel["fc_reason"] = channel.get("disable_reason")   # FC's own, for the syncer
             channel["disable_reason"] = SEEN_DRM
     return channels
 
@@ -227,6 +228,12 @@ BRIDGE_LINE = "bridge"   # id of the FastChannels provider's DRM bridge line; it
 BRIDGE_PLAYLIST = "/channels.m3u8"
 # Provider ID to BridgeRoutes. The hub reads URLs and their tuner IDs together on every tune.
 _bridged = {}
+
+
+def spare(provider, state):
+    """FC ids mark_drm can move to a bridge: listed by one that is switched on, and not known to be DRM."""
+    active = {line["id"] for line in _active_bridges(provider)}
+    return {sid for sid, (_play, owner) in state["bridge_spare"].items() if owner in active}
 
 
 def is_bridge(line_id):
@@ -564,7 +571,7 @@ def mark_drm(provider, fc_id, seen=None):
         if seen is not None and seen != unmarks(provider, fc_id):
             return None
         play, owner = state["bridge_spare"].get(fc_id) or (None, None)
-        moved = fc_id not in state["bridged"] and owner in {line["id"] for line in _active_bridges(provider)}
+        moved = fc_id not in state["bridged"] and fc_id in spare(provider, state)
         live = drm_marks(state)
         if moved:
             state["bridged"][fc_id], state["bridge_lines"][fc_id] = play, owner
