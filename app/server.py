@@ -1449,12 +1449,15 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/devices", "h_devices_list", "viewer"),
         ("PUT", r"/api/devices/([A-Za-z0-9]+)", "h_devices_rename", "viewer"),
         ("DELETE", r"/api/devices/([A-Za-z0-9]+)", "h_devices_revoke", "viewer"),   # its own; an admin any
+        ("GET", r"/api/welcome", "h_welcome", "viewer"),
         ("GET", r"/client/v1/server", "h_client_server", "open"),
         ("POST", r"/client/v1/login", "h_client_login", "open"),
         ("POST", r"/client/v1/logout", "h_client_logout", "viewer"),
         ("GET", r"/client/v1/me", "h_client_me", "viewer"),
         ("PUT", r"/client/v1/me", "h_client_me_update", "viewer"),
         ("PUT", r"/client/v1/me/password", "h_client_me_password", "viewer"),
+        ("POST", r"/client/v1/me/app-password", "h_client_app_password", "viewer"),
+        ("DELETE", r"/client/v1/me/app-password", "h_client_app_password_revoke", "viewer"),   # its own
         ("GET", r"/client/v1/profiles", "h_client_profiles", "viewer"),
         ("POST", r"/client/v1/profiles/select", "h_client_profiles_select", "viewer"),
         ("POST", r"/client/v1/profiles", "h_client_profile_add", "viewer"),
@@ -1723,12 +1726,25 @@ class Handler(BaseHTTPRequestHandler):
         if self.via == "local" and not self._home_signs_in():
             self.user, self.role, self.trusted = "local", "admin", True
             return
+        account = self._cookie_account()
+        if account:
+            self._set_account(account)
+            self.role = account["role"]
+
+    def _cookie_account(self):
+        """The account of the browser's session cookie, or None. At home without a sign-in too."""
         user = self.app.sessions.user_for(self._cookie(authmod.COOKIE))
         account = self.app.users.get(user) if user else None
         # A session whose account is gone (deleted while it signed in) or blocked is no session.
-        if account and not account["blocked"] and not account["default"]:
+        return account if account and not account["blocked"] and not account["default"] else None
+
+    def _as_cookie_account(self):
+        """For the welcome page's calls: act for the browser's account, where home would act for the default user.
+        A device keeps to what its token may do."""
+        account = None if self.device else self._cookie_account()
+        if account:
             self._set_account(account)
-            self.role = account["role"]
+            self.role, self.trusted = account["role"], False
 
     # -- what the request's user may list and play (app/access.py). A request without an account, at home, has no filter.
 
@@ -2650,6 +2666,30 @@ class Handler(BaseHTTPRequestHandler):
         self.app.fails.refund(ip)
         return {}
 
+    def h_client_app_password(self):
+        self._as_cookie_account()
+        self._need_profile()
+        return {"password": self._users_call(self.app.users.new_app_password, self.account["id"])}
+
+    def h_client_app_password_revoke(self):
+        self._as_cookie_account()
+        self._need_profile()
+        self._users_call(self.app.users.revoke_app_password, self.account["id"])
+        return {}
+
+    def h_welcome(self):
+        """What the welcome page shows the browser's account."""
+        self._as_cookie_account()
+        if not self.account:
+            raise ApiError(401, "Sign in first.")
+        try:
+            address = self._xc_base()
+        except ApiError:   # no Base URL or tunnel address yet: the page shows the address it was opened at
+            address = ""
+        tv = os.path.join(self.app.store.data_dir, "tv")
+        return {"name": self.account["name"], "address": address, "xtream_user": self.account["name"],
+                "web_player": not os.path.islink(tv) and os.path.isfile(os.path.join(tv, "index.html"))}
+
     def _need_device_or_home(self):
         """The profiles are for a device, and at home for a device about to get its token. Not for a browser."""
         if not self.device and not self.trusted:
@@ -3305,8 +3345,10 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_link_approve(self):
         """Link the device that shows user_code to the caller's account and open profile. At home without a sign-in that
         is the default user, whatever the body names (a TV on a named user takes a sign-in as them), and a PIN on its
-        main profile has to be sent."""
+        main profile has to be sent. "own": the welcome page's, for the account of the browser's session at home too."""
         body = self._body_object(limit=4096)
+        if body.get("own") is True:
+            self._as_cookie_account()
         pin, linked_by, profile = None, None, None
         if self.trusted:
             account = self._caller()

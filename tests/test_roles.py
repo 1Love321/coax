@@ -118,7 +118,8 @@ MATRIX = {
         "GET /api/watch/abcdefgh", "POST /api/watch/abcdefgh/stop", "GET /api/version", "GET /api/languages",
         "GET /stream/abc.ts", "GET /output/m3u/main.m3u", "GET /hdhr/main/lineup.json",
         "GET /livetv/main.m3u", "GET /api/devices", "PUT /api/devices/abc",
-        "GET /client/v1/me", "PUT /client/v1/me", "PUT /client/v1/me/password", "POST /client/v1/logout", "GET /client/v1/profiles", "POST /client/v1/profiles/select",
+        "GET /client/v1/me", "PUT /client/v1/me", "PUT /client/v1/me/password", "POST /client/v1/logout",
+        "GET /api/welcome", "POST /client/v1/me/app-password", "DELETE /client/v1/me/app-password", "GET /client/v1/profiles", "POST /client/v1/profiles/select",
         "POST /client/v1/profiles", "PUT /client/v1/profiles/p_1", "DELETE /client/v1/profiles/p_1",
         "POST /client/v1/link/approve", "GET /client/v1/lineups", "GET /client/v1/lineups/main/channels",
         "GET /client/v1/lineups/main/epg", "GET /client/v1/channels/1/media-token", "GET /client/v1/capabilities", "GET /client/v1/drm/1/widevine/manifest",
@@ -194,7 +195,8 @@ class RouteRoleTests(ApiTestCase):
                 self.assertEqual(role == "machine", machine)
                 self.assertEqual(role == "open", pattern in servermod.OPEN_PATHS)
                 if method == "DELETE" and name not in ("h_devices_revoke", "h_users_pin_clear",
-                                                      "h_client_recordings_delete", "h_client_profile_delete"):   # its own
+                                                      "h_client_recordings_delete", "h_client_profile_delete",
+                                                      "h_client_app_password_revoke"):   # its own
                     self.assertEqual(role, "admin")
 
     def test_each_role_can_do_what_the_table_says(self):

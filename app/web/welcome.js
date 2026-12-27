@@ -1,0 +1,69 @@
+// Every way to watch, for whoever is signed in in this browser. An accepted invite lands here.
+import { APPLE_APP_URL, ANDROID_APP_URL, KODI_ADDON_URL } from "./applinks.js";
+import { copyText } from "./ui.js";
+
+const $ = (id) => document.getElementById(id);
+
+function show(id, message) {
+  $(id).textContent = message;
+  $(id).hidden = !message;
+}
+
+async function ask(url, method = "GET", body) {
+  const res = await fetch(url, { method, cache: "no-store",
+    ...(body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) })
+    .catch(() => { throw new Error("Could not reach the coax server."); });
+  // No ?next=: at home without a sign-in the sign-in page sends straight on, and back here would loop.
+  if (res.status === 401) location.replace("/login.html");
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed (${res.status}).`);
+  return data;
+}
+
+async function start() {
+  for (const [id, url] of [["apple", APPLE_APP_URL], ["android", ANDROID_APP_URL], ["kodi", KODI_ADDON_URL]]) {
+    if (!url) continue;
+    $(id + "Link").href = url;
+    $(id).hidden = false;
+  }
+  try {
+    const me = await ask("/api/welcome");
+    $("address").textContent = me.address || location.origin;
+    $("xtreamUser").textContent = me.xtream_user;
+    $("watchHere").hidden = !me.web_player;
+    $("welcome").hidden = false;
+  } catch (err) { show("welcomeError", err.message); }
+}
+
+$("copyBtn").addEventListener("click", () => copyText($("address").textContent));
+
+$("appBtn").addEventListener("click", async () => {
+  show("welcomeError", "");
+  $("appBtn").disabled = true;
+  try {
+    $("appPassword").textContent = (await ask("/client/v1/me/app-password", "POST")).password;
+    $("appOut").hidden = false;
+    $("appBtn").hidden = true;
+  } catch (err) {
+    show("welcomeError", err.message);
+    $("appBtn").disabled = false;
+  }
+});
+
+$("tvCode").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  show("codeError", "");
+  show("codeDone", "");
+  $("codeBtn").disabled = true;
+  try {
+    const done = await ask("/client/v1/link/approve", "POST", { user_code: $("code").value, own: true });
+    show("codeDone", `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
+    $("code").value = "";
+  } catch (err) {
+    show("codeError", err.message);
+  } finally {
+    $("codeBtn").disabled = false;
+  }
+});
+
+start();

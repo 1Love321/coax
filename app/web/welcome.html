@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#070A16">
+  <title>Ways to watch · coax</title>
+  <link rel="icon" type="image/svg+xml" href="brand/coax-favicon.svg">
+  <link rel="stylesheet" href="app.css">
+  <script>
+    try {
+      var t = localStorage.getItem("coax.theme");
+      if (!t) t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  </script>
+</head>
+<body class="login-page">
+  <main class="login-wrap">
+    <div class="card card-pad login-card">
+      <div class="login-brand">
+        <img class="wm-dark" src="brand/coax-wordmark-dark.svg" alt="coax" width="128" height="34">
+        <img class="wm-light" src="brand/coax-wordmark-light.svg" alt="coax" width="128" height="34">
+      </div>
+      <p class="login-error" id="welcomeError" role="alert" hidden></p>
+      <div class="login-card" id="welcome" hidden>
+      <div class="field">
+        <span class="label">Server address</span>
+        <div class="row row-wrap">
+          <span class="mono" id="address" style="overflow-wrap: anywhere"></span>
+          <button class="btn" id="copyBtn" type="button">Copy</button>
+        </div>
+      </div>
+      <section class="field" id="watchHere" hidden>
+        <h3>Watch here</h3>
+        <a class="btn btn-primary" href="/tv/">Watch in this browser</a>
+      </section>
+      <section class="field" id="apple" hidden>
+        <h3>iPhone, iPad, Apple TV</h3>
+        <ol class="small">
+          <li><a id="appleLink" target="_blank" rel="noopener">Install it from TestFlight</a>.</li>
+          <li>Open it and enter the server address above.</li>
+          <li>Sign in with your name and password, or choose the code sign-in and type the code below.</li>
+        </ol>
+      </section>
+      <section class="field" id="android" hidden>
+        <h3>Android phone, tablet, Android TV, Fire TV</h3>
+        <ol class="small">
+          <li><a id="androidLink" target="_blank" rel="noopener">Download the APK</a> and install it.</li>
+          <li>Open it and enter the server address above.</li>
+          <li>Sign in with your name and password, or choose the code sign-in and type the code below.</li>
+        </ol>
+      </section>
+      <section class="field" id="kodi" hidden>
+        <h3>Kodi</h3>
+        <ol class="small">
+          <li><a id="kodiLink" target="_blank" rel="noopener">Install the add-on</a>.</li>
+          <li>Enter the server address above.</li>
+          <li>Type the code it shows below.</li>
+        </ol>
+      </section>
+      <section class="field" id="iptv">
+        <h3>IPTV apps (TiviMate and the like)</h3>
+        <p class="small">Add an Xtream Codes login with the server address above, the user name <b class="mono" id="xtreamUser"></b> and an app password. A new one replaces the old one.</p>
+        <button class="btn" id="appBtn" type="button">Make an app password</button>
+        <div id="appOut" role="status" hidden>
+          <p class="mono" id="appPassword"></p>
+          <p class="faint small">Copy it now. It is not shown again.</p>
+        </div>
+      </section>
+      <form class="field" id="tvCode" novalidate>
+        <h3>A TV showing a code</h3>
+        <label for="code">Code</label>
+        <input class="input mono" id="code" name="code" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="12" required>
+        <button class="btn btn-primary" id="codeBtn" type="submit">Link this TV</button>
+        <p class="login-error" id="codeError" role="alert" hidden></p>
+        <p class="small" id="codeDone" role="status" hidden></p>
+      </form>
+      </div>
+    </div>
+  </main>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  <script type="module" src="welcome.js"></script>
+</body>
+</html>

@@ -356,6 +356,46 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
+  /client/v1/me/app-password:
+    post:
+      summary: Make the caller's own app password, for IPTV apps (Xtream Codes). It replaces the old one.
+      description: |
+        Asked with a device's token or by the web page `/welcome.html`, whose session cookie counts at home too. A
+        device below its account's role, on another profile, or only switched to the account may not.
+      security: [{device: []}, {}]
+      responses:
+        "200":
+          description: The password, returned this once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [password]
+                properties:
+                  password: {type: string}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403":
+          description: There is no account to change, or this device may not change it.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+    delete:
+      summary: Revoke the caller's app password.
+      security: [{device: []}, {}]
+      responses:
+        "200":
+          description: Revoked. An empty object.
+          content:
+            application/json:
+              schema: {type: object}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403":
+          description: There is no account to change, or this device may not change it.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
   /client/v1/link/start:
     post:
       summary: "Link a TV without typing a password: get a code to show on the screen."
@@ -446,7 +486,8 @@ paths:
         Asked with a device's token or by the web page `/link.html`: the TV goes on the caller's user and open profile.
         Without a token at home while `signin_at_home` is false it goes on the default user, at that user's role; to put
         a TV on a named user, sign in as them. When the default user's main profile has a PIN (`pin` in
-        `/client/v1/profiles`), that approval needs it. A code works once. A device above the role it signed in with, by a PIN,
+        `/client/v1/profiles`), that approval needs it. With `own`, a browser's session counts at home too: the TV goes on
+        that account's main profile. A code works once. A device above the role it signed in with, by a PIN,
         links one that loses that role with it when the PIN changes: read `role` at `/client/v1/me`.
       security: [{device: []}, {}]
       requestBody:
@@ -461,6 +502,7 @@ paths:
                 role:
                   description: The most the TV can do. At most, and by default, the caller's own role (without a sign-in, the default user's).
                   $ref: "#/components/schemas/Role"
+                own: {type: boolean, description: "The welcome page's: link to the account of the browser's session, at home too. Ignored with a token or without a session."}
                 pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Without a sign-in only: the PIN of the default user's main profile, when it has one."}
       responses:
         "200":
