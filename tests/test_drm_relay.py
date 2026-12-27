@@ -322,6 +322,15 @@ class RelayTests(RelayCase):
         self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records], [
             "widevine manifest update failed for 127.0.0.1: the channel has no such stream, or no longer the one this play started with"])
 
+    def test_a_channel_named_by_its_address_is_not_named_in_the_log(self):
+        for name, logged in (("http://source.example/live/1.m3u8?hdnts=abc", "unnamed channel"), ("One\r\nTwo", "One Two")):
+            self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3).update(name=name))
+            with self.assertLogs("coax.server", "INFO") as logs:
+                self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+                self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 404)
+            self.assertEqual([r.getMessage().partition(" failed")[0] for r in logs.records],
+                             ["[%s] fairplay manifest ready for 127.0.0.1" % logged, "[%s] widevine license" % logged])
+
     def test_the_log_names_a_stream_that_is_not_there(self):
         with self.assertLogs("coax.server", "INFO") as logs:
             self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 404)

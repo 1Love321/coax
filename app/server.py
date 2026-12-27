@@ -2552,9 +2552,14 @@ class Handler(BaseHTTPRequestHandler):
     def _drm_play(self, uid, channel, system):
         self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
 
+    @staticmethod
+    def _log_name(name):
+        """A channel's name on one line. One without a name in its M3U has its stream's address there: not for the log."""
+        return "unnamed channel" if "://" in name else " ".join(name.split())
+
     def _drm_failed(self, name, system, step, why, repeats=False):
         """repeats: a player asks for it every few seconds, so the same failure is logged once a minute."""
-        line = "[%s] %s %s failed for %s: %s" % (name, system, step, self.client_address[0], why)
+        line = "[%s] %s %s failed for %s: %s" % (self._log_name(name), system, step, self.client_address[0], why)
         if not repeats or self.app.drm.is_news(line):
             log.warning("%s", line)
 
@@ -2568,7 +2573,7 @@ class Handler(BaseHTTPRequestHandler):
             self._drm_failed(name, system, step, exc, repeats)
             raise ApiError(424, str(exc))
         if not repeats:
-            log.info("[%s] %s %s ready for %s", name, system, step, self.client_address[0])
+            log.info("[%s] %s %s ready for %s", self._log_name(name), system, step, self.client_address[0])
 
     def h_client_drm_manifest(self, uid, system, own=False):
         """A redirect to the manifest (with as=json its address in a 200). One FastChannels serves itself is answered
