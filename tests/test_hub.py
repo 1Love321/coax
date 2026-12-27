@@ -1328,6 +1328,137 @@ class CrossEngineFailoverTest(unittest.TestCase):
         t.close()
 
 
+class SignalSwitchTest(unittest.TestCase):
+    """Signal errors on an antenna move the viewer to a backup, also one its engine could play itself."""
+
+    LINE = "The antenna signal had errors; switched to stream a"
+
+    def setUp(self):
+        hubmod.RESTART_DELAY = 0.05
+
+    def make(self, *backups, lines=1):
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        cfg = config([tuner, provider("p1", *([1] * lines), fmt="ts")],
+                     [channel(1, [("p5", "11.1")] + [("p1", b) for b in (backups or "a")])])
+        h, eng = make(cfg)
+        h.health = health = mock.Mock()
+        health.is_blocked.return_value = False
+        health.rank.return_value = (0, 0.0)
+        h.signals = mock.Mock(of=lambda *a: None)
+        return h, eng, health
+
+    def play(self, h):
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.addCleanup(r.finished.wait, 10)
+        self.addCleanup(r.stop)
+        self.assertTrue(wait_for(lambda: s.proc is not None and s.video_proc is s.proc))
+        h.signals.reset_mock()      # the first video starts the readings over too
+        return s
+
+    def judged(self, h, s):
+        return h.signal_bad(s, ("p5", "11.1"))
+
+    def untouched(self, h, eng, health, s, spawns=1):
+        self.assertTrue(wait_for(lambda: not getattr(s, "auto_switching", False)))
+        self.assertEqual((eng.count(), s.cur_key), (spawns, ("p5", "11.1")))
+        health.problem.assert_not_called()
+        health.switched.assert_not_called()
+        h.signals.restart_of.assert_not_called()
+        self.assertFalse(h._is_bad("p5", "11.1"))
+
+    def test_it_switches_although_the_engine_could_play_the_backup(self):
+        h, eng, health = self.make()
+        s = self.play(h)
+        self.assertTrue(h._failover_plan(1)[2][1][4])   # within the engine's reach
+        self.assertTrue(self.judged(h, s))
+        self.assertTrue(wait_for(lambda: health.switched.called))
+        self.assertEqual(s.cur_key, ("p1", "a"))
+        self.assertEqual([c.args[:3] for c in health.problem.call_args_list], [(1, ("p5", "11.1"), "dead")])
+        self.assertEqual(health.switched.call_args.args, (1, ("p5", "11.1"), ("p1", "a")))
+        self.assertTrue(h._is_bad("p5", "11.1"))
+        self.assertEqual(h.signals.restart_of.call_args_list[0].args, ("p5", "11.1"))
+        self.assertTrue(wait_for(lambda: any(e["text"] == self.LINE for e in s.events)))
+        for pattern, *_ in hubmod.PROBLEMS + hubmod.EVENT_RULES:
+            self.assertIsNone(pattern.search(self.LINE))
+        # The stream just left is not chosen again within its bad time.
+        self.assertTrue(wait_for(lambda: s.video_proc is s.proc and eng.count() == 2))
+        self.assertTrue(h.signal_bad(s, ("p1", "a")))
+        self.assertTrue(wait_for(lambda: not s.auto_switching))
+        self.assertEqual((eng.count(), s.cur_key), (2, ("p1", "a")))
+
+    def test_no_usable_backup_changes_nothing(self):
+        for why in ("bad", "blocked"):
+            h, eng, health = self.make()
+            s = self.play(h)
+            if why == "bad":
+                h._mark_bad_locked(("p1", "a"))
+            else:
+                health.is_blocked.return_value = True   # all of them: the plan keeps them then
+            self.judged(h, s)
+            self.untouched(h, eng, health, s)
+
+    def test_a_hand_switch_that_landed_first_wins(self):
+        h, eng, health = self.make("a", "b", lines=2)
+        s = self.play(h)
+        plan = h._failover_plan
+
+        def switched_meanwhile(*a):
+            got = plan(*a)
+            h.switch(1, 0, "p1", "b")
+            return got
+        h._failover_plan = switched_meanwhile
+        self.judged(h, s)
+        self.assertTrue(wait_for(lambda: not s.auto_switching and eng.count() == 2))
+        self.assertEqual(s.cur_key, ("p1", "b"))
+        health.problem.assert_not_called()
+        health.switched.assert_not_called()
+        self.assertFalse(self.judged(h, s))     # judged on a stream it no longer plays
+
+    def test_a_tuner_without_video_yet_is_not_judged(self):
+        h, eng, health = self.make()
+        s = self.play(h)
+        self.assertTrue(s.had_video)
+        video, s.video_proc = s.video_proc, None            # a restarted or switched engine, nothing from it yet
+        self.assertFalse(self.judged(h, s))
+        s.video_proc, s.fresh = video, True                 # a switch whose old engine is still being stopped
+        self.assertFalse(self.judged(h, s))
+        s.fresh = False
+        s._watch("[tsloop] no new video; switching to stream 2 of 2")     # an engine failover: old video still plays
+        self.assertFalse(self.judged(h, s))
+        self.untouched(h, eng, health, s)
+        s._watch('[tsloop] provider format: {"video": "MPEG-2 720p"}')
+        self.assertFalse(s.locking)
+
+    def test_one_switch_at_a_time_and_the_caller_never_waits(self):
+        h, eng, health = self.make()
+        s = self.play(h)
+        release, entered = threading.Event(), threading.Event()
+
+        def slow(*a, **k):
+            entered.set()
+            release.wait(5)
+            return ""
+        h.switch = slow
+        started = time.monotonic()
+        self.assertTrue(self.judged(h, s))
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertTrue(entered.wait(5))
+        self.assertFalse(self.judged(h, s))
+        self.assertFalse(h._engine_stuck(s))
+        release.set()
+        self.assertTrue(wait_for(lambda: not s.auto_switching))
+
+    def test_every_session_on_the_tuner_moves_once(self):
+        h, eng, health = self.make(lines=2)
+        one, two = self.play(h), self.play(h)
+        h.signal_trouble("p5", "11.1")
+        h.signal_trouble("p5", "11.1")
+        self.assertTrue(wait_for(lambda: health.switched.call_count == 2))
+        self.assertEqual((one.cur_key, two.cur_key, eng.count()), (("p1", "a"), ("p1", "a"), 4))
+
+
 class RankedFailoverTest(unittest.TestCase):
     def test_partial_refs_exclude_uhd_groups_from_automatic_failover(self):
         feeds = [("p1", sid) for sid in ("a", "b", "c", "d")]

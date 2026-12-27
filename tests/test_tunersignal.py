@@ -1,4 +1,5 @@
 """Antenna signal figures (app/tunersignal.py), with the answers the tuner and Channels DVR gave on Dec 26."""
+import contextlib
 import json
 import os
 import shutil
@@ -14,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from app import tunersignal  # noqa: E402
 from app.providers import catalog  # noqa: E402
-from tests.fixtures.hub.support import channel, config, provider  # noqa: E402
+from tests.fixtures.hub.support import Reader, channel, config, provider, wait_for  # noqa: E402
 from tests.test_hub import make  # noqa: E402
 
 DEV = "107AD491"
@@ -196,6 +197,120 @@ class Poll(Base):
         self.assertEqual(len(self.gets), 2)   # not before it is due
         self.poll()
         self.assertEqual(self.signals.idle(DEV)["2.1"]["quality"], 80)
+
+
+class Bad(unittest.TestCase):
+    @staticmethod
+    def rows(*symbols, err=()):
+        return [{"strength": 100, "quality": 70, "symbol": s, "recent_err": e}
+                for s, e in zip(symbols, err or [None] * len(symbols))]
+
+    def test_only_errors_decide(self):
+        fine = [dict(self.rows(100)[0], quality=q) for q in (63, 65, 67, 69, 71, 73, 75, 77, 79, 81)]
+        self.assertFalse(tunersignal.bad(fine))
+        self.assertFalse(tunersignal.bad(self.rows(100, 0, 100)))
+        self.assertTrue(tunersignal.bad(self.rows(85, 80, 88)))
+        self.assertFalse(tunersignal.bad(self.rows(85, 80)))
+        self.assertTrue(tunersignal.bad(self.rows(0, 0)))
+        self.assertFalse(tunersignal.bad(self.rows(0)))
+        self.assertTrue(tunersignal.bad(self.rows(100, 100, err=(25, 30))))
+        self.assertFalse(tunersignal.bad(self.rows(100, 100, err=(25, 5))))
+        self.assertFalse(tunersignal.bad([]))
+
+
+class Trouble(Base):
+    def setUp(self):
+        super().setUp()
+        self.told = []
+        self.signals.trouble = lambda *a: self.told.append(a)
+        self.playing = [("dvr", DEV + "/11.1")]
+
+    def test_told_only_on_a_new_reading(self):
+        self.streams = [stream(recent=25)]
+        self.poll()
+        self.streams = [stream(recent=25, count=13)]
+        self.poll()
+        self.poll()     # the same figures again
+        self.assertEqual(self.told, [("dvr", DEV + "/11.1")])
+
+    def test_a_channels_dvr_viewer_never_causes_a_call(self):
+        self.playing = [("dvr", DEV + "/11.1")]
+        self.streams = [stream(), stream("2.1", recent=25)]     # watched in Channels DVR, not through coax
+        self.poll()
+        self.streams = [stream(count=13), stream("2.1", recent=25, count=13)]
+        self.poll()
+        self.assertEqual(self.told, [])
+
+    def test_an_error_in_the_hub_does_not_end_the_pass(self):
+        def fail(*a):
+            raise RuntimeError("hub")
+        self.signals.trouble = fail
+        for n in (12, 13):
+            self.streams = [stream(recent=25, count=n)]
+            with self.assertLogs("coax.tunersignal", "ERROR") if n == 13 else contextlib.nullcontext():
+                self.poll()
+        self.assertTrue(os.path.exists(self.path))
+
+    def tune(self):
+        """A real session on the tuner, its engine up but with no video read from it yet, and the signal reader."""
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun", server="http://tuner")
+        cfg = config([tuner, provider("p1", 1, fmt="ts")], [channel(1, [("p5", "2.1"), ("p1", "a")])])
+        h, eng = make(cfg)
+        self.cfg = cfg
+        signals = h.signals = tunersignal.Signals(lambda: cfg, self.activity, self.get, lambda: self.now,
+                                                  playing=h.playing, path=self.path, trouble=h.signal_trouble)
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        self.addCleanup(s.close)
+
+        def video():
+            r.start()
+            self.addCleanup(r.finished.wait, 10)
+            self.addCleanup(r.stop)
+            self.assertTrue(wait_for(lambda: s.proc is not None and s.video_proc is s.proc))
+        return s, eng, signals, video
+
+    def symbol(self, percent):
+        self.answers["status.json"] = [dict(STATUS[0], SymbolQualityPercent=percent)]
+
+    def test_readings_from_before_the_video_do_not_count(self):
+        s, eng, signals, video = self.tune()
+        self.symbol(0)
+        for _ in range(2):
+            signals.poll()
+            self.now += 5
+        video()
+        self.symbol(85)
+        for _ in range(2):
+            signals.poll()
+            self.now += 5
+            self.assertFalse(getattr(s, "auto_switching", False))
+        self.assertEqual((s.cur_key, eng.count()), (("p5", "2.1"), 1))
+        signals.poll()
+        self.assertTrue(wait_for(lambda: s.cur_key == ("p1", "a")))
+
+    def test_readings_start_over_when_a_failed_over_stream_is_described(self):
+        s, eng, signals, video = self.tune()
+        video()
+        s._watch("[tsloop] no new video; switching to stream 2 of 2")
+        self.symbol(0)
+        for _ in range(2):
+            signals.poll()
+            self.now += 5
+        s._watch('[tsloop] provider format: {"video": "MPEG-2 1080i"}')
+        self.assertEqual(signals.recent(DEV, "2.1"), [])
+
+    def test_bad_readings_move_the_session_to_the_backup(self):
+        s, eng, signals, video = self.tune()
+        video()
+        self.symbol(40)
+        for _ in range(2):
+            signals.poll()
+            self.now += 5
+        self.assertEqual((s.cur_key, eng.count()), (("p5", "2.1"), 1))
+        signals.poll()
+        self.assertTrue(wait_for(lambda: s.cur_key == ("p1", "a") and eng.count() == 2))
+        self.assertTrue(wait_for(lambda: signals.recent(DEV, "2.1") == []))
 
 
 class History(Base):

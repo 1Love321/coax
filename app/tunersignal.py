@@ -65,6 +65,14 @@ def parse_status(answer, at=None):
     return out
 
 
+def bad(readings):
+    """Errors only: strength and quality never decide. The starting numbers of the spec."""
+    def all_of(n, test):
+        return len(readings) >= n and all(map(test, readings[-n:]))
+    return (all_of(3, lambda r: r["symbol"] < 90) or all_of(2, lambda r: r["symbol"] == 0)
+            or all_of(2, lambda r: (r["recent_err"] or 0) >= 20))
+
+
 def http_get(url):
     """One try with an overall deadline: a retrying read would hold up the next one and fill the log."""
     import requests
@@ -75,10 +83,13 @@ def http_get(url):
 
 class Signals:
     """config() is the current config, dvr_activity() Channels DVR's /dvr/activity, get(url) a tuner's JSON answer,
-    playing() the (provider id, stream id) pairs coax plays now."""
+    playing() the (provider id, stream id) pairs coax plays now, trouble(provider id, stream id) hears of one whose
+    signal is bad."""
 
-    def __init__(self, config, dvr_activity, get=http_get, clock=time.time, playing=lambda: [], path=None):
+    def __init__(self, config, dvr_activity, get=http_get, clock=time.time, playing=lambda: [], path=None,
+                 trouble=None):
         self.config, self.dvr_activity, self.get, self.clock, self.playing = config, dvr_activity, get, clock, playing
+        self.trouble = trouble or (lambda provider_id, stream_id: None)
         self.path = path or os.path.join(configmod.DATA_DIR, "cache", "tuner-signal.json")
         self._lock = threading.Lock()
         self._halt = threading.Event()
@@ -102,6 +113,12 @@ class Signals:
         """Forget one channel's recent readings (after a switch); its history stays."""
         with self._lock:
             self._recent.pop((device_id, str(number)), None)
+
+    def restart_of(self, provider_id, stream_id):
+        """restart() for the channel a playing stream is on."""
+        key = self._of.get((str(provider_id), str(stream_id)))
+        if key:
+            self.restart(*key)
 
     def live(self, device_id, number):
         rows = self.recent(device_id, number)
@@ -186,6 +203,13 @@ class Signals:
                 if p == pid and key[1] in found:
                     self._add(key, found[key[1]])
         self._read_lineups(providers, now)
+        for playing, key in of.items():
+            rows = self.recent(*key)
+            if rows and rows[-1]["at"] == now and bad(rows):   # only news decides: old zeros may be a tuner locking on
+                try:
+                    self.trouble(*playing)
+                except Exception:  # noqa: BLE001 - the readings go on
+                    log.exception("tuner signal: could not act on a bad signal")
         if now - self._saved >= SAVE_EVERY:
             self._save()
 
@@ -284,7 +308,7 @@ class Signals:
             log.info("tuner signal: could not save the history (%s)", type(exc).__name__)
 
 
-def start(store, playing):
+def start(store, playing, trouble=None):
     """The reader for the running server, on its own thread."""
     return Signals(store.get, lambda: channels_dvr._call(store.get(), "GET", "/dvr/activity", timeout=TIMEOUT),
-                   playing=playing).start()
+                   playing=playing, trouble=trouble).start()

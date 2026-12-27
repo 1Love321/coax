@@ -295,7 +295,8 @@ def main(argv=None):
     app.dvr = start_dvr_sync(store, app.lineup_m3u, app.drop_dvr_devices)
     app.dvrmon = start_dvrmon(store, os.path.dirname(os.path.abspath(path)))
     try:
-        app.signals = importlib.import_module("app.tunersignal").start(store, hub.playing if hub else list)
+        app.signals = importlib.import_module("app.tunersignal").start(
+            store, hub.playing if hub else list, hub.signal_trouble if hub else None)
         if hub is not None:
             hub.signals = app.signals
     except Exception:  # noqa: BLE001 - coax streams without signal figures
