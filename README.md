@@ -3087,8 +3087,8 @@ minutes. For IPv6 the whole /64 network counts as one address, so devices sharin
 
 | Role | What it can do |
 | --- | --- |
-| Viewer | The Guide and Watch |
-| Recorder | What a Viewer can, and start, stop and delete [recordings of protected channels](#recordings-of-protected-channels) in coax's own apps |
+| Viewer | The Guide and Watch, and see and play [recordings of protected channels](#recordings-of-protected-channels) in coax's own apps |
+| Recorder | What a Viewer can, and start recordings of protected channels in coax's own apps, and stop or delete their own |
 | Manager | Every page and most settings: channels, lineups, matching, guide sources, provider groups. Not deleting these, adding a provider or changing its address, changing the Base URL, the port or the Channels DVR address, seeing or changing provider logins, downloading, deleting or restoring backups, connecting Plex, Jellyfin or Emby, stopping recordings or doing maintenance in Channels DVR, downloading the log, Settings > VPN, Settings > Access, the Users page or the audit |
 | Admin | Everything |
 

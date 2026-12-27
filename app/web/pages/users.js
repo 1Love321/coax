@@ -323,7 +323,7 @@ export async function mount(el) {
   root = el;
   data = { accounts: [], users: [] }; open = new Set(); drafts = {}; devices = {};
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Access</div><h1>Users</h1>
-      <p class="sub">Everyone who signs in, and what each one sees. <b>Viewer</b> and <b>Recorder</b>: the Guide and Watch. <b>Manager</b>: everything except deleting, provider logins, restoring a backup, connecting other servers and users. <b>Admin</b>: everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div>
+      <p class="sub">Everyone who signs in, and what each one sees. <b>Viewer</b>: the Guide and Watch, and playing recordings in coax's apps. <b>Recorder</b>: also starting them, and stopping or deleting their own. <b>Manager</b>: everything except deleting, provider logins, restoring a backup, connecting other servers and users. <b>Admin</b>: everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div>
     <div class="page-actions"><button type="button" class="btn btn-primary" data-act="add">${icon("plus")}Add user</button></div></div>
     <div class="stack" style="gap:10px" id="uList">${skeletonCards(2, 60)}</div>`;
   root.onclick = onClick;

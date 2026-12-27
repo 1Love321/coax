@@ -1253,7 +1253,7 @@ components:
         program:
           description: "The program that was on the channel when the recording started, as the EPG had it, else null."
           anyOf: [{$ref: "#/components/schemas/Program"}, {type: "null"}]
-        duration: {type: number, description: "Seconds. In progress: since the start. Ended: what was saved."}
+        duration: {type: number, description: "Seconds. In progress: since the start. Ended: what was saved, or `end` minus `start` for a recording made before coax kept the length and for one whose length could not be read."}
         rotating: {type: boolean, description: "The source changed keys during it, as far as it is saved."}
         timer: {type: "null", description: "Always null."}
     RecordingPlay:

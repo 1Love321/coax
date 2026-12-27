@@ -3042,7 +3042,8 @@ class Handler(BaseHTTPRequestHandler):
         return rec
 
     def _cut_from_profile(self, rec):
-        """True when the open profile has the recording's channel cut. A cut on the user hides no recording."""
+        """True when the open profile has the recording's channel cut, which hides the user's own recordings
+        too. A cut on the user hides other users' recordings of that channel, never their own (_hidden_recording)."""
         cut = (self.profile or {}).get("cut") or []
         return str((rec.get("channel") or {}).get("uid")) in cut
 

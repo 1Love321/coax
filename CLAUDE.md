@@ -679,7 +679,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - Kodi through `/client/v1`: the add-on still has to be moved to it (the installed one only knows the old routes), so
   nothing was run in a real Kodi, Widevine through the relay included.
 - Client API limits: a channel no lineup serves as HLS goes to apps as MPEG-TS only, which AVPlayer cannot play; the
-  recorder role adds only recordings of protected channels; *Open in VLC* gets 401 with Require sign-in at home on.
+  recorder role adds only starting recordings of protected channels, and stopping and deleting its own (a viewer plays
+  them); *Open in VLC* gets 401 with Require sign-in at home on.
 - Recordings of protected channels (step 1): run on production Dec 27 (`RECORDINGS_FOLDER` set there, the
   entrypoint gave the empty folder to coax). 10 minutes of one protected channel of the home FastChannels (eight
   quality levels, two audio tracks) ended done, 610 s on every track, no gaps, 1.5 GB (about 9 GB an hour). Played
@@ -701,7 +702,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   its title, and has the length of what was saved; without an end it ends at the program's end plus the pad after it
   (`recorder.pad.post`), at most 12 hours ahead; one reader per stream and one recording per program; a stop keeps the
   recording; a play answer has the addresses a player needs. One test runs two shows back to back from start to
-  delete, on the real server, recorder and store against a made-up source with a fake clock.
+  delete, on the real server and store against a made-up source with a fake clock; it makes the recorder's polls by
+  hand, so no reader thread runs in it.
   Needs FastChannels: its FairPlay license proxy answers 502 for every source failure, so a FairPlay refusal is never
   marked; a source whose FairPlay server wants the content ID without `skd://` needs `fairplay_content_id` sent.
   To settle before a release:
