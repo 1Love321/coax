@@ -53,7 +53,7 @@ async function start() {
     if (!me.user) { location.replace(SIGN_IN); return; }
     local = me.local;
     if (local && me.accounts === false) {
-      show("linkNote", "No accounts yet. Add one in Settings > Access, then link the TV here.");
+      show("linkNote", "No accounts yet. Add one on the Users page, then link the TV here.");
       return;
     }
     // Without a sign-in the profiles are the default user's, and its main one has its role.

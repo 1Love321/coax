@@ -2259,7 +2259,7 @@ class Handler(BaseHTTPRequestHandler):
     def _need_accounts(self):
         self._need_accounts_file()
         if self.app.users.empty():
-            raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
+            raise ApiError(403, "No accounts yet. Add one on the Users page from your home network.")
 
     def _need_accounts_file(self):
         if self.app.users.empty() and not self.app.users.none_made():

@@ -1572,24 +1572,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
                   "console.log(JSON.stringify(out)); })();")
         self.assertEqual(got, [[["draw", "http://new:7780"]], [["draw", "http://new:7780"], ["load"]]])
 
-    def test_the_first_account_is_known_from_the_server_not_the_rows(self):
-        js = source("settings.js")
-        fn = "".join(re.search(r"^(async )?function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in ("addAccount", "accountDialog"))
-        got = run("""const root = {}, out = [], $ = () => null, icon = () => "", esc = String;   // no row is drawn yet
-const roleOptions = (role) => role, toastError = (title) => out.push(title);
-const openModal = (m) => { out.push(/id="acRole" disabled/.test(m.body)); throw new Error("opened"); };
-let answer;
-const api = { users: async () => answer() };
-%s
-(async () => {
-  for (answer of [() => ({ accounts: [{ name: "Keith" }] }), () => ({ accounts: [] }), () => { throw new Error("offline"); }]) {
-    try { await addAccount({}); } catch (e) { if (e.message !== "opened") throw e; }
-  }
-  console.log(JSON.stringify(out));
-})();""" % ("const busy = async (el, fn) => fn();" + fn))
-        self.assertEqual(got, [False, True, "Could not read the accounts"])
-
-    def test_access_switches_are_sent_only_when_changed_here(self):
+    def test_the_access_switch_is_sent_only_when_changed_here(self):
         """And taken from every answer: a page left open from before a change must not undo it, at its second save either."""
         js = source("settings.js")
         fn = re.search(r"^function accessOf\(.*?^}\n", js, re.S | re.M).group(0)
@@ -1597,9 +1580,9 @@ const api = { users: async () => answer() };
         after = re.search(r"^    Object\.assign\(d, accessOf\(cfg\)\);.*?(?=^    savedPlex = )", js, re.S | re.M).group(0)
         self.assertRegex(js, r"(?m)^      access,$")
         got = run(fn + """const root = {}, boxes = {}, $ = (sel) => (boxes[sel] ||= {}), $$ = () => [], out = [];
-const saved = (signin, admin) => ({ access: { require_signin_at_home: signin, home_device_admin: admin } });
-for (const [shown, click, answer] of [[{}, {}, saved(true, false)], [{}, { signin_home: true }, saved(true, true)],
-     [{}, { signin_home: true, home_admin: false }, saved(true, false)], [saved(true, false), { home_admin: true }, saved(true, true)]]) {
+const saved = (signin) => ({ access: { require_signin_at_home: signin } });
+for (const [shown, click, answer] of [[{}, {}, saved(true)], [{}, { signin_home: true }, saved(true)],
+     [saved(true), { signin_home: false }, saved(false)]]) {
   let cfg = shown;
   const d = Object.assign(accessOf(cfg), click);
   for (let i = 0; i < 2; i++) {
@@ -1611,9 +1594,8 @@ for (const [shown, click, answer] of [[{}, {}, saved(true, false)], [{}, { signi
   out.push(Object.values(boxes).map((b) => b.checked));
 }
 console.log(JSON.stringify(out));""" % (before, after))
-        on = {"require_signin_at_home": True}
-        self.assertEqual(got, [{}, {}, [True, False], on, {}, [True, True], dict(on, home_device_admin=False), {}, [True, False],
-                               {"home_device_admin": True}, {}, [True, True]])
+        on, off = {"require_signin_at_home": True}, {"require_signin_at_home": False}
+        self.assertEqual(got, [{}, {}, [True], on, {}, [True], off, {}, [False]])
 
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")
@@ -1897,7 +1879,7 @@ class RoleUiTests(unittest.TestCase):
             + re.search(r"^const pages = .*\n", app, re.M).group(0) + "console.log(JSON.stringify(pages().map((p) => p.id)))"
         for role in ("viewer", "recorder"):
             self.assertEqual(self.as_role(role, script), ["guide"])
-        self.assertEqual(self.as_role("manager", script), self.as_role("admin", script))
+        self.assertEqual(self.as_role("manager", script), [p for p in self.as_role("admin", script) if p != "users"])
         self.assertIn("settings", self.as_role("manager", script))
 
     def test_nothing_starts_until_the_role_is_known(self):
@@ -1941,34 +1923,6 @@ setImmediate(() => console.log(JSON.stringify(out)));""" % script)
         css = web("app.css")
         self.assertIn('body[data-role="manager"] [data-need="admin"] { display: none !important; }', css)
 
-    def test_the_role_picker_is_off_on_the_last_admin(self):
-        js = source("settings.js")
-        fn = re.search(r"^const ROLES = .*?^export function accountRow.*?^}\n", js, re.S | re.M).group(0).replace("export ", "")
-        keith, sam = {"name": "Keith", "role": "admin", "app": True}, {"name": 'S"am', "role": "viewer", "app": False}
-        only, two, viewer, odd = run(self.ESC + fn + "console.log(JSON.stringify([accountRow(%s, 1), accountRow(%s, 2), accountRow(%s, 1), accountRow(%s, 1)]))"
-                                     % tuple(json.dumps(u) for u in (keith, keith, sam, dict(sam, role="owner"))))
-        picker = lambda row: re.search(r"<select.*?</select>", row, re.S).group(0)
-        self.assertRegex(picker(only), r'^<select[^>]* disabled title=')
-        self.assertIn('<option value="admin" selected>', only)
-        for row in (two, viewer, odd):
-            self.assertNotRegex(picker(row), r"^<select[^>]* disabled")
-        self.assertIn('data-acrole="S&quot;am"', viewer)
-        self.assertEqual(re.findall(r'value="(\w+)" selected', viewer), ["viewer"])
-        self.assertIn('<option value="" selected disabled>No access</option>', odd)
-
-    def test_an_account_shows_whether_it_has_a_pin(self):
-        fn = re.search(r"^const ROLES = .*?^export function accountRow.*?^}\n", source("settings.js"), re.S | re.M).group(0).replace("export ", "")
-        user = {"name": 'S"am', "role": "viewer", "app": False}
-        rows = run(self.ESC + fn + "console.log(JSON.stringify([accountRow(%s, 1), accountRow(%s, 1)]))"
-                   % (json.dumps(dict(user, pin=True)), json.dumps(dict(user, pin=False))))
-        self.assertIn('data-acpin="S&quot;am" data-has="1"', rows[0])
-        self.assertIn('data-acpin="S&quot;am" data-has="0"', rows[1])
-
-    def test_an_account_row_wraps_until_the_name_has_room(self):
-        # In one line beside its buttons the name had no width at 601 to 640 px, nor beside the sidebar from 901 px.
-        width = re.search(r"@media \(max-width: (\d+)px\) \{[^\n]*\n  \.line-row\.ac-row \{ display: flex; flex-wrap: wrap;", source("../app.css"))
-        self.assertGreaterEqual(int(width[1]), 1000)
-
     def test_a_device_row(self):
         fn = re.search(r"^const DEVICE_KIND = .*?^export function deviceRow.*?^}\n", source("settings.js"), re.S | re.M).group(0).replace("export ", "")
         device = {"id": "ab12", "name": 'Den "<b>TV', "user": "Sam<", "kind": "tv", "cap": "viewer", "created": 1, "used": 5}
@@ -2002,16 +1956,15 @@ const api = { devices: () => new Promise((ok, no) => waiting.push({ ok, no })), 
 })();""")
         self.assertEqual(got, ["ab", "ab", "b", "b", "bc"])
 
-    def test_a_role_picked_leaves_the_settings_unchanged(self):
+    def test_the_sign_in_switch_marks_the_settings_changed(self):
         handler = re.search(r'^  form\.addEventListener\("input", (\(e\) => \{.*?^  })\);\n', source("settings.js"), re.S | re.M).group(1)
         got = run("""
 let dirty = 0; const draft = {}, markDirty = () => dirty++;
 const input = %s;
 const field = (name) => ({ dataset: {}, closest: () => null, matches: (sel) => sel === `[${name}]`, checked: true });
-input({ target: field("data-acrole") }); const role = dirty;   // saved on its own, by the change handler
 input({ target: field("data-signinhome") });
-console.log(JSON.stringify([role, dirty, draft]));""" % handler)
-        self.assertEqual(got, [0, 1, {"signin_home": True}])
+console.log(JSON.stringify([dirty, draft]));""" % handler)
+        self.assertEqual(got, [1, {"signin_home": True}])
 
     def test_the_audit_names_devices_and_who_used_them_at_home(self):
         fn = re.search(r"^const EVENT = .*?^export function auditRow.*?^}\n", source("logs.js"), re.S | re.M).group(0).replace("export ", "")

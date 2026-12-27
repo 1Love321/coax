@@ -10,6 +10,7 @@ const PAGES = [
   { id: "ondemand", label: "On demand", icon: "film", load: () => import("./pages/ondemand.js") },
   { id: "providers", label: "Providers", icon: "providers", load: () => import("./pages/providers.js") },
   { id: "lineups", label: "Lineups", icon: "lineups", load: () => import("./pages/lineups.js") },
+  { id: "users", label: "Users", icon: "users", need: "admin", load: () => import("./pages/users.js") },
   { id: "settings", label: "Settings", icon: "settings", load: () => import("./pages/settings.js") },
   { id: "status", label: "Status", icon: "status", load: () => import("./pages/status.js") },
   { id: "dvr", label: "DVR", icon: "dvr", load: () => import("./pages/dvr.js") },
@@ -22,7 +23,7 @@ const HIDDEN = [
 ];
 
 // A viewer and a recorder have the Guide and Watch.
-const pages = () => (can("manager") ? PAGES : PAGES.filter((p) => ["guide"].includes(p.id)));
+const pages = () => (can("manager") ? PAGES.filter((p) => !p.need || can(p.need)) : PAGES.filter((p) => ["guide"].includes(p.id)));
 
 let current = null; // {id, mod}
 

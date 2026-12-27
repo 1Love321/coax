@@ -1,0 +1,243 @@
+"""The Users page, run in Node on its own source against a fake fetch of the web API and a small fake DOM (skipped
+without Node)."""
+import json
+import os
+import re
+import subprocess
+import unittest
+
+from tests.test_lineupview_page import NODE, plain, read
+
+
+def user(uid, name, role="viewer", **more):
+    u = {"id": uid, "name": name, "role": role, "email": "", "default": False, "blocked": False, "app": False,
+         "pin": False, "grants": {"lineups": "all", "add": [], "cut": []}, "devices": 0, "used": 0,
+         "profiles": [{"id": "p" + uid, "name": name, "owner": True, "pin": False, "role": None, "cut": []}]}
+    u.update(more)
+    return u
+
+
+HOME = user("u_0", "default", default=True, devices=3)
+KEITH = user("u_1", "Keith", "admin")
+DANA = user("u_2", "Dana", grants={"lineups": ["friends"], "add": [], "cut": ["1", "2"]})
+LINEUPS = [{"id": "friends", "name": "Friends", "channels": [1, 2, 3]},
+           {"id": "main", "name": "Main", "channels": [3, 4]},
+           {"id": "off", "name": "Old", "enabled": False, "channels": [5]}]
+CHANNELS = [{"id": i, "number": str(i), "name": "Raccoon %d" % i} for i in range(1, 7)]
+
+# The page's elements are only those it asks for: a list of rows, each with its head, body and parts.
+FAKE = r"""
+const CSS = { escape: (s) => s };
+class El {
+  constructor() { this.children = []; this.parts = {}; this.dataset = {}; this.html = ""; this.isConnected = true;
+    this.classList = { toggle() {} }; }
+  get innerHTML() { return this.html; }
+  set innerHTML(v) { this.html = v; }
+  querySelector(sel) {
+    const id = /^\[data-id="(.*)"\]$/.exec(sel);
+    if (id) return this.querySelector("#uList").children.find((c) => c.dataset.id === id[1]) || null;
+    if (sel.startsWith(".card:") || sel.startsWith("[data-f=")) return null;
+    return (this.parts[sel] ||= new El());
+  }
+  querySelectorAll() { return []; }
+  insertBefore(el, at) { this.children = this.children.filter((c) => c !== el);
+    el.parent = this; this.children.splice(at ? this.children.indexOf(at) : this.children.length, 0, el); }
+  remove() {}
+  setAttribute() {}
+  contains(el) { return el !== null; }
+}
+globalThis.document = { addEventListener() {}, createElement: () => new El(), activeElement: null, hidden: false };
+let tick;
+globalThis.setInterval = (fn) => { tick = fn; return 1; };
+globalThis.clearInterval = () => {};
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class UsersPageTests(unittest.TestCase):
+    def run_js(self, body, accounts=(HOME, KEITH, DANA), signin=False):
+        # A fake fetch behind the real api.js, so what is sent is what the server would get.
+        script = FAKE + r"""
+const SERVER = %s, sent = [];
+globalThis.location = { origin: "http://coax", pathname: "/", assign() {} };
+globalThis.window = globalThis;
+globalThis.fetch = async (url, opt = {}) => {
+  const path = String(url), method = opt.method || "GET";
+  if (method !== "GET") sent.push([method, path, opt.body ? JSON.parse(opt.body) : null]);
+  const body = path === "/api/users" ? { accounts: SERVER.accounts, users: SERVER.accounts.filter((u) => !u.default).map((u) => u.name) }
+    : path === "/api/lineups" ? { lineups: SERVER.lineups } : path === "/api/channels" ? { channels: SERVER.channels }
+    : path === "/api/config" ? { access: { require_signin_at_home: SERVER.signin } }
+    : path.startsWith("/api/devices") ? { devices: SERVER.devices } : {};
+  return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+};
+%s
+%s
+const invalidate = () => {}, loadConfig = () => api.getConfig();
+%s
+toast = () => {}; toastError = (what, e) => { throw new Error(what + ": " + e.message); };
+const settle = () => new Promise((ok) => setTimeout(ok, 20));
+const page = new El();
+const row = (id) => page.querySelector("#uList").children.find((c) => c.dataset.id === id);
+const sec = (id, name) => row(id).querySelector(".us-body").querySelector(`[data-sec="${name}"]`).innerHTML;
+const target = (id, dataset, more = {}) => {
+  const t = { dataset, classList: { add() {}, remove() {} }, matches: (s) => Object.keys(dataset).some((k) => s === `[data-${k}]`), ...more };
+  t.closest = (s) => (s === "[data-id]" ? row(id) : s === "[data-p]" ? null : t);
+  return t;
+};
+const openRow = async (id) => { await page.onclick({ target: target(id, { open: "" }) }); await settle(); };
+(async () => { const out = await (async () => { %s })(); console.log(JSON.stringify(out)); process.exit(0); })();
+""" % (json.dumps({"accounts": list(accounts), "lineups": LINEUPS, "channels": CHANNELS, "signin": signin, "devices": []}),
+       plain(read("ui.js")).replace("const toastError", "let toastError"), plain(read("api.js")), plain(read("pages", "users.js")), body)
+        out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_lists_the_default_user_first(self):
+        got = self.run_js("""await mount(page);
+return page.querySelector("#uList").children.map((c) => [c.dataset.id, c.querySelector("[data-open]").innerHTML]);""")
+        self.assertEqual([i for i, _ in got], ["u_0", "u_1", "u_2"])
+        self.assertIn("Home, no sign-in", got[0][1])
+        self.assertIn("3 devices", got[0][1])
+        self.assertNotIn("Home, no sign-in", got[1][1])
+
+    def test_access_summary(self):
+        def summary(u):
+            return self.run_js("return accessSummary(%s, %s);" % (json.dumps(u), json.dumps(LINEUPS)))
+        self.assertEqual(summary(DANA), "Friends (-2 channels)")
+        self.assertEqual(summary(KEITH), "Everything")
+        self.assertEqual(summary(HOME), "All lineups")
+        self.assertEqual(summary(user("x", "x", grants={"lineups": [], "add": ["4"], "cut": []})), "No lineups (+1 channel)")
+
+    def test_saving_access_sends_only_grants(self):
+        got = self.run_js("""await mount(page); await openRow("u_2");
+page.onchange({ target: target("u_2", { lineup: "main" }, { checked: true }) });
+await page.onclick({ target: target("u_2", { act: "save", f: "save" }) }); await settle();
+return sent;""")
+        self.assertEqual(got, [["PUT", "/api/users/u_2",
+                                {"grants": {"lineups": ["friends", "main"], "add": [], "cut": ["1", "2"]}}]])
+
+    def test_a_poll_does_not_close_an_open_row_or_drop_an_unsaved_edit(self):
+        got = self.run_js("""await mount(page); await openRow("u_2");
+page.oninput({ target: target("u_2", { d: "name" }, { value: "Dana Q" }) });
+SERVER.accounts[2].used = 100; SERVER.accounts[2].devices = 4;
+await tick(); await settle();
+return [row("u_2").querySelector(".us-body").hidden, sec("u_2", "account"), sec("u_2", "foot"),
+        row("u_2").querySelector("[data-open]").innerHTML, sent];""")
+        hidden, account, foot, head, sent = got
+        self.assertFalse(hidden)
+        self.assertIn('value="Dana Q"', account)
+        self.assertIn('data-act="save"', foot)
+        self.assertIn("4 devices", head)   # the poll did repaint
+        self.assertEqual(sent, [])
+
+    def test_save_sends_only_changed_fields(self):
+        dana = dict(DANA, profiles=DANA["profiles"] + [{"id": "pk", "name": "Kid", "owner": False, "pin": False,
+                                                         "role": None, "cut": []}])
+        got = self.run_js("""return [changes(%s, { name: "Dana", role: "viewer", cut: ["2", "1"] }),
+  changes(%s, { role: "manager", profiles: { pk: { role: "viewer", name: "Kid" } } })];""" % (json.dumps(dana), json.dumps(dana)))
+        self.assertEqual(got[0], {"user": {}, "profiles": {}})
+        self.assertEqual(got[1], {"user": {"role": "manager"}, "profiles": {"pk": {"role": "viewer"}}})
+
+    def test_the_home_warning_shows_only_with_a_limit_and_sign_in_at_home_off(self):
+        warning = "At home these limits only hide channels. Turn on Require sign-in at home in Settings > Access to enforce them there."
+        capped = user("u_3", "Sam", profiles=user("u_3", "Sam")["profiles"]
+                      + [{"id": "pk", "name": "Kid", "owner": False, "pin": False, "role": "viewer", "cut": []}])
+        got = self.run_js("""const u = %s;
+return u.flatMap(([u, home]) => (accessHtml(u, {}, [], home) + profilesHtml(u, {}, home)).split(%s).length - 1);""" % (
+            json.dumps([[DANA, False], [DANA, True], [KEITH, False], [capped, False], [capped, True]]), json.dumps(warning)))
+        self.assertEqual(got, [1, 0, 0, 1, 0])
+
+    def test_the_main_pin_warning(self):
+        text = "The main profile has no PIN, so anyone on this account can open it and change these limits."
+        kid = {"id": "pk", "name": "Kid", "owner": False, "pin": False, "role": None, "cut": ["1"]}
+        main = user("u_3", "Sam")["profiles"][0]
+        cases = [user("u_3", "Sam", profiles=[main, kid]), user("u_3", "Sam", profiles=[dict(main, pin=True), kid]),
+                 user("u_3", "Sam", profiles=[main, dict(kid, cut=[])])]
+        got = self.run_js("return %s.map((u) => profilesHtml(u, {}, true).includes(%s));" % (json.dumps(cases), json.dumps(text)))
+        self.assertEqual(got, [True, False, False])
+
+    def test_the_default_user_has_no_block_delete_or_password(self):
+        got = self.run_js("return [%s, %s].map((u) => accountHtml(u) + footHtml(u));" % (json.dumps(HOME), json.dumps(KEITH)))
+        for mark in ('data-act="delete"', "data-block", 'data-act="password"', 'data-act="app"'):
+            self.assertNotIn(mark, got[0])
+            self.assertIn(mark, got[1])
+
+    def test_the_default_row_is_greyed_while_sign_in_at_home_is_required(self):
+        got = self.run_js("return [true, false].map((on) => userHead(%s, [], on));" % json.dumps(HOME))
+        self.assertIn("Not used while sign-in at home is required.", got[0])
+        self.assertNotIn("Not used", got[1])
+
+    def test_the_role_picker_is_off_on_the_only_admin(self):
+        odd = user("u_9", 'S"am', "owner")
+        got = self.run_js("return [accountHtml(%s, {}, 1), accountHtml(%s, {}, 2), accountHtml(%s, {}, 1)];"
+                          % (json.dumps(KEITH), json.dumps(KEITH), json.dumps(odd)))
+        picker = [re.search(r"<select.*?</select>", h, re.S).group(0) for h in got]
+        self.assertRegex(picker[0], r"^<select[^>]* disabled title=")
+        for other in picker[1:]:
+            self.assertNotRegex(other, r"^<select[^>]* disabled")
+        self.assertIn('<option value="" selected disabled>No access</option>', picker[2])
+        self.assertIn('value="S&quot;am"', got[2])
+
+    def test_a_profile_below_the_main_one_is_at_most_a_recorder(self):
+        got = self.run_js("return [ceilingOptions('admin', 'recorder'), ceilingOptions('recorder', null), ceilingOptions('viewer', null)];")
+        self.assertIn('<option value="" selected>Same as the account (up to recorder)</option>', got[0])
+        for html in got:
+            self.assertNotRegex(html, "Manager|Admin")
+        self.assertEqual([re.findall(r'value="(\w*)"', h) for h in got], [["", "viewer"], ["", "viewer"], [""]])
+
+    def test_a_device_row_and_a_pin(self):
+        device = {"id": "ab12", "name": 'Den "<b>TV', "profile": "Sam<", "kind": "tv", "used": 0}
+        u = user("u_3", "Sam", profiles=[dict(user("u_3", "Sam")["profiles"][0], pin=True)])
+        row, profiles = self.run_js("return [userDeviceRow(%s), profilesHtml(%s, {}, true)];" % (json.dumps(device), json.dumps(u)))
+        self.assertIn('data-dv="ab12"', row)
+        self.assertIn("TV · Sam&lt; · last used never", row)
+        self.assertNotIn("<b>", row)
+        self.assertIn("PIN set", profiles)
+        self.assertIn("Change PIN", profiles)
+
+    def test_the_picker_offers_what_can_be_cut_or_added(self):
+        got = self.run_js("""const u = %s, l = %s, c = %s;
+const ids = (mode, who = u) => [...offered(mode, who, {}, "pu_2", l, c)].sort();
+return [ids("add"), ids("cut"), ids("pcut"), ids("cut", %s),
+        grouped(offered("cut", %s, {}, null, l, c), l, c).map(([n, list]) => [n, list.map((x) => x.id)]),
+        picked(["1", "99"], new Set(["1", "2"]), ["2"])];""" % (json.dumps(DANA), json.dumps(LINEUPS), json.dumps(CHANNELS),
+                                                              json.dumps(KEITH), json.dumps(KEITH)))
+        self.assertEqual(got[0], ["4"])               # listed by a switched-on lineup Dana does not have
+        self.assertEqual(got[1], ["1", "2", "3"])
+        self.assertEqual(got[2], ["3"])               # not what the user has cut already
+        self.assertEqual(got[3], ["1", "2", "3", "4", "5", "6"])
+        self.assertEqual(got[4], [["Friends", [1, 2, 3]], ["Main", [4]], ["Old", [5]], ["In no lineup", [6]]])
+        self.assertEqual(got[5], ["99", "2"])         # a choice the picker cannot show is kept
+
+    def test_the_first_account_is_known_from_the_server_not_the_rows(self):
+        got = self.run_js("""const out = [];
+openModal = (m) => { out.push(/id="acRole" disabled/.test(m.body)); throw new Error("opened"); };
+toastError = (title) => out.push(title);
+for (const accounts of [SERVER.accounts, [SERVER.accounts[0]]]) {   // the default user is not an account
+  SERVER.accounts = accounts;
+  try { await addUser(null); } catch (e) { if (e.message !== "opened") throw e; }
+}
+globalThis.fetch = async () => { throw new Error("offline"); };
+await addUser(null);
+return out;""")
+        self.assertEqual(got, [False, True, "Could not read the users"])
+
+    def test_the_sidebar_has_users_for_an_admin_only(self):
+        app = read("app.js")
+        ids = lambda role: self.run_js("document.body = { dataset: { role: %s } };\n%s\n%s\nreturn pages().map((p) => p.id);" % (
+            json.dumps(role), re.search(r"^const PAGES = \[.*?^\];\n", app, re.S | re.M).group(0),
+            re.search(r"^const pages = .*\n", app, re.M).group(0)))
+        self.assertEqual(ids("admin")[5:8], ["lineups", "users", "settings"])
+        self.assertNotIn("users", ids("manager"))
+
+    def test_settings_no_longer_renders_the_accounts_card(self):
+        js = read("pages", "settings.js")
+        for gone in ("<h2>Accounts</h2>", "data-acadd", "data-homeadmin", "api.addUser", "api.deleteUser"):
+            self.assertNotIn(gone, js)
+        self.assertIn("What devices at home can do without a sign-in is the default user's role, on the", js)
+        self.assertIn("data-signinhome", js)
+
+
+if __name__ == "__main__":
+    unittest.main()
