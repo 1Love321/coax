@@ -37,13 +37,21 @@ export function userHead(u, lineups, signinHome) {
 const same = (a, b) => (Array.isArray(a) && Array.isArray(b) ? JSON.stringify([...a].sort()) === JSON.stringify([...b].sort()) : a === b);
 const grantsOf = (u, d = {}) => ({ lineups: d.lineups ?? u.grants.lineups, add: d.add ?? u.grants.add, cut: d.cut ?? u.grants.cut });
 
+// A profile's unsaved edits, without a ceiling that the account's role (as edited) is no longer above: the server
+// refuses it, and the picker no longer offers it.
+function profileEdits(u, d, p) {
+  const out = { ...d.profiles?.[p.id] };
+  if (out.role && USER_ROLES.findIndex(([id]) => id === out.role) >= USER_ROLES.findIndex(([id]) => id === (d.role ?? u.role))) delete out.role;
+  return out;
+}
+
 export function changes(u, d = {}) {
   const user = {}, profiles = {};
   for (const k of ["name", "role"]) if (d[k] !== undefined && d[k] !== u[k]) user[k] = d[k];
   const grants = grantsOf(u, d);
   if (["lineups", "add", "cut"].some((k) => !same(grants[k], u.grants[k]))) user.grants = grants;
   for (const p of u.profiles) {
-    const touched = d.profiles?.[p.id] || {}, out = {};
+    const touched = profileEdits(u, d, p), out = {};
     for (const k of ["name", "role", "cut"]) if (touched[k] !== undefined && !same(touched[k], p[k])) out[k] = touched[k];
     if (Object.keys(out).length) profiles[p.id] = out;
   }
@@ -53,7 +61,7 @@ export function changes(u, d = {}) {
 export const dirtyRow = (u, d) => { const c = changes(u, d); return !!(Object.keys(c.user).length || Object.keys(c.profiles).length); };
 
 // The profiles as the row shows them: saved, with the unsaved edits over them.
-const profilesOf = (u, d = {}) => u.profiles.map((p) => ({ ...p, ...d.profiles?.[p.id] }));
+const profilesOf = (u, d = {}) => u.profiles.map((p) => ({ ...p, ...profileEdits(u, d, p) }));
 
 // ---------- The home warnings ----------
 export function limits(u, d, signinHome) {

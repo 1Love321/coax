@@ -144,6 +144,15 @@ return [row("u_2").querySelector(".us-body").hidden, kept, sec("u_2", "account")
         self.assertEqual(got[0], {"user": {}, "profiles": {}})
         self.assertEqual(got[1], {"user": {"role": "manager"}, "profiles": {"pk": {"role": "viewer"}}})
 
+    def test_a_ceiling_draft_that_is_no_longer_below_the_role_is_dropped(self):
+        sam = user("u_3", "Sam", "recorder", profiles=user("u_3", "Sam")["profiles"]
+                   + [{"id": "pk", "name": "Kid", "owner": False, "pin": False, "role": None, "cut": []}])
+        draft = {"role": "viewer", "profiles": {"pk": {"role": "viewer", "name": "Kids"}}}
+        got = self.run_js("return [changes(%s, %s), changes(%s, { profiles: { pk: { role: 'viewer' } } })];"
+                          % (json.dumps(sam), json.dumps(draft), json.dumps(sam)))
+        self.assertEqual(got[0], {"user": {"role": "viewer"}, "profiles": {"pk": {"name": "Kids"}}})
+        self.assertEqual(got[1], {"user": {}, "profiles": {"pk": {"role": "viewer"}}})   # still below a recorder
+
     def test_the_home_warning_shows_only_with_a_limit_and_sign_in_at_home_off(self):
         warning = "At home these limits only hide channels. Turn on Require sign-in at home in Settings > Access to enforce them there."
         capped = user("u_3", "Sam", profiles=user("u_3", "Sam")["profiles"]
