@@ -393,9 +393,12 @@ class Users:
 
     @staticmethod
     def _ids(value):
-        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        if not isinstance(value, list) or not all(isinstance(v, str) and len(v) <= 128 for v in value):
             raise ValueError("A list of ids is expected.")
-        return list(value)
+        value = list(dict.fromkeys(value))
+        if len(value) > MAX_IDS:
+            raise ValueError("A list holds at most %d channels." % MAX_IDS)
+        return value
 
     def add_profile(self, key, name):
         name = self._check_name(name, "profile")
@@ -828,7 +831,7 @@ class Devices:
 
     @staticmethod
     def _name(name):
-        name = str(name or "").strip()
+        name = name.strip() if isinstance(name, str) else ""
         if not name or len(name) > 64:
             raise ValueError("A device name needs 1 to 64 characters.")
         return name

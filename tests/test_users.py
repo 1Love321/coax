@@ -123,6 +123,15 @@ class UsersTest(unittest.TestCase):
         self.users.set_profile("Dana", pid, cut_remove=["0"], cut_add=["one more"])   # a swap still fits
         self.assertEqual(len(self.users.get("Dana")["profiles"][0]["cut"]), auth.MAX_IDS)
 
+    def test_an_id_is_short_and_a_whole_list_is_limited_too(self):
+        pid = self.add()["profiles"][0]["id"]
+        with self.assertRaisesRegex(ValueError, "list of ids"):
+            self.users.set_profile("Dana", pid, cut_add=["x" * 129])
+        with self.assertRaisesRegex(ValueError, "at most 5000 channels"):
+            self.users.set_profile("Dana", pid, cut=[str(n) for n in range(auth.MAX_IDS + 1)])
+        self.users.set_profile("Dana", pid, cut=["7", "7", "8"])
+        self.assertEqual(self.users.get("Dana")["profiles"][0]["cut"], ["7", "8"])
+
     def test_a_profile_name_is_text(self):
         pid = self.add()["profiles"][0]["id"]
         with self.assertRaisesRegex(ValueError, "1 to 64 characters"):
