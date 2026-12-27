@@ -5,6 +5,7 @@ import pathlib
 import re
 import urllib.parse
 
+from app.auth import DEVICE_KINDS
 from app.channels_dvr import source_key
 from app.hub import _learn_secrets, _redact
 
@@ -25,6 +26,8 @@ _MODULES = {f.stem for f in pathlib.Path(__file__).parent.rglob("*") if f.suffix
     "adapters"}
 _COMMON_TLD = {"com", "net", "org", "tv", "io", "live", "me", "cc", "to", "xyz", "uk", "de", "nl", "co", "pro", "info",
                "app", "cloud", "site", "online", "us", "ca", "fr", "so", "md", "biz", "eu"}
+# The app in a protected play's line (server._log_viewer): people name a device after themselves. Its kind stays. Bounded, as _EMAIL.
+_DEVICE = re.compile(r"(\b(?:ready|failed) for \S+) \(.{1,120}, (%s)\)" % "|".join(DEVICE_KINDS))
 _POSTAL = re.compile(r"\b(USA |CAN )(?:\d{5}|[A-Z]\d[A-Z] ?\d[A-Z]\d)\b")
 # A path after a hidden host still carries its tokens ("cdn.tv:8080/token/1.ts").
 _HOST_PATH = re.compile(r"(<(?:host|ip|private)>\]?(?::\d{1,5})?)/[^\s'\")<]+")
@@ -105,7 +108,7 @@ def scrubber(cfg, accounts=()):
     words = re.compile(r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % "|".join(terms), re.I) if terms else None
 
     def scrub(text):
-        text = _redact(str(text))
+        text = _redact(_DEVICE.sub(r"\1 (\2)", str(text)))
         text = _URL.sub(r"\1://<address>", text)
         text = _PATH.sub("<path>", text)
         if words:
