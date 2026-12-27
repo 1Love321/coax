@@ -87,6 +87,29 @@ class ReasonTests(unittest.TestCase):
         self.assertIsNone(screen.last_pts(hubmod.NUL_PKT * 3))
 
 
+class FormatTests(unittest.TestCase):
+    def test_a_format_it_cannot_make_gets_no_message(self):
+        for change in ({"audio": [("aac", 48000, 2), ("dts", 48000, 6)]}, {"codec": "vc1"}):
+            with mock.patch.object(screen.subprocess, "Popen") as popen, self.assertRaises(ValueError):
+                screen.Screen("t", "x", 1.0, dict(screen.DEFAULT, **change))
+            popen.assert_not_called()
+
+    def test_the_codec_is_never_swapped(self):
+        streams = b'{"streams": [{"codec_type": "video", "codec_name": "vc1", "width": 640, "height": 360}, ' \
+                  b'{"codec_type": "audio", "codec_name": "dts", "sample_rate": "48000", "channels": 6}]}'
+        with mock.patch.object(screen.subprocess, "run", return_value=mock.Mock(stdout=streams)):
+            fmt = screen.format_of(b"x")
+        self.assertEqual((fmt["codec"], fmt["audio"]), ("vc1", [("dts", 48000, 6)]))
+
+    def test_a_sample_without_a_keyframe_keeps_its_codec(self):
+        for codec, makes in (("mpeg2video", True), ("h264", True), ("hevc", False)):     # HEVC could be 4K
+            streams = b'{"streams": [{"codec_type": "video", "codec_name": "%s", "width": 0, "height": 0}]}' % codec.encode()
+            with mock.patch.object(screen.subprocess, "run", return_value=mock.Mock(stdout=streams)):
+                fmt = screen.format_of(b"x")
+            self.assertTrue(fmt["codec"].startswith(codec))
+            self.assertEqual((fmt["codec"] in screen.VIDEO, fmt["size"]), (makes, screen.DEFAULT["size"]))
+
+
 class ScreenHubTests(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()

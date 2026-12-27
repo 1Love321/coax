@@ -20,7 +20,7 @@ FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"     # in the image
 WRAP = 1 << 33
 VIDEO = {"h264": ["libx264", "-preset", "ultrafast"], "hevc": ["libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:bframes=0:pools=2:frame-threads=1"],
          "mpeg2video": ["mpeg2video", "-b:v", "2M"]}
-AUDIO = {"aac": "aac", "ac3": "ac3", "eac3": "eac3", "mp2": "mp2"}
+AUDIO = {"aac": "aac", "ac3": "ac3", "eac3": "eac3", "mp2": "mp2", "mp3": "mp2"}
 DEFAULT = {"codec": "h264", "size": "1920x1080", "rate": "30000/1001", "pix": "yuv420p", "audio": [("aac", 48000, 2)]}
 
 # What an engine's log line says of a failure, most telling first. Fixed sentences only: the line can hold an address.
@@ -81,9 +81,14 @@ def format_of(data):
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         log.warning("the format of the stream could not be read: %s", type(exc).__name__)
         return fmt
-    video = next((s for s in streams if s.get("codec_type") == "video" and s.get("width")), None)
-    if video and video.get("codec_name") in VIDEO:
-        fmt.update(codec=video["codec_name"], size="%dx%d" % (video["width"], video["height"]))
+    videos = [s for s in streams if s.get("codec_type") == "video"]
+    video = next((s for s in videos if s.get("width")), videos[0] if videos else None)
+    if video:
+        fmt["codec"] = video.get("codec_name")
+        if video.get("width"):
+            fmt["size"] = "%dx%d" % (video["width"], video["height"])
+        elif fmt["codec"] == "hevc":
+            fmt["codec"] = "hevc of unknown size"   # no keyframe in the sample: it can be 4K, see Screen
         if re.fullmatch(r"[1-9]\d*/[1-9]\d*", video.get("avg_frame_rate") or ""):
             fmt["rate"] = video["avg_frame_rate"]
         if video.get("pix_fmt") in ("yuv420p", "yuv420p10le", "yuv422p"):
@@ -91,7 +96,7 @@ def format_of(data):
     audio = [(s.get("codec_name"), int(s.get("sample_rate") or 0) or 48000, int(s.get("channels") or 2))
              for s in streams if s.get("codec_type") == "audio"]
     if audio:
-        fmt["audio"] = [(c if c in AUDIO else "aac", r, n if n in (1, 2, 6) else 2) for c, r, n in audio]
+        fmt["audio"] = [(c, r, n if n in (1, 2, 6) else 2) for c, r, n in audio]
     return fmt
 
 
@@ -104,6 +109,8 @@ class Screen:
         self.proc = None
         self.lock = threading.Lock()    # say() and stop() come from different threads
         try:
+            if fmt["codec"] not in VIDEO or any(codec not in AUDIO for codec, _rate, _channels in fmt["audio"]):
+                raise ValueError("no encoder for this stream's format, and another one can freeze the player")
             if fmt["codec"] == "hevc" and int(fmt["size"].split("x")[0]) > 1920:
                 raise ValueError("4K HEVC takes too much CPU to make")
             self._write("title", title)

@@ -1709,10 +1709,11 @@ the picture. It gives the reason, such as `The source answered HTTP 403 (Forbidd
 
 At a tune the message comes after about 7 seconds when the channel has no other stream. With backups it comes once coax
 has tried them, which can be later than Channels DVR waits. There is no message while Channels DVR records the channel
-(this needs the Channels DVR address in Settings). A recording that starts on a channel that already fails can hold a few
-seconds of it, until coax sees the recording. A 4K HEVC stream that stops shows none, since making one takes too much
-CPU. If another viewer on the same Channels DVR is on the channel, a retune can rejoin the failed stream, because
-Channels DVR shares its tuner. Lineups served as HLS and a tune refused because every line is in use show no message.
+(this needs the Channels DVR address in Settings). A recording that starts on a channel that already fails can hold a
+few seconds of it, until coax sees the recording. A 4K HEVC stream that stops shows none, since making one takes too
+much CPU, and neither does a stream in a format coax cannot make itself, such as DTS or LATM sound. If another viewer on
+the same Channels DVR is on the channel, a retune can rejoin the failed stream, because Channels DVR shares its tuner.
+Lineups served as HLS and a tune refused because every line is in use show no message.
 
 ### Offline placeholders and failover
 
