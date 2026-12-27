@@ -57,6 +57,12 @@ class Invites:
             held["wrong"] += 1
         return False
 
+    def _forget(self, rows):
+        """Drops the mailed codes of invites that are gone."""
+        with self.codes_lock:
+            for row in rows:
+                self.codes.pop(row["id"], None)
+
     def _rows(self, now):
         """{key: row} without the expired ones, and whether any was dropped. Call under the lock."""
         now = time.time() if now is None else now
@@ -64,6 +70,7 @@ class Invites:
         if not isinstance(held, dict):
             held = {}   # as an unreadable file
         rows = {k: v for k, v in held.items() if now < v["expires"]}
+        self._forget(v for k, v in held.items() if k not in rows)
         return rows, len(rows) != len(held)
 
     def make(self, made_by, name_hint="", email="", role="viewer", grants=None, now=None):
@@ -108,11 +115,13 @@ class Invites:
                 return None
             auth._save(self.path, rows)
             try:
-                return use(dict(row))
+                made = use(dict(row))
             except BaseException:
                 rows[key] = row
                 auth._save(self.path, rows)
                 raise
+            self._forget([row])
+            return made
 
     def revoke(self, invite_id):
         with self.lock:
@@ -121,6 +130,7 @@ class Invites:
             if len(kept) == len(rows):
                 return False
             auth._save(self.path, kept)
+            self._forget(v for k, v in rows.items() if k not in kept)
         return True
 
     def recode(self, invite_id, send):
@@ -147,6 +157,7 @@ class Invites:
             kept = {k: v for k, v in rows.items() if v["made_by"] != user_id}
             if len(kept) != len(rows):
                 auth._save(self.path, kept)
+                self._forget(v for k, v in rows.items() if k not in kept)
         return len(rows) - len(kept)
 
     def drop_lineup(self, lineup_id):

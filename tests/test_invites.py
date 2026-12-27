@@ -74,6 +74,36 @@ class InvitesTest(unittest.TestCase):
             self.inv.take(code, crashes)
         self.assertIsNotNone(self.inv.look(code))
 
+    def mailed(self, now=None):
+        row, code = self.inv.make("u_1", email="sam@example.com", now=now)
+        self.inv.email_code(row["id"], now=now)
+        return row, code
+
+    def test_a_mailed_code_is_forgotten_with_its_invite(self):
+        row, code = self.mailed()
+        self.inv.take(code, lambda r: 1)
+        self.assertEqual(self.inv.codes, {})
+        row, _ = self.mailed()
+        self.inv.revoke(row["id"])
+        self.assertEqual(self.inv.codes, {})
+        self.mailed()
+        self.inv.drop_maker("u_1")
+        self.assertEqual(self.inv.codes, {})
+        for save in (self.inv.list, lambda: self.inv.make("u_2"), lambda: self.inv.drop_maker("u_9")):
+            self.mailed(now=1000)   # long expired
+            save()
+            self.assertEqual(self.inv.codes, {}, save)
+
+    def test_a_kept_invite_keeps_its_tries_and_sends(self):
+        row, code = self.mailed()
+        held = dict(self.inv.codes[row["id"]])
+        def taken(r): raise ValueError("There is already an account named Sam.")
+        with self.assertRaises(ValueError):
+            self.inv.take(code, taken)
+        self.inv.recode(row["id"], lambda r, c: None)
+        self.inv.drop_lineup("l1")
+        self.assertEqual(self.inv.codes, {row["id"]: held})
+
     def test_the_fifty_first_is_refused(self):
         for _ in range(50):
             self.inv.make("u_1", now=1000)
