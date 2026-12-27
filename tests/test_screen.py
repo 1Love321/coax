@@ -297,6 +297,7 @@ class ScreenHubTests(unittest.TestCase):
     def test_a_message_that_ends_by_itself(self):
         s = self.play([("p1", "a")])
         shown = self.shown("No backup source was found. coax keeps trying.")
+        self.assertTrue(wait_for(lambda: pes(shown.start + 5) in self.got))
         shown.read = lambda: None
         os.write(shown.w, b"x")
         self.assertTrue(wait_for(lambda: len(self.starts()) == 2, 10))      # a new engine, on the clock the message left
