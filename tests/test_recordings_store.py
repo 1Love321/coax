@@ -45,6 +45,42 @@ class StoreTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in self.store.all()], [new["id"], old["id"]])
         self.assertEqual(store.Store(os.path.join(self.tmp, "missing")).all(), [])
 
+    def test_reown_moves_owners_and_resume_points(self):
+        mine, home, other = self.new(owner="Pat"), self.new(owner=""), self.new(owner="u_done")
+        self.store.set_position(mine["id"], "Pat", 5.0)
+        self.store.set_position(mine["id"], "", 7.0)
+        mapping = {"pat": "u_pat", "": "u_home"}
+        self.assertEqual(self.store.reown(mapping), 2)
+        self.assertEqual([self.store.get(r["id"])["owner"] for r in (mine, home, other)], ["u_pat", "u_home", "u_done"])
+        self.assertEqual((self.store.position(mine["id"], "u_pat"), self.store.position(mine["id"], "u_home")), (5.0, 7.0))
+        self.assertEqual(self.store.reown(mapping), 0)
+
+    def test_reown_passes_over_a_recording_it_cannot_write(self):
+        bad, good = self.new(900.0), self.new(100.0)
+        write = store._write_json
+
+        def fail(path, value):
+            if bad["id"] in path:
+                raise OSError("read-only")
+            write(path, value)
+
+        with mock.patch.object(store, "_write_json", fail), self.assertLogs("coax.recordings", "WARNING"), \
+                self.assertRaises(OSError):
+            self.store.reown({"pat": "u_pat"})
+        self.assertEqual(self.store.get(good["id"])["owner"], "u_pat")
+
+    def test_reown_passes_over_a_recording_without_an_owner(self):
+        bad, numbered, listed, good = (self.new(start, owner="Pat") for start in (900.0, 700.0, 500.0, 100.0))
+        for rec, text in ((bad, '{"start": 1}'), (numbered, '{"owner": 7}'), (listed, "[1]")):
+            with open(os.path.join(self.root, rec["id"], "recording.json"), "w") as handle:
+                handle.write(text)
+        with open(os.path.join(self.root, good["id"], "positions.json"), "w") as handle:
+            handle.write("[1]")
+        with self.assertLogs("coax.recordings", "WARNING") as logs:
+            self.assertEqual(self.store.reown({"pat": "u_pat"}), 1)
+        self.assertEqual(len(logs.output), 3)
+        self.assertEqual(self.store.get(good["id"])["owner"], "u_pat")
+
     def test_update_and_delete(self):
         rec = self.new()
         self.assertEqual(self.store.update(rec["id"], state="done")["state"], "done")

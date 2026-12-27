@@ -1260,14 +1260,31 @@ body.watch-only .shell { padding-left: 0; }
 .login-brand .wm-light { display: none; }
 [data-theme="light"] .login-brand .wm-dark { display: none; }
 [data-theme="light"] .login-brand .wm-light { display: block; }
-.line-row.ac-row { grid-template-columns: minmax(0, 1fr) auto auto auto auto auto; align-items: center; }
 .line-row.dv-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-.ac-row select { width: auto; }
 .ac-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
-@media (max-width: 1040px) {   /* the name gets its own line, the buttons go under it: beside the sidebar too (901 px and up) */
-  .line-row.ac-row { display: flex; flex-wrap: wrap; gap: 8px; }   /* buttons wrap when they do not fit */
-  .ac-row .ac-name { flex-basis: 100%; }
-  .ac-row [data-acdel] { margin-left: auto; }
+/* ---------- Users ---------- */
+.us-head { display: grid; grid-template-columns: minmax(0, 1.4fr) 76px minmax(0, 1.6fr) 80px 72px; gap: 12px; align-items: center; width: 100%; padding: 14px 20px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.us-head > span { min-width: 0; overflow-wrap: anywhere; }
+.us-head .us-note { grid-column: 1 / -1; color: var(--text-2); font-size: 12px; }
+.us-off .us-head > span:not(.us-note) { opacity: .5; }
+.us-body { padding: 0 20px 20px; }
+.us-sec { display: flex; flex-direction: column; gap: 12px; padding: 16px 0 0; margin-top: 4px; border-top: 1px solid var(--border); }
+.us-sec:empty { display: none; }
+.us-sec h3 { font-size: 13px; font-weight: 620; }
+.us-check, .us-profile { display: flex; align-items: center; gap: 8px; }
+.us-profile { flex-wrap: wrap; }
+.us-profile .input { width: auto; flex: 0 1 220px; min-width: 0; }
+.us-warn { color: var(--warn); margin: 0; }
+.us-email { overflow-wrap: anywhere; }
+.us-save { align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 600px) {   /* a phone: the name on its own line, the facts wrap under it */
+  .us-head { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 12px 14px; }
+  .us-head .us-name, .us-head .us-note { flex-basis: 100%; }
+  .us-body { padding: 0 14px 14px; }
+  .line-row.us-device { grid-template-columns: minmax(0, 1fr); }   /* the buttons go under the name */
+  .us-device .ac-name { white-space: normal; overflow-wrap: anywhere; }
+  .us-profile { padding-bottom: 10px; border-bottom: 1px dashed var(--border); }
+  .us-profile > .input { flex-basis: 100%; }
 }
 .link-qr { text-align: center; }
 .link-qr svg { display: block; width: 180px; margin: 8px auto; border-radius: 8px; }

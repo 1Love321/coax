@@ -51,7 +51,7 @@ class StoreTests(unittest.TestCase):
         self.assertIsNone(users.check_app("keith", "s3cret-pass"))
         with open(path) as handle:
             self.assertNotIn(app, handle.read())
-        users.set_password("keith", "other-pass")                   # a new account password keeps it
+        users.update("keith", password="other-pass")                   # a new account password keeps it
         self.assertEqual(users.check_app("keith", app), "Keith")
         self.assertNotEqual(users.new_app_password("keith"), app)
         self.assertIsNone(users.check_app("keith", app))             # a new one stops the old one
@@ -69,7 +69,7 @@ class StoreTests(unittest.TestCase):
             users.add("", "long-enough")
         with self.assertRaises(ValueError):
             users.delete("nobody")
-        users.set_password("KEITH", "new-password")
+        users.update("KEITH", password="new-password")
         self.assertEqual(users.check("Keith", "new-password"), "Keith")
         users.delete("keith")
         self.assertTrue(users.empty())

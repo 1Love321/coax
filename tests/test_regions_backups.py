@@ -4,10 +4,13 @@ _os.environ.setdefault("COAX_SKIP_URL_CHECK", "1")
 
 import json
 import os
+import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 from app import config as configmod
+from app import auth
 from app import snapshots
 from app.guide import output
 
@@ -64,10 +67,6 @@ class BackupTests(unittest.TestCase):
             c["backups"]["time"] = "04:15"
         self.store.update(ok)
         self.assertEqual(self.store.get()["backups"]["time"], "04:15")
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class FullBackupTests(unittest.TestCase):
@@ -132,3 +131,150 @@ class FullBackupTests(unittest.TestCase):
         self.assertIn(name, [x["name"] for x in snapshots.list_backups(self.store)])
         snapshots.restore(self.store, name)
         self.assertEqual(self.store.get()["server"]["base_url"], "http://old:7780")
+
+
+class UsersBackupTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = configmod.ConfigStore(os.path.join(self.dir, "config.json"))
+        self.store.load()
+        self.users = auth.Users(self.dir)
+        self.path = os.path.join(self.dir, "users.json")
+
+    def make(self, *names):
+        self.users.default()
+        for n in names:
+            self.users.add(n, "s3cret-pass")
+
+    def put(self, name, text):
+        with open(os.path.join(self.dir, name), "w") as handle:
+            handle.write(text)
+
+    def test_backup_holds_users_but_no_sessions_or_devices(self):
+        self.make("Keith")
+        for name in ("sessions.json", "devices.json", "users.json.bak", "users-migrating.json"):
+            self.put(name, "{}")
+        b = snapshots.create(self.store)
+        with tarfile.open(os.path.join(snapshots.folder(self.store), b["name"])) as tar:
+            self.assertEqual(sorted(tar.getnames()), ["config.json", "users.json"])
+            self.assertEqual(tar.getmember("users.json").mode, 0o600)
+            with open(self.path, "rb") as handle:
+                self.assertEqual(tar.extractfile("users.json").read(), handle.read())
+
+    def test_restore_keeps_a_servers_own_users(self):
+        self.make("Keith", "Dana")
+        b = snapshots.create(self.store)
+        self.users.delete("Dana")
+        r = snapshots.restore(self.store, b["name"])
+        self.assertEqual(self.users.list(), ["Keith"])
+        self.assertNotIn("users.json", r["files"])
+        self.assertNotIn("errors", r)
+
+    def test_restore_onto_only_the_default_user_takes_the_backups(self):
+        self.make("Dana")
+        dana, default = self.users.id_of("Dana"), self.users.default()["id"]
+        b = snapshots.create(self.store)
+        os.remove(self.path)
+        other = self.users.default()["id"]
+        r = snapshots.restore(self.store, b["name"])
+        self.assertIn("users.json", r["files"])
+        self.assertEqual((self.users.id_of("Dana"), self.users.default()["id"]), (dana, default))
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+        mapping = {}
+        auth.reown_pending(self.dir, mapping.update)
+        self.assertEqual(mapping, {other: default})   # what the old default user recorded moves to the new one
+        auth.reown_later(self.dir, {"": "u_old"})
+        auth.reown_later(self.dir, {"u_old": "u_new"})
+        auth.reown_pending(self.dir, mapping.update)
+        self.assertEqual(mapping[""], "u_new")   # still pending from before: not left on an id that is gone
+
+    def test_restore_of_an_old_shape_is_migrated(self):
+        self.put("users.json", json.dumps([{"name": "Dana", "hash": auth.hash_password("s3cret-pass")}]))
+        b = snapshots.create(self.store)
+        os.remove(self.path)
+        snapshots.restore(self.store, b["name"])
+        detail = self.users.detail()
+        self.assertEqual([(u["name"], u["default"], u["role"]) for u in detail],
+                         [("default", True, "admin"), ("Dana", False, "admin")])
+        self.assertTrue(all(u["id"].startswith("u_") for u in detail))
+
+    def test_restore_leaves_an_unreadable_users_file(self):
+        self.make("Dana")
+        b = snapshots.create(self.store)
+        self.put("users.json", "not json")
+        snapshots.restore(self.store, b["name"])
+        with open(self.path) as handle:
+            self.assertEqual(handle.read(), "not json")
+
+    def test_restore_skips_a_users_file_it_cannot_parse(self):
+        self.users.default()
+        with open(self.path, "rb") as handle:
+            mine = handle.read()
+        for bad in ("not json", "{}", "[1]", '[{"name": "x"}]'):
+            self.put("users.json", bad)
+            b = snapshots.create(self.store)
+            with open(self.path, "wb") as handle:
+                handle.write(mine)
+            r = snapshots.restore(self.store, b["name"])
+            self.assertIn("users.json", r["errors"], bad)
+            with open(self.path, "rb") as handle:
+                self.assertEqual(handle.read(), mine, bad)
+
+    def test_restore_keeps_a_block_made_after_the_backup(self):
+        self.make("Keith", "Dana")
+        b = snapshots.create(self.store)
+        self.users.update("Dana", blocked=True)
+        snapshots.restore(self.store, b["name"])
+        self.assertTrue(self.users.get("Dana")["blocked"])
+        self.assertIsNone(self.users.check("Dana", "s3cret-pass"))
+
+    def data_files(self):
+        out = {}
+        for name in os.listdir(self.dir):
+            if name.startswith(("users", "devices", "sessions")):
+                with open(os.path.join(self.dir, name), "rb") as handle:
+                    out[name] = handle.read()
+        return out
+
+    def failed_restore(self, blob, server_files):
+        self.put("users.json", blob)
+        b = snapshots.create(self.store)
+        os.remove(self.path)
+        for name, text in server_files.items():
+            self.put(name, text)
+        before = self.data_files()
+        r = snapshots.restore(self.store, b["name"])
+        self.assertIn("users.json", r["errors"])
+        self.assertNotIn("users.json", r["files"])
+        self.assertEqual(self.data_files(), before)
+
+    def test_a_users_file_that_fails_to_migrate_changes_nothing(self):
+        default = '[{"name": "default", "default": true, "id": "u_mine"}]'
+        self.failed_restore('[{"name": 5, "hash": "x"}]', {"users.json": default})
+        self.failed_restore('[{"name": "x", "hash": "h", "profiles": 5}]', {"users.json": default})
+        self.failed_restore('[{"name": "x", "hash": "h", "profiles": 5}]', {})   # no file before: none after
+
+    def test_a_migration_that_fails_midway_changes_nothing(self):
+        save = auth._save
+
+        def fail(path, data):   # devices, sessions and the marker are written by then
+            if path.endswith("users.json"):
+                raise OSError("disk")
+            save(path, data)
+
+        devices = {"k": {"id": "d", "user": "u_mine", "name": "TV", "kind": "tv", "cap": "viewer"}}
+        with mock.patch.object(auth, "_save", fail):
+            self.failed_restore('[{"name": "Dana", "hash": "h"}]', {
+                "users.json": '[{"name": "default", "default": true, "id": "u_mine"}]',
+                "devices.json": json.dumps(devices), "sessions.json": '{"s": {"user": "u_mine"}}'})
+
+    def test_restore_of_a_backup_without_users_leaves_them(self):
+        b = snapshots.create(self.store)
+        self.make("Dana")
+        r = snapshots.restore(self.store, b["name"])
+        self.assertEqual(self.users.list(), ["Dana"])
+        self.assertEqual(r["files"], ["config.json"])
+
+
+if __name__ == "__main__":
+    unittest.main()

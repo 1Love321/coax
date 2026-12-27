@@ -110,6 +110,36 @@ class Store:
             _write_json(path, recording)
             return recording
 
+    def reown(self, mapping: dict) -> int:
+        """Moves owners and resume points from account names (casefolded keys, "" for no sign-in) to user ids. The
+        number of recordings that changed owner. OSError, after trying all of them, when one could not be moved."""
+        changed, failed = 0, 0
+        for rec_id in os.listdir(self.root):   # not all(): it passes over what it cannot read
+            try:
+                with self._lock:   # per recording: a recorder is writing beside this
+                    recording = self.get(rec_id)
+                    if recording is None:
+                        continue
+                    owner = recording.get("owner") if isinstance(recording, dict) else None
+                    if not isinstance(owner, str):   # not counted: it would keep the others' names waiting for good
+                        log.warning("recording %s names no owner", rec_id)
+                        continue
+                    folder = self._require(rec_id)
+                    positions = self._positions(folder)
+                    positions = positions if isinstance(positions, dict) else {}
+                    moved = {mapping.get(user.casefold(), user): at for user, at in positions.items()}
+                    if moved != positions:
+                        _write_json(os.path.join(folder, "positions.json"), moved)
+                    if owner.casefold() in mapping:
+                        self.update(rec_id, owner=mapping[owner.casefold()])
+                        changed += 1
+            except (OSError, ValueError) as error:
+                failed += 1
+                log.warning("cannot change the owner of recording %s: %s", rec_id, type(error).__name__)
+        if failed:
+            raise OSError("%d recordings keep their old owner until the next start" % failed)
+        return changed
+
     def refuse(self, rec_id: str, user: str, now: float):
         """Notes that the source gave no key for a play."""
         with self._lock:

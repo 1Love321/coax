@@ -26,7 +26,7 @@ class DeviceStoreTests(unittest.TestCase):
     def test_create_and_lookup_across_a_restart(self):
         device_id, token = self.devices.create("Sam", " Den TV ", "tv", "viewer")
         want = {"id": device_id, "user": "Sam", "name": "Den TV", "kind": "tv", "cap": "viewer",
-                "linked_by": "Sam", "pin": None, "top": None}
+                "linked_by": "Sam", "pin": None, "top": None, "profile": None}
         for devices in (self.devices, auth.Devices(self.dir)):
             self.assertEqual(devices.lookup(token), want)
             for wrong in ("", "x", device_id, token[:-1], auth.Sessions._key(token)):
@@ -40,7 +40,7 @@ class DeviceStoreTests(unittest.TestCase):
         self.devices.create("Keith", "Phone", "app", "admin")
         self.assertEqual([d["name"] for d in self.devices.list()], ["Den TV", "Phone"])
         mine = self.devices.list("SAM")
-        self.assertEqual([set(d) for d in mine], [{"id", "user", "name", "kind", "cap", "created", "used"}])
+        self.assertEqual([set(d) for d in mine], [{"id", "user", "name", "kind", "cap", "profile", "created", "used"}])
         self.assertNotIn(auth.Sessions._key(token), json.dumps(mine))
 
     def test_bad_values_are_refused(self):
@@ -55,10 +55,10 @@ class DeviceStoreTests(unittest.TestCase):
         two, t2 = self.devices.create("Sam", "Two", "tv", "viewer")
         _, t3 = self.devices.create("Keith", "Three", "app", "admin")
         self.assertTrue(self.devices.rename(one, "Uno"))
-        self.assertTrue(self.devices.set_user(one, "Keith"))
+        self.assertTrue(self.devices._set(one, user="Keith"))
         with self.assertRaises(ValueError):
             self.devices.rename(one, " ")
-        for missing in (self.devices.rename("nope", "x"), self.devices.set_user("nope", "x"), self.devices.revoke("nope")):
+        for missing in (self.devices.rename("nope", "x"), self.devices.set_profile("nope", "p"), self.devices.revoke("nope")):
             self.assertFalse(missing)
         self.devices = auth.Devices(self.dir)
         self.assertEqual((self.devices.lookup(t1)["name"], self.devices.lookup(t1)["user"]), ("Uno", "Keith"))
@@ -131,7 +131,7 @@ class DeviceRequestTests(ApiTestCase):
         self.app.users.add("Sam", "s3cret-pass", "viewer")
 
     def device(self, user="Sam", cap="admin", name="Den TV"):
-        return self.app.devices.create(user, name, "tv", cap)
+        return self.app.devices.create(self.app.users.id_of(user) or user, name, "tv", cap)
 
     def ask(self, method, path, token=None, body=None, **headers):
         if token is not None:
@@ -139,7 +139,7 @@ class DeviceRequestTests(ApiTestCase):
         return self.request(method, path, body, headers=headers)[:2]
 
     def cookie(self, user):
-        return "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))
+        return "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(user) or user))
 
     def test_a_token_wins_over_being_at_home(self):
         _, token = self.device()
@@ -203,6 +203,7 @@ class DeviceRequestTests(ApiTestCase):
             _, token = self.device()
             _, keith = self.device("Keith")
             cookie = self.cookie("Sam")
+            sam = self.app.users.id_of("Sam")
             with remote():
                 self.assertEqual(self.ask("GET", "/api/version", token)[0], 200)
                 self.assertEqual(self.ask("GET", "/api/version", Cookie=cookie)[0], 200)
@@ -211,7 +212,7 @@ class DeviceRequestTests(ApiTestCase):
                 self.assertEqual(self.ask("GET", "/api/version", token)[0], 401, path)
                 self.assertEqual(self.ask("GET", "/api/version", Cookie=cookie)[0], 401, path)
                 self.assertEqual(self.ask("GET", "/api/version", keith)[0], 200)
-            self.assertEqual(self.app.devices.list("Sam"), [])   # an account of that name later gets none back
+            self.assertEqual(self.app.devices.list(sam), [])   # an account of that name later gets none back
 
     def test_a_new_account_gets_nothing_of_an_earlier_one_of_its_name(self):
         _, token = self.device("Pat")   # users.json was removed to start over

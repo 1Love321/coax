@@ -497,7 +497,7 @@ class Recorders:
             raise Refused(FULL)
         with self._lock:
             if wanted in self._starting or any(
-                    rec["state"] == "recording" and (rec["owner"], rec["provider"], rec["stream"]) == wanted
+                    rec["state"] == "recording" and (rec.get("owner"), rec["provider"], rec["stream"]) == wanted
                     for rec in self.store.all()):
                 raise Refused(DUPLICATE)
             self._starting.add(wanted)

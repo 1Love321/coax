@@ -105,8 +105,9 @@ class UserRoleTests(unittest.TestCase):
         self.users.add("Keith", "s3cret-pass")
         self.users.add("Sam", "other-pass", "viewer")
         self.users.new_app_password("Sam")
-        self.assertEqual(self.users.detail(), [{"name": "Keith", "role": "admin", "app": False, "pin": False},
-                                               {"name": "Sam", "role": "viewer", "app": True, "pin": False}])
+        self.assertEqual([(u["name"], u["role"], u["app"], u["pin"]) for u in self.users.detail()],
+                         [("Keith", "admin", False, False), ("Sam", "viewer", True, False)])
+        self.assertNotIn("scrypt", json.dumps(self.users.detail()))
 
 
 # The spec's role table (docs/superpowers/specs/2026-12-22-coax-clients-design.md, Roles): the least role, then requests.
@@ -118,6 +119,7 @@ MATRIX = {
         "GET /stream/abc.ts", "GET /output/m3u/main.m3u", "GET /hdhr/main/lineup.json",
         "GET /livetv/main.m3u", "GET /api/devices", "PUT /api/devices/abc",
         "GET /client/v1/me", "PUT /client/v1/me", "PUT /client/v1/me/password", "POST /client/v1/logout", "GET /client/v1/profiles", "POST /client/v1/profiles/select",
+        "POST /client/v1/profiles", "PUT /client/v1/profiles/p_1", "DELETE /client/v1/profiles/p_1",
         "POST /client/v1/link/approve", "GET /client/v1/lineups", "GET /client/v1/lineups/main/channels",
         "GET /client/v1/lineups/main/epg", "GET /client/v1/channels/1/media-token", "GET /client/v1/capabilities", "GET /client/v1/drm/1/widevine/manifest",
         "GET /client/v1/drm/1/fairplay/certificate", "POST /client/v1/drm/1/fairplay/license",
@@ -139,6 +141,7 @@ MATRIX = {
         "POST /api/notifications/clear", "GET /api/reports",
         "POST /api/reports/0123456789abcdef0123456789abcdef/posted",
         "GET /api/egress", "POST /api/lineups/main/dvr",
+        "GET /api/guide/zap2it", "GET /api/guide/zap2it/providers",   # a lineup's key holds the postal code
         "POST /api/lineups/main/jellyfin", "GET /api/backups", "POST /api/backups"],
     "admin": [
         "POST /api/egress/test", "POST /api/egress/endpoint/test", "POST /api/egress/apply",   # provider logins go there
@@ -165,7 +168,7 @@ class RouteRoleTests(ApiTestCase):
     def ask(self, line, user=None):
         """(status, answer) of "METHOD /path", signed in as user."""
         method, path = line.split()
-        headers = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))} if user else {}
+        headers = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(user)))} if user else {}
         return self.request(method, path, headers=headers)[:2]
 
     def accounts(self):
@@ -191,7 +194,7 @@ class RouteRoleTests(ApiTestCase):
                 self.assertEqual(role == "machine", machine)
                 self.assertEqual(role == "open", pattern in servermod.OPEN_PATHS)
                 if method == "DELETE" and name not in ("h_devices_revoke", "h_users_pin_clear",
-                                                      "h_client_recordings_delete"):   # its own
+                                                      "h_client_recordings_delete", "h_client_profile_delete"):   # its own
                     self.assertEqual(role, "admin")
 
     def test_each_role_can_do_what_the_table_says(self):
@@ -217,7 +220,7 @@ class RouteRoleTests(ApiTestCase):
             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
             self.addCleanup(conn.close)
             conn.request("HEAD", "/api/config",
-                         headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create("viewer"))})
+                         headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("viewer")))})
             self.assertEqual(conn.getresponse().status, 403)
         self.assertEqual(ran, [])
 
@@ -311,7 +314,7 @@ class ManagerTests(ApiTestCase):
     def ask(self, method, path, body=None, user="Mia"):
         with remote():
             return self.request(method, path, body,
-                                headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))})[:2]
+                                headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(user)))})[:2]
 
     def refused(self, method, path, body, why):
         before = self.store.snapshot()
@@ -558,7 +561,7 @@ class NamedTests(PvrCase):
     def ask(self, method, path, body=None, user="Mia"):
         with remote():
             return self.request(method, path, body,
-                                headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))})[:2]
+                                headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(user)))})[:2]
 
     def test_no_login_in_a_name(self):
         for path in ("/api/config", "/api/lineupview", "/api/channels", "/api/channels/1", "/api/catalog/streams?all_groups=1",
@@ -755,7 +758,7 @@ class RoleRouteTests(ApiTestCase):
     def test_a_role_change_signs_the_account_out(self):
         self.app.users.add("Keith", "s3cret-pass")
         self.app.users.add("Sam Lee", "s3cret-pass", "viewer")
-        token = self.app.sessions.create("Sam Lee")
+        token = self.app.sessions.create(self.app.users.id_of("Sam Lee"))
         status, answer, _ = self.request("PUT", "/api/users/Sam%20Lee/role", {"role": "manager"})
         self.assertEqual((status, answer["accounts"][1]["role"]), (200, "manager"))
         self.assertIsNone(self.app.sessions.user_for(token))

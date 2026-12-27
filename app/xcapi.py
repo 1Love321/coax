@@ -9,6 +9,7 @@ import datetime
 import xml.etree.ElementTree as ET
 import zlib
 
+from app import pvr
 from app.guide import output, xmltv
 
 GAME_IDS = 2_000_000_000   # a game channel's id here is this plus its number: above every config channel id (10**9)
@@ -19,7 +20,12 @@ def stream_id(ch):
     return GAME_IDS + ch["game_number"] if output.is_game(ch) else ch["id"]
 
 
-def entries(config):
+def _may(ch, allowed):
+    """allowed: the channel uids (pvr.channel_uid, as str) the caller may have, or None for no filter."""
+    return allowed is None or str(pvr.channel_uid(ch, output)) in allowed
+
+
+def entries(config, allowed=None):
     """(channel, channel number, name) of every channel the lineups switched on list, first lineup first, each
     channel once."""
     seen, out = set(), []
@@ -28,7 +34,7 @@ def entries(config):
             if stream_id(ch) not in seen:
                 seen.add(stream_id(ch))
                 out.append((ch, number, name))
-    return out
+    return [row for row in out if _may(row[0], allowed)]
 
 
 def category_id(group):
@@ -40,17 +46,17 @@ def _group(ch):
     return ch.get("group") or "Other"
 
 
-def categories(config):
-    names = list(dict.fromkeys(_group(ch) for ch, _n, _name in entries(config)))
+def categories(config, allowed=None):
+    names = list(dict.fromkeys(_group(ch) for ch, _n, _name in entries(config, allowed)))
     return [{"category_id": category_id(g), "category_name": g, "parent_id": 0} for g in names]
 
 
-def live_streams(config, category=None):
+def live_streams(config, category=None, allowed=None):
     rows, out = entries(config), []
     numbers = output.row_numbers(rows, str.isdigit)   # num is a whole number
     for (ch, _n, name), number in zip(rows, numbers):
         cat = category_id(_group(ch))
-        if category and category != cat:
+        if category and category != cat or not _may(ch, allowed):   # numbered over all: a cut moves no number
             continue
         out.append({
             "num": int(number),
@@ -62,7 +68,13 @@ def live_streams(config, category=None):
     return out
 
 
-def find(config, channel_id):
+def find(config, channel_id, allowed=None):
+    """_find, when the caller may have that channel."""
+    ch = _find(config, channel_id)
+    return ch if ch is None or _may(ch, allowed) else None
+
+
+def _find(config, channel_id):
     """The channel with this id (stream_id) to play, else None: a listed one, or a source only one. A game channel is found by its number, so one that
     ended since the app read the list is gone."""
     if str(channel_id).isascii() and str(channel_id).isdecimal() and len(str(channel_id)) <= 18 \
@@ -106,13 +118,15 @@ def login_info(base, username, password, timezone="UTC"):
     }
 
 
-def m3u_plus(config, base, username, password):
+def m3u_plus(config, base, username, password, allowed=None):
     """get.php: the same channels as an M3U, with stream addresses that carry the login."""
     from urllib.parse import quote
     base = output._no_surrogates(str(base or ""))   # a surrogate base_url must not crash the playlist encode
     lines, rows = ["#EXTM3U"], entries(config)
     numbers = output.row_numbers(rows)
     for (ch, _n, name), number in zip(rows, numbers):
+        if not _may(ch, allowed):
+            continue
         attrs = [("tvg-id", output.tvg_id(ch)), ("tvg-name", name), ("tvg-logo", xmltv._icon_url(ch.get("logo"))),
                  ("tvg-chno", number), ("group-title", _group(ch))]
         text = " ".join('%s="%s"' % (k, output._attr(v)) for k, v in attrs)
@@ -127,10 +141,11 @@ class _Gone(Exception):
     """The app closed the connection while the guide was being sent."""
 
 
-def write_xmltv(config, write):
+def write_xmltv(config, write, allowed=None):
     """xmltv.php: the lineups' cached guides as one document, each channel's elements from the first lineup that
     lists it. Every channel goes before any programme, as XMLTV requires. write(bytes) is called in pieces."""
     write(b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">\n')
+    keep = None if allowed is None else {output.tvg_id(ch) for ch, _n, _name in entries(config, allowed)}
     owner = {}        # coax-<id> -> the first lineup that lists it; a damaged guide keeps what it already claimed
 
     def send(data):   # an app that hangs up ends the whole document, not just this lineup's guide
@@ -150,7 +165,7 @@ def write_xmltv(config, write):
                             continue
                         if elem.tag == tag:
                             ref = elem.get("id") if tag == "channel" else elem.get("channel")
-                            if owner.setdefault(ref, lid) == lid:
+                            if (keep is None or ref in keep) and owner.setdefault(ref, lid) == lid:
                                 elem.tail = "\n"
                                 send(b"  " + ET.tostring(elem, encoding="utf-8", xml_declaration=False))
                         elem.clear()
