@@ -240,8 +240,9 @@ def migrate_users(data_dir, cfg):
         from app import auth
         from app.recordings.store import Store
         recordings = Store(cfg["recorder"]["root"])
+        # usable() only once there is something to move: a share that hangs must not hold up every start.
         if auth.migrate(data_dir, cfg["access"]["home_device_admin"],
-                        recordings.reown if recordings.usable() else None):
+                        lambda mapping: recordings.usable() and recordings.reown(mapping)):
             log.info("accounts moved to users with ids and an owner profile (the old files are kept as .bak)")
     except Exception:  # noqa: BLE001 - live TV still starts; the next start finishes it with the same ids
         log.exception("could not move the accounts to the new form")

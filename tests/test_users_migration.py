@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from app import auth
+from app import auth, main
+from app.recordings.store import Store
 
 H = auth.hash_password("password123")
 P = auth.hash_password("1234")   # how set_pin stores a PIN
@@ -73,6 +74,28 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual((phone["user"], phone["linked_by"], phone["profile"], phone["pin"], phone["top"], phone["cap"]),
                          (keith["id"], keith["id"], keith["profiles"][0]["id"], None, None, "admin"))
         self.assertEqual(self.read("sessions.json"), {"s1": dict(OLD_SESSIONS["s1"], user=dana["id"])})
+
+    def test_a_device_that_was_not_switched_keeps_its_pin_lift(self):
+        self.write("devices.json", {"k": dict(OLD_DEVICES["k1"], user="Keith", linked_by="keith", cap="viewer",
+                                              pin="mark", top="admin")})
+        auth.migrate(self.dir, True)
+        device = self.read("devices.json")["k"]
+        self.assertEqual((device["user"], device["cap"], device["pin"], device["top"]),
+                         (auth.Users(self.dir).id_of("Keith"), "viewer", "mark", "admin"))
+
+    def test_names_that_are_no_longer_accounts_are_dropped(self):
+        self.write("users-migrating.json", {"users": {"gone": "u_old"}, "profiles": {"gone": "p_old"}})
+        self.write("devices.json", dict(OLD_DEVICES, k4=dict(OLD_DEVICES["k3"], id="dd", user="default",
+                                                             linked_by="default")))
+        self.assertTrue(auth.migrate(self.dir, True))
+        self.assertEqual(set(self.read("devices.json")), {"k1", "k2"})
+
+    def test_startup_leaves_the_recordings_alone_once_moved(self):
+        cfg = {"recorder": {"root": self.dir}, "access": {"home_device_admin": True}}
+        main.migrate_users(self.dir, cfg)
+        with mock.patch.object(Store, "usable") as usable:
+            main.migrate_users(self.dir, cfg)
+        usable.assert_not_called()
 
     def test_recording_owners_are_mapped(self):
         reown = mock.Mock(return_value=0)

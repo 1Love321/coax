@@ -593,19 +593,18 @@ def migrate(data_dir, home_admin, reown=None):
         users.append(new)
     kept = _load(marker, {})
     ids, pids = kept.get("users", {}), kept.get("profiles", {})
-    taken = {u.get("id") for u in users} | set(ids.values())
     ptaken = {p.get("id") for u in users for p in u.get("profiles") or []} | set(pids.values())
     for i, user in enumerate(users):
         key = user["name"].casefold()
         profiles = obj._profiles(user)   # before the defaults below: it takes the old top-level PIN
-        user = users[i] = dict({"default": False, "blocked": False, "role": obj._role(user),
-                                "grants": {"lineups": "all", "add": [], "cut": []}}, **user)
-        user["id"] = user.get("id") or ids.get(key) or obj._new_id("u_", taken)
+        had = user.get("id")
+        fresh = obj._new_user(users, user["name"], obj._role(user))
+        user = users[i] = dict(fresh, **user)
+        user["id"] = had or ids.get(key) or fresh["id"]
         for profile in profiles:
             if not profile.get("id"):
                 profile["id"] = (profile.get("owner") and pids.get(key)) or obj._new_id("p_", ptaken)
             ptaken.add(profile["id"])
-        taken.add(user["id"])
         ids[key], pids[key] = user["id"], obj._find_profile(user, None)["id"]
         if user["default"]:
             user["role"] = "admin" if home_admin else "viewer"
@@ -613,10 +612,12 @@ def migrate(data_dir, home_admin, reown=None):
     _save(marker, {"users": ids, "profiles": pids})
 
     owner_profile = {u["id"]: pids[u["name"].casefold()] for u in users}
+    # Accounts only: the kept map can name one since removed, and a leftover "default" is not the default user.
+    names = {u["name"].casefold(): u["id"] for u in users if not u["default"]}
 
     def user_id(value):   # a name, or the id an earlier, cut-short run already wrote
         value = str(value or "")
-        return ids.get(value.casefold()) or (value if value in owner_profile else None)
+        return names.get(value.casefold()) or (value if value in owner_profile else None)
 
     devices = _load(paths[1], None)
     if isinstance(devices, dict):
@@ -637,7 +638,6 @@ def migrate(data_dir, home_admin, reown=None):
         _save(paths[2], {k: dict(v, user=user_id(v.get("user"))) for k, v in sessions.items()
                          if isinstance(v, dict) and user_id(v.get("user"))})
     if reown:
-        names = {u["name"].casefold(): u["id"] for u in users if not u["default"]}
         reown(dict(names, **{"": default}))
     _save(paths[0], users)
     os.remove(marker)
