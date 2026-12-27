@@ -248,6 +248,17 @@ class ScreenHubTests(unittest.TestCase):
         s._watch('[hlsloop x] provider format: {"codec": "h264"}')
         self.assertFalse(s._screen_due())
 
+    def test_the_clock_outlives_a_long_wait(self):
+        s = self.play([("p1", "a")], stuck=False)
+        self.assertTrue(wait_for(lambda: s.had_video))
+        s.close()
+        for no_video, proc in ((600.0, s.video_proc), (0.0, object())):     # a long wait; a new engine in one
+            s.no_video, s.proc, s.clock, s.tail = no_video, proc, None, bytearray(pes(10.0))
+            for _ in range(40):
+                s._sent(hubmod.NUL_PKT * 200)
+            self.assertIsNone(screen.last_pts(s.tail))
+            self.assertAlmostEqual(s._clock(), 10.0)
+
     def test_only_a_stuck_feed(self):
         s = self.play([("p1", "a")], stuck=False)
         self.assertTrue(wait_for(lambda: s.had_video))

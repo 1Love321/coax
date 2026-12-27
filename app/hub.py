@@ -429,6 +429,7 @@ class Session:
         self.head = bytearray()     # the first output of the newest engine with video, and the newest output:
         self.tail = bytearray()     # the format and the clock the message goes on with
         self.why = (0, "", 0.0)     # (how telling, sentence, when) of the newest failure, see screen.reason
+        self.clock = None           # the newest timestamp the tail no longer holds
         self.stuck_at = None        # when the engine last said it has no video and no other stream; None once it has
         self.moved_at = 0.0         # when the engine last went to another stream
         self.recording = None       # Channels DVR records this channel: no message, which it would record. None: not known yet
@@ -789,8 +790,16 @@ class Session:
         self._pos = (self._pos + len(chunk)) % 188
         self.tail += chunk
         if len(self.tail) > 2 * SCREEN_TAIL:
+            # Null packets can push the last timestamp out, those of a new engine without video yet too.
+            if self.no_video >= SCREEN_AFTER or self.video_proc is not self.proc:
+                self.clock = self._clock()
             del self.tail[:-SCREEN_TAIL]
         return chunk
+
+    def _clock(self):
+        """The newest timestamp sent, in seconds, or None."""
+        end = screenmod.last_pts(self.tail)
+        return self.clock if end is None else end
 
     def _screen_due(self):
         """The engine is stuck on a stream without video, and nothing else is about to play."""
@@ -810,7 +819,7 @@ class Session:
 
     def _screen_on(self):
         """Starts the message, on the output's clock and in its format."""
-        end = screenmod.last_pts(self.tail) or 0.0
+        end = self._clock() or 0.0
         why = self._screen_why()
         title = "This stream stopped" if self.had_video else "Channel failed to tune"
         try:
@@ -835,7 +844,7 @@ class Session:
             shown, self.screen = self.screen, None
         if shown is not None:
             shown.stop()
-            end = screenmod.last_pts(self.tail)
+            end = self._clock()
             self.back_at = 0.0
             if end is not None:
                 self.out_end = end + 0.1 - MUX_DELAY
