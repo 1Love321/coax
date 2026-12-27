@@ -20,7 +20,7 @@ FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"     # in the image
 WRAP = 1 << 33
 VIDEO = {"h264": ["libx264", "-preset", "ultrafast"], "hevc": ["libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:bframes=0:pools=2:frame-threads=1"],
          "mpeg2video": ["mpeg2video", "-b:v", "2M"]}
-AUDIO = {"aac": "aac", "ac3": "ac3", "eac3": "eac3", "mp2": "mp2", "mp3": "mp2", "dts": "dca", "aac_latm": "aac"}
+AUDIO = {"aac": "aac", "ac3": "ac3", "eac3": "eac3", "mp2": "mp2", "mp3": "libmp3lame", "dts": "dca", "aac_latm": "aac"}
 DEFAULT = {"codec": "h264", "size": "1920x1080", "rate": "30000/1001", "pix": "yuv420p", "audio": [("aac", 48000, 2)]}
 
 # What an engine's log line says of a failure, most telling first. Fixed sentences only: the line can hold an address.

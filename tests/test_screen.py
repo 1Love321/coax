@@ -382,7 +382,7 @@ class RealTests(unittest.TestCase):
 
     @unittest.skipUnless(os.path.exists(screen.FONT), "needs the image's font and ffmpeg")
     def test_the_sound_formats(self):
-        for codec, channels in (("dts", 6), ("dts", 2), ("aac_latm", 2), ("aac_latm", 6), ("eac3", 6), ("mp2", 2)):
+        for codec, channels in (("dts", 6), ("dts", 2), ("aac_latm", 2), ("aac_latm", 6), ("eac3", 6), ("mp2", 2), ("mp3", 2)):
             with self.subTest(codec=codec, channels=channels):
                 fmt = dict(screen.DEFAULT, audio=[(codec, 48000, channels)])
                 made = screen.Screen("Title", "text", 95000.0, fmt)
