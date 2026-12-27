@@ -11,6 +11,7 @@ import contextlib
 import copy
 import datetime
 import email.utils
+import gzip
 import hmac
 import importlib
 import inspect
@@ -2631,10 +2632,14 @@ class Handler(BaseHTTPRequestHandler):
         except (renditions.RenditionError, drmrelay.RelayError) as exc:
             self._drm_failed(channel, "fairplay", "stream", "not read through WARP: %s" % exc, True)
             raise ApiError(404 if getattr(exc, "status", 0) == 404 else 424, str(exc))
+        headers = {"X-Content-Type-Options": "nosniff", **({"Content-Range": part} if part else {})}
         if is_list:
             self._drm_play(uid, channel, "fairplay")
-        self._send_raw(code, body, renditions.TYPES[name.rpartition(".")[2]],
-                       {"X-Content-Type-Options": "nosniff", **({"Content-Range": part} if part else {})})
+            headers["Vary"] = "Accept-Encoding"
+            # Some list hours of video, a t= on every line, and a player reads them again every few seconds.
+            if re.search(r"(?i)\bgzip\b(?!\s*;\s*q=0(\.0*)?\s*(,|$))", self.headers.get("Accept-Encoding") or ""):
+                body, headers["Content-Encoding"] = gzip.compress(body, 6), "gzip"
+        self._send_raw(code, body, renditions.TYPES[name.rpartition(".")[2]], headers)
 
     def h_client_drm_certificate(self, uid):
         channel, provider, entry, found = self._drm_source(uid, "fairplay", "certificate")
