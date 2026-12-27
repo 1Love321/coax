@@ -61,7 +61,8 @@ app/
                      audio format is refused so the picture does not freeze
   reports.py         problem reports apps sent, kept in data/reports until a manager marks them posted or an admin discards them
   report.py          Report a problem (web/report.js): the log and the page's words for a public GitHub issue, with
-                     logins, addresses, IPs and every provider's name but FastChannels and HDHomeRun hidden
+                     logins, addresses, IPs, the names of devices and every provider's name but FastChannels and
+                     HDHomeRun hidden
   jellyfin.py, emby.py  Jellyfin and Emby live TV: sign-in (Jellyfin Quick Connect), API calls, state files
   livetv.py          adds, syncs and removes each lineup's tuner and guide in Jellyfin and Emby
   plextv.py          the plex.tv sign-in (PIN flow) for guide data from Plex; no Plex Media Server
@@ -1077,7 +1078,8 @@ Stream ids, URLs and credentials never reach the browser.
   manifest check: FastChannels names FairPlay for a whole source, and answers 503 for a channel that has none.
   No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key.
 - The log has one line for each step of a protected play (`_drm_step`: manifest, certificate, license), with the channel,
-  or the id of the recording, and the viewer's address, and why one failed. A name goes in without an address or a login
+  or the id of the recording, the viewer's address and app (`_log_viewer`: the name and kind the device signed in with, else
+  its User-Agent), and why one failed. A report leaves out the device's name. A name goes in without a URL or a login
   (`_log_name`; "unnamed channel" when nothing is left). A request turned down before its stream is looked for has no line
   (no such channel or recording, a key system the recording lacks, a broken request). What a player asks for every few seconds
   (a DASH `manifest update`, a playlist or segment of the `stream` through WARP) is logged only when it fails, the same
