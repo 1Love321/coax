@@ -155,6 +155,28 @@ await page.onclick({ target: target("u_2", { act: "save", f: "save" }) }); await
 return sent;""", accounts=(HOME, dana))
         self.assertEqual(got, [["PUT", "/api/users/u_2/profiles/pk", {"cut_add": [], "cut_remove": ["3"]}]])
 
+    def test_a_tick_taken_back_leaves_nothing_to_send(self):
+        dana = dict(DANA, profiles=DANA["profiles"] + [{"id": "pk", "name": "Kid", "owner": False, "pin": False,
+                                                         "role": None, "cut": ["2"]}])
+        # (picker, channel, first tick, what another admin saves afterwards)
+        for mode, channel, first, theirs in (
+                ("cut", "3", True, 'SERVER.accounts[1].grants.cut = ["1", "2", "3"]'),
+                ("cut", "1", False, 'SERVER.accounts[1].grants.cut = ["2"]'),
+                ("add", "4", True, 'SERVER.accounts[1].grants.add = ["4"]'),
+                ("pcut", "3", True, 'SERVER.accounts[1].profiles[1].cut = ["2", "3"]')):
+            with self.subTest(mode=mode, first=first):
+                got = self.run_js(PICKER + """await openRow("u_2");
+const go = async (on) => { const t = target("u_2", { pick: "%s" }), near = t.closest;
+  if ("%s" === "pcut") t.closest = (s) => (s === "[data-p]" ? { dataset: { p: "pk" } } : near(s));
+  await page.onclick({ target: t }); await settle(); tick_("%s", on); done(); };
+await go(%s); await go(%s);
+%s; await tick(); await settle();
+const foot = sec("u_2", "foot");
+await page.onclick({ target: target("u_2", { act: "save", f: "save" }) }); await settle();
+return [foot.includes('data-act="save"'), sent];""" % (mode, mode, channel, json.dumps(first), json.dumps(not first),
+                                                      theirs), accounts=(HOME, dana))
+                self.assertEqual(got, [False, []])
+
     def test_a_poll_does_not_close_an_open_row_or_drop_an_unsaved_edit(self):
         got = self.run_js("""await mount(page); await openRow("u_2");
 const before = sec("u_2", "account");

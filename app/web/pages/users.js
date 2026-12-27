@@ -197,8 +197,10 @@ export const picked = (before, shown, ticked) => [...before.filter((id) => !show
 // What the picker changed (before: the list it opened with), over the draft's earlier changes.
 function noteTicks(d, key, before, after) {
   const on = after.filter((id) => !before.includes(id)), off = before.filter((id) => !after.includes(id));
-  d[`${key}_add`] = [...new Set([...(d[`${key}_add`] || []), ...on])].filter((id) => !off.includes(id));
-  d[`${key}_remove`] = [...new Set([...(d[`${key}_remove`] || []), ...off])].filter((id) => !on.includes(id));
+  const add = d[`${key}_add`] || [], remove = d[`${key}_remove`] || [];
+  // A tick and an untick of one channel cancel: left in the draft it would undo a later change by another admin.
+  d[`${key}_add`] = [...new Set([...add, ...on.filter((id) => !remove.includes(id))])].filter((id) => !off.includes(id));
+  d[`${key}_remove`] = [...new Set([...remove, ...off.filter((id) => !add.includes(id))])].filter((id) => !on.includes(id));
 }
 
 async function pickChannels(u, mode, pid) {
@@ -392,11 +394,16 @@ async function setBlocked(u, box) {
 }
 
 // Takes out of the draft what a finished request carried (sent: the draft as the save began). What was edited since
-// stays unsaved; a list keeps the ids ticked or unticked since.
+// stays unsaved; a list keeps the ids ticked or unticked since. An id taken back meanwhile left the list (the two
+// cancel), but the request carried it, so it is now a change the other way.
 function clearSaved(now, sent, keys) {
   for (const k of keys) {
-    if (Array.isArray(now?.[k]) && k !== "lineups") now[k] = now[k].filter((id) => !sent[k]?.includes(id));
-    else if (now && same(now[k], sent[k])) delete now[k];
+    if (Array.isArray(now?.[k]) && k !== "lineups") {
+      const undone = (sent[k] || []).filter((id) => !now[k].includes(id));
+      now[k] = now[k].filter((id) => !sent[k]?.includes(id));
+      if (undone.length) now[k.endsWith("_add") ? k.replace("_add", "_remove") : k.replace("_remove", "_add")].push(...undone);
+      delete sent[k];   // once: this runs again when the save ends
+    } else if (now && same(now[k], sent[k])) delete now[k];
   }
 }
 
