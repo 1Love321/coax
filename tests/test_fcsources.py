@@ -197,6 +197,19 @@ class HubSourceTests(unittest.TestCase):
         self.addCleanup(session.close)
         self.assertEqual([s.cur_key[1] for s in h._sessions], ["s2", "e4", "s3"])
 
+    def test_abandoned_hls_sessions_give_their_places_to_any_play(self):
+        h = self.hub(*[channel(n, [self.add("s%d" % n, S)]) for n in (1, 2, 3)])
+        self.tune(h, 1)
+        self.tune(h, 2)
+        h._sessions[0].hls_last_seen = hubmod.time.time() - 16
+        self.assertFalse(h.claim(self.fc, "s3", lambda: None))
+        self.assertTrue(h.make_room(self.fc, "s3", "App"))
+        self.assertTrue(h.claim(self.fc, "s3", lambda: None))
+        self.tune(h, 1)
+        h._sessions[1].hls_last_seen = hubmod.time.time() - 16
+        self.assertEqual(self.tune(h, 3), "s3")     # as MPEG-TS
+        self.assertEqual([s.cur_key[1] for s in h._sessions], ["s2", "s3"])
+
     def test_the_marks_the_pages_show(self):
         self.add("s", S, "ESPN")
         self.assertEqual([fcsources.marks(self.fc, {"stream_id": i, "group": g, "name": n}) for i, g, n in (("s", S, "ESPN"), ("e", E, "ESPN"))],

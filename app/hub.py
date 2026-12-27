@@ -1257,8 +1257,6 @@ class Hub:
     def _hls_tune(self, uuid, client_ip, user_agent):
         """Tune a serving session (hls_session, under the channel's gate)."""
         session, full = self.tune(uuid, client_ip, user_agent)
-        if session is None and full and self._sweep_hls_idle(self.HLS_LEFT, on_full=True):
-            session, full = self.tune(uuid, client_ip, user_agent)   # a viewer going through channels leaves these behind
         if session is not None and not self._hls_servable(session):
             # The tune's first free line plays a TS stream (the HLS main blocked or bad): its
             # engine writes no store. Hand the slot back and say unavailable (not "full": a
@@ -1322,17 +1320,17 @@ class Hub:
                     return s
         return None
 
-    def _sweep_hls_idle(self, idle_for=None, on_full=False):
-        """Close the serving sessions nobody asked for in this long (on_full: only those on a full FastChannels source).
+    def _sweep_hls_idle(self, idle_for=None, on_full=None):
+        """Close the serving sessions nobody asked for in this long (on_full: only those on a full source of these providers).
         Whether there were any."""
         now, idle_for = time.time(), idle_for or self.HLS_IDLE
-        providers = self._providers(self._config()) if on_full else {}
+        providers = self._providers(self._config()) if on_full is not None else {}
         with self._lock:
             idle = [s for s in self._sessions
                     if not s.closed and getattr(s, "hls_last_seen", None) is not None
                     and now - s.hls_last_seen > idle_for
-                    and (not on_full or s.cur_key and self._source_full_locked(providers.get(s.cur_key[0]),
-                                                                               {"stream_id": s.cur_key[1]}))]
+                    and (on_full is None or s.cur_key and s.cur_key[0] in on_full and self._source_full_locked(
+                        providers.get(s.cur_key[0]), {"stream_id": s.cur_key[1]}))]
         for s in idle:
             try:
                 s.close()
@@ -1390,8 +1388,10 @@ class Hub:
             return True
 
     def make_room(self, provider, stream_id, name, but=None):
-        """Stop one browser watch on this stream's full source, as a tune does. Whether one stopped."""
+        """Close what nobody watches any more on this stream's full source, else one browser watch, as a tune does.
+        Whether there may be room now."""
         owner, pids = object(), {provider.get("id")}
+        self._sweep_hls_idle(self.HLS_LEFT, on_full=pids)
         with self._lock:
             if not self._source_full_locked(provider, {"stream_id": stream_id}, but):
                 return True
@@ -2131,6 +2131,8 @@ class Hub:
                                        _stream_rank(channel_cfg, sp[1])))
         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
+        if session is None and full and self._sweep_hls_idle(self.HLS_LEFT, on_full=pids):
+            session, full = self._open(channel_cfg, cands, client_ip, user_agent)   # a viewer going through channels leaves these
         if session is None:
             owner = object()   # this tune's own guard: another tune ending never lifts it
             try:
