@@ -95,11 +95,12 @@ async function saveNow(list, key, body, focus) {
 function redraw(list, key, focus) {
   const open = [...root.querySelectorAll("details[open]")].map((d) => d.closest("[data-id]").dataset.id);
   const at = (id, k, what) => root.querySelector(`[data-id="${CSS.escape(id)}"] [data-key="${CSS.escape(k)}"] ${what}`);
-  // A limit being typed in another row keeps its text and the focus.
+  // A limit being typed keeps its text and the focus, unless it is the one just saved.
   const typing = document.activeElement?.closest?.("[data-limit]"), row = typing && root.contains(typing) ? found(typing) : null;
   draw();
   root.querySelectorAll("details").forEach((d) => { d.open = open.includes(d.closest("[data-id]").dataset.id); });
-  const again = row?.list && (row.list !== list || row.key !== key) ? at(row.list.p.id, row.key, "[data-limit]") : null;
+  const other = row?.list && (row.list !== list || row.key !== key);
+  const again = other || (row?.list && focus !== "[data-limit]" && typing.value !== typing.defaultValue) ? at(row.list.p.id, row.key, "[data-limit]") : null;
   if (again) again.value = typing.value;
   (again || at(list.p.id, key, focus))?.focus();
 }
