@@ -2347,7 +2347,6 @@ class Handler(BaseHTTPRequestHandler):
         if not name:
             raise ApiError(403, "The current password is wrong.")
         self.app.fails.refund(ip)
-        sign_out_others()   # again: a sign-in with the old password may have landed before the new one was saved
         return {}
 
     def _need_device_or_home(self):

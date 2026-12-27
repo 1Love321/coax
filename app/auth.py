@@ -186,21 +186,34 @@ class Users:
     def change_password(self, name, current, password, revoke):
         """The stored name once changed, None when current is not the password. As in login, the slow check runs
         outside the lock and counts only while the password is still the one checked. revoke signs the others out before
-        the new one is saved: if it fails, the current password still works for another try."""
+        the new one is saved and again after, for a sign-in that landed in between. If either fails, the current password
+        still works for another try."""
         self._check_password(password)
         user = self._find(self._all(), name)
         if not user or not verify_password(str(current or ""), user["hash"]):
             return None
         fresh = hash_password(password)
         revoke()
+        stored = self._replace_hash(name, user["hash"], fresh)
+        if not stored:
+            return None
+        try:
+            revoke()
+        except Exception:
+            self._replace_hash(name, fresh, user["hash"])
+            raise
+        return stored
+
+    def _replace_hash(self, name, old, new):
+        """The stored name, or None when the password is no longer old."""
         with self.lock:
             users = self._all()
-            now = self._find(users, name)
-            if not now or now["hash"] != user["hash"]:
+            user = self._find(users, name)
+            if not user or user["hash"] != old:
                 return None
-            now["hash"] = fresh
+            user["hash"] = new
             _save(self.path, users)
-        return now["name"]
+        return user["name"]
 
     def email(self, name):
         user = self._find(self._all(), name)

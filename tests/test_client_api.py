@@ -94,7 +94,7 @@ class ClientApiCase(ApiTestCase):
         self.assertEqual(shape(answer), shape(want))
 
 
-class ProfileTests(ClientApiCase):
+class AccountTests(ClientApiCase):
     NEW = "another-pass"
 
     def token(self, name="Sam", kind="app"):
@@ -138,6 +138,20 @@ class ProfileTests(ClientApiCase):
         self.assertEqual(self.app.users.check("Sam", PASSWORD), "Sam")
         self.assertEqual(self.change(mine), (200, {}))
         self.assertEqual(self.ask("GET", "/me", other)[0], 401)
+
+    def test_a_sign_in_between_the_sign_outs_does_not_outlast_a_failed_one(self):
+        mine, real, late = self.token(), self.app.devices.end_user, []
+
+        def end_user(name, keep=None):
+            if late:
+                raise OSError("full")
+            real(name, keep=keep)
+            late.append(self.token(kind="tv"))   # signs in with the old password before the new one is saved
+        with mock.patch.object(self.app.devices, "end_user", end_user), self.assertLogs("coax", "ERROR"):
+            self.assertEqual(self.change(mine)[0], 500)
+        self.assertEqual(self.app.users.check("Sam", PASSWORD), "Sam")
+        self.assertEqual(self.change(mine), (200, {}))
+        self.assertEqual(self.ask("GET", "/me", late[0])[0], 401)
 
     def test_refusals(self):
         token = self.token()
