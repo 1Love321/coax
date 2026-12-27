@@ -1016,6 +1016,8 @@ MARKS = [None, None]    # the stream whose ads are read, and its admarks.Marks
 
 def admark(d):
     """These packets with the pictures of announced ads marked for coax's players."""
+    if TRANSCODE:       # it drops the marks
+        return d
     if MARKS[0] != cur:
         MARKS[:] = [cur, admarks.Marks()]
     try:

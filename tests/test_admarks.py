@@ -102,8 +102,8 @@ class ScteTests(unittest.TestCase):
 
     def test_a_long_break_with_a_known_end_is_marked_to_it(self):
         m = admarks.Marks()
-        got = marks(m.put(tables() + cue(100, 900) + picture(101) + picture(950) + picture(1001)))
-        self.assertEqual(self.left(got), [899.0, 50.0, None])
+        got = self.left(marks(m.put(tables() + cue(100, 900) + b"".join(picture(t) for t in range(101, 1002, 100)))))
+        self.assertEqual((got[0], got[8], got[9]), (899.0, 99.0, None))
 
     def test_only_keyframes_and_the_first_picture_of_a_segment_are_marked(self):
         data = tables() + cue(100, 30) + picture(101, False) + picture(102, False) + picture(103)
@@ -122,6 +122,72 @@ class ScteTests(unittest.TestCase):
         out = admarks.Marks().put(tables() + cue(100, 30) + bytes(p))[3 * 188:]
         self.assertEqual([out[i + 3] & 15 for i in range(0, len(out), 188)], [(14 + k) % 16 for k in range(17)])
         self.assertTrue(all(out[i] == 0x47 for i in range(0, len(out), 188)))
+
+    def test_a_picture_that_does_not_begin_its_pes_is_left_alone(self):
+        p = picture(101)
+        data = tables() + cue(100, 30) + p.replace(b"\0\0\0\1\x09\xf0", b"tail99")
+        self.assertEqual(admarks.Marks().put(data), data)
+
+    def test_cues_on_another_clock_than_the_video_mark_nothing(self):
+        m = admarks.Marks()
+        m.put(tables() + picture(990) + cue(1000, 60))
+        self.assertEqual(marks(m.put(b"".join(picture(t) for t in range(1, 1062, 60)))), [None] * 18)
+        m = admarks.Marks()
+        m.put(tables() + picture(10) + cue(7200, 60))
+        self.assertEqual(marks(m.put(b"".join(picture(t) for t in range(60, 7270, 60)))), [None] * 121)
+
+    def test_a_reconnect_that_sends_video_again_keeps_the_ad(self):
+        m = admarks.Marks()
+        m.put(tables() + cue(100, 60) + picture(125))
+        self.assertEqual(marks(m.put(picture(104) + picture(126))), [{"ad": "7", "left": 56.0}, {"ad": "7", "left": 34.0}])
+
+    def test_a_mark_of_the_bridge_in_the_piece_that_comes_next(self):
+        once = admarks.Marks().put(tables() + cue(100, 30) + picture(101) + picture(102))
+        m, cut = admarks.Marks(), len(once) - 16 * 188
+        self.assertEqual(m.put(once[:cut]) + m.put(once[cut:]), once)
+
+    def test_a_long_id_that_is_not_ascii(self):
+        m = admarks.Marks()
+        m.of = {0: [(0.0, 60.0, "\u00e9" * 50 + "break-1" * 20)]}
+        self.assertEqual(marks(m.put(tables() + picture(100), 0)), [{"ad": ("break-1" * 20)[:64], "left": 60.0}])
+
+    def test_the_place_in_a_segment_with_and_without_its_marks(self):
+        data = tables() + cue(100, 60) + b"".join(picture(t, t % 2 == 1) + packet(VIDEO, b"x" * 184, False) for t in range(101, 107))
+        m = admarks.Marks()
+        out = m.put(data, 5)
+        self.assertEqual(len(out), len(data) + 3 * admarks.MARK)
+        for at in range(0, len(data), 188):
+            there = m.marked(5, at)
+            self.assertEqual((m.plain(5, there), out[there + 4:there + 24] == data[at + 4:at + 24] or at in m.cuts[5]), (at, True))
+        for at in range(0, len(out), 188):      # what was sent is never skipped to, only sent again from the mark's start
+            self.assertLessEqual(m.marked(5, m.plain(5, at)), at)
+
+    def test_a_restart_in_a_break_of_the_cue_track(self):
+        m = admarks.Marks()
+        m.put(tables() + picture(98) + cue(100, 60), 1)
+        again = admarks.Marks(json.loads(json.dumps(m.keep())))
+        self.assertEqual(again.put(picture(104), 2), m.put(picture(104), 2))
+        self.assertEqual(self.left(marks(again.put(picture(110), 3))), [50.0])
+
+    def test_what_another_version_kept_is_ignored(self):
+        for kept in ([1], 5, [{"x": []}, 1, None], [{}, 1, None, 5, [], [1, 2, 3]], {"a": 1}):
+            self.assertEqual(admarks.Marks(kept).put(tables() + picture(1)), tables() + picture(1))
+
+    def test_segmentation_messages(self):
+        def said(kind, length=None, cancelled=False):
+            d = b"CUEI" + (9).to_bytes(4, "big")
+            d += b"\xff" if cancelled else b"\x7f" + bytes([0xFF if length else 0xBF]) + (round(length * 90000).to_bytes(5, "big") if length else b"")
+            d += b"" if cancelled else bytes([0, 0, kind, 1, 1])
+            body = (0xFE << 32 | 104 * 90000).to_bytes(5, "big")
+            whole = bytes([0, 0, 0, 0, 0, 0, 0, 0xFF, 0xF0, len(body), 6]) + body + (len(d) + 2).to_bytes(2, "big") + bytes([2, len(d)]) + d
+            return section(bytes([0xFC, 0x30, len(whole) + 4]) + whole)
+        self.assertEqual(admarks.splice(said(0x30, 30))[:4], (True, 104 * 90000, 30.0, "9"))
+        self.assertEqual(admarks.splice(said(0x34))[:3], (True, 104 * 90000, None))
+        self.assertEqual(admarks.splice(said(0x31))[0], False)
+        self.assertIsNone(admarks.splice(said(0x10, 1800)))
+        self.assertIsNone(admarks.splice(said(0x30, 30, True)))
+        self.assertEqual([admarks._is_ad("0x" + said(k, 60).hex()) for k in (0x30, 0x10, 0x31)], [True, False, False])
+        self.assertTrue(admarks._is_ad("0xFC30"), "cut short: nobody knows")
 
     def test_real_messages(self):
         # DirecTV's A&E: a splice_insert. The second is cut short.
@@ -183,6 +249,31 @@ class PlaylistTests(unittest.TestCase):
         for x in (m, again):
             x.playlist(lines, [{"n": 2, "d": 6.0}, {"n": 3, "d": 6.0}])
         self.assertEqual(marks(again.put(video, 3))[0]["left"], 18.0)
+
+    def test_lengths_that_are_none_or_in_minutes_or_a_whole_program(self):
+        for said, left in (("0", None), ("00:00:30", 30.0), ("7200", None)):
+            self.assertEqual(self.read("#EXT-X-CUE-OUT:%s\na" % said)[1], {0: [left] if left else []}, said)
+        m, got = self.read("#EXT-X-CUE-OUT:600\n" + "\n".join("abcdefghijk"), each=60.0)
+        self.assertEqual([len(got[n]) for n in range(11)], [1] * 10 + [0])
+
+    def test_a_date_range_ends_at_its_end_date_and_is_no_whole_program(self):
+        text = ('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n#EXT-X-DATERANGE:ID="x",START-DATE="2026-12-27T19:12:00Z",'
+                "%s,SCTE35-OUT=0xFC30\na\nb\nc")
+        self.assertEqual(self.read(text % 'END-DATE="2026-12-27T19:12:10Z"')[1], {0: [10.0], 1: [4.0], 2: []})
+        self.assertEqual(self.read(text % "DURATION=86400")[1], {0: [], 1: [], 2: []})
+
+    def test_a_date_range_goes_on_after_its_tag_has_left_the_playlist_and_after_a_restart(self):
+        m, _ = self.read('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n#EXT-X-DATERANGE:ID="x",START-DATE="2026-12-27T19:12:00Z",'
+                         "DURATION=30,SCTE35-OUT=0xFC30\na\nb")
+        for x in (admarks.Marks(json.loads(json.dumps(m.keep()))), m):
+            self.assertEqual(self.read("#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:12Z\nc\nd", x, 2)[1], {2: [18.0], 3: [12.0]})
+
+    def test_segments_numbered_anew(self):
+        m, _ = self.read("#EXT-X-CUE-OUT:60\na\nb", first=44)
+        m.cuts = {45: [188]}
+        m.anew()
+        self.assertEqual(self.read("a\n#EXT-X-CUE-OUT:12\nb", m)[1], {0: [], 1: [12.0]})
+        self.assertEqual(m.plain(45, 188 + admarks.MARK + 376), 564)
 
     def test_a_date_range_that_is_no_break_marks_nothing(self):
         text = ('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n#EXT-X-DATERANGE:ID="x",START-DATE="2026-12-27T19:12:00Z",'

@@ -19,6 +19,7 @@ from app import config as configmod
 from app import hub as hubmod
 from app import server
 from tests.fixtures.hub.support import channel, config, provider
+from tests.test_admarks import packet, section, splice_insert
 from tests.test_engine_adapt import ENGINE_DIR
 
 FFMPEG = shutil.which("ffmpeg")
@@ -109,7 +110,7 @@ class LimitInTheEnginesTest(unittest.TestCase):
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp()
         cls.addClassCleanup(shutil.rmtree, cls.dir, ignore_errors=True)
-        for name in ("ts", "fmp4"):
+        for name in ("ts", "fmp4", "ad"):
             os.mkdir(os.path.join(cls.dir, name))
         made = ["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "1500k", "-g", "60", "-c:a", "aac", "-ac", "2", "-ar", "48000",
                 "-output_ts_offset", str(CLOCK), "-t", str(SECONDS)]
@@ -220,6 +221,29 @@ class LimitInTheEnginesTest(unittest.TestCase):
         self.assertLess(sound, 0.5)
         self.assertLess(picture, 2.2)
         self.assertGreater(self.new.ads, 1)
+
+    def test_an_ad_that_the_cue_track_of_an_mpegts_stream_announces(self):
+        """A cue track is added to the feed; the engine reads it in pieces of any size, and what it writes still decodes."""
+        out, sent = bytearray(), 0
+        with open(os.path.join(self.dir, "live.ts"), "rb") as f:
+            while q := f.read(188):
+                if (q[1] & 31) << 8 | q[2] == 0x1000:       # the program map, where ffmpeg puts it
+                    table = bytearray(q[5:4 + 3 + ((q[6] & 15) << 8 | q[7]) - 3]) + bytes([0x86, 0xE1, 0x41, 0xF0, 0])
+                    table[2] = len(table) + 1
+                    table = section(bytes(table))
+                    q = q[:4] + b"\0" + table + b"\xff" * (183 - len(table))
+                    q += packet(0x141, b"\0" + splice_insert(CLOCK + 1.4 + 4, 300), count=sent & 15)
+                    sent += 1
+                out += q
+        with open(os.path.join(self.dir, "ad", "live.ts"), "wb") as f:
+            f.write(out)
+        Feed.begun = time.monotonic()
+        self.addCleanup(lambda: [os.remove(f) for f in glob.glob("/tmp/tsloop-*.json") if self.mine(f)])
+        played = self.engine("tsloop", self.base + "ad/live.ts")
+        played.wait(lambda: played.ads > 2 and len(played.times) > 300)
+        self.assertEqual(played.times, sorted(played.times))
+        self.assertLess(max(b - a for a, b in zip(played.times, played.times[1:])), 0.1)
+        self.assertFalse([x for x in played.log if "could not mark" in x])
 
     def test_passthrough_cut_inside_a_segment(self):
         self.assertLess(max(self.cut("fmp4/live.m3u8")), 2.5)       # from the next segment, of 2 s; sound comes in lumps of 0.3 s

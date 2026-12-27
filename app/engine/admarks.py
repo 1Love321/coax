@@ -15,6 +15,9 @@ import aslots
 
 UUID = bytes.fromhex("d2c1a7e65b3f4c8e9a71c63d85f4b92e")
 MOST = 360.0        # seconds an ad without a stated end lasts at most: its end may never be announced
+LONGEST = 1800.0    # what says it goes on for longer is a program, not a break
+NEAR = 120.0        # an ad is announced seconds ahead: a cue further off is on another clock than the video
+MARK = 16 * 188     # bytes a mark adds
 TICKS, WRAP = 90000, 1 << 33
 # SCTE 35 segmentation types that start a break or an ad: break, provider and distributor ad, placement opportunity, ad
 # block. Each one's end is the next number. Programs and overlays are not among them: the show goes on under those.
@@ -87,10 +90,26 @@ def _until(end, ads):
 
 
 def _number(text):
+    """Seconds, also as 00:01:30. None: not said, or none."""
     try:
-        return max(float(text), 0.0) or None
-    except (TypeError, ValueError):
+        total = 0.0
+        for part in text.split(":"):
+            total = total * 60 + float(part)
+        return max(total, 0.0) or None
+    except (AttributeError, ValueError):
         return None
+
+
+def _is_ad(text):
+    """Whether the SCTE35-OUT of a date range can be an ad's: not when it is a whole message that says something else."""
+    try:
+        s = bytes.fromhex(text.strip('"')[2:])
+    except ValueError:
+        return True
+    if len(s) < 15 or len(s) != 3 + ((s[1] & 15) << 8 | s[2]):
+        return True
+    said = splice(s)
+    return bool(said and said[0])
 
 
 class Marks:
@@ -104,32 +123,60 @@ class Marks:
         self.pmt = self.video = self.cues = None      # PIDs
         self.parts = {}
         self.now = None
+        self.ranges = {}        # date range id: [start, seconds or None, whether it is an ad's], times of day
+        self.theirs = False     # the bridge marks this stream
+        self.cuts = {}          # segment number: where in it marks were put, as it came
         if kept:
-            of, self.last, self.open = kept
-            self.of = {int(n): a for n, a in of.items()}
+            try:
+                of, last, cue, ranges, ads, pids = kept
+                of = {int(n): [(*a,) for a in all_] for n, all_ in of.items()}
+                (self.pmt, self.video, self.cues), self.of, self.last, self.open, self.ranges, self.ads = pids, of, last, cue, dict(ranges), list(ads)
+            except (TypeError, ValueError, AttributeError):
+                pass            # another version's
 
     def keep(self):
-        """What a restarted engine goes on with: the tag that opened a break may have left the playlist by then."""
-        return [dict(self.of), self.last, self.open]
+        """What a restarted engine goes on with: what opened a break may have left the playlist by then."""
+        return [dict(self.of), self.last, self.open, dict(self.ranges), list(self.ads), [self.pmt, self.video, self.cues]]
+
+    def plain(self, n, at):
+        """The place in segment n as it came, of a place in it with its marks. Inside a mark: where the mark begins."""
+        for k, cut in enumerate(self.cuts.get(n, ())):
+            if at <= cut + k * MARK:
+                return at - k * MARK
+            if at < cut + (k + 1) * MARK + 188:
+                return cut
+        return at - len(self.cuts.get(n, ())) * MARK
+
+    def marked(self, n, at):
+        """The other way round."""
+        return at + sum(cut < at for cut in self.cuts.get(n, ())) * MARK
+
+    def anew(self):
+        """The provider numbers its segments anew. The one that is being sent keeps its place."""
+        cuts = self.cuts
+        self.__init__()
+        self.cuts = cuts
 
     # --- the playlist ---
 
     def playlist(self, lines, segs):
         """lines: the playlist. segs: its segments (dicts with n and d), in its order."""
         if self.last is not None and segs and segs[-1]["n"] < self.last - 50:
-            self.__init__()     # the provider numbers anew
-        tags, date, ranges, at = [], None, {}, iter(segs)
+            self.anew()
+        tags, date, ranges, at = [], None, self.ranges, iter(segs)
         rows = []
         for x in lines:
             if x.startswith("#EXT-X-DATERANGE:"):
                 a = dict(re.findall(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)', x[17:]))
                 try:
-                    r = ranges.setdefault(a.get("ID", ""), {})
-                    if "START-DATE" in a:
-                        r["start"] = _date(a["START-DATE"])
-                    r["out"] = r.get("out") or "SCTE35-OUT" in a
-                    r["length"] = _number(a.get("DURATION")) or _number(a.get("PLANNED-DURATION")) or r.get("length")
-                except ValueError:
+                    r = ranges.get(a.get("ID", ""))
+                    start = r[0] if r and "START-DATE" not in a else _date(a["START-DATE"])
+                    if not r or r[0] != start:
+                        r = ranges[a.get("ID", "")] = [start, None, False]
+                    r[2] = r[2] or "SCTE35-OUT" in a and _is_ad(a["SCTE35-OUT"])
+                    r[1] = (_number(a.get("DURATION")) or "END-DATE" in a and max(_date(a["END-DATE"]) - start, 0.0)
+                            or _number(a.get("PLANNED-DURATION")) or r[1])
+                except (KeyError, ValueError):
                     pass
             elif x.startswith("#EXT-X-PROGRAM-DATE-TIME:"):
                 try:
@@ -144,7 +191,10 @@ class Marks:
                     break
                 rows.append((q, tags, date))
                 tags, date = [], None if date is None else date + q["d"]
-        outs = [(r["start"], r["length"], i.strip('"')) for i, r in ranges.items() if r.get("out") and "start" in r]
+        dates = [date for _, _, date in rows if date is not None]
+        if dates:       # the tag of a break can leave the playlist before its last segments
+            self.ranges = {i: r for i, r in ranges.items() if r[0] + (r[1] or MOST) > dates[0]}
+        outs = [(start, length, i.strip('"')) for i, (start, length, out) in self.ranges.items() if out and (length or 0) <= LONGEST]
         spans = [(start, start + length) for start, length, _ in outs if length]
         for q, tags, date in rows:
             n = q["n"]
@@ -158,6 +208,7 @@ class Marks:
                     if start < date + q["d"] and date < start + (length or MOST)]
         first = segs[0]["n"] if segs else 0
         self.of = {n: a for n, a in self.of.items() if n >= first}
+        self.cuts = {n: a for n, a in self.cuts.items() if n >= first - 50}      # the engine may still be sending an older one
 
     def _cues(self, tags, length):
         """The ad that cue tags put this segment in. The last item tells it from a date range."""
@@ -173,8 +224,10 @@ class Marks:
                     whole = _number(whole)
                     left = whole and whole - (_number(so_far) or 0.0)
                 else:
-                    found = re.match(r"(?i)\s*(?:.*?duration=)?\"?([\d.]+)", value)
+                    found = re.match(r"(?i)\s*(?:.*?duration=)?\"?([\d.:]+)", value)
                     left = _number(found[1]) if found else None
+                    if found and not left:        # it says there is none
+                        continue
                 self._start(left)
             elif name == "#EXT-X-CUE-IN":
                 self.open = None
@@ -192,12 +245,12 @@ class Marks:
             return []
         ident, left, so_far = self.open
         self.open = [ident, None if left is None else left - length, so_far + length]
-        if (left is not None and left - length < 0.3) or so_far + length > MOST:
+        if left - length < 0.3 if left is not None else so_far + length > MOST:
             self.open = None
         return [(0.0, left, ident, "cue")]
 
     def _start(self, left):
-        if left is not None and left <= 0:
+        if left is not None and not 0 < left <= LONGEST:
             return
         if self.open and left is None:        # a second tag for the same break, which says less
             return
@@ -212,6 +265,7 @@ class Marks:
             return data
         # shortcut: H.264 in MPEG-TS only. fMP4 and HEVC stay unmarked, when a channel in them announces its ads.
         out, done, first = [], 0, None
+        cuts = []
         for i in range(0, len(data), 188):
             pid = (data[i + 1] & 31) << 8 | data[i + 2]
             if pid == self.video:
@@ -223,17 +277,24 @@ class Marks:
                     continue
                 new = first is None and n is not None
                 first = at if first is None else first
+                if self.now is not None and self.ads and abs(_since(at, self.now)) > NEAR:     # a reconnect sends up to 21 s again
+                    self.ads = []           # the video's clock began anew, and theirs with it
                 self.now = at
                 if not given and not self.ads:
                     continue
                 o = 5 + p[4] if p[3] & 0x20 else 4
                 key = bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or bool(KEY.search(p, o + 9 + p[o + 8]))
                 ad = self._ad(at, _since(at, first), given) if key or new else None
-                if ad and not self._is_marked(data, i):
+                start = p[o + 9 + p[o + 8]:][:4]
+                # A PES can begin with the end of the picture before: a mark would break that one.
+                if ad and (start == b"\0\0\0\1" or start[:3] == b"\0\0\1") and not self._is_marked(data, i):
                     out += (data[done:i], _marked(p, o, key, *ad))
                     done = i + 188
+                    cuts.append(i)
             elif pid in (0, self.pmt, self.cues):
                 self._table(pid, data[i:i + 188])
+        if n is not None:
+            self.cuts[n] = cuts
         return b"".join(out) + data[done:] if out else data
 
     def _is_marked(self, data, i):
@@ -244,7 +305,12 @@ class Marks:
                 if k > i and data[k + 1] & 0x40:
                     break
                 es += data[k + (5 + data[k + 4] if data[k + 3] & 0x20 else 4):k + 188]
-        return UUID in es
+                if UUID in es:
+                    self.theirs = True
+                    return True
+        else:
+            return self.theirs          # its mark may be in the piece that comes next
+        return False
 
     def _ad(self, at, since, given):
         """(id, seconds left or None) of the ad a picture is in: the one that goes on longest."""
@@ -253,7 +319,7 @@ class Marks:
         for start, end, ident, _ in self.ads:
             if _since(at, start) >= -0.1 and (end is not None or _since(at, start) < MOST):
                 found.append((ident, None if end is None else _until(_since(end, at), spans)))
-        self.ads = [a for a in self.ads if (_since(at, a[0]) < MOST if a[1] is None else _since(at, a[1]) < 60)]
+        self.ads = [a for a in self.ads if _since(a[0], at) < NEAR and (_since(at, a[0]) < MOST if a[1] is None else _since(at, a[1]) < 60)]
         found = [f for f in found if f[1] is None or f[1] > 0.1]
         return max(found, key=lambda f: f[1] or 0.0, default=None)
 
@@ -300,7 +366,7 @@ class Marks:
             return
         starts, at, length, ident, kind = said
         at = self.now if at is None else at
-        if at is None:
+        if at is None or (length or 0) > LONGEST:
             return
         end = None if length is None else round(at + length * TICKS) % WRAP
         if starts:
@@ -318,7 +384,7 @@ class Marks:
 def _marked(p, o, key, ident, left):
     """The packet p, which begins a picture, as 17 packets with the mark in it: 16 more, so that the counter of the packets
     after it (4 bits) still fits."""
-    body = {"ad": str(ident)[:64]}
+    body = {"ad": re.sub(r"[^\w:./+=-]", "", str(ident), flags=re.A)[:64]}
     if left is not None:
         body["left"] = round(left, 3)
     text = UUID + json.dumps(body, separators=(",", ":")).encode()
