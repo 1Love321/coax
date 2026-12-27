@@ -208,6 +208,15 @@ class Users:
                      "grants": {"lineups": "all", "add": [], "cut": []},
                      "profiles": [self._new_profile(self._new_id("p_", pids), name, True)]}, **extra)
 
+    def _new_default(self, users, role):
+        name, n = "default", 1
+        while self._find(users, name):   # an account already has the name
+            n += 1
+            name = "default %d" % n
+        user = self._new_user(users, name, role, default=True)
+        user["profiles"][0]["name"] = "default"
+        return user
+
     def default(self):
         """The user that requests at home without a sign-in belong to, made the first time it is asked for."""
         with self.lock:
@@ -216,12 +225,7 @@ class Users:
             if not user:
                 if not any(not u.get("default") for u in users) and not self.none_made():
                     raise ValueError(UNREADABLE)
-                name, n = "default", 1
-                while self._find(users, name):   # an account already has the name
-                    n += 1
-                    name = "default %d" % n
-                user = self._new_user(users, name, "admin", default=True)
-                user["profiles"][0]["name"] = "default"
+                user = self._new_default(users, "admin")
                 users.append(user)
                 _save(self.path, users)
         return self._shape(user)
@@ -565,6 +569,79 @@ class Users:
             if not now or now.get("hash") != user["hash"] or now.get("blocked"):
                 return None, None
             return now["name"], create(now["name"])
+
+
+def migrate(data_dir, home_admin, reown=None):
+    """Rewrites files from before users had ids, once, before the server listens. True when it did.
+
+    users-migrating.json keeps the ids until users.json is saved, last, so a run cut short finishes with the same ones.
+    reown(mapping) moves what else is keyed by account name: {name casefolded, "" for no sign-in: user id}."""
+    obj = Users(data_dir)
+    marker = os.path.join(data_dir, "users-migrating.json")
+    users = obj._all()
+    if not users or not (os.path.exists(marker) or any(not u.get("id") for u in users)):
+        return False   # no users includes an unreadable users.json: going on would drop every device
+    paths = [os.path.join(data_dir, n) for n in ("users.json", "devices.json", "sessions.json")]
+    for path in paths:
+        if os.path.exists(path) and not os.path.exists(path + ".bak"):
+            with open(path, "rb") as handle:
+                atomic_write(path + ".bak", handle.read())
+
+    if not any(u.get("default") for u in users):
+        new = obj._new_default(users, "admin")
+        del new["id"], new["profiles"][0]["id"]   # given below, from the kept map on a rerun
+        users.append(new)
+    kept = _load(marker, {})
+    ids, pids = kept.get("users", {}), kept.get("profiles", {})
+    taken = {u.get("id") for u in users} | set(ids.values())
+    ptaken = {p.get("id") for u in users for p in u.get("profiles") or []} | set(pids.values())
+    for i, user in enumerate(users):
+        key = user["name"].casefold()
+        profiles = obj._profiles(user)   # before the defaults below: it takes the old top-level PIN
+        user = users[i] = dict({"default": False, "blocked": False, "role": obj._role(user),
+                                "grants": {"lineups": "all", "add": [], "cut": []}}, **user)
+        user["id"] = user.get("id") or ids.get(key) or obj._new_id("u_", taken)
+        for profile in profiles:
+            if not profile.get("id"):
+                profile["id"] = (profile.get("owner") and pids.get(key)) or obj._new_id("p_", ptaken)
+            ptaken.add(profile["id"])
+        taken.add(user["id"])
+        ids[key], pids[key] = user["id"], obj._find_profile(user, None)["id"]
+        if user["default"]:
+            user["role"] = "admin" if home_admin else "viewer"
+            default = user["id"]
+    _save(marker, {"users": ids, "profiles": pids})
+
+    owner_profile = {u["id"]: pids[u["name"].casefold()] for u in users}
+
+    def user_id(value):   # a name, or the id an earlier, cut-short run already wrote
+        value = str(value or "")
+        return ids.get(value.casefold()) or (value if value in owner_profile else None)
+
+    devices = _load(paths[1], None)
+    if isinstance(devices, dict):
+        moved = {}
+        for token, item in devices.items():
+            if not isinstance(item, dict):
+                continue
+            uid = user_id(item.get("linked_by") or item.get("user"))
+            if not uid:
+                continue
+            if user_id(item.get("user")) != uid:   # switched to another account: back to who signed it in
+                item.update(pin=None, top=None)
+            item.update(user=uid, linked_by=uid, profile=owner_profile[uid])
+            moved[token] = item
+        _save(paths[1], moved)
+    sessions = _load(paths[2], None)
+    if isinstance(sessions, dict):
+        _save(paths[2], {k: dict(v, user=user_id(v.get("user"))) for k, v in sessions.items()
+                         if isinstance(v, dict) and user_id(v.get("user"))})
+    if reown:
+        names = {u["name"].casefold(): u["id"] for u in users if not u["default"]}
+        reown(dict(names, **{"": default}))
+    _save(paths[0], users)
+    os.remove(marker)
+    return True
 
 
 class Sessions:

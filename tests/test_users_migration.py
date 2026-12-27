@@ -1,0 +1,154 @@
+"""auth.migrate: files written by the old code become users with ids and an owner profile."""
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from app import auth
+
+H = auth.hash_password("password123")
+P = auth.hash_password("1234")   # how set_pin stores a PIN
+NOW = 4_000_000_000   # never past DEVICE_DAYS
+
+OLD_USERS = [{"name": "Keith", "hash": H},                       # no role: an admin
+             {"name": "Dana", "hash": H, "role": "viewer", "pin": P, "pin_digits": 4, "email": "d@example.com"}]
+OLD_DEVICES = {
+    "k1": {"id": "aa", "user": "Dana", "linked_by": "Dana", "name": "TV", "kind": "tv", "cap": "viewer",
+           "pin": None, "top": None, "created": 1, "used": NOW},
+    "k2": {"id": "bb", "user": "Dana", "linked_by": "keith", "name": "Phone", "kind": "app", "cap": "admin",
+           "pin": "mark", "top": "admin", "created": 1, "used": NOW},
+    "k3": {"id": "cc", "user": "Gone", "linked_by": "Gone", "name": "Old", "kind": "app", "cap": "viewer",
+           "created": 1, "used": NOW}}
+OLD_SESSIONS = {"s1": {"user": "Dana", "created": 1, "used": NOW}, "s2": {"user": "Gone", "created": 1, "used": NOW}}
+
+
+class MigrationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.write("users.json", OLD_USERS)
+        self.write("devices.json", OLD_DEVICES)
+        self.write("sessions.json", OLD_SESSIONS)
+
+    def write(self, name, value):
+        with open(os.path.join(self.dir, name), "w") as handle:
+            handle.write(value if isinstance(value, str) else json.dumps(value))
+
+    def raw(self, name):
+        with open(os.path.join(self.dir, name), "rb") as handle:
+            return handle.read()
+
+    def read(self, name):
+        return json.loads(self.raw(name))
+
+    def test_accounts_become_users_with_an_owner_profile(self):
+        self.assertTrue(auth.migrate(self.dir, True))
+        users = auth.Users(self.dir)
+        self.assertEqual(users.get("Keith")["role"], "admin")
+        dana = users.get("Dana")
+        self.assertEqual(dana["email"], "d@example.com")
+        self.assertRegex(dana["id"], r"\Au_")
+        self.assertEqual([(p["name"], p["owner"], p["pin"]) for p in dana["profiles"]], [("Dana", True, True)])
+        self.assertRegex(dana["profiles"][0]["id"], r"\Ap_")
+        self.assertTrue(users.check_pin("Dana", "1234"))
+        self.assertTrue(users.check("Dana", "password123"))
+        self.assertEqual(users.default()["role"], "admin")
+        self.assertEqual(users.default()["profiles"][0]["name"], "default")
+        self.assertEqual(len(users.detail()), 3)
+
+    def test_default_user_is_a_viewer_when_home_devices_were(self):
+        auth.migrate(self.dir, False)
+        self.assertEqual(auth.Users(self.dir).default()["role"], "viewer")
+
+    def test_devices_move_to_ids_and_hopped_ones_go_home(self):
+        auth.migrate(self.dir, True)
+        users, devices = auth.Users(self.dir), self.read("devices.json")
+        dana, keith = users.get("Dana"), users.get("Keith")
+        self.assertEqual(set(devices), {"k1", "k2"})
+        tv, phone = devices["k1"], devices["k2"]
+        self.assertEqual((tv["user"], tv["linked_by"], tv["profile"]),
+                         (dana["id"], dana["id"], dana["profiles"][0]["id"]))
+        self.assertEqual((phone["user"], phone["linked_by"], phone["profile"], phone["pin"], phone["top"], phone["cap"]),
+                         (keith["id"], keith["id"], keith["profiles"][0]["id"], None, None, "admin"))
+        self.assertEqual(self.read("sessions.json"), {"s1": dict(OLD_SESSIONS["s1"], user=dana["id"])})
+
+    def test_recording_owners_are_mapped(self):
+        reown = mock.Mock(return_value=0)
+        auth.migrate(self.dir, True, reown)
+        users = auth.Users(self.dir)
+        reown.assert_called_once_with({"keith": users.id_of("Keith"), "dana": users.id_of("Dana"),
+                                       "": users.default()["id"]})
+
+    def test_second_run_changes_nothing(self):
+        auth.migrate(self.dir, True)
+        names = sorted(os.listdir(self.dir))
+        before = [self.raw(n) for n in names]
+        self.assertFalse(auth.migrate(self.dir, False))
+        self.assertEqual(sorted(os.listdir(self.dir)), names)
+        self.assertEqual([self.raw(n) for n in names], before)
+
+    def test_interrupted_run_finishes_with_the_same_ids(self):
+        save = auth._save
+
+        def fail(path, data):
+            if path.endswith("users.json"):
+                raise OSError("disk")
+            save(path, data)
+
+        with mock.patch.object(auth, "_save", fail), self.assertRaises(OSError):
+            auth.migrate(self.dir, True)
+        first = self.read("devices.json")
+        self.assertTrue(auth.migrate(self.dir, True))
+        dana = auth.Users(self.dir).get("Dana")
+        devices = self.read("devices.json")
+        self.assertEqual(devices, first)
+        self.assertEqual((devices["k1"]["user"], devices["k1"]["profile"]), (dana["id"], dana["profiles"][0]["id"]))
+        self.assertEqual(self.read("sessions.json")["s1"]["user"], dana["id"])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "users-migrating.json")))
+
+    def test_backups_are_written_once(self):
+        auth.migrate(self.dir, True)
+        auth.migrate(self.dir, True)
+        self.assertEqual(self.read("users.json.bak"), OLD_USERS)
+        self.assertEqual(self.read("devices.json.bak"), OLD_DEVICES)
+        self.assertEqual(self.read("sessions.json.bak"), OLD_SESSIONS)
+        self.assertEqual(os.stat(os.path.join(self.dir, "users.json.bak")).st_mode & 0o777, 0o600)
+
+    def test_a_profile_the_new_code_already_wrote_keeps_its_pin(self):
+        self.write("users.json", [{"name": "Dana", "hash": H, "role": "viewer", "profiles": [
+            {"id": None, "name": "Dana", "owner": True, "role": None, "cut": [], "pin": P, "pin_digits": 4},
+            {"id": "p_kid", "name": "Kid", "owner": False, "role": None, "cut": ["x"]}]}])
+        auth.migrate(self.dir, True)
+        users = auth.Users(self.dir)
+        profiles = users.get("Dana")["profiles"]
+        self.assertEqual([p["name"] for p in profiles], ["Dana", "Kid"])
+        self.assertRegex(profiles[0]["id"], r"\Ap_")
+        self.assertEqual((profiles[1]["id"], profiles[1]["cut"]), ("p_kid", ["x"]))
+        self.assertTrue(users.check_pin("Dana", "1234"))
+
+    def test_an_account_named_default_keeps_its_name(self):
+        self.write("users.json", [{"name": "Default", "hash": H}])
+        reown = mock.Mock(return_value=0)
+        auth.migrate(self.dir, True, reown)
+        users = auth.Users(self.dir)
+        self.assertEqual(users.default()["name"], "default 2")
+        mapping = reown.call_args[0][0]
+        self.assertEqual((mapping["default"], mapping[""]), (users.id_of("Default"), users.default()["id"]))
+
+    def test_an_unreadable_users_file_leaves_everything_alone(self):
+        self.write("users-migrating.json", {"users": {}, "profiles": {}})
+        self.write("users.json", "{broken")
+        self.assertFalse(auth.migrate(self.dir, True))
+        self.assertEqual(self.read("devices.json"), OLD_DEVICES)
+        self.assertEqual(self.raw("users.json"), b"{broken")
+
+    def test_a_fresh_install_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as empty:
+            self.assertFalse(auth.migrate(empty, False))
+            self.assertEqual(os.listdir(empty), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

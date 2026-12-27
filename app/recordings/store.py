@@ -110,6 +110,26 @@ class Store:
             _write_json(path, recording)
             return recording
 
+    def reown(self, mapping: dict) -> int:
+        """Moves owners and resume points from account names (casefolded keys, "" for no sign-in) to user ids. The
+        number of recordings that changed owner. One that cannot be written keeps its names and is logged."""
+        changed = 0
+        with self._lock:
+            for recording in self.all():
+                rec_id, owner = recording["id"], recording["owner"].casefold()
+                try:
+                    folder = self._require(rec_id)
+                    positions = self._positions(folder)
+                    moved = {mapping.get(user.casefold(), user): at for user, at in positions.items()}
+                    if moved != positions:
+                        _write_json(os.path.join(folder, "positions.json"), moved)
+                    if owner in mapping:
+                        self.update(rec_id, owner=mapping[owner])
+                        changed += 1
+                except (OSError, ValueError) as error:
+                    log.warning("cannot change the owner of recording %s: %s", rec_id, type(error).__name__)
+        return changed
+
     def refuse(self, rec_id: str, user: str, now: float):
         """Notes that the source gave no key for a play."""
         with self._lock:
