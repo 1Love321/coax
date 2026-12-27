@@ -191,6 +191,7 @@ class AirsTest(unittest.TestCase):
         self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers", TITLE), ({("fc", "a")}, set()))
         self.assertEqual(self.others("NFL Football"), (set(), set()))    # names no teams: not settled
         self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers", program_id=""), (set(), set()))
+        self.assertEqual(self.others(TITLE, program_id=""), (set(), set()))    # a listing coax made proves nothing
 
 
 if __name__ == "__main__":

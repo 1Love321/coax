@@ -120,6 +120,9 @@ class DroppedGuessTest(unittest.TestCase):
             writer.commit()
         with index.Reader("xmltv-1") as reader:
             self.assertEqual(sorted(self.ids(cats, {1: reader})), ["11", "12"])
+            # also a backup of the user's own channel that has the game
+            here = lambda _game: ({("1", "10"), ("1", "11")}, set())
+            self.assertEqual(self.ids(cats, {1: reader}, own_shows=here), ["11", "12"])
 
 
 def find(games, catalogs, config=CONFIG, **kw):

@@ -1123,6 +1123,8 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None, first=None):
     match = lazy("app.sports.match")
     # A cached index can still contain UHD feeds until the next successful match.
     sources = [s for s in g["sources"] if not match.is_uhd(s)]
+    if first:    # the badge and the list lead with what Watch plays
+        sources.sort(key=lambda s: (str(s.get("provider")), str(s.get("stream_id"))) != (str(first["provider"]), str(first["stream_id"])))
     # the networks carrying it, by the matcher's US-for-display rule, de-duplicated there
     on = [c["name"] for c in match.us_broadcasts(g.get("broadcasts"))]
     best = first or (sources[0] if sources else None)

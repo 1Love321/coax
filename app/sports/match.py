@@ -555,7 +555,7 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
             # A network airs several games at once, a station one of them. Only a guess goes: an event row or a
             # guide naming both teams stands.
             here, other = own_shows(game) if own_shows else (here, set())
-            elsewhere = _on_provider(guide or {}, [h[0] for h in hits if not h[1]], game, teams, via) - here | other
+            elsewhere = _on_provider(guide or {}, [h[0] for h in hits if not h[1]], game, teams, via) | other
             hits = [h for h in hits if h[1] or via(h[0]) not in elsewhere]
         best = {}
         for hit in hits:

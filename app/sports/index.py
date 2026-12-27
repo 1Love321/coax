@@ -447,7 +447,7 @@ def _match_with_guide(match):
             try:
                 own = airings._open(config, dvrguide.SOURCE)
                 own_shows = airs.own_shows(config, own) if own else None
-            except Exception:  # noqa: BLE001 - without it no station is ruled out
+            except Exception:  # noqa: BLE001 - without it no station is ruled out or put first
                 own_shows = None
                 log.warning("sports matching: the Channels DVR guide index was not read")
             for p in (config or {}).get("providers") or []:

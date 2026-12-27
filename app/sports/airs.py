@@ -135,17 +135,19 @@ def own_shows(config, reader):
 
     def of(game):
         teams, at = match._teams(game), game["start"] + int(common.CLOCK_NEAR.total_seconds())
-        here, other = set(), set()
+        here, known, other = set(), set(), set()
         if at not in on:
             on[at] = reader.programs(list(keys), at, at + 1)
         for key, programs in on[at].items():
             refs = set().union(*(streams[cid] for cid in keys[key]))
             for prog in programs:
-                if match._names_game(prog, teams):
+                if not prog.program_id:    # a listing coax made, not Gracenote's: only keeps a stream from being dropped
+                    known |= refs if match._names_game(prog, teams) else set()
+                elif match._names_game(prog, teams):
                     here |= refs
-                elif prog.program_id and match.other_show(prog, teams):    # Gracenote's, not a listing coax made
+                elif match.other_show(prog, teams):
                     other |= refs
-        return here, other - here
+        return here, other - here - known
     return of
 
 
