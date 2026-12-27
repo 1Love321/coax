@@ -30,6 +30,19 @@ class ReportScrubTest(unittest.TestCase):
             self.assertNotIn(secret, text)
         self.assertIn("requests.exceptions.ConnectionError", text)
 
+    def test_a_device_is_not_named(self):
+        for end in ("", ": license: FastChannels answered HTTP 403"):
+            for step in ("ready", "failed"):
+                line = "[News] fairplay license %s for 192.168.1.9 (%%s)%s" % (step, end)
+                for name in ("Sam's (old) phone", "Den, TV", "Den password=********"):
+                    self.assertEqual(report.scrubber(CFG)(line % (name + ", tv")), "[News] fairplay license %s for <ip> (tv)%s" % (step, end))
+                self.assertEqual(report.scrubber(CFG)(line % "Kodi/21.2 (Linux)"), "[News] fairplay license %s for <ip> (Kodi/21.2 (Linux))%s" % (step, end))
+
+    def test_a_long_line_is_cleaned_soon(self):
+        started = time.monotonic()
+        report.scrubber(CFG)("ready for x (" * 40000)
+        self.assertLess(time.monotonic() - started, 5)
+
     def test_ordinary_log_text_survives(self):
         scrub = report.scrubber(CFG)
         for line in ("2026-12-26T10:11:12.345 audio: sound is back after about 4s",
@@ -73,6 +86,11 @@ class ReportScrubTest(unittest.TestCase):
         text = report.scrubber({"providers": []})("[CNN HD] Blocked stream 1 (Gone Name) for 12 hours")
         self.assertNotIn("Gone", text)
         self.assertIn("CNN HD", text)
+
+    def test_a_host_in_odd_capitals_is_still_hidden(self):
+        scrub = report.scrubber({})
+        self.assertEqual(scrub("redirect to cdn.other-service.cOm"), "redirect to <host>")
+        self.assertEqual(scrub("requests.exceptions.ConnectionError"), "requests.exceptions.ConnectionError")
 
     def test_long_token_is_quick(self):
         start = time.monotonic()

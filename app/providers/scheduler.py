@@ -165,6 +165,16 @@ def _local_due(provider, now, next_retry):
     return age is None or age >= LOCAL_HOURS
 
 
+def _unnamed_due(provider, now, next_retry, asked):
+    """A direct tuner whose saved catalog has no device id (an older version's), without which it is not routed
+    through Channels DVR (tuners.py): read once per start, also with refresh off."""
+    pid = str(provider.get("id"))
+    if provider.get("type") != "hdhomerun" or not is_enabled(provider) or pid in asked or now < next_retry.get(pid, 0):
+        return False
+    cached = catalog.load(pid)
+    return cached is not None and not cached.get("device_id")
+
+
 def run_once(get_config, state, on_refresh=None):
     """One scheduler pass. `state` carries backoff and guide timing between passes."""
     try:
@@ -174,6 +184,7 @@ def run_once(get_config, state, on_refresh=None):
         return
     now = clock()
     next_retry = state.setdefault("next_retry", {})
+    asked = state.setdefault("asked", set())    # providers read in this run of the scheduler
     refreshed = False
     for provider in config.get("providers") or []:
         if state.get("stop") is not None and state["stop"].is_set():
@@ -182,8 +193,9 @@ def run_once(get_config, state, on_refresh=None):
             continue
         try:
             due = _is_due(provider, now, next_retry)
-            if not due and not _local_due(provider, now, next_retry):
+            if not (due or _local_due(provider, now, next_retry) or _unnamed_due(provider, now, next_retry, asked)):
                 continue
+            asked.add(str(provider["id"]))
             summary = refresh_provider(provider, on_refresh, get_config if provider.get("type") == "fastchannels" else None)
         except Exception:  # noqa: BLE001
             log.exception("scheduler error for provider %s", provider.get("id"))

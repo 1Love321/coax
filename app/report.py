@@ -5,6 +5,7 @@ import pathlib
 import re
 import urllib.parse
 
+from app.auth import DEVICE_KINDS
 from app.channels_dvr import source_key
 from app.hub import _learn_secrets, _redact
 
@@ -25,6 +26,8 @@ _MODULES = {f.stem for f in pathlib.Path(__file__).parent.rglob("*") if f.suffix
     "adapters"}
 _COMMON_TLD = {"com", "net", "org", "tv", "io", "live", "me", "cc", "to", "xyz", "uk", "de", "nl", "co", "pro", "info",
                "app", "cloud", "site", "online", "us", "ca", "fr", "so", "md", "biz", "eu"}
+# The app in a protected play's line (server._log_viewer): people name a device after themselves. Its kind stays. Bounded, as _EMAIL.
+_DEVICE = re.compile(r"(\b(?:ready|failed) for \S+) \(.{1,120}, (%s)\)" % "|".join(DEVICE_KINDS))
 _POSTAL = re.compile(r"\b(USA |CAN )(?:\d{5}|[A-Z]\d[A-Z] ?\d[A-Z]\d)\b")
 # A path after a hidden host still carries its tokens ("cdn.tv:8080/token/1.ts").
 _HOST_PATH = re.compile(r"(<(?:host|ip|private)>\]?(?::\d{1,5})?)/[^\s'\")<]+")
@@ -37,7 +40,8 @@ _GENERIC = {"iptv", "live", "premium", "stream", "streams", "provider", "channel
 def _host(match):
     text, tld = match.group(0), match.group(1)
     own = text.startswith(_OWN) and text.split(".")[1] in _MODULES and tld.lower() not in _COMMON_TLD
-    if own or tld.lower() in _NOT_TLD or re.search("[a-z][A-Z]|[A-Z]{2}[a-z]", tld):
+    camel = tld.lower() not in _COMMON_TLD and re.search("[a-z][A-Z]|[A-Z]{2}[a-z]", tld)   # ".cOm" is still .com
+    if own or tld.lower() in _NOT_TLD or camel:
         return text
     return "<host>"
 
@@ -104,7 +108,7 @@ def scrubber(cfg, accounts=()):
     words = re.compile(r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % "|".join(terms), re.I) if terms else None
 
     def scrub(text):
-        text = _redact(str(text))
+        text = _redact(_DEVICE.sub(r"\1 (\2)", str(text)))
         text = _URL.sub(r"\1://<address>", text)
         text = _PATH.sub("<path>", text)
         if words:

@@ -189,6 +189,21 @@ class DrmTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
+    def test_a_new_bridge_route_ends_the_drm_block_and_no_other(self):
+        st = Store({"channels": [{"id": 5, "name": "ESPN", "streams": [{"provider": "p1", "stream_id": s} for s in "abcd"]}]})
+        h = fh.FeedHealth(st, self.tmp.name)
+        h.problem(5, K("a"), "drm", now=1000)
+        h.problem(5, K("b"), "placeholder", now=1000)
+        h.problem(5, K("c"), "drm", now=1000)
+        h.problem(5, K("d"), "bridge_drm", now=1000)
+        clean = h.rank(5, K("e"), now=1002)
+        self.assertNotEqual(h.rank(5, K("a"), now=1002), clean)
+        h.lift_drm("p1", {"a", "b", "d"}, now=1001)
+        h.lift_drm("p2", {"c"}, now=1001)
+        h = fh.FeedHealth(st, self.tmp.name)                 # it is on disk
+        self.assertEqual([h.is_blocked(5, K(s), now=1002) for s in "abcd"], [False, True, True, True])
+        self.assertEqual(h.rank(5, K("a"), now=1002), clean)   # and it is no longer ranked behind its backups
+
     def test_drm_blocks_at_once_and_unblock_clears_a_fastchannels_mark(self):
         from unittest import mock
         st = Store({"providers": [{"id": "p1", "type": "fastchannels"}],

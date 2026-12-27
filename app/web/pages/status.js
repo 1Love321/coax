@@ -5,11 +5,10 @@ import { refreshNetwork, placeName } from "../app.js";
 
 const POLL_MS = 3000;
 const SPARK_N = 40;
-const VOD_RATE_MS = 60000;   // an on demand play's bitrate is its average over this long
 const DVR_MS = 5000;         // Channels DVR monitor: asked at most this often
 let dvrAt = 0, dvrBusy = false, dvrMount = 0;
 let pollGen = 0, pollBusy = false;   // one main poll at a time; a poll from an earlier mount never renders
-let dvrPlays = [], shown = null;   // Channels DVR's plays, and coax's sessions and on demand plays: one grid, two reads
+let dvrPlays = [], shown = null;   // Channels DVR's plays, and coax's sessions and direct plays: one grid, two reads
 let root, timer, logTimer, history = new Map(), lastBytes = new Map(), logSeq = null, logLines = [], failed = false, follow = true, net = null;
 
 export async function mount(el) {
@@ -91,79 +90,76 @@ async function poll() {
     while (h.length > SPARK_N) h.shift();
     history.set(key, h);
   }
-  // Video on demand plays hold a line like a tune: each one gets a card beside the channels.
-  const plays = s.vod_plays || [];
   const direct = s.drm_plays || [];   // played from the source itself: no line, and no bytes coax could count
-  for (const x of plays) {
-    const key = vkey(x);
-    // Averaged over the last minute: a player that reads ahead in bursts (Native Player) and then plays from its
-    // own buffer would otherwise show its burst speed, then 0 bps for half a minute.
-    const seen = (lastBytes.get(key) || []).filter((v) => now - v.t <= VOD_RATE_MS && v.b <= x.sent);
-    if (x.sent != null) seen.push({ b: x.sent, t: now });
-    lastBytes.set(key, seen);
-    const span = seen.length > 1 ? (seen[seen.length - 1].t - seen[0].t) / 1000 : 0;
-    const rate = span >= 1 ? ((seen[seen.length - 1].b - seen[0].b) * 8) / span : 0;
-    const h = history.get(key) || [];
-    h.push(Math.max(0, rate));
-    while (h.length > SPARK_N) h.shift();
-    history.set(key, h);
-  }
-  const viewers = countViewers(sessions, [...plays, ...direct], dvrPlays);
-  const total = sessions.reduce((a, x) => a + (Number(x.bitrate_bps) || (history.get(skey(x)) || []).slice(-1)[0] || 0), 0)
-    + plays.reduce((a, x) => a + ((history.get(vkey(x)) || []).slice(-1)[0] || 0), 0);
+  const viewers = countViewers(sessions, direct, dvrPlays);
+  const total = sessions.reduce((a, x) => a + (Number(x.bitrate_bps) || (history.get(skey(x)) || []).slice(-1)[0] || 0), 0);
   const lines = s.lines || [];
   const used = lines.reduce((a, l) => a + (l.used || 0), 0);
   const cap = lines.some((l) => !l.max) ? "∞" : lines.reduce((a, l) => a + (l.max || 0), 0);
   $("#kpis", root).innerHTML = [
-    kpi("Live channels", fmtInt(sessions.filter((x) => x.kind !== "watch").length), "channels", `${fmtInt(s.channels?.enabled ?? 0)} of ${fmtInt(s.channels?.total ?? 0)} enabled${plays.length ? ` · ${fmtInt(plays.length)} on demand` : ""}`),
+    kpi("Live channels", fmtInt(sessions.filter((x) => x.kind !== "watch").length), "channels", `${fmtInt(s.channels?.enabled ?? 0)} of ${fmtInt(s.channels?.total ?? 0)} enabled`),
     kpi("Viewers", fmtInt(viewers), "users", "watching now"),
     kpi("Line slots", `${used}<span class="faint" style="font-size:16px"> / ${cap}</span>`, "gauge", `${lines.length} line${lines.length === 1 ? "" : "s"}`),
     kpi("Throughput", fmtRate(total), "signal", `up ${fmtDuration(s.uptime)}${s.hub_running === false ? " · hub stopped" : ""}`),
   ].join("");
-  shown = { sessions, plays, direct };
-  drawSessions(sessions, plays, direct);
+  shown = { sessions, direct };
+  drawSessions(sessions, direct);
   drawLines(lines);
   drawRefresh(s.refresh || {});
   } finally { if (gen === pollGen) pollBusy = false; }   // an older mount's poll never frees its successor's flag
 }
 const kpi = (label, value, ic, sub) => `<div class="card kpi"><div class="kpi-icon">${icon(ic)}</div><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="faint small">${esc(sub)}</div></div>`;
 
+// The antenna channel a live DVR play is on, as coax names that tuner stream; "" when it is on no source.
+function tunerKey(d) { return d.kind === "live" && d.device_id && d.channel ? `${d.device_id}/${d.channel}` : ""; }
 // Each session with the Channels DVR plays of its channel (the first instance takes them: the DVR does not say which
 // of two it reads), and the plays no card takes: recordings, videos, channels coax is not serving.
 function joinPlays(sessions, dvr) {
   const left = new Set(dvr);
   const mine = sessions.map((x) => {
-    const p = x.kind === "watch" ? [] : [...left].filter((d) => d.kind === "live" && d.coax_id === x.channel_id);
+    const on = x.feeds?.find((s) => s.playing)?.stream_id || x.stream_id;   // stream_id stays at the tuned one
+    const p = [...left].filter((d) => d.coax_id != null
+      ? x.kind !== "watch" && d.kind === "live" && d.coax_id === x.channel_id
+      : tunerKey(d) !== "" && tunerKey(d) === on);
     p.forEach((d) => left.delete(d));
     return p;
   });
   return { mine, left: [...left] };
 }
+// The plays left over, those on one channel together.
+function groupPlays(left) {
+  const groups = new Map();
+  for (const d of left) {
+    const key = tunerKey(d) || d.key;
+    groups.set(key, [...(groups.get(key) || []), d]);
+  }
+  return [...groups.values()];
+}
 // Everyone watching: the rows on each channel's cards (once per channel, however many instances stream it), the
-// Channels DVR plays with a card of their own, and on demand plays.
+// Channels DVR plays with a card of their own, and direct (DRM) plays.
 function countViewers(sessions, plays, dvr) {
-  const { mine, left } = joinPlays(sessions, dvr), seen = new Set();
-  return sessions.reduce((a, x, i) => {
-    if (seen.has(x.channel_id)) return a;
-    seen.add(x.channel_id);
-    return a + viewerRows(x, mine[i]).length;
+  const { mine, left } = joinPlays(sessions, dvr), channels = new Map();
+  sessions.forEach((x, i) => channels.set(x.channel_id, [...(channels.get(x.channel_id) || []), i]));
+  return [...channels.values()].reduce((a, at) => {
+    // Every instance is judged by all the channel's plays; a play or a named watcher counts once between them.
+    const joined = at.flatMap((i) => mine[i]);
+    return a + new Set(at.flatMap((i) => viewerRows(sessions[i], joined).map(({ c, d }) => d || c.name || c))).size;
   }, left.length + plays.length);
 }
-function drawSessions(sessions, plays = [], direct = []) {
+function drawSessions(sessions, direct = []) {
   const el = $("#sessions", root);
   const { mine, left } = joinPlays(sessions, dvrPlays);
-  if (!sessions.length && !plays.length && !direct.length && !left.length) {
+  if (!sessions.length && !direct.length && !left.length) {
     el.style.gridTemplateColumns = "minmax(0, 1fr)";
-    el.innerHTML = `<div class="card">${emptyState({ art: "signal", title: "Nothing is playing", text: "When a client tunes a channel or plays a movie or episode on demand, it appears here with its viewer, line and throughput." })}</div>`;
+    el.innerHTML = `<div class="card">${emptyState({ art: "signal", title: "Nothing is playing", text: "When a client tunes a channel, it appears here with its viewer, line and throughput." })}</div>`;
     return;
   }
   el.style.gridTemplateColumns = "";
   if (!el.querySelector(".session-card")) el.innerHTML = "";
   const cards = [
-    ...plays.map((x) => { const key = vkey(x); return [key, "vod-card", vodCardInner(x, key)]; }),
-    ...direct.map((x) => [`drm~${x.key}`, "vod-card", drmCardInner(x)]),
+    ...direct.map((x) => [`drm~${x.key}`, "play-card", drmCardInner(x)]),
     ...sessions.map((x, i) => { const key = skey(x); return [key, "", cardInner(x, key, mine[i])]; }),
-    ...left.map((x) => [`dvr~${x.key}`, "dvr-card", dvrInner(x)]),
+    ...groupPlays(left).map((g) => [`dvr~${tunerKey(g[0]) || g[0].key}`, "dvr-card", dvrInner(g)]),
   ];
   const keep = new Set();
   for (const [key, cls, inner] of cards) {
@@ -212,8 +208,7 @@ function focusOf(card) {
   if (!a || !card.contains(a)) return null;
   if (a.hasAttribute("data-feeds-toggle")) return { toggle: true };
   if (a.hasAttribute("data-dvr-stop")) return { dvr: a.dataset.dvrStop };
-  if (a.hasAttribute("data-stop")) return { stop: a.dataset.stop, ip: a.dataset.ip || "", p: a.dataset.p || "",
-    k: a.dataset.k || "", i: a.dataset.i || "", ch: a.dataset.ch || "", inst: a.dataset.inst || "" };
+  if (a.hasAttribute("data-stop")) return { stop: a.dataset.stop, ch: a.dataset.ch || "", inst: a.dataset.inst || "" };
   if (a.hasAttribute("data-job")) return { job: a.dataset.job, jobId: a.dataset.id || "" };
   const role = FOCUS_ROLES.find((r) => a.hasAttribute(r));
   const row = a.closest(".feed");
@@ -223,36 +218,15 @@ function refocus(card, f) {
   if (!f) return;
   if (f.toggle) return card.querySelector("[data-feeds-toggle]")?.focus({ preventScroll: true });
   if (f.dvr) return card.querySelector(`[data-dvr-stop="${CSS.escape(f.dvr)}"]`)?.focus({ preventScroll: true });
-  if (f.stop) {
-    const sel = f.stop === "vod"
-      ? `[data-stop="vod"][data-ip="${CSS.escape(f.ip)}"][data-p="${CSS.escape(f.p)}"][data-k="${CSS.escape(f.k)}"][data-i="${CSS.escape(f.i)}"]`
-      : `[data-stop="channel"][data-ch="${CSS.escape(f.ch)}"][data-inst="${CSS.escape(f.inst)}"]`;
-    return card.querySelector(sel)?.focus({ preventScroll: true });
-  }
+  if (f.stop) return card.querySelector(`[data-stop="channel"][data-ch="${CSS.escape(f.ch)}"][data-inst="${CSS.escape(f.inst)}"]`)?.focus({ preventScroll: true });
   if (f.job) return card.querySelector(`[data-job="${CSS.escape(f.job)}"][data-id="${CSS.escape(f.jobId)}"]`)?.focus({ preventScroll: true });
   const row = [...card.querySelectorAll(".feed")].find((r) => r.dataset.p === f.p && r.dataset.s === f.s);
   row?.querySelector(`[${f.role}]`)?.focus({ preventScroll: true });   // never pull a scrolled page back to the card
 }
 function skey(x) { return `${x.uuid || x.channel_id}~${x.instance || 0}`; }
-function vkey(x) { return `vod~${x.client_ip}~${x.provider_id}~${x.kind}~${x.item_id}`; }
-function vodCardInner(x, key) {
-  const h = history.get(key) || [];
-  return `<div class="head"><span class="vod-icon" aria-hidden="true">${icon("film")}</span><div style="min-width:0;flex:1"><div class="title ellip" data-pop="${esc(x.name)}" data-pop-sub="${x.kind === "movie" ? "Movie" : "Episode"} on demand">${esc(x.name)}</div>
-      <div class="faint small ellip">${x.kind === "movie" ? "Movie" : "Episode"} · ${esc(x.provider_name || x.provider_id || "")}${x.line_name ? ` · ${esc(x.line_name)}` : ""}</div></div>
-</div>
-    ${spark(h, key)}
-    <div class="session-stats">
-      <div><div class="stat-label">Viewer</div><div class="stat-value num" style="font-size:15px">${esc(x.client_ip)}</div></div>
-      <div><div class="stat-label">Bitrate</div><div class="stat-value">${fmtRate(h[h.length - 1] || 0)}</div></div>
-      <div><div class="stat-label">Playing for</div><div class="stat-value">${fmtDuration(x.seconds)}</div></div>
-    </div>
-    ${viewerAbout(x.client_host, x.client_location).replace('class="faint viewer-about"', 'class="faint small viewer-about"')}
-    <div class="row row-wrap" style="gap:6px"><span class="badge badge-copper" title="Played from the provider's on demand library">On demand</span>${x.converting ? `<span class="badge badge-info" title="coax's Plex server converts this title for the viewer's app">Converting${x.encoder ? ` · ${esc(x.encoder)}` : ""}</span>` : `<span class="badge" title="Sent as the provider has it, not converted"><span class="dot" style="opacity:.5"></span>Original format</span>`}<span class="badge badge-info" title="Each play uses one of the provider's connections while it plays, seeking included">Uses 1 connection${x.line_name ? ` on ${esc(x.line_name)}` : ""}</span>${x.streaming ? "" : `<span class="badge" title="Paused or between seeks: the connection is kept for a few seconds">Idle</span>`}</div>
-    <div class="row" style="justify-content:space-between;gap:8px"><span class="faint small">${fmtBytes(x.sent)} sent</span>${stopVodButton(x)}</div>`;
-}
 const DRM_NAMES = { fairplay: "FairPlay", widevine: "Widevine" };
 function drmCardInner(x) {
-  return `<div class="head"><span class="vod-icon" aria-hidden="true">${icon("signal")}</span><div style="min-width:0;flex:1"><div class="title ellip" data-pop="${esc(x.channel)}">${esc(x.channel)}</div>
+  return `<div class="head"><span class="play-icon" aria-hidden="true">${icon("signal")}</span><div style="min-width:0;flex:1"><div class="title ellip" data-pop="${esc(x.channel)}">${esc(x.channel)}</div>
       <div class="faint small ellip">${esc([x.user, x.device].filter(Boolean).join(" · "))}</div></div>
 </div>
     <div class="session-stats">
@@ -261,9 +235,6 @@ function drmCardInner(x) {
     </div>
     ${viewerAbout(x.client_host, x.client_location).replace('class="faint viewer-about"', 'class="faint small viewer-about"')}
     <div class="row row-wrap" style="gap:6px"><span class="badge badge-copper" title="The player gets the video from the source itself, with its ${DRM_NAMES[x.system]} key through coax. It uses no provider line. It leaves this page 2 minutes after its last key">direct (DRM)</span></div>`;
-}
-function stopVodButton(x) {
-  return `<button type="button" class="btn btn-sm btn-danger" data-stop="vod" data-ip="${esc(x.client_ip)}" data-p="${esc(x.provider_id)}" data-k="${esc(x.kind)}" data-i="${esc(x.item_id)}" data-n="${esc(x.name)}">Stop stream</button>`;
 }
 // The host name a viewer's address resolves to and, for a public address, where it is ("🇺🇸 Mountain View,
 // California, US"), one line each, written out in full. Empty until the server's background lookup has answered.
@@ -287,7 +258,8 @@ function viewerRows(x, plays) {
     return { c, d };
   });
   // Channels DVR's own connection says nothing once its plays name the people behind it.
-  const named = x.watchers?.length || !plays.length ? rows : [];
+  // A tuner play is not behind those connections, nor is any play of a channel the DVR plays itself (direct_play).
+  const named = x.direct_play || x.watchers?.length || !plays.some((d) => d.coax_id != null) ? rows : [];
   return [...named, ...[...left].map((d) => ({ c: { name: d.client, device: d.device, platform: d.platform, ip: d.ip }, d }))];
 }
 function viewerHtml({ c, d }) {
@@ -307,10 +279,13 @@ function cardInner(x, key, plays = []) {
     const state = (x.state || "live").toLowerCase();
     const d = plays[0];
     const name = x.channel || `Channel ${x.channel_id}`;
-    const via = [x.provider || x.provider_id || "", x.line || ""];
+    // FastChannels is named by the source playing (NFL, Fubo TV), not by its line. "Default" is coax's own line name.
+    const source = x.provider_type === "fastchannels" && (x.feeds || []).find((s) => s.playing)?.group;
+    const via = [x.provider || x.provider_id || "", source || (x.line !== "Default" && x.line) || ""];
+    const signal = x.signal || plays.find((p) => p.signal)?.signal;
     return `<div class="head">${d && d.art ? dvrArt(d) : logo(x.logo, x.channel)}<div style="min-width:0;flex:1"><div class="title${d ? " two" : ""}"${d ? ` data-pop="${esc(d.show || d.title || name)}"` : ""}>${esc(d ? d.show || d.title || name : name)}</div>
         ${d && epLine(d) ? `<div class="faint small ellip">${esc(epLine(d))}</div>` : ""}
-        <div class="faint small ellip">${(d ? [d.channel, name, ...via] : via).filter(Boolean).map(esc).join(" · ")}</div></div>
+        <div class="faint small ellip">${(d ? [d.channel, name === (d.show || d.title) ? "" : name, ...via] : via).filter(Boolean).map(esc).join(" · ")}</div></div>
         ${state === "live" || state === "running" ? `<span class="live-pill">LIVE</span>` : `<span class="badge badge-warn">${esc(state)}</span>`}</div>
       ${d ? progressHtml(d) : ""}
       ${spark(h, key)}
@@ -320,7 +295,7 @@ function cardInner(x, key, plays = []) {
         <div><div class="stat-label">Uptime</div><div class="stat-value">${fmtDuration(x.uptime)}</div></div>
       </div>
       ${viewers.length ? `<div class="viewer-list">${viewers.map(viewerHtml).join("")}</div>` : ""}
-      <div class="row row-wrap" style="gap:6px">${tcBadge(x)}${speedBadge(x)}${feedBadge(x)}${x.degraded ? `<span class="badge badge-warn" title="The last 10 minutes had repeated failovers or long gaps without video. coax is still recovering it on its own."><span class="dot"></span>Unsteady feed</span>` : ""}</div>
+      <div class="row row-wrap" style="gap:6px">${signalBadge(signal)}${tcBadge(x)}${speedBadge(x)}${feedBadge(x)}${x.degraded ? `<span class="badge badge-warn" title="The last 10 minutes had repeated failovers or long gaps without video. coax is still recovering it on its own."><span class="dot"></span>Unsteady feed</span>` : ""}</div>
       ${gameHtml(x)}
       ${fmtHtml(x)}
       ${feedsHtml(x)}
@@ -429,19 +404,16 @@ function timeLeft(t) {
 }
 // The Stop button shown now for the same play or channel as b: a poll may have replaced it (or removed its card).
 function sameStop(b) {
-  const same = (x) => ["stop", "ip", "p", "k", "i", "ch", "inst"].every((f) => x.dataset[f] === b.dataset[f]);
+  const same = (x) => ["stop", "ch", "inst"].every((f) => x.dataset[f] === b.dataset[f]);
   return $$("[data-stop]", root).find(same) || null;
 }
 async function onStop(b) {
   if (b.disabled) return;
-  const live = b.dataset.stop === "channel";
   const ok = await confirmDialog({
     title: `Stop ${b.dataset.n}?`,
     message: b.dataset.watch
       ? "Stop this watch? The browser playing it stops, and its provider line is free."
-      : live
-      ? "This ends the stream now and frees its provider line. Whoever is watching it in Channels DVR sees it stop; a recording of it stops too."
-      : "This ends the play now and frees its provider line. The viewer's player stops; for the next few seconds it cannot reopen this title on its own.",
+      : "This ends the stream now and frees its provider line. Whoever is watching it in Channels DVR sees it stop; a recording of it stops too.",
     confirm: "Stop stream",
     danger: true,
   });
@@ -449,9 +421,7 @@ async function onStop(b) {
   const shown = sameStop(b);
   if (shown) shown.disabled = true;
   try {
-    const r = await api.stopStream(live
-      ? { type: "channel", channel_id: b.dataset.ch, instance: Number(b.dataset.inst) }
-      : { type: "vod", client_ip: b.dataset.ip, provider_id: b.dataset.p, kind: b.dataset.k, item_id: b.dataset.i });
+    const r = await api.stopStream({ type: "channel", channel_id: b.dataset.ch, instance: Number(b.dataset.inst) });
     if (r?.ok === false) toast("Nothing to stop", `${b.dataset.n}: ${r.text}`, "warn", 5000);
     else toast("Stream stopped", `${b.dataset.n} stopped; its provider line is free.`, "ok", 5000);
   } catch (err) {
@@ -563,7 +533,7 @@ async function pollDvr(force = false) {
   const on = !!d?.enabled;
   $("#dvrCard", root).hidden = !on;
   dvrPlays = on ? d.now_playing || [] : [];
-  if (shown) drawSessions(shown.sessions, shown.plays, shown.direct);
+  if (shown) drawSessions(shown.sessions, shown.direct);
   if (!on) { $("#dvrNote", root).textContent = ""; return; }
   $("#dvrNote", root).textContent = d.stale ? `Channels DVR is not answering${d.at ? `, last read ${fmtAgo(new Date(d.at * 1000).toISOString())}` : ""}` : "";
   const body = dvrCardHtml(d), el = $("#dvrBody", root);
@@ -593,17 +563,26 @@ function progressHtml(x) {
   const bar = dur ? `<div class="meter fill" role="progressbar" aria-label="${x.kind === "live" ? "Program progress" : "Playback position"}" aria-valuemin="0" aria-valuemax="${Math.round(dur)}" aria-valuenow="${Math.round(pos)}"><span style="width:${(pos / dur * 100).toFixed(1)}%"></span></div>` : "";
   return `<div class="dvr-dyn">${bar}<span class="faint small num">${clock(pos)}${dur ? ` / ${clock(dur)}` : ""}${x.kind === "live" ? " of this program" : ""}</span></div>`;
 }
-// A play Channels DVR has that is no coax session: a recording, a video, another source's channel.
-function dvrInner(x) {
+// Antenna reception as the tuner reports it; errors are what matters, strength and quality are only figures.
+function signalBadge(s, why = "The antenna tuner reports reception errors") {
+  if (!s) return "";
+  if (s.symbol < 90 || s.recent_err >= 20) return `<span class="badge badge-warn" title="${esc(why)}"><span class="dot"></span>Signal errors</span>`;
+  return `<span class="badge" title="Reception at the antenna tuner">Signal ${esc(s.strength)}% · Quality ${esc(s.quality)}% · No errors</span>`;
+}
+// What Channels DVR plays that is no coax session: a recording, a video, another source's channel. Several viewers of
+// one channel share the card.
+function dvrInner(plays) {
+  const x = plays[0], many = plays.length > 1;
+  const signal = signalBadge(plays.find((p) => p.signal)?.signal, "Channels DVR plays this antenna channel itself, so coax cannot switch it.");
   const name = x.show || x.title || "Unknown", ep = epLine(x);
   const ch = x.channel ? `${logo(art(x.logo), x.channel_name || x.channel, "logo-sm")}<span class="ellip">${esc(x.channel)}${x.channel_name ? ` · ${esc(x.channel_name)}` : ""}</span>` : "";
-  const badges = playBadges(x), stop = dvrStopButton(x);
+  const badges = many ? signal : signal + playBadges(x), stop = many ? "" : dvrStopButton(x);
   return `<div class="head">${dvrArt(x)}
       <div style="min-width:0;flex:1"><div class="title" data-pop="${esc(name)}"${ep ? ` data-pop-sub="${esc(ep)}"` : ""}>${esc(name)}</div>
       ${ep ? `<div class="faint small ellip">${esc(ep)}</div>` : ""}${ch ? `<div class="dvr-ch faint small">${ch}</div>` : ""}</div>
       ${x.kind === "live" ? `<span class="live-pill">LIVE</span>` : `<span class="badge">${esc(KIND[x.kind] || x.kind)}</span>`}</div>
-    <div class="dvr-dev">${brandIcon(x.brand)}<b class="ellip">${esc(x.client || "Unknown device")}</b>${x.device || x.platform ? `<span class="faint small ellip">${esc([x.device, x.platform].filter(Boolean).join(" · "))}</span>` : ""}</div>
-    ${progressHtml(x)}${badges || stop ? `<div class="row row-wrap" style="gap:6px">${badges}${stop ? `<span style="margin-left:auto">${stop}</span>` : ""}</div>` : ""}`;
+    ${many ? "" : `<div class="dvr-dev">${brandIcon(x.brand)}<b class="ellip">${esc(x.client || "Unknown device")}</b>${x.device || x.platform ? `<span class="faint small ellip">${esc([x.device, x.platform].filter(Boolean).join(" · "))}</span>` : ""}</div>`}
+    ${progressHtml(x)}${many ? `<div><div class="stat-label">${plays.length} viewers</div><div class="viewer-list">${plays.map((d) => viewerHtml({ c: { name: d.client || "Unknown device", device: d.device, platform: d.platform, ip: d.ip }, d })).join("")}</div></div>` : ""}${badges || stop ? `<div class="row row-wrap" style="gap:6px">${badges}${stop ? `<span style="margin-left:auto">${stop}</span>` : ""}</div>` : ""}`;
 }
 function dvrWhen(t) {
   const d = new Date(t * 1000), time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

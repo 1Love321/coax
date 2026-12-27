@@ -58,7 +58,7 @@ def _at_fastchannels(provider, address):
 
 def public(url):
     """Whether an address a source gave is one on the public internet."""
-    from app.plexserver.server import _local_host
+    from app.netguard import _local_host
     return url.isascii() and url.lower().startswith(("http://", "https://")) and not _local_host(url)
 
 
@@ -104,7 +104,7 @@ def _listed(segments):
 def _stands_alone(provider, body):
     """True for a DASH manifest that means the same served from coax: every address in it is complete, on the public
     internet and not FastChannels'."""
-    from app.plexserver.server import _local_host
+    from app.netguard import _local_host
     from app.providers import fastchannels
     try:
         root = ET.fromstring(body)
@@ -233,6 +233,7 @@ class Relay:
         self._cookies = {}        # where a WARP play's stream is from -> [last used, its cookie jar]
         self._plays = {}          # (user, device id or address) -> the play
         self._sources = {}        # (user, device id or address, channel, system) -> (until, the stream it started with)
+        self._failures = {}       # a line about a failure -> until when it is not logged again
 
     def source(self, play, sources, starts):
         """Which of the streams in `sources` a play gets: the first when it starts, then always the same. None when that
@@ -246,6 +247,16 @@ class Relay:
                 return None
             self._sources[play] = (now + SOURCE_FOR, source)
             return source
+
+    def is_news(self, line):
+        """Whether the log has not had this line in the last minute: a player asks again every few seconds."""
+        now = time.monotonic()
+        with self._lock:
+            self._failures = {k: v for k, v in self._failures.items() if v > now}
+            if line in self._failures:
+                return False
+            self._failures[line] = now + 60
+            return True
 
     def manifest(self, provider, found):
         """The source's manifest address, to redirect the player to: only ever one on the public internet. Or the

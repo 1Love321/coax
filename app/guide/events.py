@@ -1732,11 +1732,15 @@ def _stream_name(ref):
 # ----------------------------------------------------------------------
 
 def main_ref(config, ch):
-    """The channel's main stream ref: the first one not disabled and not on a provider switched off, or None."""
+    """The channel's main stream ref, as saved: the first one not disabled and not on a provider switched off, or
+    None. A tuner channel is on or off by the path in use; its group tags are those of the ref saved."""
     from app.guide import output
     off = output.off_providers(config)
-    return next((r for r in ch.get("streams") or []
-                 if not r.get("disabled") and str(r.get("provider")) not in off), None)
+    from app.providers import tuners
+    key, refs = tuners.keyer(config), ch.get("streams") or []
+    on = next((key(r) for r in tuners.route(config, refs)
+               if not r.get("disabled") and str(r.get("provider")) not in off), None)
+    return next((r for r in refs if not r.get("disabled") and key(r) == on), None)
 
 
 def stream_in_event_group(provider, stream):

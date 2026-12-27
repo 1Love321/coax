@@ -22,7 +22,7 @@ web UI with no build step. All state is one folder, `/data`. Runs as uid 1000. I
 ```
 app/
   main.py            entry: load config, start hub, feed health, DVR sync, guide index timer, sports index timer
-                     (start_sports), backups, cleanup, scheduler, HTTP
+                     (start_sports), tuner signal reader, backups, cleanup, scheduler, HTTP
   config.py          /data/config.json: defaults, migration, validation, atomic writes, ConfigStore.update(mutate)
   server.py          HTTP: /stream, /output (M3U, XMLTV), /internal (engines), /api (UI), /client/v1 (coax's own
                      apps), static web UI
@@ -45,6 +45,8 @@ app/
   dvr_collections.py lineup groups as Channels DVR Channel collections, synced at the end of each Syncer pass
   dvrmon.py          Channels DVR monitoring: what every client plays, recordings, coming up, tuners, disk, and the
                      DVR page's year of history (dvr-history.jsonl); see "Channels DVR monitoring" below
+  tunersignal.py     antenna signal figures of the tuners coax plays (/dvr/activity or the tuner's /status.json), the
+                     idle ones from /lineup.json, 7 days of history (cache/tuner-signal.json)
   lineupview.py      the Channels page view: what each switched-on lineup sends to Channels DVR (from
                      output.numbered, game channels included) beside what Channels DVR reports
                      (/devices), with not-sent reasons and, where a catalog gives station ids
@@ -60,14 +62,18 @@ app/
   names.py           strips provider prefixes (US|, [US], NFL| ...) from names; always on
   streamprobe.py     probes another stream's format before a Switch with transcoding off (one HLS segment or a
                      short MPEG-TS sample through fmtprobe); a different codec, resolution, frame rate or
-                     audio format is refused so the picture does not freeze
-  reports.py         problem reports apps sent, kept in data/reports until a manager posts or discards them
+                     audio format is refused so the picture does not freeze. `delivers()` is the stricter check of a
+                     backup before a signal switch (10 s: a picture size read, fMP4 and AES-128
+                     understood, placeholders and DRM fail)
+  reports.py         problem reports apps sent, kept in data/reports until a manager marks them posted or an admin discards them
   report.py          Report a problem (web/report.js): the log and the page's words for a public GitHub issue, with
-                     logins, addresses, IPs and every provider's name but FastChannels and HDHomeRun hidden
-  vod.py             video on demand: items created through Channels DVR's API, TMDB matching, labels
-  vodproxy.py        /vod/... passthrough for those files: one provider connection per play, a hub line slot
-  plexserver/        coax's own Plex server (port 32499) for on demand titles sent to Plex (WonkVOD design, MIT)
-  jellyfin.py        on demand in Jellyfin: .strm files in Movies and TV Shows folders, libraries through its API
+                     logins, addresses, IPs, the names of devices and every provider's name but FastChannels and
+                     HDHomeRun hidden
+  jellyfin.py, emby.py  Jellyfin and Emby live TV: sign-in (Jellyfin Quick Connect), API calls, state files
+  livetv.py          adds, syncs and removes each lineup's tuner and guide in Jellyfin and Emby
+  plextv.py          the plex.tv sign-in (PIN flow) for guide data from Plex; no Plex Media Server
+  netguard.py        fetches from public addresses only (DRM relay, recorder, watch)
+  ffvideo.py         ffmpeg video filter and encoder helpers (watch.py)
   tz.py              time zone (Settings, else TZ, else UTC)
   xcapi.py           Xtream Codes output: player_api.php (live only), get.php, xmltv.php (the lineups' guides merged,
                      each channel once), /live/<u>/<p>/<id>.ts. Every lineup switched on, first lineup wins. Login:
@@ -97,6 +103,7 @@ app/
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
+    gpu.py           which encoder: VAAPI, NVENC or the CPU, and when to check again
     quality.py       quality limits: the steps under a limit, and Viewer, which picks one from the writes to the viewer
     fmtprobe.py      reads the provider's format (codecs, resolution, frame rate, bitrates) for the Status card
   guide/
@@ -120,23 +127,28 @@ app/
     plexjob.py       after a guide refresh, finds each channel's Plex station (cache/plexmatch.json) while
                      plex_guide is on; guide.plex_key on a channel is a station set by hand and wins
     zap2it.py        Gracenote's free listings grid by station id, stored per lineup, filled in the background
-    plexaccount.py   Connect to Plex, the one Plex sign-in: keeps the token for the guide and, where coax serves
-                     the Coax server, sets it up (App._plex_setup); works without PLEX=1
+    plexaccount.py   Connect to Plex, the one Plex sign-in: keeps the token for the guide
   sports/            Sports page: the sports index (cache/sports.db) of today and the next 7 days. taxonomy.py
                      (fixed sport labels, source sport and league names onto them), sources.py (ESPN and
                      TheSportsDB days as normalized games), justwatch.py (JustWatch Sports, per country),
                      index.py (refresh, merge into canonical leagues, teams and games; tree, league, team,
-                     games, search)
+                     games, search). airs.py: which of the user's own channels list a game (Channels DVR guide and
+                     XMLTV, two-team games), whose streams lead its game channel (channels.py;
+                     then confirmed sources, then network-name guesses)
+                     and which have the game or something else on (own_shows): match.find puts the first ahead
+                     and drops the others when only the network matched. match._names_game reads a program: this game, two others, or not settled
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
+                     tuners.py (one path per antenna tuner channel: through Channels DVR while it is on and has it,
+                     else direct; `route`, `keyer`, `dvr_url`, `all_off`, `unique`),
                      fclog.py (the reason for a failed channel in FastChannels' log, as a fixed sentence),
-                     vod.py (movie and series lists, episodes, title cleanup, M3U VOD split), hdhomerun.py (a
+                     m3u.py also keeps movie and series entries out of the live catalog), hdhomerun.py (a
                      tuner's /lineup.json, DRM channels left out, one group), dvrhdhr.py (the same tuner read
                      through Channels DVR /devices, played via DVR stream.mpg; auto-provisioned id dvr-hdhr by
                      channels_dvr.sync_hdhr_provider). The order of config `providers`
                      is the provider priority (Auto-match order, Smart Standby's top-priority main)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
                      login.html/login.js, link.html/link.js (a TV's code is typed there; vendor/qrcode.mjs draws its QR code),
-                     popover.js, app.css, pages/{channels,guide,sports,ondemand,status,lineups,users,providers,settings,logs}.js,
+                     popover.js, app.css, pages/{channels,guide,sports,status,lineups,users,providers,settings,logs}.js,
                      pages/lineupview.js (the Channels page lineup-view helpers, including planUseFirst and
                      gridRowHtml; channels.js imports it, it is not a page), pages/watch.js (the browser player),
                      pages/watchpage.js (the Watch tab)
@@ -157,8 +169,7 @@ mode gracenote|xmltv|none, station_id, xmltv_id, ...; one source only: `config.o
 drops the XMLTV id beside it, on every load and save; new channels start as gracenote with the provider tvg-id
 as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `lineups`
 (id, name, guide source, channel ids, sort, start_number, enabled, DVR options), `xmltv_sources`, `gracenote.regions`,
-`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true; saved by an admin only, kept through a restore; `home_device_admin` has no switch and is read only by `auth.migrate`, at startup or a restore, as the default user's first role, and ignored after), `plex` (`enabled` false, `port` 32499, `identity_dir` `/plex-identity`, `identity_url` ""
-and required when enabled; `PUT /api/config` merges it like `server`; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
+`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true; saved by an admin only, kept through a restore; `home_device_admin` has no switch and is read only by `auth.migrate`, at startup or a restore, as the default user's first role, and ignored after), `plex` and the other video on demand settings (kept and validated, unused since VOD was removed; `PUT /api/config` ignores a `plex` block; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
 suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), `sports.game_limit` (100: the game channels one local day of
 coax's time zone may hold, `guide.limit`; the Sports page's box calls `POST /api/sports/limit`), per provider `event_groups` (group name -> `{kind: slots, zone}` or
@@ -212,7 +223,10 @@ their last-seen time on the next start).
 ## Request flow
 
 1. Channels DVR reads `/output/m3u/<lineup>.m3u` (stream URLs `/stream/<uuid>.ts`, Gracenote ids, logos) and
-   `/output/xmltv/<lineup>.xml`.
+   `/output/xmltv/<lineup>.xml`. A channel (game channels included) whose stream the hub would tune (enabled, by
+   `tuners.stream_rank`, blocks ignored so the address stays put) is a tuner
+   Channels DVR has is never HLS-served and gets the DVR's own `stream.mpg` address there instead (`output.direct_url`, `tuners.dvr_url`),
+   whatever Transcode says. Every other output, `/livetv/<lineup>.m3u` included, keeps coax's address.
 2. A tune hits `/stream/<uuid>.ts` (`server.h_stream`). `Hub.tune()` picks the channel's streams in order
    (`Hub._candidates` skips disabled refs; blocked streams last), takes the first line with a free slot
    (per-line and provider-wide limits; a line released in the last 5 s is used last; a FastChannels channel the
@@ -294,11 +308,32 @@ own while the DVR is connected:
   and tsloop reaches every stream by its own tuned route. `_failover_plan` lists the channel's candidates
   with `reach` (same format; for TS also the same route); `backup_urls`
   gives the engine the playing stream plus the reachable ones ranked before the first it cannot reach, so the
-  channel's order holds across engines. When the engine logs "no backup stream ... staying on this feed" (or a
+  channel's order holds across engines. A tuner stream is reachable only by a transcoding engine
+  (`own.tc_preset`). A game channel is sorted by its stored order, not provider type, group or score
+  (`_stream_rank`); blocked and failed streams still go last. When the engine logs "no backup stream ... staying on this feed" (or a
   backup it was still trying then stops answering), `_engine_stuck`, transcoding only, marks the old stream bad
   and switches to that first unreachable stream the way Switch does (old line held until the engine is dead,
   `COAX_NEWSTREAM`, no backoff); a stream with no address (`NoAddress`) is marked bad and the next is tried. It
-  charges `dead` only when no failed line already did, then `switched`. One switch at a time (`auto_switching`).
+  charges `dead` only when no failed line already did, then `switched`. One switch at a time (`auto_switching`);
+  a stuck call that arrives during a signal check is replayed if that check moves nothing.
+- **Antenna paths** (`providers/tuners.py`). Config is never edited to change a tuner's path. Saved refs stay as the
+  user has them; routed refs (`tuners.route`, a copy) are what tune, failover, health, marks and Switch key on
+  (`hub.channel_of`, `Hub._path`; a session keeps the ref it tuned if Channels DVR goes on or off under it).
+  `events.main_ref` picks by the routed path but returns the saved ref, so its provider group tags apply, and channel
+  numbers read saved refs. A routed pair is disabled only when every saved ref of it is. A direct provider is routed
+  only once its catalog holds a `device_id`, and not while it is switched off. A saved
+  tuner catalog without one is read once at each start, also with refresh off (`scheduler._unnamed_due`).
+- **`tc_preset` is the one transcoding flag** (the plan, `passthrough_locked`). `_tc_preset`: the global preset,
+  else `1080p60` for a tuner, `transcode_input` or a quality limit. A session that has sent transcoded video keeps
+  transcoding after any switch. A tuner that refuses with an HTTP error before any video (tsloop's "refused with
+  HTTP") is not charged to Smart Standby.
+- **Signal** (`tunersignal.py`, its own thread, every 5 s for the tuner streams coax plays; it reads
+  `/dvr/activity` itself). Bad: symbol quality under 90 three times running, 0 twice, or the DVR's
+  `recent_signal_err_pct` 20 or more twice; strength and quality never count. `Hub.signal_bad` acts only once the
+  playing stream has sent video, never on a hand-picked stream. `_engine_stuck(bad_key=)` takes the first enabled,
+  unblocked, not recently failed other stream that `streamprobe.delivers` shows video from, read on a line with no connection (or
+  `max_streams` 2 or more with room; a tuner or a plain FastChannels line may be in use), held and handed to `switch`. Then `dead` and `switched` are reported. With no
+  such backup it stays and waits `SIGNAL_RETRY` (60 s). Each session of a channel is judged on its own.
 - **Catalog and guide calls** (`player_api.php`, `xmltv.php`, Test) use an idle line: `xtream.first_line` asks
   `Hub.busy_lines` (wired in `main.py` through `xtream.BUSY_LINES`) and takes the last idle enabled line, the
   first line only when all are busy.
@@ -368,7 +403,9 @@ threads). `hlsloop.py` is the recommended path.
   both engines). **Passthrough** (that is its name; do not rename it to "remux") is `-c copy -copyts`, no GPU.
   Transcoding: whole chain on the GPU (VAAPI `-hwaccel vaapi`, `deinterlace_vaapi`,
   `scale_vaapi`, `h264_vaapi`; NVIDIA CUDA decode, `bwdif_cuda`, `scale_cuda`, `h264_nvenc`), falling back to CPU
-  decode (`GPUDEC`) if GPU decode fails. Audio goes through `aslots.Feeder` (in `put()`): it rewrites the PMT so
+  decode (`GPUDEC`) if GPU decode fails. `gpu.py` finds the GPU, for both engines and `watch.py`: checked again every
+  15 minutes (when a stream starts) if there ever was one, else only when coax starts (`startup()` in `main`).
+  Audio goes through `aslots.Feeder` (in `put()`): it rewrites the PMT so
   the provider's audio tracks are replaced by fixed inputs, one per exact decoded format (`aslots.SLOTS`:
   AC-3 2.0/5.1/1.0/5.0, E-AC-3 2.0/5.1, AAC LC 2.0 48/44.1 kHz, 5.1, mono, HE-AAC 48/44.1, HE-AAC v2, MPEG audio
   2.0/mono, LATM, DTS 5.1; PIDs 0x1FC0+), cuts the chosen track into frames (`aframes.frame`) and sends each to
@@ -427,7 +464,7 @@ threads). `hlsloop.py` is the recommended path.
   - The step survives an engine restart in the state file (`q`: step, wait, failed step; only with the same limit); a new connection starts at the top.
   - HLS (`/stream/<uuid>.m3u8` and everything under it) is the source's own video, so a limited request gets 404 and the
     client API lists the channel as `ts`.
-  - Not limited: *Watch* (`watch.py` copies the picture into one MP4, whose size cannot change at a step) and on demand.
+  - Not limited: *Watch* (`watch.py` copies the picture into one MP4, whose size cannot change at a step).
   - Captions in the picture pass every step. `deinterlace_vaapi` at one frame per field doubles them, so a limited stream
     drops the second copy (`sidedata`).
 - **Provider format:** `fmtprobe.py` reads the incoming stream once per stream and the engine logs
@@ -521,9 +558,11 @@ Keeps each channel's saved stream order stable and good, acting only on real tro
 - `problem(ch, key, kind)`: `placeholder` blocks at once (`INSTANT`; HLS emits it only after a 60 s ended
   playlist, TS on a `black.*` redirect); `desync` is also in `INSTANT`, `TEXT` and `RANK_W` but nothing
   produces it since 1.0.5-3; `drm` (hlsloop `drm_key`: most segments of a playlist read have a key that is not
-  plain AES-128; logged once per stream with its ref, and the hub blames only a ref it knows) blocks at once, and on
-  FastChannels the hub also calls `fastchannels.mark_drm` off the log thread (a week, cleared by `_forgive` on
-  Unblock or Undo of a live block; `list_channels` reports it as FC's own DRM flag from the next catalog refresh);
+  plain AES-128; logged once per stream with its ref, and the hub blames only a ref it knows) blocks at once. On
+  FastChannels the hub first calls `fastchannels.mark_drm` off the log thread: a stream a DRM bridge lists though FC does
+  not flag it (`bridge_spare` in the state) moves to that bridge and is not blocked. The mark lasts a week, and `_forgive`
+  (Unblock or Undo of a live block) clears it unless the stream is at a bridge; a refresh that first finds a bridge route
+  (`new_bridged`) ends the stream's `drm` block (`lift_drm`), and so does the mark's own move; DRM a bridge itself sends blocks as `bridge_drm`, which neither ends; `list_channels` reports it as FC's own DRM flag;
   `handoff` leaves out streams found DRM in the last `DRM_REST` (10 min) on every path (`not_drm`, `drms`); `frozen`/`novideo` (the hub's own restarts) are recorded
   for ranking only and never block on their own (since 1.0.4-1); `dead` (a stream failed and another took over,
   confirmed by `switched()`) blocks on the 3rd within 6 hours. Absorbed problems (stalls, keepalive) are never
@@ -610,9 +649,16 @@ answers 409 `{clash: {name, items}}` (`POST /api/lineups/<id>/collections`); the
 
 ## Channels DVR monitoring (app/dvrmon.py)
 
+Channels DVR connects to itself for a playlist channel at its own tuner address (`output.direct_url`) and lists that as one more
+viewer: `Monitor._drop_own` leaves it out (Status and history) and gives its signal to the plays it feeds. `tuner_of`
+(`main.dvr_tuner_of`) says which playlist channels those are.
+
 Status shows one card per coax session and puts the DVR's live plays of that channel on it (`joinPlays` in
 status.js): `h_dvrmon_get` adds `coax_id` from `viewers.channel_of` (the number-to-channel map `dvr_watchers`
-reads), and each viewer row carries the play's badges and Stop. Plays that are no coax session keep their own card.
+reads), and each viewer row carries the play's badges and Stop. A play of a tuner source joins the session playing
+that tuner channel. Plays that are no coax session get a card per channel (`groupPlays`). `_viewer_plays` drops the
+`6-stream-` connections that are the DVR's or coax's own, and `_dvr_plays_itself` keeps the DVR's viewers off a coax
+session of a channel (game channels included) the DVR plays from its tuner. Each tuner play carries the activity's `tuner.signal`.
 
 `main.start_dvrmon` runs `dvrmon.Monitor` while `channels_dvr.url` is set: every 10 s it reads `GET /dvr` (the
 `activity` map: live, file playback, web player and `0-job-<id>` recording lines; `disk`) and `/dvr/activity` (stream
@@ -903,7 +949,7 @@ coax's `/stream` like a TV (so it holds a line as a tune does). `app/watch.py` p
 MPEG-TS for VLC.
 
 Line order: a DVR tune, a recording, a line move or a hand switch that needs a line stops a watch first
-(`Hub._evict_watch`, reason "taken"), then an on demand play (`_evict_vod`). A watch waits up to 3 s for another watch
+(`Hub._evict_watch`, reason "taken"). A watch waits up to 3 s for another watch
 of its provider that is stopping.
 
 Routes: `GET /api/watch` (`row`, the feed by what it is, `provider` and `stream_id` or `device` and `number`, found
@@ -949,204 +995,6 @@ the sports, regions and countries (`index.countries`, `regions.region`) and the 
 goes through `server.sports_game`: listed fields only, each stream source cut to provider, provider_kind, name and why.
 Stream ids, URLs and credentials never reach the browser.
 
-## Video on demand (app/vod.py, app/vodproxy.py, app/providers/vod.py)
-
-- **Catalog.** Xtream: get_vod_categories/get_vod_streams/get_series_categories/get_series into
-  `cache/vod-<pid>.json` plus a small `vod-<pid>-groups.json` summary the Providers dialog reads. The Library
-  never keeps the full list in memory (137k movies parse to about 200 MB); the On demand page keeps a slim index
-  (`app/ondemand.py`, below). Episodes come from one get_series_info per series in Add all groups and per
-  hand-picked show, cached by `last_modified` in `vod-<pid>-episodes.json`, paced, five failures in a row end the run, an
-  empty answer is a failure (panels answer empty when they throttle). M3U: `m3u_split` moves video files and
-  `/movie/` `/series/` addresses out of the channel catalog; `S01E02`/`1x02` names are episodes.
-- **Preview.** `POST /api/ondemand/preview` {provider, add_all: {kind, group, on}} or {provider, available:
-  {movies, series}} answers `leaving` and `joining` (titles, movies, shows, episodes where known, shows not read yet),
-  copy by copy (`ondemand.difference`); every Add all and Providers confirm shows these numbers. Episode counts:
-  `ondemand.Episodes` (Xtream episode cache, M3U catalog; one per positive season and episode).
-- **Removals yield.** `_drop_missing` and `remove()` delete in `REMOVE_BATCH` (500) batches and raise `_Preempted`
-  when any provider has new picks; new hand-picks are created first in `_publish`, before the full Stream File
-  rewrite and the removals.
-- **Choices.** `provider.vod`: `movies`/`series` = groups made AVAILABLE on the Providers page (catalog only,
-  nothing goes to Channels DVR for that); `all` = Add all groups (every title, now and later); `picks` = hand-picked
-  title ids (`movies` ids, `series` ids). `config.fill_defaults` turns a vod without `all` (written before the On
-  demand page) into Add all for every available group, so an upgrade changes nothing; `library` is ignored.
-  Helpers in `app/vod.py`: `selected`, `add_all`, `picks`, `materialize` (writes the implied `all` out before any
-  edit), `quality` (DV/4K/HD from the provider's labels, else HD).
-- **Plex choices.** Beside `all`/`picks`, `plex_all` (groups) and `plex_picks` (title ids) say what coax's Plex
-  server lists; a title is in Plex when its group is in `plex_all` or its id in `plex_picks`, available groups
-  only. No implied default (an older config sends nothing to Plex). Helpers `vodlib.plex_all`/`plex_picks` (sets;
-  `app/plexserver/library.py` reads them). Nothing is imported for Plex, so the Channels DVR `Library` never reads
-  them, and a Plex change never calls `request()`. `ondemand.Choices(provider, dest)` reads either destination;
-  `tidy`, `apply`, `set_add_all` take `dest`; `apply_availability` prunes both. Channels DVR slows down badly with
-  tens of thousands of titles (every movie request walks its library): Plex is the recommended destination for
-  big groups, and every Channels on demand description says so.
-- **Plex server (`app/plexserver/`).** `library.py` makes two sections, Movies (`MOVIES_SECTION` 100) and TV Shows
-  (`SHOWS_SECTION` 101), of every provider's titles; a title's groups are Genre tags (`tags`, cleaned names), so the
-  `/genre` menu and filter list them. One title per title, language and tier (`vodcat._title_key` plus
-  `copy_language` plus `copy_tier`, order `TIERS` hd, 4k, dv): tiers are separate titles with their own watched
-  state, so the owner picks by title; a 4K title's Media is titled 4K (4K Dolby Vision, `DOVIPresent` on DV).
-  A better duplicate of one title, language and tier replaces the file but keeps the oldest copy's ratingKey
-  (`first_id`), and left-out copies' keys and parts map to the title in `by_key`. Timeline and scrobble store
-  view state under the title's own ratingKey, and
-  Continue Watching reads only those. The sidecar's control
-  libraries are the keys, matched by title only ("Coax Movies" grants every movie section, "Coax TV Shows"
-  every show section, `auth.grant_of`; never by positional section id); the
-  facade asks the library for each section's kind. `connect.py` is Settings' Connect button: a plex.tv PIN under
-  the install id in `<data>/cache/plex-client-id`, then (user token, not kept by this class) claim, FriendlyName
-  "Coax", the missing control libraries. The button runs `app.guide.plexaccount.Account`, a Connector that keeps
-  the token for the guide first and then calls this setup where coax serves a Plex server; Disconnect forgets the
-  token, and a sidecar marked disconnected gives the guide no token (`plexguide.sidecar_token`). The marker
-  (`<data>/cache/plex-disconnected`) holds the machine id, and a second line `listed` when Disconnect ran without
-  the Plex server and so could not delete the device on plex.tv: a later Disconnect with the server deletes it (a
-  refused token means it was removed by hand), and Connect claims a marked machine again unless it is `listed`
-  and plex.tv still lists it.
-  `metadata.py` matches every Plex title on metadata.provider.plex.tv with the sidecar's
-  own token (TMDB id, else title and year; 4 at once, backoff on 429/5xx, a miss retried after 7 days) into
-  `<data>/cache/plex-metadata.json`; the library merges it (pictures as `/photo/coax/poster|backdrop/<key>`, so apps
-  refetch) and asks for what apps open first. Episodes keep provider data. `/api/plex/status` adds `connected`,
-  `sections` and `metadata`. `COAX_PLEX_VOD_BASE` and `COAX_PLEX_DEBUG` are test-only.
-- **Plan.** `plan()` files Add all groups first exactly as before (one copy stands for a title two of them list,
-  labeled with both groups), then hand-picks of available groups. A pick an Add all group already carries is the
-  group's. A pick of another copy of a title already planned is a second copy, folder `<Title (year)> - <group>`
-  (numbered if needed), labeled with its own group. `Plan.picked` (paths and show ids created first),
-  `present` (`m:<id>`/`s:<id>` -> path or group id), `picked_keys`, `folders` (show id -> episode path prefix).
-- **Order and preemption.** `_publish` creates hand-picks first, then the rest with `preemptible=True`:
-  `request(pid, urgent=True)` (Save, Add all off, a Providers save) puts the provider in `_urgent`; a running
-  `_create` or episode loop of ANY provider stops between items and raises `_Preempted`, `sync` requeues it (not an
-  error, no `last_sync`), and `run_once` starts over with urgent providers first. Picked shows
-  sort first and their episode lists are read before the publish. `_note_present` records `present` (keys in
-  Channels DVR) and `where` (pick key -> path or show folder) in vod-state.
-- **Deletions.** `_respect_deletions` (each sync, before planning, at most `DELETION_CHECKS` 300 picks in turn):
-  a pick whose DVR file reads `Deleted` or 404, or a picked show whose `GET /dvr/groups/<id>` reads `Deleted` or
-  404 (never judged by its episodes: deleting each episode after watching keeps the show), leaves `vod.picks` and
-  the state (never re-added; picking it again adds it afresh). Unknown answers keep the pick, and when most picks
-  checked are gone at once (3 or more, over half) nothing is dropped: that is another DVR, not deletions. Add all
-  titles keep the old rule (the state keeps their id, so coax never re-creates them).
-- **Places.** `plan(keep=where)`: picks already in Channels DVR keep their path or show folder and are placed
-  first, so picking another copy never moves the one that is there. Copy names trim the title to 120 bytes so the
-  group and a number always fit.
-- **Library.** `Library.sync` writes one `.strm` per title under `/imports/Movies/.coax/<pid>/` and
-  `/imports/TV/.coax/<pid>/<Show>/Season NN/` holding `<base_url>/vod/<pid>/<m|e>/<id>.<ext>` (never the
-  provider's URL). The dot matters: Channels DVR's scanner skips any folder starting with `.` (`shouldSkipDir`),
-  so it never imports them (it takes about 2 s a title, serially). coax creates each item itself with the
-  undocumented restore call `POST /dvr/files` (one File JSON; `?multi=1` takes an array but answers only `true`):
-  `ImportPath` `Imports/Movies|TV`, `Path` relative to it, `GroupID` = `ImportGroup` (`movies`, or the show's
-  group id `coax-<pid>-<series id>`, which the first episode creates), `VideoURL`, `CreatedAt`, `VisibilityMode`,
-  and an `Airing` that must have `Source`, `Title`, `Time`, `Duration` and `Channel` (else 400 `invalid file`).
-  No lookup runs in the call. A new show's first episode goes alone, then `PUT /dvr/groups/<id>` names it (Name,
-  Summary, Image, FanArt, Genres, ReleaseYear, ReleaseDate, Categories). `cache/vod-state.json` keeps
-  `files` (path -> DVR id), `groups`, `hidden`, `hidden_shows`, `todo`, `retry`, `present`, `where` and `src`
-  (path -> the provider title it plays, `m/<id>.<ext>`: a path that comes to play another title gets a new item;
-  a 1.0.8 state without it is never recreated). The files must stay: the
-  DVR's import prune deletes an item whose file is missing, and `DELETE /dvr/files/<id>` removes the file too.
-  Removed titles: `DELETE` then `PUT .../permanently_delete` per item, `DELETE /dvr/groups/<id>` per show, never
-  a DVR-wide prune. Every write to Channels DVR (POST/PUT/DELETE) waits in `WriteGate` (2 at once, at most 4;
-  a write over 12 s or a 503 halves it and rests 15 s): more at once only queue there and stall the apps. An add
-  with no answer goes to `state["uncertain"]`; `_adopt()` reads the ids handed out since and takes in a match by
-  path, never adding it twice. Labels: `plan()` gives each title `meta["labels"]` ("Provider · Group" for every group it is
-  in; an episode, its show's), sent as the item's top-level `Labels` on create. `_labels()` updates the rest with
-  GET then PUT of the whole item to `/dvr/files/<id>` (a partial body fails), adding and removing only the labels
-  coax set (`state["labels"]`, file id -> list), so the user's stay. Query them in a Smart Rule as
-  `labels="Provider · Group"` (quoted). No collections or Personal Section: `_drop_collections()` deletes the ones
-  an earlier version made (by the ids in `state["collections"]`/`state["section"]`) on the first sync; a 20,000-title
-  collection opened slowly. The earlier scanned layout (`Movies/coax/<pid>`,
-  `TV/coax/<pid>`) is taken out once (`_migrate`: its items found by path in `/api/v1/movies|episodes`).
-- **TMDB matching.** A `vod-match` thread works through `todo` (`MATCH_WORKERS` 4 at once, shows first): a movie
-  with the provider's TMDB id gets `PUT /dvr/files/<id>/matches/tmdb/movies/<tmdb>`; without one, `GET
-  /dvr/files/<id>/matches/tmdb/movies` (searches the item's title and year; `?q=` is a raw query) and
-  `best_match` (same name, year within one). A show: `GET /dvr/groups/<id>/matches/tmdb?q=<name>`, then `PUT
-  /dvr/groups/<id>/matches/tmdb/<tmdb>` with the search result as the body (`{"id": N}` at least; no body is
-  400), which fills every episode; the group's own Summary/Image come from the result via `PUT /dvr/groups/<id>`.
-  A match is about 1 to 2 s of the DVR's own lookups; an error retries after 10 minutes, "no match" is final.
-  Runs on Save and every `refresh_hours`; a provider switched off pauses.
-  Order within a sync: movies and shows with cached episodes are published first,
-  then episode lists newest `last_modified` first in batches (`BATCH_SERIES` 300 or `BATCH_SECONDS` 600, each
-  published at once) within `EPISODE_BUDGET` (30 min); series left over set `continue_at` (15 min, or 1 h after
-  throttling) so the next sync comes before the daily refresh.
-- **Playback.** `Plays` keys a play by (client IP, provider, title), takes a hub slot (`Hub.vod_hold`, a `VodHold` in
-  `_slots`), and passes bytes through untouched. Nothing in it names a player: every rule goes by the shape of the
-  reads and what the app reports. One fetcher thread per play (`_fetch`) holds the one provider connection and moves it,
-  closing the old one first, between `Want`s (one per request):
-  - `_pick`: small reads (under `SMALL_PIECE`) and playback take turns when both wait (`SMALL_SLICE` 1 s, `BIG_SLICE` 4 s).
-    Bytes go to every want at the connection's position. A want's bytes are limited (`PIECE_HOLD`, `AHEAD`), the play's
-    too (`PLAY_HOLD`, the stalest unread want given up). The first 8 MB (`HEAD`) is kept and a want takes from it.
-  - Strays: a closed read away from byte 0 of a title with no play is `stray`. It waits `STRAY_WAIT` (4 s) with no line
-    and no connection, joins a play of the title that begins, and is refused `STRAY_STATUS` (410) once the same player
-    (address and User-Agent) plays another title (`_elsewhere`) or its viewer backed out (`_backed_out`). A large piece of
-    a title really played with no stop report is a refill (`_refill`). A fresh open first ends that player's strays,
-    connection closed, and rests its other titles (`_leave_others`, `Play.rest`).
-  - The line (`Play.keeps_line_for`): a stop report ends the named title at once (`stopped_title`, `stop_idle(files=)`,
-    `Transcoder.stop_titles`); 8 s (`LINGER`) when the app reported a pause (`app_paused`), when coax's converter reads
-    it, or at most a probe's worth was read; else 45 s (`LINGER_READING`, longer than a player's refill gap). A read left open
-    gives its line back too (`Play.park`) and the next bytes take one (`_take_line`).
-  - The provider: a connection silent for `STALL_READ` (5 s) is cut and reopened at the same byte, uncounted as a failure;
-    failures are cleared only by bytes delivered; busy answers retried 10 s and logged at info. Only explicit ranges go
-    upstream (some CDNs answer 500 to `bytes=-N`). A closed read near the end fetches what it asks; a read to the end of
-    the file fetches and keeps the last 4 MB (`TAIL`).
-  - `_player_gone` ends a want its player closed (over TLS, anything readable is the close).
-  `Hub.open` stops a VOD play (2.5 s at most) when every line is busy: tunes and recordings win. `Plays.status()` feeds
-  `/api/status` `vod_plays` (one Status card per play holding a line, not coax's own reads; a conversion shows its encoder).
-  `vodproxy.py`'s constants carry the reasons.
-- **Plex first plays and conversions (`app/plexserver/`).** Browsing reads no file. `h_queue_create` reads a title's facts
-  (`Facts.read_before_play`, 8 s at most, failures retried after 60 s), because Plex for Apple TV asks for a conversion of a
-  file the queue says nothing about. `plex.convert_old_formats` (off by default): `transcode.old_format` converts anything not
-  in `LEFT_ALONE_VIDEO` and `LEFT_ALONE_CONTAINERS`, listed on the Settings page and in the README: the decision says convert and
-  `_steered` points `Part.key` at the conversion. Such an app gets a whole-title HLS video (`wholeTitle=1`, `whole_playlist`,
-  `_whole_segment`, forced keyframes every `SEGMENT`, no LIVE badge, idle `WHOLE_IDLE` 45 s). An app's own conversions are
-  growing playlists and it seeks with a new start. Every conversion reads at 2x after a 30 s burst (`READ_RATE`, `READ_BURST`),
-  tries the GPU end to end, then CPU decode with GPU encode (`*_upload`, first for anything but H.264 or HEVC), then the CPU. An HLS run after an
-  earlier one carries on its clock (`run_at`), and one that died or ended well short of the title starts again at the next request.
-- **On demand page API (app/ondemand.py, server `h_ondemand*`).** `Catalogs`: per provider a list of slotted
-  `Title`s (kind, id, name, year, groups interned, quality, search text, added, hash of the plan's file name for
-  duplicates) newest first, rebuilt when `vod-<pid>.json` changes (mtime, size), one build at a time per provider
-  (172k titles: about 3 s, 81 MB). Search: NFKD without accents, lower case, no punctuation, no leading
-  The/A/An, every word must appear in "title year". `GET /api/ondemand` (groups with counts, Add all, picked, in
-  Channels; library status), `GET /api/ondemand/titles` (`view` catalog|content, `kind`, `provider`, `group`,
-  `q`, `filter` duplicates|pending|picked|add_all|draft|chosen|not_added|in_channels (duplicates counted across every provider, a title's copies together A to Z), `offset`, `limit` <= 500, `keys=1` for
-  select all matching: Add all titles are never selectable), `GET/PUT /api/ondemand/draft` (`/data/ondemand-
-  draft.json`, `rev`, 409 on a stale rev, `tidy` drops changes the provider no longer allows, with notes; answers
-  carry `duplicates`), `POST /api/ondemand/save` (applies adds/removes to `vod.picks`, clears the draft, `request(
-  urgent=True)`), `POST /api/ondemand/add-all` (applies at once after the page's confirm; on absorbs the group's
-  picks; drops unsaved changes inside the group). The Providers save (`PUT /api/providers/<id>/vod`) sets
-  availability only and prunes `all` and `picks` (and `plex_all`, `plex_picks`) of groups made unavailable.
-  Destinations: the draft file holds `pending` (Channels DVR) and `plex` (same shape); `PUT` without `plex` keeps
-  the stored Plex changes; Save applies both (answer adds `plex_added`, `plex_removed`) and requests a Channels DVR
-  sync only for `pending`. `add-all` and `preview`'s `add_all` take `dest` (`channels` default, or `plex`). Rows
-  carry `plex_via`, `in_plex`, `plex_pick`, `plex_draft`; the frame's groups carry `plex_all`, `plex_picked`,
-  `in_plex`, and the frame has `plex.enabled`. The Content view lists titles chosen for either; filters `picked`,
-  `add_all`, `draft`, `chosen`, `not_added` cover both, `in_plex` is Plex's, the rest are Channels DVR's.
-  `keys=1&dest=channels,plex` skips only titles every listed destination carries by Add all (`dest` defaults to
-  channels, the old answer).
-  Jellyfin is the third destination, the same way: `jellyfin_all`/`jellyfin_picks` (helpers
-  `vodlib.jellyfin_all`/`jellyfin_picks`), draft key `jellyfin` (`ondemand.DRAFT_KEYS`; `Draft.write_dest`), Save
-  answers `jellyfin_added`/`jellyfin_removed` and calls `app.jellyfin.request()`, `dest` `jellyfin` on add-all and
-  preview, rows `jellyfin_via`/`in_jellyfin`/`jellyfin_pick`/`jellyfin_draft`, groups `jellyfin_all`/
-  `jellyfin_picked`/`in_jellyfin`, frame `jellyfin.enabled`, filter `in_jellyfin`. `ondemand.DESTS`, `_FIELDS`,
-  `_READERS` and `LABELS` list every destination; a new one is added there.
-- **Jellyfin (app/jellyfin.py).** Config `jellyfin` {enabled, url, api_key (masked like line passwords), folder
-  (coax's mount, `/jellyfin`), jellyfin_folder (the same folder in Jellyfin, `/media/coax`)}. One thread: a sync on
-  `request()` (Save, add-all, `POST /api/jellyfin/sync`, `on_refresh`, the config listener `on_config`), when a
-  provider's `vod-<pid>.json` changes, at `continue_at`, and daily. `plan()`: per kind, every title with a Jellyfin Add
-  all group or picked from an available group, `Movies/<Title (Year)>/<Title (Year)> - <1080p|4K|4K Dolby
-  Vision>.strm` (by `copy_tier`: versions of one title) and `TV Shows/<Show (Year)>/Season NN/<Show (Year)> -
-  SxxEyy.strm` (one copy per show: HD, else 4K, else DV); a `copy_language` other than the provider's most common
-  one adds ` - <LANG>` to the title. `merge()` joins the providers' plans: another provider's movie of the same name
-  is one more version (`(<pid>)` after the label), its show of the same name is left out. Folder names `Movies`/`TV
-  Shows` (`(coax)` when taken); per-group folders and libraries of the older layout (state entries with a `group`)
-  are removed once their provider is read. `.strm` files of a provider not read in the sync (switched off, list
-  missing) are kept (`owner()`: the COAX_STRM shape, `<base>/vod/<pid>/<m|e>/<id>.<ext>`, whatever base the file carries).
-  Episodes: `episodes_for` cache first, then `BATCH_SERIES` batches within `EPISODE_BUDGET`, skipped while the
-  Channels DVR `Library.running` has that provider (`busy`); left-overs set `continue_at`. Libraries: `GET/POST/
-  DELETE /Library/VirtualFolders` with `X-Emby-Token` (and the `Authorization: MediaBrowser Token=` form), made
-  with chapter images and trickplay off, `POST /Library/Refresh` at most every `REFRESH_EVERY` (300 s; a tick does
-  only the scan when that is all that is owed). `cache/jellyfin-state.json` keeps `folders` and `libraries` coax
-  made; only those are removed (libraries only while every path is under jellyfin_folder; a library of the user's
-  that already reads a folder is left to them), and only `.strm` files inside them. A provider switched off keeps
-  its files; Jellyfin switched off is a pause. `GET /api/jellyfin/status`: enabled, reachable (`/System/Info`,
-  cached 30 s), server, libraries, files, last_sync, error, running, series_left, scan_due.
-- **Episode cache is shared.** The Channels DVR sync, Plex and Jellyfin read episode lists into the same
-  `vod-<pid>-episodes.json`: `episodes_for` merges what it read into the file under a lock and drops only series
-  outside `keep` (the Channels DVR sync passes the provider's whole series list), so no caller drops another's.
-
 ## Remote access (app/auth.py, app/audit.py, server.Handler._dispatch)
 
 - Two listeners on one `App`: 7780 (`server.port`) and `TUNNEL_PORT` 7781 (`make_server(..., tunnel=True)`, started
@@ -1164,7 +1012,7 @@ Stream ids, URLs and credentials never reach the browser.
   the folder it is a 404. Only files that resolve inside that folder: a name that starts with a dot, `..` in any form, and a link
   that leads out are 404. The folder itself may be no link either. Static files go out in pieces, never whole in memory (`_send_static`).
 - `access.require_signin_at_home` (`_home_signs_in`) drops the local step for the web UI, `/api` and `/client`, never for
-  `MACHINE_PREFIXES` (`/internal`, `/stream`, `/output`, `/livetv`, `/vod`, `/hdhr`), Xtream Codes or the
+  `MACHINE_PREFIXES` (`/internal`, `/stream`, `/output`, `/livetv`, `/hdhr`), Xtream Codes or the
   HDHomeRun root. It does nothing while there is no account, and cannot be turned on then; a
   `users.json` that cannot be read refuses instead (`Users.none_made`), and sign-ins, link starts and new accounts answer 503. *Open in VLC* plays
   `/api/watch`, so it stops working with it.
@@ -1182,7 +1030,7 @@ Stream ids, URLs and credentials never reach the browser.
   Playlists for players (`/output`, `/livetv`, `/hdhr`, Xtream Codes) carry the real names whoever asks. `egress` is the
   admin's too, its three POST routes included: a provider request, login and all, goes through its endpoints.
 - On 7781, `Handler.parse_request` replaces `client_address` with `CF-Connecting-IP` when it is a valid address,
-  so Status viewers, Watch, on demand plays and the audit all see the visitor. `/internal/` is refused on 7781.
+  so Status viewers, Watch and the audit all see the visitor. `/internal/` is refused on 7781.
 - Sessions survive a restart (`sessions.json`), last 30 days from last use, and end on logout, password change, role
   change, block or account delete; the last four also end its devices and the links it approved (`Handler._sign_out`; `Links.approve` asks again, under its lock, whether the approver is signed in) (`Users.login` makes the session under the users lock only if the hash is still the one checked).
   `GET /api/auth/me` re-sends the cookie, so it too lasts 30 days from the last visit. `FailLimit`: 10 failed
@@ -1285,7 +1133,8 @@ Stream ids, URLs and credentials never reach the browser.
   (`app.pin_fails`, by address, by the account a device came from and by profile id) and link starts (`app.link_starts`) have limits of their own.
 - `pvr.stream_descs` makes a channel's `streams`, in the order of the channel's streams, the main one first: coax's
   clear stream (`hls` when `hub.channel_hls_direct`, else `ts`) at the place of the first one coax can play, FairPlay and
-  Widevine each at the place of the first FastChannels stream that has it (only what `drmrelay.addresses` accepts, so the
+  Widevine each at the place of the first FastChannels stream that has it, before the clear one of the same (bridged)
+  stream (only what `drmrelay.addresses` accepts, so the
   relay answers every address named). The address does not name the stream, so `Relay.source` keeps the one a play started
   with (in memory, 24 hours after its last question): keys of another stream fit nothing. An encrypted
   channel nothing can play has `[]`. The channel list never names the source's addresses or headers; `/client/v1`
@@ -1306,10 +1155,12 @@ Stream ids, URLs and credentials never reach the browser.
   change its route. The served video is behind the source by the reserve (`store_behind`, "behind" in the engine's state),
   and a track's playlist is held back as far (`Names._hold_back`): at the source's newest the sound started 36 s ahead of
   the picture. A track is read beside the engine's own connection and not counted on the line, as when players read it themselves, and has no reserve of its own: when the source stops, the picture goes on and the sound does not. Channels DVR reads the source's own track, not held back. The tracks are the main stream's, also after a failover.
-- With a usable WARP endpoint (`egress.warp_socks`) a FairPlay entry is followed by a second one, at home too (Tailscale
-  counts as home, and an app keeps the list it read there), `/fairplay/warp/manifest`: `drmrelay.warp_playlist` renames every web address in the source's playlists
-  (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Keys (`skd://`), certificate
-  and license are the first entry's. FastChannels stays direct everywhere else (`egress.direct_only`). HLS only: no DASH.
+- With a usable WARP endpoint (`egress.warp_socks`) a FairPlay channel has a second FairPlay entry, at home too (Tailscale
+  counts as home, and an app keeps the list it read there), after the direct one, or before it for a viewer known to be in another country
+  than the endpoint (`_abroad`: `CF-IPCountry` on the tunnel, else `viewers.describe`, which knows an address only after its first list), `/fairplay/warp/manifest`: `drmrelay.warp_playlist` renames every web address in the source's playlists
+  (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Its playlists
+  are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Keys (`skd://`), certificate
+  and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`). HLS only: no DASH.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one (with `as=json` the address in a 200). A DASH manifest FastChannels serves itself (NBC, CNN, HLN) is
@@ -1322,6 +1173,13 @@ Stream ids, URLs and credentials never reach the browser.
   manifest itself as HLS (`manifest_own`; by its code Amazon's and Hulu's Widevine). This does not wait for FairPlay's own
   manifest check: FastChannels names FairPlay for a whole source, and answers 503 for a channel that has none.
   No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key.
+- The log has one line for each step of a protected play (`_drm_step`: manifest, certificate, license), with the channel,
+  or the id of the recording, the viewer's address and app (`_log_viewer`: the name and kind the device signed in with, else
+  its User-Agent), and why one failed. A report leaves out the device's name. A name goes in without a URL or a login
+  (`_log_name`; "unnamed channel" when nothing is left). A request turned down before its stream is looked for has no line
+  (no such channel or recording, a key system the recording lacks, a broken request). What a player asks for every few seconds
+  (a DASH `manifest update`, a playlist or segment of the `stream` through WARP) is logged only when it fails, the same
+  failure at most once a minute (`Relay.is_news`).
 
 ### Recordings of protected channels (app/recordings/)
 
@@ -1359,34 +1217,21 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 `mount(el)` and `unmount()`. `api.js` holds every route. Patterns to keep:
 - `autosave.js`: the one autosave for unsaved work kept on the server (`newDraft`, `keepOnServer`): skip when the
   server has this copy, one request in flight with a queued resend, retry every 5 s with one warning, a 409 goes to
-  the page to take the server copy. The Channels page (suggestions) and the On demand page (adds and removes) both
-  use it; never copy it into a page.
-- `selection.js`: the one row-selection behavior for every list (Channels table and catalog, On demand panes):
+  the page to take the server copy. The Channels page (suggestions) uses it; never copy it into a page.
+- `selection.js`: the one row-selection behavior for every list (Channels table and catalog):
   a click on a row (not a control: `isRowClick`) or its checkbox toggles it, Shift-click a range from the last
   row clicked by key (`rangeKeys`), Space/Enter on a focused row. `keyToggle` (Space/Enter, Shift kept), `refocus`, `setPageBox`
   (partial state), `SELECT_ALL_LABEL`; a click that ends a drag (to copy text) is not a row click. Never copy it into
   a page. Exception: on the Channels table a plain row click opens the side panel; its checkbox toggles and
   Shift-click ranges by row key through `lineupview.rangeIds`, so a channel's row in another lineup never
   stretches the range.
-- On demand page (`pages/ondemand.js`): the Catalog (wider) holds the Groups list (Add all switches with confirms
-  that give title counts) on its left; Catalog and Content
-  panes paged by the server (100 a page), selection Maps per pane keyed `provider|key` (Shift ranges skip locked
-  Add all rows), the sticky draft bar (`#odDraft`), status line polled every 15 s (lists reload when the In
-  Channels count moves). Panes are CSS containers: narrow panes wrap rows (470 px) and drop First/Last (380 px).
-  Destinations: `S.pending` (Channels DVR) and `S.plexPending`, sent together (`draftText`); the Channels and
-  Plex boxes in both pane footers (`S.dests`, `localStorage` `coax.ondemand.dests`; first default Plex when
-  `plex.enabled`, else Channels) decide where Add and Remove act; Undo clears both. A row is locked only when Add
-  all carries it to both. Each group has two Add all switches (`data-dest`); the Plex confirm gives counts, no time
-  estimate. A Channels Add all or selection of `LARGE` (5,000) titles or more shows the slows-down-badly warning.
 - Guide page (`pages/guide.js`): grid and Airings from the same filters, 50 at a time while scrolling. An answer to an older
   request is dropped (`turns`), and a failed request keeps the old list, marked. At 900 px or less (`S.narrow`) the grid is a now
   and next list and the page scrolls instead of the box. Times are in coax's zone, never the browser's. After an action only
   the stream's own row is drawn again, wherever it shows (`updateRow`), and no list is asked for; a list asked for before
   the action is asked for again when it comes (`S.acted`). The grid is one Tab stop with
   arrow keys. Search and filters stay while the browser page is open (`kept`).
-- Settings page Plex card: `plex.enabled`, `identity_url` (required when on), `identity_dir`, `port` (not coax's
-  own), and a status line from `GET /api/plex/status` (`running`, `cert_ok`, `claimed`, `sections_ok`, `message`;
-  a 404 reads "not available in this build").
+- Settings page Plex guide data card: Connect to Plex and Disconnect, the sign-in for guide data only.
 - Channels page state `S`. Unsaved Auto-match suggestions (`S.pending`, checks included) are a holding area
   kept on the server: `GET/PUT /api/suggestions` (`/data/suggestions.json`, a `rev` counter, 409 on a stale
   rev, after which the page takes the server copy). `saveDraft()` runs from `renderFrame`/`refreshPendingBar`
@@ -1530,14 +1375,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   `.env` examples verbatim in collapsed blocks (`tests/test_readme_embeds.py`); change them together. `docker-compose.yml`
   also puts coax on an `egress` network it creates (`EGRESS_NETWORK`, default `coax-egress`, subnet picked by Docker);
   `docker-compose.endpoints.yml` (Gluetun and WARP SOCKS sidecars for Settings > VPN and WARP, `.env.endpoints.example`)
-  joins it as external, so coax must be up first. coax never starts or stops those sidecars. The `coax-plex` identity container
-  (`plexinc/pms-docker`, hostname Coax, admin `PLEX_IDENTITY_PORT` 33400, optional `ADVERTISE_IP`
-  override, `ALLOWED_NETWORKS` set to the private ranges: an unclaimed PMS answers "Not authorized" to
-  anything outside its own network, Docker NAT included, so Connect to Plex could not reach it; Plex also lets anyone on an allowed network in with any token, so Connect clears `allowedNetworks` and `auth.Authorizer` checks a made-up canary token every minute, clears it again if it gets in, and fails closed (503) if it still does) is off by default
-  (`deploy: replicas: ${PLEX:-0}`, no profile; `PLEX=1` starts it), so an empty `.env` still starts coax alone; in
-  the VPN file it is on its own network, never `network_mode: service:gluetun`; its
-  `${HOST_DIR:-.}/coax-plex/config` is mounted read-only into coax at `/plex-identity`. Port 32499 is
-  published on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,32499,65001`), and UDP 65001 for HDHomeRun discovery.
+  joins it as external, so coax must be up first. coax never starts or stops those sidecars. UDP 65001 is published
+  on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,65001`) for HDHomeRun discovery.
   `docker-compose.discovery.yml` and `docker-compose.vpn-discovery.yml` (Linux only, named with `COMPOSE_FILE` in
   `.env`) add a listen-only macvlan card on `DISCOVERY_PARENT` whose only address is `DISCOVERY_BROADCAST`/32
   (`arp_ignore=8`, no announce, `rp_filter=2`), so broadcast and SSDP searches reach coax; the VPN file puts it on
@@ -1577,8 +1416,10 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - The recorder fetches the source's addresses, redirects included, from public addresses only.
 - One DVR connection, one engine, one slot. Kill the engine before releasing the slot.
 - Never two connections on one provider line beyond its limit. Probes use other lines or the DVR's shared tuner;
-  the one exception is the Switch format probe, which may take a free connection on the line playing when that
-  line's `max_streams` is 2 or more (never with a limit of 1, no limit set, or no room).
+  the exceptions are the Switch format probe and the backup check before a signal switch, which may take a free
+  connection on a line in use when that line's `max_streams` is 2 or more (never with a limit of 1, no limit set, or
+  no room).
+- Config is never edited to change a tuner's path.
 - coax does not judge sound against picture; an out-of-sync feed is disabled by hand.
 - Never promote an unchecked stream; never move the order without real trouble; never rubber-band.
 - Never delete a user's stream; block it.

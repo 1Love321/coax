@@ -7,7 +7,6 @@ const PAGES = [
   { id: "channels", label: "Channels", icon: "channels", load: () => import("./pages/channels.js") },
   { id: "guide", label: "Guide", icon: "guide", load: () => import("./pages/guide.js") },
   { id: "sports", label: "Sports", icon: "sports", load: () => import("./pages/sports.js") },
-  { id: "ondemand", label: "On demand", icon: "film", load: () => import("./pages/ondemand.js") },
   { id: "providers", label: "Providers", icon: "providers", load: () => import("./pages/providers.js") },
   { id: "lineups", label: "Lineups", icon: "lineups", load: () => import("./pages/lineups.js") },
   { id: "users", label: "Users", icon: "users", need: "admin", load: () => import("./pages/users.js") },
@@ -278,6 +277,7 @@ whoAmI().then((me) => {
   if (!can("manager")) return;
   pollNotes();
   setInterval(pollNotes, 15000);
+  window.addEventListener("coax-reports", pollNotes);   // report.js: one was posted or discarded
   refreshNetwork().catch(() => {});
   setInterval(() => refreshNetwork().catch(() => {}), 300000);
   adoptZone();

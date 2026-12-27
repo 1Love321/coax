@@ -87,6 +87,7 @@ TRANSCODE = TC_HEIGHT > 0
 TC_BUFSIZE, TC_ABITRATE = TC_VBITRATE, ""   # a quality limit sets both (qset)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aslots  # noqa: E402
+import gpu  # noqa: E402
 import quality  # noqa: E402
 try:
     import requests
@@ -208,26 +209,7 @@ def hwpick():
     global HW
     if HW:
         return HW
-    hf = "/tmp/tsloop-hw.txt"
-    try:
-        if time.time() - os.path.getmtime(hf) < 3600:
-            HW = open(hf).read().strip()
-    except Exception:
-        pass
-    if not HW:
-        HW = "cpu"
-        t_ = ["-f", "lavfi", "-i", "color=s=320x240:d=0.3", "-frames:v", "5", "-f", "null", "-"]
-        try:
-            if os.path.exists("/dev/dri/renderD128") and sp.run([FF, "-hide_banner", "-loglevel", "error", "-vaapi_device", "/dev/dri/renderD128"] + t_[:4] + ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi"] + t_[4:], capture_output=True, timeout=15).returncode == 0:
-                HW = "vaapi"
-            elif sp.run([FF, "-hide_banner", "-loglevel", "error"] + t_[:4] + ["-c:v", "h264_nvenc"] + t_[4:], capture_output=True, timeout=15).returncode == 0:
-                HW = "nvenc"
-        except Exception:
-            pass
-        try:
-            open(hf, "w").write(HW)
-        except Exception:
-            pass
+    HW = gpu.detect(FF)
     log("transcoding with " + {"vaapi": "Intel/AMD graphics (VAAPI)", "nvenc": "NVIDIA graphics (NVENC)", "cpu": "the CPU (no hardware encoder found)"}[HW])
     return HW
 
@@ -866,9 +848,14 @@ def mark(u):
 
 BZ = [0]   # HTTP status of the last probe when the provider answered busy (429/503/509), else 0
 BZN = {}   # busy answers in a row per backup
+PC = [0]   # HTTP status of the last probe that got an error, else 0
+
+def refused(c):
+    """How a line says the source answered an HTTP error before any video: a busy tuner, which the hub does not hold against it."""
+    return " (refused with HTTP %d before any video)" % c if c >= 400 and c != 407 and not SV[0] else ""
 
 def probe(u):
-    BZ[0] = 0
+    BZ[0] = PC[0] = 0
     r = None
     try:
         r = s.get(u, stream=True, timeout=(2, 3), allow_redirects=True)
@@ -891,11 +878,12 @@ def probe(u):
     except Exception as e:
         c = getattr(getattr(e, "response", None), "status_code", 0)
         BZ[0] = c if c in BUSY else 0
+        PC[0] = c
     if r is not None:
         r.close()
     return None
 
-def handoff(why, charge=True):
+def handoff(why, charge=True, code=0):
     global stalled, got, cur, pend, sticky, gap, dlv, lpr, prr, fst, ost
     fl = feeds()
     if len(fl) < 2:
@@ -903,6 +891,8 @@ def handoff(why, charge=True):
             ost = got
             if not charge or mono() - PXE[0] < 30:   # as on the failed line: the hub does not charge a switch for it
                 log("this feed's failure is not held against it (%s)" % ("short connections" if not charge else "provider proxy errors"))
+            if refused(code):
+                log("the source " + refused(code)[2:-1])
             log(why + "; no backup stream on this channel, so staying on this feed")
         stalled = True
         got = mono()
@@ -917,7 +907,7 @@ def handoff(why, charge=True):
     if not stalled:
         # During provider proxy errors the whole line hiccups; the hub then does not hold it against this stream.
         # charge=False: the stream still delivers (short connections); the hub does not count it against the stream.
-        log("stream %d of %d failed%s; not using it again for %.0fs [ref %s]" % (i0 + 1, len(fl), " after short connections" if not charge else " during provider proxy errors" if mono() - PXE[0] < 30 else "", mark(cur), ref(cur)))
+        log("stream %d of %d failed%s; not using it again for %.0fs [ref %s]" % (i0 + 1, len(fl), " after short connections" if not charge else " during provider proxy errors" if mono() - PXE[0] < 30 else refused(code), mark(cur), ref(cur)))
     cand = [u for u in fl if u != cur]  # coax lists the channel's streams best first (by score)
     cand = [u for u in cand if fbad.get(u, [0])[0] <= mono()] or sorted(cand, key=lambda u: fbad.get(u, [0])[0])
     busy = False
@@ -937,7 +927,7 @@ def handoff(why, charge=True):
             log("backup stream %d of %d got a busy answer (HTTP %d); not held against it [ref %s]" % (fl.index(u) + 1, len(fl), BZ[0], ref(u)))
             busy = True
             continue
-        log("backup stream %d of %d is not answering%s; not trying it again for %.0fs [ref %s]" % (fl.index(u) + 1, len(fl), " during provider proxy errors" if mono() - PXE[0] < 30 else "", mark(u), ref(u)))
+        log("backup stream %d of %d is not answering%s; not trying it again for %.0fs [ref %s]" % (fl.index(u) + 1, len(fl), " during provider proxy errors" if mono() - PXE[0] < 30 else refused(PC[0]), mark(u), ref(u)))
     if nxt is None:
         if busy:
             lpr = mono() - 25   # only busy answers: the next round comes in about 5 s, not 30
@@ -1870,7 +1860,7 @@ while not gone():
                 gap = max(gap or 0.0, RES) if pend else gap
             sl0 = 0.0
             ph += 1
-            handoff("HTTP 410 Gone" if c == 410 else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]))
+            handoff("HTTP 410 Gone" if c == 410 else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]), code=c)
             if not stalled:
                 err = 0
                 e0 = None

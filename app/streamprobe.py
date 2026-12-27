@@ -17,6 +17,9 @@ SAMPLE_TIMEOUT = (3, 4)         # connect, read while a sample is fetched (as th
 SAMPLE_BYTES = 2 * 1024 * 1024
 SAMPLE_SECONDS = 7.0            # the whole sample, start to finish: the Switch button is waiting for it
 PLAYLIST_MAX_BYTES = 1024 * 1024
+CHECK_SECONDS = 10.0            # delivers(), ffprobe included
+CHECK_FETCH = 6.0               # of them, for the downloads: a read begun before this can outlast it by its timeout
+WHOLE_BYTES = 32 * 1024 * 1024  # an encrypted segment has to arrive whole
 _HSX = re.compile(r"(/live/[^/?]+/[^/?]+/[0-9]+)(?:\.ts)?(?=$|\?)")
 
 
@@ -33,30 +36,36 @@ def _short(exc):
     return str(exc) or type(exc).__name__
 
 
-def _get(session, url, proxies, deadline, limit):
+def _get(session, url, proxies, deadline, limit, whole=False, span=None):
     """(first bytes, final URL) of one address, up to limit bytes or the deadline.
 
     read1 hands back what has arrived instead of waiting for a whole chunk, so a source that trickles a few bytes
     a second cannot hold the probe past its deadline (a read timeout only bounds one silent read). The bytes are
     asked for and taken as sent: decoding a compressed answer makes read1 read again until it has decoded bytes,
     which a trickled gzip header never gives. An older urllib3 without read1 falls back to a plain read, which
-    blocks at most one read timeout at a time."""
+    blocks at most one read timeout at a time. whole: a ProbeError unless all of it arrived.
+    span: (length, offset) of the part of the file to ask for."""
     left = max(deadline - time.monotonic(), 0.5)
     timeout = (min(SAMPLE_TIMEOUT[0], left), min(SAMPLE_TIMEOUT[1], left))
-    resp = session.get(url, timeout=timeout, stream=True, proxies=proxies,
-                       headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
+    headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+    if span:
+        headers["Range"] = "bytes=%d-%d" % (span[1], span[1] + span[0] - 1)
+    resp = session.get(url, timeout=timeout, stream=True, proxies=proxies, headers=headers)
     try:
-        if resp.status_code != 200:
+        if resp.status_code not in ((200, 206) if span else (200,)):
             raise ProbeError("HTTP %d" % resp.status_code)
         raw = getattr(resp, "raw", None)
         read1 = getattr(raw, "read1", None)
-        data = b""
+        data, ended = bytearray(), False
         while len(data) < limit and time.monotonic() < deadline:
             chunk = read1(64 * 1024, decode_content=False) if read1 else raw.read(64 * 1024, decode_content=False)
             if not chunk:
+                ended = True
                 break
             data += chunk
-        return data, resp.url
+        if whole and (not ended or len(data) < int((getattr(resp, "headers", None) or {}).get("Content-Length") or 0)):
+            raise ProbeError("its segment did not arrive whole")
+        return bytes(data), resp.url
     finally:
         resp.close()
 
@@ -157,6 +166,128 @@ def describe(fmt, url, socks=""):
     if not out.get("video") and not out.get("audio"):
         raise ProbeError("its sample had no video or audio")
     return out
+
+
+def _live(url):
+    """The MPEG-TS engine's own test (tsloop.py): a redirect to black.* is the offline placeholder."""
+    if url.rsplit("/", 1)[-1].lower().startswith("black."):
+        raise ProbeError("it shows an offline placeholder")
+
+
+def _drm(key):
+    """hlsloop's drm(): a key other than AES-128 in the plain (identity) format needs a license."""
+    return bool(key) and (key[0] != "AES-128" or key[1] not in ("", "identity"))
+
+
+def _keyed(text, final):
+    """[(init URL or None, segment URL, (key method, key format, key URL, IV) or None, (length, offset) or None)] of a
+    media playlist, each key chosen as hlsloop chooses it: of adjacent key lines of different formats, a plain AES-128
+    one beats a DRM one. IV is the 16 bytes."""
+    out = []
+    key = init = span = None
+    after_key = segment = False
+    seq = 0
+    ends = {}       # {segment URL: where its last part ended}
+    for line in text.splitlines():
+        line = line.strip()
+        adjacent, after_key = after_key, line.startswith("#EXT-X-KEY:")
+        attrs = {k: v.strip('"') for k, v in re.findall(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)', line.partition(":")[2])}
+        if after_key:
+            new = None if attrs.get("METHOD", "NONE") == "NONE" else (
+                attrs["METHOD"], attrs.get("KEYFORMAT", "").lower(), urllib.parse.urljoin(final, attrs.get("URI", "")),
+                attrs.get("IV"))
+            if not (adjacent and key and new and (key[1] or "identity") != (new[1] or "identity")
+                    and not _drm(key) and _drm(new)):
+                key = new
+        elif line.startswith("#EXT-X-MAP:") and attrs.get("URI"):
+            init = urllib.parse.urljoin(final, attrs["URI"])
+        elif line.startswith("#EXT-X-MEDIA-SEQUENCE:"):
+            seq = int(line.partition(":")[2])
+        elif line.startswith("#EXT-X-BYTERANGE:"):
+            span = line.partition(":")[2]
+        elif line.startswith("#EXTINF:"):
+            segment = True
+        elif segment and line and not line.startswith("#"):
+            iv = int(key[3], 16) if key and key[3] else seq    # without one, the segment's number
+            url = urllib.parse.urljoin(final, line)
+            if span:
+                size, _, at = span.partition("@")
+                span = (int(size), int(at) if at else ends.get(url, 0))
+                ends[url] = sum(span)
+            out.append((init, url, key and (*key[:3], iv.to_bytes(16, "big")), span))
+            seq, span = seq + 1, None
+            segment = False
+    return out
+
+
+def delivers(fmt, url, socks=""):
+    """True if the stream at `url` sends video now, within CHECK_SECONDS; else a ProbeError. For a switch coax makes
+    by itself, so stricter than describe() (which the Switch button uses, and which stays as it was): an offline
+    placeholder fails, a picture size must be read (a program table alone names a codec), and fMP4 and AES-128 HLS
+    are understood (its key is fetched and its segment decrypted, as the engine does)."""
+    import requests
+
+    from app import egress as egressmod
+    from app.engine import fmtprobe
+
+    start = time.monotonic()
+    fetch = start + CHECK_FETCH
+    session = requests.Session()
+    proxies = egressmod.proxies_of(socks) or {"http": None, "https": None, "all": None}
+    try:
+        if str(fmt or "").lower() == "ts":
+            data, final = _get(session, url, proxies, fetch, SAMPLE_BYTES)
+            _live(final)
+        else:
+            u = _HSX.sub(r"\1.m3u8", url or "", count=1)
+            while True:
+                text, final, _ = _playlist(session, u, proxies, fetch)
+                if text is None:        # hlsloop reads only playlists: nothing hands a raw stream to the TS engine
+                    _live(final)
+                    raise ProbeError("its address is not a playlist")
+                if "#EXT-X-ENDLIST" in text:
+                    raise ProbeError("it shows an offline placeholder")
+                segments = _keyed(text, final)
+                if segments:
+                    break
+                if time.monotonic() + 1 >= fetch:
+                    raise ProbeError("its playlist has no segments yet")
+                time.sleep(1)           # a bridge answers an empty playlist while its tune starts
+            # As the engine judges it: most of the playlist, so that a clear ad does not hide a DRM channel.
+            if 2 * sum(_drm(k) for _, _, k, _ in segments) > len(segments):
+                raise ProbeError("it needs a DRM license")
+            init, segment, key, span = [s for s in segments if not _drm(s[2])][-1]
+            if key:
+                secret, _ = _get(session, key[2], proxies, fetch, 64, whole=True)
+                data, _ = _get(session, segment, proxies, fetch, WHOLE_BYTES, whole=True, span=span)
+                if not data or len(data) % 16 or len(secret) != 16:     # AES-CBC comes in whole blocks
+                    raise ProbeError("its encrypted segment or key is not one")
+                from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+                aes = Cipher(algorithms.AES(secret), modes.CBC(key[3])).decryptor()
+                data = (aes.update(data) + aes.finalize())[:SAMPLE_BYTES]
+            else:
+                data, _ = _get(session, segment, proxies, fetch, SAMPLE_BYTES, span=span)
+            if init:
+                # The init segment alone states the picture size: the segment has to hold media itself.
+                if b"moof" not in data or b"mdat" not in data:
+                    raise ProbeError("its segment has no media")
+                if init != segment or span:
+                    data = _get(session, init, proxies, fetch, SAMPLE_BYTES)[0] + data
+    except ProbeError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any failed fetch is the check's answer
+        raise ProbeError(_short(exc)) from None
+    finally:
+        session.close()
+    if not data:
+        raise ProbeError("it sent no data")
+    try:
+        out = fmtprobe.describe(_ffmpeg(), data, 0.0, timeout=max(start + CHECK_SECONDS - time.monotonic(), 0.5))
+    except Exception as exc:  # noqa: BLE001 - a sample ffprobe cannot read is the check's answer
+        raise ProbeError("its sample could not be read (%s)" % _short(exc)) from None
+    if not re.search(r"\d+x\d+", str(out.get("video") or "")):
+        raise ProbeError("its sample had no picture")
+    return True
 
 
 def parts(fmt):

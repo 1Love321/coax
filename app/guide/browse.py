@@ -19,7 +19,7 @@ from typing import NamedTuple
 from app import backups, channels_dvr, guide
 from app import config as configmod
 from app.guide import dvrguide, eventindex, events, gracenote, index, match, output, xmltv
-from app.providers import catalog
+from app.providers import catalog, tuners
 
 log = logging.getLogger("coax.guide.browse")
 
@@ -296,6 +296,8 @@ class Browser:
         if ident:
             fields = ("provider", "stream_id") if "provider" in ident else ("device", "number")
             want = tuple(str(ident.get(k) or "") for k in fields)
+            if fields[0] == "provider":    # an older link can name the other path to a tuner
+                want = tuners.keyer(config)(dict(zip(fields, want)))
             kind = "stream" if fields[0] == "provider" else "dvr"
             found = next((f for f in feeds if f["kind"] == kind and tuple(str(f[k]) for k in fields) == want), None)
             return {**found, "name": row.name} if found else None
@@ -356,7 +358,7 @@ class Browser:
         channels, likely = [], {}
         for ch in config.get("channels") or []:
             on = streams_on_channels({"channels": [ch]}, {row.provider: entry})
-            if (output.listed(ch, off) and not configmod.lineups_off(config, ch)
+            if (output.listed(config, ch, off) and not configmod.lineups_off(config, ch)
                     and str(ch.get("id")) not in hidden_tv_only
                     and (row.provider, row.stream_id) not in on):
                 name, g = channel_name(ch, logins), ch.get("guide") or {}
@@ -1010,6 +1012,7 @@ class _Views:
         self._channels = {ch.get("id"): ch for ch in config.get("channels") or []}
         self._on = {str(p.get("id")) for p in config.get("providers") or [] if p.get("enabled", True) is not False}
         self._fc = {str(p.get("id")) for p in config.get("providers") or [] if p.get("type") == "fastchannels"}
+        self._path = tuners.keyer(config)
 
     def row(self, row):
         channel = self._channels.get(row.channel_id) if row.kind == "stream" else None
@@ -1027,7 +1030,7 @@ class _Views:
         if row.kind == "stream":
             return row.provider in self._on
         ch = self._channels.get(row.channel_id) or {}
-        return any(not r.get("disabled") and str(r.get("provider")) in self._on and r.get("stream_id") not in (None, "")
+        return any(not r.get("disabled") and r.get("stream_id") not in (None, "") and self._path(r)[0] in self._on
                    for r in ch.get("streams") or [])
 
     def program(self, program):
@@ -1090,11 +1093,12 @@ def _feeds(config, row, logins):
         detail = " \u00b7 ".join(part for part in (logins.text(found.get("name")) or "Stream " + sid, quality) if part)
         return _feed(index, label, detail, "stream", provider=pid, stream_id=sid)
     if row.kind == "stream":
-        return [stream_feed(0, row.provider, row.stream_id)] if row.provider in providers else []
+        pid, sid = tuners.keyer(config)({"provider": row.provider, "stream_id": row.stream_id})
+        return [stream_feed(0, pid, sid)] if pid in providers else []
     ch = next((c for c in config.get("channels") or [] if c.get("id") == row.channel_id), None)
     if ch is None:
         return []
-    refs = [(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []
+    refs = [(str(r.get("provider")), str(r.get("stream_id"))) for r in tuners.route(config, ch.get("streams"))
             if not r.get("disabled") and str(r.get("provider")) in providers and r.get("stream_id") not in (None, "")]
     out = []
     lineups = {str(lu.get("id")): lu for lu in config.get("lineups") or [] if lu.get("enabled", True) is not False}
@@ -1335,7 +1339,7 @@ def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False):
     rows = []
     for ch in config.get("channels") or []:
         copies = dvr.copies.get("coax-%s" % ch.get("id"), [])
-        if not output.listed(ch, off) or configmod.lineups_off(config, ch) or (
+        if not output.listed(config, ch, off) or configmod.lineups_off(config, ch) or (
                 not include_dvr_hidden and not copies and "coax-%s" % ch.get("id") in dvr.hidden) \
                 or str(ch.get("id")) in hidden_tv_only:
             continue

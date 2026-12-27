@@ -88,6 +88,7 @@ TC_BUFSIZE, TC_ABITRATE = TC_VBITRATE, ""   # a quality limit sets both (qset)
 TC_LEAD = 4.0
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aslots  # noqa: E402
+import gpu  # noqa: E402
 import quality  # noqa: E402
 try:
     import requests
@@ -209,26 +210,7 @@ def hwpick():
     global HW
     if HW:
         return HW
-    hf = "/tmp/hlsloop-hw.txt"
-    try:
-        if time.time() - os.path.getmtime(hf) < 3600:
-            HW = open(hf).read().strip()
-    except Exception:
-        pass
-    if not HW:
-        HW = "cpu"
-        t_ = ["-f", "lavfi", "-i", "color=s=320x240:d=0.3", "-frames:v", "5", "-f", "null", "-"]
-        try:
-            if os.path.exists("/dev/dri/renderD128") and sp.run([FF, "-hide_banner", "-loglevel", "error", "-vaapi_device", "/dev/dri/renderD128"] + t_[:4] + ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi"] + t_[4:], capture_output=True, timeout=15).returncode == 0:
-                HW = "vaapi"
-            elif sp.run([FF, "-hide_banner", "-loglevel", "error"] + t_[:4] + ["-c:v", "h264_nvenc"] + t_[4:], capture_output=True, timeout=15).returncode == 0:
-                HW = "nvenc"
-        except Exception:
-            pass
-        try:
-            open(hf, "w").write(HW)
-        except Exception:
-            pass
+    HW = gpu.detect(FF)
     log("transcoding with " + {"vaapi": "Intel/AMD graphics (VAAPI)", "nvenc": "NVIDIA graphics (NVENC)", "cpu": "the CPU (no hardware encoder found)"}[HW])
     return HW
 
@@ -1333,13 +1315,14 @@ def feeds():
     urls = [u for u, _ in pairs]
     only = any(isinstance(x, dict) and x.get("only") for x in rows)   # passthrough after the first video: no backups
     # The playing stream first (the engine's position), then coax's order: best first, blocked streams left
-    # out. The tuned stream is added at the end only if coax left it out, so it is never forced to the front.
+    # out. The tuned stream is added at the end only if coax left it out, so it is never forced to the front, and not
+    # once it was found DRM: coax may have moved it to a DRM bridge, and a failback would leave that for the DRM again.
     here = globals().get("cur") or src
     out = [here]
     for u in urls:
         if u not in out and XC.sub("/", u) != XC.sub("/", here):
             out.append(u)
-    if not only and src not in out and not any(XC.sub("/", src) == XC.sub("/", x) for x in out):
+    if not only and src not in DRMS and src not in out and not any(XC.sub("/", src) == XC.sub("/", x) for x in out):
         out.append(src)
     return out
 if os.environ.get("COAX_NEWSTREAM"):

@@ -41,7 +41,7 @@ log = logging.getLogger("coax.health")
 HOUR = 3600
 DAY = 24 * HOUR
 WEEK = 7 * DAY
-INSTANT = {"desync", "placeholder", "drm"}
+INSTANT = {"desync", "placeholder", "drm", "bridge_drm"}
 REPEATED = {"frozen", "novideo"}
 REPEAT_COUNT = 3
 REPEAT_WINDOW = HOUR
@@ -55,7 +55,8 @@ MAX_NOTES = 200
 
 TEXT = {"desync": "its audio was out of sync with the video",
         "placeholder": "the provider showed an offline screen instead of the channel",
-        "drm": "it is DRM-protected, which coax cannot play",
+        "drm": "it is DRM-protected, and coax has no way to play it",
+        "bridge_drm": "the DRM bridge sends it still DRM-protected",
         "dead": "it stopped working 3 times in 6 hours while another stream was working",
         "frozen": "it froze 3 times in an hour", "novideo": "it sent no video 3 times in an hour"}
 
@@ -93,6 +94,19 @@ def _save(path, data):
 
 def _key(stream):
     return (str(stream.get("provider")), str(stream.get("stream_id")))
+
+
+def _routed(cfg, chan):
+    """The channel's streams on the path in use, the keys health is recorded under (tuners.route)."""
+    from app.providers import tuners
+    return tuners.route(cfg, (chan or {}).get("streams"))
+
+
+def _rearranged(cfg, streams, order):
+    """The saved refs in the order of their routed keys, a tuner channel saved twice staying together."""
+    from app.providers import tuners
+    key = tuners.keyer(cfg)
+    return sorted(streams, key=lambda s: order.index(key(s)))
 
 
 def _name(store, key):
@@ -198,6 +212,26 @@ class FeedHealth:
             self._forgive(ch, key, rec)
             self._persist(now)
             return True
+
+    def lift_drm(self, provider_id, sids, now=None):
+        """A DRM bridge plays these streams from now on: end the blocks they got because none did, and no others
+        (one for what a bridge itself sends is "bridge_drm"). Their DRM no longer counts in their rank either."""
+        now = now or time.time()
+        with self.lock:
+            lifted = False
+            for k, rec in self.feeds.items():
+                ch, pid, sid = k.split("|", 2)
+                if pid != str(provider_id) or sid not in sids:
+                    continue
+                for b in rec.get("blocks", []):
+                    if b[2] == "drm" and b[1] > now:
+                        b[1], lifted = now, True
+                        log.info("health: stream %s of channel %s is no longer blocked: a DRM bridge plays it", sid, ch)
+                ev = [e for e in rec.get("ev", []) if e[1] != "drm"]
+                if len(ev) != len(rec.get("ev", [])):
+                    rec["ev"], lifted = ev, True
+            if lifted:
+                self._persist(now)
 
     def _forgive(self, ch, key, rec):
         """Clear a stream's strikes (unblocked or undone by hand), including the confirmed deaths that would
@@ -327,23 +361,25 @@ class FeedHealth:
             if chan is None:
                 return None
             streams = chan.get("streams") or []
-            keys = [_key(s) for s in streams]
+            lead = _routed(cfg, chan)
+            keys = [_key(s) for s in lead]
             if old not in keys or new not in keys or keys.index(new) < keys.index(old):
                 return None
             if len(set(keys)) != len(keys):
                 return None   # duplicated refs: key-based reordering would delete copies — leave the order alone
             if self._fc_main(cfg, ch) == old:
                 return None   # an FC main stream is never moved down
-            if self._top_main(cfg, ch) == old and new[0] != old[0]:
+            home = self._homes(cfg, chan)
+            if self._top_main(cfg, ch) == old and home.get(new) != home.get(old):
                 return None   # a top-priority main is never moved below a lower-priority provider's stream
-            if any(s.get("disabled") for s in streams if _key(s) == new):
+            if any(s.get("disabled") for s in lead if _key(s) == new):
                 return None   # disabled by hand since: never promoted
             i = keys.index(old)
             order = [k for k in keys if k != new]
             order.insert(i, new)
-            by = {_key(s): s for s in streams}
-            chan["streams"] = [by[k] for k in order]
-            done.update(old=keys, new=order, name=chan.get("name"))
+            chan["streams"] = _rearranged(cfg, streams, order)
+            done.update(old=[_key(s) for s in streams], new=[_key(s) for s in chan["streams"]], name=chan.get("name"),
+                        main=order[0] != keys[0])
             return True
 
         def promote_write():
@@ -354,7 +390,7 @@ class FeedHealth:
                 log.exception("could not reorder streams")
                 return
             keys, order = done["old"], done["new"]
-            if order[0] != keys[0]:
+            if done["main"]:
                 text = ("%s is now the main stream. The previous main stream had connection problems, and this one has "
                         "been stable. coax will keep this order until another problem occurs."
                         % _cap(_name(self.store, new)))
@@ -363,11 +399,11 @@ class FeedHealth:
                         "stable." % (_name(self.store, new), _name(self.store, old)))
             log.warning("[%s] %s", done["name"], text)
             with self.lock:
-                self._note("promoted" if order[0] != keys[0] else "reordered", ch, done["name"], new, text,
+                self._note("promoted" if done["main"] else "reordered", ch, done["name"], new, text,
                            {"order": [list(k) for k in keys], "after": [list(k) for k in order], "block": None}, now)
         deferred.append(promote_write)
 
-    RANK_W = {"desync": 100.0, "drm": 100.0, "placeholder": 20.0, "dead": 10.0, "novideo": 8.0, "frozen": 5.0,
+    RANK_W = {"desync": 100.0, "drm": 100.0, "bridge_drm": 100.0, "placeholder": 20.0, "dead": 10.0, "novideo": 8.0, "frozen": 5.0,
               "avsplit": 1.0, "stall": 0.5, "keepalive": 0.5}
 
     def rank(self, ch, key, now=None):
@@ -405,11 +441,23 @@ class FeedHealth:
     def _fc_main(cls, cfg, ch):
         """The channel's main stream (first enabled one) if it comes from a FastChannels provider, else None."""
         chan = cls._channel(cfg, ch)
-        main = next((s for s in (chan or {}).get("streams") or [] if not s.get("disabled")), None)
+        main = next((s for s in _routed(cfg, chan) if not s.get("disabled")), None)
         if main is None:
             return None
         p = next((x for x in cfg.get("providers") or [] if str(x.get("id")) == str(main.get("provider"))), None)
         return _key(main) if p is not None and p.get("type") == "fastchannels" else None
+
+    @staticmethod
+    def _homes(cfg, chan):
+        """{path in use: the saved provider its rank comes from}: two tuners can share one path provider (tuners.py)."""
+        from app.providers import tuners
+        key = tuners.keyer(cfg)
+        on = {str(p.get("id")) for p in cfg.get("providers") or [] if p.get("enabled", True)}
+        out = {}
+        for s in chan.get("streams") or []:
+            if str(s.get("provider")) in on:
+                out.setdefault(key(s), str(s.get("provider")))
+        return out
 
     @classmethod
     def _top_main(cls, cfg, ch):
@@ -417,13 +465,17 @@ class FeedHealth:
         enabled streams on switched-on providers and at least one of them is from a lower-ranked provider, else None."""
         chan = cls._channel(cfg, ch)
         rank = {str(x.get("id")): i for i, x in enumerate(cfg.get("providers") or []) if x.get("enabled", True)}
-        live = [s for s in (chan or {}).get("streams") or [] if not s.get("disabled")
-                and str(s.get("provider")) in rank]
+        from app.providers import tuners
+        key = tuners.keyer(cfg)
+        on = {_key(s) for s in _routed(cfg, chan) if not s.get("disabled")}    # a pair is off when every saved ref is
+        live = [s for s in (chan or {}).get("streams") or [] if key(s) in on and str(s.get("provider")) in rank]
         if not live:
             return None
         main, mine = live[0], [rank[str(s.get("provider"))] for s in live]
         top = rank[str(main.get("provider"))]
-        return _key(main) if top == min(mine) and top < max(mine) else None
+        if not (top == min(mine) and top < max(mine)):
+            return None
+        return key(main)    # ranked where the user put the saved one, keyed by the path in use
 
     def _block(self, ch, key, kind, detail, now, deferred):
         try:
@@ -432,7 +484,7 @@ class FeedHealth:
                 from app.sports import channels as games
                 chan = games.find(self.store.get(), id=str(ch))
             # Blocking only moves playback to another stream, so a channel with one enabled stream is left alone.
-            if chan is None or len([s for s in chan.get("streams") or [] if not s.get("disabled")]) < 2:
+            if chan is None or len([s for s in _routed(self.store.get(), chan) if not s.get("disabled")]) < 2:
                 return
             # A game channel tuned before its game: an offline placeholder is what a slot shows until then. A
             # block would last 12 hours, the whole game.
@@ -465,12 +517,14 @@ class FeedHealth:
             if chan is None:
                 return None
             streams = chan.get("streams") or []
-            keys = [_key(s) for s in streams]
+            raw = [_key(s) for s in streams]
+            lead = _routed(cfg, chan)
+            keys = [_key(s) for s in lead]
             if bad not in keys:
                 return None
             # Disabled by hand, or on a switched-off provider: never the main stream that plays; they keep their places.
             gone = {str(p.get("id")) for p in cfg.get("providers") or [] if not p.get("enabled", True)}
-            off = {_key(s) for s in streams if s.get("disabled") or str(s.get("provider")) in gone}
+            off = {_key(s) for s in lead if s.get("disabled") or str(s.get("provider")) in gone}
             live = [k for k in keys if k not in off]
             working = [k for k in live if not self.is_blocked(ch, k, now)]
             blocked = sorted([k for k in live if k not in working], key=lambda k: self.blocked_until(ch, k, now))
@@ -485,7 +539,8 @@ class FeedHealth:
                 proven = [k for k in working if self._proven(ch, k, now)]
                 if top is not None:
                     # A top-priority main is never moved below a lower-priority provider's stream.
-                    proven = [k for k in proven if k[0] == top[0]]
+                    home = self._homes(cfg, chan)
+                    proven = [k for k in proven if home.get(k) == home.get(top)]
                 if proven:
                     best = min(proven, key=lambda k: (-self._clean(ch, k, now), self._strikes(ch, k, now), keys.index(k)))
                     order = [best] + [k for k in working if k != best] + blocked
@@ -498,17 +553,17 @@ class FeedHealth:
             new = [k if k in off else next(rest) for k in keys]
             if fc is None and top is not None and order and order[0] == top:
                 fc = top   # kept first while paused: told like a paused FC main
-            done.update(old=keys, new=new, name=chan.get("name"), fc=fc,
+            done.update(old=raw, new=raw, name=chan.get("name"), fc=fc,
                         main_old=live[0] if live else None, main_new=order[0] if order else None)
-            if len(set(keys)) != len(keys):
+            if len(set(raw)) != len(raw):
                 # Duplicated refs: key-based rebuilds delete copies and merge flags — the block
                 # stands but the stored streams stay exactly as they are (no reorder, no move).
-                done.update(new=keys, main_new=done["main_old"])
+                done.update(main_new=done["main_old"])
                 return True
             if new == keys:
                 return True
-            by = {_key(s): s for s in streams}
-            chan["streams"] = [by[k] for k in new]
+            chan["streams"] = _rearranged(cfg, streams, new)
+            done.update(new=[_key(s) for s in chan["streams"]])
             return True
 
         def fix_write():

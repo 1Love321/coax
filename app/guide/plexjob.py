@@ -146,9 +146,8 @@ def status(config):
                              or [s.get("call_sign") or ""])[0]
               for s in plexguide._kept_stations(kept.get("stations"))}
     results = load()
-    # via: which sign-in the guide reads with, "account" (the kept Connect to Plex sign-in), "server" (the Plex
-    # server's own, connected before sign-ins were kept) or "" (none).
-    via = "account" if plexguide.account_token() else "server" if plexguide.sidecar_token(config) else ""
+    # via: which sign-in the guide reads with, "account" (the kept Connect to Plex sign-in) or "" (none).
+    via = "account" if plexguide.account_token() else ""
     out = {"enabled": bool((config.get("plex_guide") or {}).get("enabled")),
            "connected": bool(via), "via": via,
            "region": any(plexguide.COUNTRIES.get(str((r or {}).get("country") or "").upper())
@@ -182,7 +181,7 @@ def run(config, now=None):
     if not (config.get("plex_guide") or {}).get("enabled") or own_programs is None:
         return 0
     now = plexguide.clock() if now is None else now
-    listed = plexguide.region_stations(config, plexguide.token(config), now)
+    listed = plexguide.region_stations(config, plexguide.account_token(), now)
     if not listed:
         return 0
     _day, start, stop = _day_span(now)

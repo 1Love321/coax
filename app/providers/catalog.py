@@ -178,8 +178,11 @@ def refresh(provider, get_config=None):
         # ... but never another device's: the count is kept only while the address is the same
         same = (previous or {}).get("tuner_server") == provider.get("server")
         tuners = fresh.get("tuners") or ("tuners" in fresh and same and previous.get("tuners"))
+        device = fresh.get("device_id") or ("device_id" in fresh and same and previous.get("device_id"))
         if tuners:
             catalog["tuners"], catalog["tuner_server"] = tuners, provider.get("server")
+        if device:   # which Channels DVR tuner this is (tuners.py)
+            catalog["device_id"], catalog["tuner_server"] = device, provider.get("server")
         expires = fresh.get("expires")
         if "expires" not in fresh and (provider.get("type") or "xtream").lower() == "xtream":
             expires = xtream.expiry((previous or {}).get("expires"))   # the read failed this time: keep the last one
@@ -187,19 +190,14 @@ def refresh(provider, get_config=None):
             catalog["expires"] = expires   # Xtream plan expiry (Unix time)
         if fresh.get("source_errors"):
             catalog["source_errors"] = fresh["source_errors"]   # FastChannels' last error with a source, by group
+        new_routes = set()
         if pending:
             with publication_lock:
                 _check_fastchannels_settings(provider, get_config)
-                fastchannels.publish_routes(provider_id, pending,
-                                            lambda: atomic_write_json(cache_path(provider_id), catalog))
+                new_routes = fastchannels.publish_routes(provider_id, pending,
+                                                         lambda: atomic_write_json(cache_path(provider_id), catalog))
         else:
             atomic_write_json(cache_path(provider_id), catalog)
-        if fresh.get("vod") is not None:
-            from . import vod
-            try:
-                vod.save(provider_id, fresh["vod"])
-            except ProviderError as exc:
-                log.warning("provider %s VOD list not updated: %s", provider_id, exc)
 
     report = diff(previous, catalog, provider.get("groups") or [])
     log.info("provider %s refreshed: %d streams in %d groups, %d added, %d removed, %d updated",
@@ -207,6 +205,8 @@ def refresh(provider, get_config=None):
              len(report["added"]), len(report["removed"]), report["updated"])
     result = dict(catalog)
     result.update(report)
+    if new_routes:
+        result["new_bridged"] = new_routes   # their DRM blocks are lifted (App.on_refresh)
     return result
 
 

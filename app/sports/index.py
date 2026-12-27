@@ -407,8 +407,9 @@ def _match_with_guide(match):
     the same for tuner call signs: an HDHomeRun names its channels KTVU-HD, a game says FOX, and the
     Gracenote lineup index already knows KTVU is FOX's affiliate."""
     def find(config, games):
-        from app.guide import index as gindex, xmltv
-        readers = {}
+        from app.guide import airings, dvrguide, index as gindex, xmltv
+        from . import airs
+        readers, own = {}, None
         clean = guide.Logins(config)
 
         def main(game, when, explicit):
@@ -443,6 +444,12 @@ def _match_with_guide(match):
                     details["desc"] = events.event_description(desc, place)
 
         try:
+            try:
+                own = airings._open(config, dvrguide.SOURCE)
+                own_shows = airs.own_shows(config, own) if own else None
+            except Exception:  # noqa: BLE001 - without it no station is ruled out or put first
+                own_shows = None
+                log.warning("sports matching: the Channels DVR guide index was not read")
             for p in (config or {}).get("providers") or []:
                 if not p.get("enabled", True):
                     continue
@@ -454,8 +461,10 @@ def _match_with_guide(match):
                     log.warning("sports matching: guide index of provider %s not read", p["id"])
                     continue
             return match.find(config, games, guide=readers or None, stations=_stations_of(match, config),
-                              on_program=fill, on_main=main, on_broadcast=broadcast)
+                              on_program=fill, on_main=main, on_broadcast=broadcast, own_shows=own_shows)
         finally:
+            if own is not None:
+                own.close()
             for reader in readers.values():
                 reader.close()
     return find

@@ -54,11 +54,11 @@ class _Unreadable(Exception):
 def fetch_source(url, provider, binary):
     """(status, body, final address) of one GET, the body as text for a playlist. Status 0 is no whole answer.
     The caller has checked url; redirects are followed by hand to check each of them too. Each connection goes to
-    the address its own check resolved (plexserver's _PublicAdapter), so a name that answers differently the second
+    the address its own check resolved (netguard's _PublicAdapter), so a name that answers differently the second
     time cannot lead it into this network."""
     import requests
     import urllib3
-    from app.plexserver.server import _PublicAdapter
+    from app.netguard import _PublicAdapter
     from app.providers import net
     end, nothing = time.monotonic() + DEADLINE, b"" if binary else ""
     resp, session = None, requests.Session()

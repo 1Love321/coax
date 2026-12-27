@@ -607,7 +607,7 @@ paths:
             schema:
               type: object
               properties:
-                what: {type: string, description: "What happened. The newest 4000 characters are kept."}
+                what: {type: string, description: "What happened. The first 4000 characters are kept; more than 40000 is refused (400), as is over 1000 in app, app_version or device."}
                 log: {type: string, description: "The app's own log. The newest 1000000 characters are kept."}
       responses:
         "200":
@@ -625,7 +625,7 @@ paths:
         "413": {$ref: "#/components/responses/Error"}
   /client/v1/report:
     post:
-      summary: Send a problem report. It waits on the server until a manager posts or discards it.
+      summary: Send a problem report. It waits on the server until a manager marks it posted or an admin discards it. 429 while five wait.
       description: The text is cleaned again and the server keeps its own cleaned log beside it.
       requestBody:
         required: true
@@ -742,8 +742,8 @@ paths:
       summary: Where the FairPlay stream's playlist is on coax, its video read through the server's WARP endpoint.
       description: |
         For a source that refuses the place the player is in. With a WARP endpoint, a FairPlay channel
-        has a second FairPlay entry in `streams` with this `manifest_url`; its certificate and license addresses are the
-        first one's. The video stays encrypted.
+        has another FairPlay entry in `streams` with this `manifest_url`; its certificate and license addresses are the
+        direct one's. It is after the direct one, or before it for a viewer in another country than the endpoint. The video stays encrypted.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
         - {name: as, in: query, schema: {type: string, enum: [json]}, description: As at `manifest`.}
@@ -1093,7 +1093,7 @@ components:
         playable: {type: boolean, description: "False when `streams` is empty: list the channel, but gray it out."}
         streams:
           type: array
-          description: "In the order of the channel's streams, the main stream first. A key system appears once, from the first of them that has it. Play the first one the device supports, and go to the next when it fails."
+          description: "In the order of the channel's streams, the main stream first. A key system appears once, from the first of them that has it. Of one stream, the encrypted ones come before the server's clear one. Play the first one the device supports, and go to the next when it fails."
           items:
             oneOf:
               - {$ref: "#/components/schemas/ClearStream"}

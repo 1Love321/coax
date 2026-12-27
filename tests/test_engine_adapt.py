@@ -396,7 +396,7 @@ class InternalApiTest(unittest.TestCase):
         ns["log"] = ns["logged"].append
         wanted = {"IAPI", "iapi", "XC", "feeds"}
         if name == "hlsloop":
-            wanted |= {"HSX", "hsu"}
+            wanted |= {"HSX", "hsu", "DRMS"}
         return extract(name, wanted, ns)
 
     def test_iapi_reads_streams_and_uuid_without_key(self):
@@ -444,6 +444,16 @@ class InternalApiTest(unittest.TestCase):
                     ext = ".m3u8" if name == "hlsloop" else ".ts"
                     self.assertEqual(ns["feeds"]()[1:], ["http://prov:80/live/u1/p1/200" + ext,
                                                          "http://far:80/live/other/pw/300" + ext])
+
+    def test_a_tuned_stream_found_drm_comes_back_only_when_coax_lists_it(self):
+        # coax moved it to a DRM bridge: a failback would leave the bridge for the DRM again.
+        src, bridge = "http://fc/plain.m3u8", "http://bridge/a.m3u8"
+        with FakeCoax({3: {"uuid": "u", "streams": [bridge]}, 4: {"uuid": "v", "streams": [bridge, src]}}) as fake:
+            for chid, drm, want in (("3", {}, [bridge, src]), ("3", {src: -9999.0}, [bridge]), ("4", {src: -9999.0}, [bridge, src])):
+                ns = self.namespace("hlsloop", fake.port, src, chid)
+                ns["cur"] = bridge
+                ns["DRMS"].update(drm)
+                self.assertEqual(ns["feeds"](), want)
 
     def test_feeds_falls_back_to_src_and_logs(self):
         with FakeCoax(self.CH) as fake:

@@ -1,10 +1,12 @@
 """The DRM relay (/client/v1/drm) against the real HTTP server and a fake FastChannels on 127.0.0.1. Public addresses are
 literal IPs, so nothing is looked up, and the relay never opens one."""
+import gzip
 import http.client
 import json
 import socket
 import tempfile
 import time
+import types
 from unittest import mock
 from urllib.parse import urljoin
 
@@ -13,6 +15,8 @@ from app import auth
 from app import drmrelay
 from app import egress
 from app import renditions
+from app import report
+from app import viewers
 from app.providers import fastchannels
 from app.providers import net
 from tests.test_auth_server import remote
@@ -79,6 +83,25 @@ class RelayTests(RelayCase):
         sent = self.fake.requests[-1]
         self.assertEqual((sent["body"], sent["headers"]["Content-Type"]), (KEY_REQUEST, "application/octet-stream"))
         self.assertEqual([k for r in self.fake.requests for k in r["headers"] if k.lower() in ("authorization", "cookie")], [])
+
+    def test_the_log_says_how_far_a_play_got(self):
+        with self.assertLogs("coax.server", "INFO") as logs:
+            for step, body in (("manifest", None), ("certificate", None), ("license", KEY_REQUEST)):
+                self.drm("/3/fairplay/" + step, body)
+            self.fake.set(FP + "/license", (403, {}, b"no: token=abc"))
+            self.drm("/3/fairplay/license", KEY_REQUEST)
+            self.drm("/3/fairplay/license", KEY_REQUEST)   # a new try, so a new line
+            self.fake.set(FP + "/certificate", (503, {}, b"no: token=abc"))
+            self.app.drm._certificates.clear()
+            self.drm("/3/fairplay/certificate")
+        name = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)["name"]
+        self.assertEqual([r.getMessage() for r in logs.records], [
+            "[%s] fairplay %s 127.0.0.1 (Den TV, app)%s" % (name, what, why) for what, why in (
+                ("manifest ready for", ""), ("certificate ready for", ""), ("license ready for", ""),
+                *[("license failed for", ": license: FastChannels answered HTTP 403")] * 2,
+                ("certificate failed for", ": certificate: FastChannels answered HTTP 503"))])
+        cleaned = [report.scrubber(self.store.get())(r.getMessage()) for r in logs.records]
+        self.assertEqual(["> (app)" in line and "Den" not in line for line in cleaned], [True] * len(cleaned), cleaned)   # not whose device
 
     def test_the_manifest_address_as_json(self):
         """For a page's own code, which cannot read where a redirect leads."""
@@ -283,6 +306,68 @@ class RelayTests(RelayCase):
             self.assertEqual(self.get(location.partition("?")[0])[0], 401)
         self.assertEqual([r["channel"] != "" for r in self.rows()], [True])
 
+    def test_manifest_updates_are_logged_only_when_they_fail_and_not_each_time(self):
+        self.self_served(MPD)
+        _, _, location = self.drm("/3/widevine/manifest")
+        with self.assertNoLogs("coax.server", "INFO"):
+            self.assertEqual([self.get(location)[0] for _ in range(3)], [200] * 3)
+        self.fake.set("/play/src/9.mpd", (503, {}, b"no"))
+        with self.assertLogs("coax.server", "INFO") as logs:
+            self.assertEqual([self.get(location)[0] for _ in range(3)], [424] * 3)
+        self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records],
+                         ["widevine manifest update failed for 127.0.0.1 (Den TV, app): manifest: FastChannels answered HTTP 503"])
+
+    def test_a_failure_is_news_again_after_a_minute(self):
+        relay = drmrelay.Relay()
+        with mock.patch.object(drmrelay.time, "monotonic", return_value=0) as clock:
+            for now, line, news in ((0, "a", True), (59, "a", False), (59, "b", True), (61, "a", True), (118, "b", False)):
+                clock.return_value = now
+                self.assertEqual(relay.is_news(line), news, (now, line))
+
+    def test_a_stream_that_goes_while_a_player_asks_on_is_logged_once(self):
+        self.self_served(MPD)
+        _, _, location = self.drm("/3/widevine/manifest")
+        self.resolve(FAIRPLAY)
+        with self.assertLogs("coax.server", "INFO") as logs:
+            self.assertEqual([self.get(location)[0] for _ in range(3)], [404] * 3)
+        self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records], [
+            "widevine manifest update failed for 127.0.0.1 (Den TV, app): the channel has no such stream, or no longer the one this play started with"])
+
+    def test_a_channel_named_by_its_address_is_not_named_in_the_log(self):
+        for name, logged in (("http://source.example/live/1.m3u8?hdnts=abc", "unnamed channel"), ("One\r\nTwo", "One Two"),
+                             ("News http://source.example/u/p/1.ts", "News"), ("http%3A%2F%2Fsource.example%2F1", "unnamed channel")):
+            self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3).update(name=name))
+            with self.assertLogs("coax.server", "INFO") as logs:
+                self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+                self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 404)
+            self.assertEqual([r.getMessage().partition(" failed")[0] for r in logs.records],
+                             ["[%s] fairplay manifest ready for 127.0.0.1 (Den TV, app)" % logged, "[%s] widevine license" % logged])
+
+    def test_the_log_names_the_app_of_a_player_without_a_device(self):
+        """By its User-Agent, which is any text: on one line, not endless, and without a URL or a login, also where it is cut."""
+        self.mutate(lambda cfg: cfg["providers"][0]["lines"][0].update(username="hunter2-secret", password="pw-of-line-1"))
+        for agent, logged in ((None, ""), ("Kodi/21.2 (Linux)", " (Kodi/21.2 (Linux))"), ("A\tB\x1b[31mC", " (A B[31mC)"),
+                              ("x" * 200, " (%s)" % ("x" * 100)), ("App http://source.example/u/p", " (App)"),
+                              ("http%3A%2F%2Fsource.example%2F1", ""), ("x" * 88 + " hunter2-secret/pw-of-line-1 z", ""),
+                              ("x" * 88 + " /pw-of-line-1 z", " (%s /******** z)" % ("x" * 88))):
+            with self.assertLogs("coax.server", "INFO") as logs:
+                self.assertEqual(self.drm("/3/fairplay/certificate", token=False, **{"User-Agent": agent} if agent else {})[0], 200)
+            self.assertEqual([r.getMessage().partition("ready for ")[2] for r in logs.records], ["127.0.0.1" + logged])
+
+    def test_the_log_names_a_device_without_an_address(self):
+        for name, logged in (("Den http://source.example/u/p", "Den, app"), ("http%3A%2F%2Fsource.example%2F1", "app"),
+                             ("Den password=x", "Den password=********, app")):
+            self.token = self.login(device_name=name)[1]["token"]
+            with self.assertLogs("coax.server", "INFO") as logs:
+                self.drm("/3/fairplay/certificate")
+            self.assertEqual([r.getMessage().partition("ready for ")[2] for r in logs.records], ["127.0.0.1 (%s)" % logged])
+
+    def test_the_log_names_a_stream_that_is_not_there(self):
+        with self.assertLogs("coax.server", "INFO") as logs:
+            self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 404)
+        self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records], [
+            "widevine license failed for 127.0.0.1 (Den TV, app): the channel has no such stream, or no longer the one this play started with"])
+
     def test_at_home_without_an_account_the_address_has_no_token(self):
         self.self_served(MPD)
         self.app.users = auth.Users(tempfile.mkdtemp(dir=self.dir))
@@ -467,7 +552,7 @@ seg7.m4s
 
 
 class WarpTests(RelayCase):
-    """The second FairPlay entry of an app away from home: the encrypted stream read through the WARP endpoint."""
+    """The WARP entry of a FairPlay channel: the encrypted stream read through the WARP endpoint."""
     PROXIES = {"http": "socks5h://coax-warp:1080", "https": "socks5h://coax-warp:1080"}
 
     def setUp(self):
@@ -525,6 +610,97 @@ class WarpTests(RelayCase):
             self.assertEqual(self.streams(), both[:1], off)
             self.assertEqual(self.drm("/3/fairplay/warp/manifest")[0], 404, off)
 
+    def test_the_log_names_the_way_through_warp(self):
+        with self.assertLogs("coax.server", "INFO") as logs:
+            location = self.open()
+            self.warp(False)
+            self.drm("/3/fairplay/warp/manifest")
+            self.assertEqual([self.get(location)[0] for _ in range(3)], [404] * 3)
+            self.warp(True)
+            self.source[CDN] = None
+            self.assertEqual([self.get(location)[0] for _ in range(3)], [424] * 3)
+            self.app.renditions._urls.clear()   # a pause that was too long
+            self.assertEqual([self.get(location)[0] for _ in range(3)], [404] * 3)
+            self.fake.set(FP + ".m3u8", (503, {}, b"no"))
+            self.assertEqual([self.drm("/3/fairplay/warp/manifest")[0] for _ in range(2)], [424] * 2)
+        self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records if "fairplay" in r.getMessage()], [
+            "fairplay manifest through WARP ready for 127.0.0.1 (Den TV, app)",
+            "fairplay manifest through WARP failed for 127.0.0.1 (Den TV, app): no WARP endpoint can be used",
+            "fairplay stream failed for 127.0.0.1 (Den TV, app): no WARP endpoint can be used",
+            "fairplay stream failed for 127.0.0.1 (Den TV, app): not read through WARP: the source answered HTTP 403",
+            "fairplay stream failed for 127.0.0.1 (Den TV, app): coax no longer knows this address; the play has to start again",
+            *["fairplay manifest through WARP failed for 127.0.0.1 (Den TV, app): manifest: FastChannels answered HTTP 503"] * 2])
+
+    def test_the_log_names_a_stream_that_goes_while_it_is_read_through_warp(self):
+        location = self.open()
+        self.resolve(WIDEVINE)
+        with self.assertLogs("coax.server", "INFO") as logs:
+            self.assertEqual([self.get(location)[0] for _ in range(3)], [404] * 3)
+            self.assertEqual(self.drm("/3/fairplay/warp/manifest")[0], 404)
+        self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records], [
+            "fairplay %s failed for 127.0.0.1 (Den TV, app): the channel has no such stream, or no longer the one this play started with" % step
+            for step in ("stream", "manifest through WARP")])
+
+    def test_it_comes_first_for_a_viewer_in_another_country(self):
+        direct_first = ["3/fairplay/manifest", "3/fairplay/warp/manifest"]
+        warp_first = direct_first[::-1]
+        with mock.patch.object(viewers, "describe", return_value={"location": {"country": "PE"}}) as describe:
+            self.assertEqual(self.streams(), direct_first)   # WARP's own country is not measured yet
+            describe.assert_not_called()                     # so the viewer's address is not looked up
+            self.mutate(lambda cfg: cfg["egress"].update(checks={"w": {"location": "US"}}))
+            self.assertEqual(self.streams(), warp_first)
+            for known in ({"location": {"country": "US"}}, {"location": None}, {}):
+                describe.return_value = known
+                self.assertEqual(self.streams(), direct_first, known)
+            describe.return_value = {"location": {"country": "PE"}}
+            describe.reset_mock()
+            with mock.patch.object(auth, "is_local_ip", return_value=True):
+                self.assertEqual(self.streams(), direct_first)
+            describe.assert_not_called()
+            self.warp(False)
+            self.assertEqual(self.streams(), direct_first[:1])
+
+    def test_the_tunnel_says_the_country(self):
+        self.mutate(lambda cfg: cfg["egress"].update(checks={"w": {"exit": {"country": "US"}}}))
+        rows = lambda country: [s["drm"]["manifest_url"].rpartition("/fairplay/")[2]   # noqa: E731
+                                for r in self.ask("GET", "/lineups/main/channels", self.token, **{"CF-IPCountry": country})[1]
+                                if r["uid"] == 3 for s in r["streams"] if "drm" in s]
+        with mock.patch.object(viewers, "describe", return_value={}) as describe:
+            self.assertEqual(rows("PE"), ["manifest", "warp/manifest"])   # not the tunnel: anybody can send the header
+            describe.reset_mock()
+            address = types.SimpleNamespace(status=lambda: {"state": "connected", "url": "https://coax.example.com"})
+            with mock.patch.object(self.httpd, "tunnel", True), mock.patch.object(self.app, "tunnel", address):
+                self.assertEqual(rows("PE"), ["warp/manifest", "manifest"])
+                self.assertEqual(rows("US"), ["manifest", "warp/manifest"])
+                describe.assert_not_called()
+                self.assertEqual(rows("XX"), ["manifest", "warp/manifest"])
+                describe.assert_called_once()
+                describe.return_value = {"location": {"country": "PE"}}
+                self.assertEqual(rows("XX"), ["warp/manifest", "manifest"])
+                describe.return_value = {}
+                self.assertEqual(rows("T1"), ["manifest", "warp/manifest"])   # Tor is no country
+
+    def test_first_moves_only_the_warp_entry(self):
+        self.mutate(lambda cfg: cfg["egress"].update(checks={"w": {"location": "US"}}))
+        def streams(country):
+            with mock.patch.object(viewers, "describe", return_value={"location": {"country": country}}):
+                rows = self.ask("GET", "/lineups/main/channels", self.token)[1]
+            return next(r["streams"] for r in rows if r["uid"] == 3)
+        home, abroad = streams("US"), streams("PE")
+        at = next(i for i, s in enumerate(home) if "drm" in s)
+        home[at], home[at + 1] = home[at + 1], home[at]
+        self.assertEqual(abroad, home)
+        self.assertEqual(abroad[at]["drm"]["license_url"], abroad[at + 1]["drm"]["license_url"])
+
+    def test_the_country_is_of_the_endpoint_in_use(self):
+        ends = [{"id": i, "kind": "warp", "socks": i + ":1080", "enabled": True} for i in ("a", "b")]
+        settings = {"enabled": True, "endpoints": ends, "checks": {"a": {"location": "US"}, "b": {"location": "NL"}}}
+        self.assertEqual(egress.warp_country(settings), "US")
+        ends[0]["cooldown_until"] = time.time() + 60
+        self.assertEqual((egress.warp_country(settings), egress.warp_socks(settings)), ("NL", "b:1080"))
+        self.assertIsNone(egress.warp_country(dict(settings, enabled=False)))
+        self.assertIsNone(egress.warp_country(None))
+
     def test_the_warp_manifest_counts_as_the_start_of_a_play(self):
         # A play that asked for keys first, or before the channel's order changed, is not held to that stream.
         started, real = [], self.app.drm.source
@@ -549,6 +725,27 @@ class WarpTests(RelayCase):
         self.assertEqual([p for _, p in self.asked], [self.PROXIES] * 4)
         self.assertEqual(self.sent, [{}] + [{"hdnts": "abc"}] * 3)   # Fubo's CDN refuses the rest without it
         self.assertEqual([p["system"] for p in self.app.drm.plays()], ["fairplay"])
+
+    def test_playlists_are_compressed_for_a_player_that_takes_it(self):
+        def ask(address, accept):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            self.addCleanup(conn.close)
+            conn.request("GET", address[len("http://coax:7780"):], headers={"Accept-Encoding": accept})
+            answer = conn.getresponse()
+            self.assertEqual(answer.getheader("Vary"), None if ".mp4" in address or ".m4s" in address else "Accept-Encoding")
+            return answer.getheader("Content-Encoding"), answer.read()
+        address = self.open()
+        plain = self.get(address)[1]
+        for accept in ("gzip", "br, gzip;q=0.5, deflate"):
+            encoding, body = ask(address, accept)
+            self.assertEqual((encoding, gzip.decompress(body)), ("gzip", plain), accept)
+        for accept in ("identity", "br", "gzip;q=0", "gzip; q=0.0, br", "gzip;Q=0, identity"):
+            self.assertEqual(ask(address, accept), (None, plain), accept)
+        base = urljoin("http://coax:7780/client/v1/drm/3/fairplay/warp/", plain.decode().splitlines()[4])
+        encoding, body = ask(base, "gzip")   # the long one
+        self.assertEqual((encoding, gzip.decompress(body)), ("gzip", self.get(base)[1]))
+        segment = urljoin(base, self.get(base)[1].decode().splitlines()[-1])
+        self.assertEqual(ask(segment, "gzip"), (None, b"ENCRYPTED"))   # video does not get smaller
 
     def test_who_gets_a_file(self):
         address = self.open()

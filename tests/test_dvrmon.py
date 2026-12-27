@@ -431,6 +431,30 @@ class HistoryTests(Base):
         self.assertEqual(self.mon.history(days=1)["total"], 1)
 
 
+class SignalTests(Base):
+    def test_a_tuner_channel_has_its_signal_and_history_never_does(self):
+        key = "3-stream-107AD491-2.1-192.168.1.40"
+        stream = next(s for s in self.fake.data["/dvr/activity"]["streams"] if s["key"] == key)
+        stream["tuner"]["signal"] = {"strength": {"last": 100}, "quality": {"last": 73}, "symbol": {"last": 100},
+                                     "recent_signal_err_pct": 0}
+        self.mon.poll()
+        self.fake.now += 20
+        self.mon.poll()
+        playing = self.playing()
+        self.assertEqual(playing[key]["signal"],
+                         {"strength": 100, "quality": 73, "symbol": 100, "recent_err": 0, "at": self.fake.now})
+        self.assertEqual([p for p in playing.values() if "signal" in p], [playing[key]])
+        self.fake.fail, self.fake.now = "down", self.fake.now + 25
+        self.mon.poll()
+        self.assertNotIn("signal", self.playing()[key])   # the kept session, not its old figures
+        self.fake.fail, self.fake.data["/dvr"] = None, {"activity": {}}
+        for _ in range(dvrmon.CLOSE_AFTER):
+            self.fake.now += 10
+            self.mon.poll()
+        self.assertTrue(self.lines())
+        self.assertNotIn("signal", json.dumps(self.lines()))
+
+
 class ActionTests(Base):
     def test_job_actions(self):
         mon = self.mon
@@ -523,6 +547,66 @@ class ActionTests(Base):
     def test_nameless_source_without_channels_is_no_tuner(self):
         self.mon.poll()
         self.assertEqual(self.mon.snapshot()["tuners"]["total"], 10)
+
+
+class DvrOwnConnectionTest(Base):
+    """A coax playlist channel at the DVR's own tuner address: the DVR connects to itself for it, and lists that
+    connection beside the viewer (read from a live Channels DVR, Dec 26, 2026)."""
+
+    OWN = "6-stream-107AD491-9.1-172.17.0.1"
+    VIEWER = "6-stream-ANY-9998-192.168.1.50"
+
+    def play(self, extra=(), recording=False, tuner_of=lambda cid: {"coax-12": "107AD491/9.1"}.get(cid, "")):
+        signal = {k: {"last": 100, "count": 6} for k in ("strength", "quality", "symbol")}
+        streams = {self.OWN: ("Watching ch9.1 CATS-HD from 172.17.0.1: buf=0% drop=0%", "107AD491", "9.1", signal)}
+        if not recording:
+            streams[self.VIEWER] = ("Watching ch9998 CATS from 192.168.1.50: buf=0% drop=0%", "M3U-coaxmain", "9998", None)
+        for ip in extra:
+            streams["6-stream-107AD491-9.1-" + ip] = ("Watching ch9.1 CATS-HD from %s: buf=0%%" % ip, "107AD491", "9.1", signal)
+        text = {k: v[0] for k, v in streams.items()}
+        rows = [{"key": k, "channel": n, "kind": "live", "tuner": {"device_id": d, "channel": n, **({"signal": g} if g else {})}}
+                for k, (_t, d, n, g) in streams.items()]
+        recordings = []
+        if recording:
+            text["0-job-1798348805-ch9998"] = "Recording ch9998 for News until 5:21AM: buf=0% drop=0%"
+            recordings = [{"job_id": "1798348805-ch9998", "channel": "9998",
+                           "tuner": {"device_id": "M3U-coaxmain", "channel": "9998"}}]
+        self.fake.data["/dvr"]["activity"] = text
+        self.fake.data["/dvr/activity"] = {"streams": rows, "recordings": recordings}
+        self.fake.data["/devices"] = [{"DeviceID": "M3U-coaxmain", "Channels": [{"ID": "coax-12", "GuideNumber": "9998"}]}]
+        mon = dvrmon.Monitor(self.dir, self.fake.dvr, device_get=self.fake.device_get, clock=lambda: self.fake.now,
+                             source=lambda: "http://192.168.1.10:8089", tuner_of=tuner_of)
+        mon.poll()
+        return mon.snapshot()
+
+    def test_one_viewer_is_one_play_with_the_tuners_signal(self):
+        plays = self.play()["now_playing"]
+        self.assertEqual([p["key"] for p in plays], [self.VIEWER])
+        self.assertEqual(plays[0]["signal"]["symbol"], 100)
+
+    def test_a_recording_is_no_viewer(self):
+        snap = self.play(recording=True)
+        self.assertEqual((snap["now_playing"], len(snap["recording"])), ([], 1))
+
+    def test_someone_else_on_the_tuner_address_still_counts(self):
+        plays = self.play(extra=["192.168.1.60"])["now_playing"]
+        self.assertEqual({p["key"] for p in plays}, {self.VIEWER, "6-stream-107AD491-9.1-192.168.1.60"})
+
+    def test_a_channel_that_plays_through_coax_hides_nothing(self):
+        plays = self.play(tuner_of=lambda cid: "")["now_playing"]
+        self.assertEqual({p["key"] for p in plays}, {self.VIEWER, self.OWN})
+
+    def test_a_failed_lookup_still_shows_who_watches(self):
+        def broken(cid):
+            raise ValueError("no config")
+        with self.assertLogs("coax.dvrmon", "ERROR"):
+            plays = self.play(tuner_of=broken)["now_playing"]
+        self.assertIn(self.VIEWER, {p["key"] for p in plays})
+
+    def test_the_dvrs_connection_is_not_in_the_history(self):
+        self.play()
+        with open(os.path.join(self.dir, "cache", "dvr-open.json"), encoding="utf-8") as f:
+            self.assertEqual(list(json.load(f)), [self.VIEWER])
 
 
 if __name__ == "__main__":

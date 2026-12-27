@@ -1,17 +1,9 @@
 // Providers: Xtream or M3U sources, each with one or more lines (connection pools), test, refresh, group picker.
 import { api, ApiError } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, switchHtml, checkHtml, fmtAgo, fmtInt, debounce } from "../ui.js";
-import { invalidate, loadConfig, normalizeGroups } from "../state.js";
+import { invalidate, normalizeGroups } from "../state.js";
 
-let root, providers = [], plexAvailable = false, loadGen = 0, loadFailed = false, pageGen = 0;
-
-// Plex exists only when coax runs with PLEX=1; without it, no text on this page mentions Plex.
-const plexPlace = () => (plexAvailable ? "Plex, " : "");
-function vodIntro() {
-  return `Choose which movie and series groups are available on the <b>On demand</b> page. Making a group available adds nothing by itself: on the On demand page you pick single titles from it for Channels DVR, ${plexPlace()}Jellyfin or Emby, or switch on Add all to add the whole group. Groups the provider adds later start unavailable. ${plexAvailable
-    ? "Titles play as the provider sends them; coax converts one only for a Plex app that cannot play it, and only with that switched on in Settings, Plex."
-    : "Titles play as the provider sends them; coax never transcodes them."}`;
-}
+let root, providers = [], loadGen = 0, loadFailed = false, pageGen = 0;
 
 export async function mount(el) {
   root = el;
@@ -31,7 +23,6 @@ export function unmount() { loadGen++; pageGen++; }   // a load/save finishing a
 async function load() {
   const gen = ++loadGen;   // a load overtaken by a newer one (or by a move) never renders its older list
   try {
-    plexAvailable = (await loadConfig()).plex_available === true;
     const list = await api.listProviders();
     if (gen !== loadGen) return;
     providers = list; loadFailed = false;
@@ -129,7 +120,7 @@ function cardHtml(p) {
       <div class="provider-glyph ${p.type === "m3u" ? "m3u" : ""}">${icon(p.type === "m3u" ? "lineups" : "signal")}</div>
       <div style="flex:1;min-width:0">
         <div class="row row-wrap" style="gap:8px"><span class="provider-title">${esc(p.name)}</span>
-          <span class="badge">${typeLabel}</span><span class="badge">${esc((p.format || "hls").toUpperCase())}</span>${on ? state : `<span class="badge badge-warn"><span class="dot"></span>Off</span>`}${expires}</div>
+          <span class="badge">${typeLabel}</span>${p.via_dvr ? `<span class="badge badge-info">Used through Channels DVR</span>` : ""}<span class="badge">${esc((p.format || "hls").toUpperCase())}</span>${on ? state : `<span class="badge badge-warn"><span class="dot"></span>Off</span>`}${expires}</div>
         <div class="faint small mono ellip" style="margin-top:4px">${esc(redact(host || ""))}</div>
         ${r.state === "error" && r.error ? `<div class="small" style="color:var(--bad);margin-top:6px">${esc(r.error)}</div>` : ""}
         ${fc ? bridges.map((bridge, index) => `<div class="faint small mono ellip" style="margin-top:4px">DRM bridge ${index + 1}, ${fmtInt(Number(bridge.max_streams) || 1)} tune${Number(bridge.max_streams) === 1 ? "" : "s"}: ${esc(bridgeLabel(bridge.url))}</div>`).join("") : ""}
@@ -143,7 +134,6 @@ function cardHtml(p) {
         <button class="btn btn-sm" data-act="test">${icon("plug")}Test</button>
         <button class="btn btn-sm" data-act="refresh">${icon("refresh")}Refresh</button>
         <button class="btn btn-sm" data-act="groups">${icon("filter")}Groups</button>
-        ${fc || p.type === "hdhomerun" ? "" : `<button class="btn btn-sm" data-act="vod">${icon("film")}On demand groups</button>`}
         <button class="btn btn-sm btn-ghost btn-icon" data-act="edit" aria-label="Edit ${esc(p.name)}">${icon("edit")}</button>
         <button class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" data-need="admin" aria-label="Delete ${esc(p.name)}">${icon("trash")}</button>
       </div>
@@ -154,7 +144,23 @@ function cardHtml(p) {
       <div><div class="stat-label">Groups selected</div><div class="stat-value">${(p.groups || []).length}<span class="faint" style="font-size:12px"> / ${fmtInt(cat.groups ?? 0)}</span></div></div>
       <div><div class="stat-label">Catalog</div><div class="stat-value">${fmtInt(cat.streams ?? 0)}</div><div class="faint small">${cat.fetched_at ? `updated ${fmtAgo(cat.fetched_at)}` : "never refreshed"} · every ${esc(p.type === "fastchannels" && p.refresh_hours !== 0 ? 1 : p.refresh_hours ?? 24)} h</div></div>
     </div>
+    ${signalHtml(p.signal)}
   </article>`;
+}
+// What the antenna tuner reports per channel: strength and quality as last read idle, and 7 days of quality readings.
+function signalHtml(signal) {
+  const number = (sid) => sid.split("/").pop();
+  const rows = Object.entries(signal || {}).sort((a, b) => number(a[0]).localeCompare(number(b[0]), undefined, { numeric: true }));
+  if (!rows.length) return "";
+  const tuners = new Set(rows.map(([sid]) => sid.split("/")[0]));   // two tuners can carry one number
+  const line = ([sid, f]) => {
+    const now = [f.strength != null ? `Strength ${f.strength}%` : "", f.quality != null ? `Quality ${f.quality}%` : ""].filter(Boolean).join(" · ");
+    const week = [f.low != null ? `lowest ${f.low}%` : "", f.avg != null ? `average ${f.avg}%` : ""].filter(Boolean).join(", ");
+    const past = [week ? `7-day quality: ${week}` : "", f.errors_pct > 0 ? `errors ${f.errors_pct}% of the time` : ""].filter(Boolean).join(" · ");
+    return `<li><span class="num sig-ch">${esc(number(sid))}${sid.includes("/") && tuners.size > 1 ? ` <span class="faint">${esc(sid.split("/")[0])}</span>` : ""}</span><span class="sig-name ellip">${esc(f.name || "")}</span><span class="num sig-now">${esc(now)}</span><span class="faint num sig-past">${esc(past)}</span></li>`;
+  };
+  return `<details class="events provider-signal"><summary><span>Antenna signal</span><span class="faint small">${fmtInt(rows.length)} channel${rows.length === 1 ? "" : "s"}</span></summary>
+    <ol>${rows.map(line).join("")}</ol></details>`;
 }
 // The host line: scheme and host only. Path-form logins (/user/pass/…) and token-like query params never
 // reach the DOM (Dec 2026 review: the old query-only mask left M3U/Xtream path credentials in the card).
@@ -176,7 +182,6 @@ async function onClick(e) {
     case "up": move(p, -1); break;
     case "down": move(p, 1); break;
     case "groups": groupsModal(p); break;
-    case "vod": vodModal(p); break;
     case "test":
       busy(a, async () => {
         try { showTest(await api.testProvider(p.id)); } catch (err) { toastError(`Test failed: ${p.name}`, err); }
@@ -196,7 +201,7 @@ async function onClick(e) {
       });
       break;
     case "delete": {
-      const ok = await confirmDialog({ title: `Delete ${p.name}?`, message: "Its catalog cache is removed. Channels keep their other streams. Its movies and shows leave every place they were sent to (Channels DVR, " + plexPlace() + "Jellyfin, Emby), along with their watch history.", confirm: "Delete", danger: true });
+      const ok = await confirmDialog({ title: `Delete ${p.name}?`, message: "Its catalog cache is removed. Channels keep their other streams.", confirm: "Delete", danger: true });
       if (!ok) return;
       let r;
       try {
@@ -289,7 +294,7 @@ function editModal(p) {
         <button type="button" class="seg-accent" data-type="hdhomerun" aria-pressed="${d.type === "hdhomerun"}">HDHomeRun</button></div></div>
       <div class="form-grid">
         <div class="field"><label for="fName">Name</label><input class="input" id="fName" value="${esc(d.name)}" placeholder="My provider" required autofocus></div>
-        <div class="field" data-xf data-need="admin"><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${serverHint(d.type)}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span><span class="hint" data-hd>The address of your HDHomeRun tuner on your network. coax reads its channels; with transcoding off Channels DVR plays them straight from the tuner, with transcoding on coax plays them with failover to your other providers.</span></div>
+        <div class="field" data-xf data-need="admin"><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${serverHint(d.type)}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span><span class="hint" data-hd>The address of your HDHomeRun tuner on your network. coax reads its channels. Channels DVR plays its own tuner itself; every other player gets the channel from coax, converted to H.264, with failover.</span></div>
         <div class="stack" style="grid-column:1/-1" data-fc data-need="admin">
           <div class="row row-wrap"><strong>DRM bridges</strong>
             <button type="button" class="btn btn-sm" data-add-bridge>Add bridge</button></div>
@@ -302,7 +307,7 @@ function editModal(p) {
         <div class="field" data-nofc><label for="fMax">Total stream limit</label><input class="input mono" type="number" min="0" id="fMax" value="${esc(d.max_streams ?? 0)}"><span class="hint">Most streams this provider allows at once across all its lines. 0 means only the per-line limits apply.</span></div>
         <div class="field"><label for="fRefresh">Refresh every (hours)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fRefresh" type="number" min="0" max="720" value="${esc(d.refresh_hours ?? 24)}"><span class="hint">0 means refresh only when you press Refresh.</span></div>
         <div class="field full">${switchHtml("", d.auto_add, "Automatically add new streams in selected groups as disabled channels", 'id="fAuto"')}</div>
-        <div class="field full"><span data-tcinput>${switchHtml("", d.transcode_input === true, "Transcode on input", 'id="fTcInput"')}</span><span class="hint">Play this provider's streams through transcoding (1080p60) even when Settings &gt; Transcode is off, so they keep failover and a fixed output format. For an HDHomeRun (MPEG-2) with transcoding off elsewhere. No effect while the global setting is on.</span></div>
+        <div class="field full" data-tcfield><span data-tcinput>${switchHtml("", d.transcode_input === true, "Transcode on input", 'id="fTcInput"')}</span><span class="hint">Play this provider's streams through transcoding (1080p60) even when Settings &gt; Transcode is off, so they keep failover and a fixed output format. No effect while the global setting is on.</span></div>
       </div>
       <hr class="divider" style="margin:4px 0" data-lines>
       <div class="row" data-lines><div><div style="font-weight:620">Lines</div>${p?.logins_hidden ? `<div class="faint small">Only an admin sees and changes the logins and addresses.</div>` : ""}<div class="faint small" data-x>Separate logins on the same service. Each adds its own connection slots.</div><div class="faint small" data-m>Optional URL rewrite per line (regex search and replace). 0 max streams means unlimited.</div></div><span class="spacer"></span><button type="button" class="btn btn-sm" data-addline data-need="admin">${icon("plus")}Add line</button></div>
@@ -316,6 +321,8 @@ function editModal(p) {
     $$("[data-xf]", el).forEach((x) => (x.style.display = d.type === "m3u" ? "none" : ""));
     $$("[data-fc]", el).forEach((x) => (x.style.display = d.type === "fastchannels" ? "" : "none"));
     $$("[data-hd]", el).forEach((x) => (x.style.display = d.type === "hdhomerun" ? "" : "none"));
+    // an antenna (MPEG-2) is always transcoded
+    $("[data-tcfield]", el).style.display = d.type === "hdhomerun" || d.type === "dvrhdhr" ? "none" : "";
     $$("[data-nofc], [data-lines]", el).forEach((x) => (x.style.display = ADDRESS_ONLY.includes(d.type) ? "none" : ""));
     $("#fServer", el).placeholder = serverHint(d.type);
     $$("[data-m]", el).forEach((x) => (x.style.display = d.type === "m3u" ? "" : "none"));
@@ -610,107 +617,5 @@ async function groupsModal(p) {
       m.close();
       await load();
     } catch (err) { toastError("Could not save groups", err); }
-  });
-}
-
-// ---------- Video on demand ----------
-// The provider's movie and series groups. Picked groups go to Channels DVR as Stream Files (Movies and TV Shows),
-// each labeled with its group; played straight from the provider through coax.
-async function vodModal(p) {
-  const m = openModal({
-    title: `On demand groups · ${p.name}`,
-    wide: true,
-    body: `<p class="muted small" style="margin-bottom:10px">${vodIntro()}</p>
-      <div class="tabs" role="tablist" id="vTabs"><button role="tab" data-kind="movies" aria-selected="true">Movies <span class="badge num" data-n="movies" style="display:none"></span></button><button role="tab" data-kind="series" aria-selected="false">Series <span class="badge num" data-n="series" style="display:none"></span></button></div>
-      <div class="row row-wrap" style="margin-bottom:12px">
-        <label class="search" style="flex:1;min-width:220px"><span class="sr-only">Search groups</span>${icon("search")}<input class="input" id="vQ" placeholder="Search groups"></label>
-        <button class="btn btn-sm" data-all>Select all</button><button class="btn btn-sm" data-none>Select none</button>
-        <span class="badge badge-accent num" id="vCount" style="display:none"></span></div>
-      <div class="group-list" id="vList">${Array.from({ length: 8 }, () => `<div class="group-item"><span class="skel" style="width:18px;height:18px"></span><span class="skel" style="flex:1"></span></div>`).join("")}</div>`,
-    foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Save</button>`,
-  });
-  const el = m.el;
-  let data = null, kind = "movies";
-  const sel = { movies: new Set(), series: new Set() };
-  const rows = () => (data && data[kind]) || [];
-  const filtered = () => { const q = $("#vQ", el).value.trim().toLowerCase(); return q ? rows().filter((g) => g.name.toLowerCase().includes(q)) : rows(); };
-  const counts = () => {
-    $("#vCount", el).textContent = `${sel[kind].size} of ${rows().length} selected`;
-    $("#vCount", el).style.display = "";
-    for (const k of ["movies", "series"]) {
-      const b = $(`[data-n="${k}"]`, el);
-      b.textContent = fmtInt(sel[k].size);
-      b.style.display = sel[k].size ? "" : "none";
-    }
-  };
-  const draw = () => {
-    const list = filtered();
-    counts();
-    $("#vList", el).innerHTML = list.length ? list.map((g) => `<div class="group-item vod-row"><label class="vod-pick">${checkHtml(sel[kind].has(g.name), `data-g="${esc(g.name)}"`)}<span class="gname">${esc(g.name)}</span></label><span class="gcount">${fmtInt(g.count)}</span></div>`).join("")
-      : `<div class="empty" style="padding:28px"><p>${rows().length ? "No groups match." : `This provider has no ${kind === "movies" ? "movie" : "series"} groups.`}</p></div>`;
-  };
-  const fill = (d) => {
-    data = d;
-    for (const k of ["movies", "series"]) {
-      sel[k] = new Set((d[k] || []).filter((g) => g.selected).map((g) => g.name));
-    }
-    draw();
-  };
-  try {
-    fill(await api.getVod(p.id));
-  } catch (err) {
-    // No Save without data (Dec 2026 review): the button was visible and enabled but unwired.
-    $("#vList", el).innerHTML = `<div class="empty" style="padding:28px">${icon("alert", 'style="width:28px;height:28px;color:var(--bad)"')}<p>${esc(err.message)}</p></div>`;
-    const save = $("[data-save]", el);
-    if (save) { save.disabled = true; save.textContent = "Save (unavailable)"; }
-    return;
-  }
-  $("#vTabs", el).onclick = (e) => {
-    const b = e.target.closest("[data-kind]");
-    if (!b) return;
-    kind = b.dataset.kind;
-    $$("#vTabs [role=tab]", el).forEach((t) => t.setAttribute("aria-selected", String(t === b)));
-    draw();
-  };
-  $("#vQ", el).addEventListener("input", debounce(draw, 80));
-  $("#vList", el).addEventListener("change", (e) => {
-    const { g } = e.target.dataset;
-    if (g == null) return;
-    e.target.checked ? sel[kind].add(g) : sel[kind].delete(g);
-    draw();
-  });
-  $("[data-all]", el).onclick = () => { filtered().forEach((g) => sel[kind].add(g.name)); draw(); };
-  $("[data-none]", el).onclick = () => { filtered().forEach((g) => sel[kind].delete(g.name)); draw(); };
-  $("[data-save]", el).onclick = (e) => busy(e.currentTarget, async () => {
-    try {
-      const picks = {};
-      for (const k of ["movies", "series"]) {
-        picks[k] = (data[k] || []).map((g) => g.name).filter((n) => sel[k].has(n));
-      }
-      // Groups made unavailable leave Channels DVR with everything chosen from them: say so first, with the
-      // server's exact count (a title another available group still carries stays).
-      const leaving = [];
-      for (const k of ["movies", "series"]) {
-        for (const g of data[k] || []) if (g.selected && !sel[k].has(g.name) && (g.add_all || g.picked)) leaving.push(g);
-      }
-      if (leaving.length) {
-        let l;
-        try { l = (await api.ondemandPreview({ provider: p.id, available: picks })).leaving; }
-        catch { l = null; }   // no count (the server is busy): still ask, without numbers
-        if (!l) {
-          const ok = await confirmDialog({ title: "Remove these titles?", message: `Making ${leaving.length === 1 ? `"${leaving[0].name}"` : `these ${leaving.length} groups`} unavailable removes the titles chosen from ${leaving.length === 1 ? "it" : "them"} from every place they were sent to, along with their watch history.`, confirm: "Make unavailable", danger: true });
-          if (!ok) return;
-        } else if (l.titles) {
-          const parts = [];
-          if (l.movies) parts.push(`${fmtInt(l.movies)} movie${l.movies === 1 ? "" : "s"}`);
-          if (l.shows) parts.push(`${fmtInt(l.shows)} show${l.shows === 1 ? "" : "s"}${l.episodes ? ` (${fmtInt(l.episodes)} episodes)` : ""}`);
-          const ok = await confirmDialog({ title: `Remove ${fmtInt(l.titles)} title${l.titles === 1 ? "" : "s"} from Channels DVR?`, message: `Making ${leaving.length === 1 ? `"${leaving[0].name}"` : `these ${leaving.length} groups`} unavailable removes ${parts.join(" and ")} from Channels DVR, and their titles from ${plexPlace()}Jellyfin and Emby wherever they were sent, along with their watch history.`, confirm: "Make unavailable", danger: true });
-          if (!ok) return;
-        }
-      }
-      await api.setVod(p.id, picks);
-      toast("Groups saved", `${picks.movies.length} movie and ${picks.series.length} series group${picks.series.length === 1 ? "" : "s"} available. Choose titles on the On demand page.`, "ok");
-      m.close();
-    } catch (err) { toastError("Could not save", err); }
   });
 }

@@ -401,8 +401,12 @@ class HubTests(unittest.TestCase):
         s = h.open("uuid-1", "ip", "ua")
         s.egress_socks = s.home_socks = "A:1080"
         s.egress_socks, s.cur_key = "B:1080", ("p2", "b")          # what _follow leaves after the failover
+        s.egress_name = "failover"
         h.switch(1, 0, "p1", "z")
-        self.assertEqual(s.egress_socks, "A:1080")
+        self.assertEqual((s.egress_socks, s.egress_name), ("A:1080", "live"))
+        s.egress_socks, s.egress_name, s.cur_key = None, "direct", ("p2", "b")     # the same, from the antenna
+        h.switch(1, 0, "p1", "z")
+        self.assertEqual((s.egress_socks, s.egress_name), ("A:1080", "live"))
         self.assertEqual(h.live_egress("p1"), "A:1080")
         s.close()
 
@@ -568,6 +572,156 @@ class HubTests(unittest.TestCase):
         self.assertEqual(h.status(), [])
         self.assertTrue(all(l["used"] == 0 for l in h.line_status()))
 
+class TunerPathTest(unittest.TestCase):
+    """A tuner saved both ways is one stream, played through Channels DVR."""
+
+    def test_the_pair_tunes_channels_dvr_and_the_failover_plan_holds_the_antenna_once(self):
+        from app.providers import catalog
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(catalog, "DATA_DIR", tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        catalog.atomic_write_json(catalog.cache_path("p5"),
+                                  {"device_id": "107AD491", "streams": [{"stream_id": "11.1"}]})
+        catalog.atomic_write_json(catalog.cache_path("dvr-hdhr"), {"streams": [{"stream_id": "107AD491/11.1"}]})
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        through = dict(provider("dvr-hdhr", 0, fmt="ts"), type="dvrhdhr")
+        cfg = config([tuner, through, provider("p1", 1, fmt="ts")],
+                     [channel(1, [("p5", "11.1"), ("dvr-hdhr", "107AD491/11.1"), ("p1", "a")])])
+        cfg["channels_dvr"] = {"url": "http://dvr:8089"}
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        self.assertEqual((s.provider_id, s.stream_id), ("dvr-hdhr", "107AD491/11.1"))
+        plan = h._failover_plan(1)[2]
+        self.assertEqual(sorted((p["id"], sid) for p, _l, sid, *_ in plan),
+                         [("dvr-hdhr", "107AD491/11.1"), ("p1", "a")])
+
+
+    def tuned(self, dvr_at_tune, transcode="1080p60"):
+        """A session of a channel saved with the tuner's own ref, and the config, whose DVR switch a test flips."""
+        from app.providers import catalog
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(catalog, "DATA_DIR", tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        catalog.atomic_write_json(catalog.cache_path("p5"),
+                                  {"device_id": "107AD491", "streams": [{"stream_id": "11.1"}]})
+        catalog.atomic_write_json(catalog.cache_path("dvr-hdhr"), {"streams": [{"stream_id": "107AD491/11.1"}]})
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        through = dict(provider("dvr-hdhr", 0, fmt="ts"), type="dvrhdhr")
+        cfg = config([tuner, through, provider("p1", 1, fmt="ts")], [channel(1, [("p5", "11.1"), ("p1", "a")])],
+                     transcode=transcode)
+        cfg["channels_dvr"] = {"url": "http://dvr:8089", "enabled": dvr_at_tune}
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        return h, s, cfg
+
+    def check_after_the_path_changed(self, h, s, cfg, ref):
+        """ref: the antenna on the path now in use; the session stays on the one it tuned."""
+        was = s.cur_key
+        feeds = h._feeds_view(cfg, s)
+        self.assertEqual([(f["provider"], f["stream_id"]) for f in feeds if f["playing"]], [ref])
+        self.assertEqual(h._stream_no(cfg, s), 1)
+        plan = h._failover_plan(1)[2]
+        playing = [(p["id"], sid) for p, _l, sid, _r, _reach, _bad, on in plan if on]
+        self.assertEqual(playing, [was])
+        self.assertEqual(len(plan), 2)   # the antenna once, on the stream that runs, and the backup
+        self.assertEqual([line["id"] for _p, line, *_r, on in plan if on], [s.line_id])
+        self.assertIn(s.url, [url for url, _route in h.backup_streams(1)])
+
+    def test_channels_dvr_turned_on_mid_play(self):
+        h, s, cfg = self.tuned(False)
+        self.assertEqual(s.cur_key, ("p5", "11.1"))
+        cfg["channels_dvr"]["enabled"] = True
+        self.check_after_the_path_changed(h, s, cfg, ("dvr-hdhr", "107AD491/11.1"))
+
+    def test_channels_dvr_turned_off_mid_play(self):
+        h, s, cfg = self.tuned(True)
+        self.assertEqual(s.cur_key, ("dvr-hdhr", "107AD491/11.1"))
+        cfg["channels_dvr"]["enabled"] = False
+        self.check_after_the_path_changed(h, s, cfg, ("p5", "11.1"))
+
+    def test_the_dvr_provider_turned_off_mid_play(self):
+        h, s, cfg = self.tuned(True)
+        cfg["providers"][1]["enabled"] = False
+        self.check_after_the_path_changed(h, s, cfg, ("p5", "11.1"))
+        s.had_video, s.encoder = True, ""
+        cfg["transcode"] = "off"
+        self.assertEqual([(p["id"], sid) for p, _l, sid, *_ in h._failover_plan(1)[2]],
+                         [("dvr-hdhr", "107AD491/11.1"), ("p1", "a")])   # a tuner stays transcoded
+
+    def test_the_failover_plan_reads_no_config_under_the_hub_lock(self):
+        h, s, cfg = self.tuned(False)
+        cfg["channels_dvr"]["enabled"] = True
+        h._mark_bad_locked(("p1", "a"))
+        real, held = h._get_config, []
+
+        def probing():
+            def probe():
+                free = h._lock.acquire(blocking=False)
+                if free:
+                    h._lock.release()
+                held.append(not free)
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join(5)
+            return real()
+        h._get_config = probing
+        h._failover_plan(1)
+        self.assertTrue(held)
+        self.assertFalse(any(held), "config read with the hub lock held")
+
+    def test_a_tuner_keeps_its_backups_after_video_with_transcoding_off_and_the_path_changed(self):
+        h, s, cfg = self.tuned(False, transcode="off")
+        s.had_video, s.encoder = True, ""
+        cfg["channels_dvr"]["enabled"] = True
+        self.assertEqual([(p["id"], sid) for p, _l, sid, *_ in h._failover_plan(1)[2]], [("p5", "11.1"), ("p1", "a")])
+
+    def test_health_is_recorded_under_the_path_in_use(self):
+        h, s, cfg = self.tuned(False)
+        cfg["channels_dvr"]["enabled"] = True
+        h.health = mock.Mock()
+        h._health("problem", 1, s.cur_key, "dead")
+        h._health("switched", 1, s.cur_key, ("p1", "a"))
+        through = ("dvr-hdhr", "107AD491/11.1")
+        self.assertEqual(h.health.problem.call_args.args, (1, through, "dead"))
+        self.assertEqual(h.health.switched.call_args.args, (1, through, ("p1", "a")))
+
+    def test_disabling_the_antenna_moves_a_session_tuned_before_channels_dvr_came_on(self):
+        h, s, cfg = self.tuned(False)
+        cfg["channels_dvr"]["enabled"] = True
+        cfg["channels"][0]["streams"][0]["disabled"] = True
+        self.assertIsNotNone(h.feed_disabled(1, "dvr-hdhr", "107AD491/11.1"))
+        self.assertEqual(s.cur_key, ("p1", "a"))
+
+    def test_disabling_the_saved_tuner_ref_moves_a_session_playing_it_through_channels_dvr(self):
+        from app.providers import catalog
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(catalog, "DATA_DIR", tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        catalog.atomic_write_json(catalog.cache_path("p5"),
+                                  {"device_id": "107AD491", "streams": [{"stream_id": "11.1"}]})
+        catalog.atomic_write_json(catalog.cache_path("dvr-hdhr"), {"streams": [{"stream_id": "107AD491/11.1"}]})
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        through = dict(provider("dvr-hdhr", 0, fmt="ts"), type="dvrhdhr")
+        cfg = config([tuner, through, provider("p1", 1, fmt="ts")], [channel(1, [("p5", "11.1"), ("p1", "a")])])
+        cfg["channels_dvr"] = {"url": "http://dvr:8089"}
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        feeds = h._feeds_view(cfg, s)
+        self.assertEqual([(f["provider"], f["playing"]) for f in feeds], [("dvr-hdhr", True), ("p1", False)])
+        cfg["channels"][0]["streams"][0]["disabled"] = True
+        h.feed_disabled(1, "dvr-hdhr", "107AD491/11.1")
+        self.assertEqual((s.provider_id, s.stream_id if s.cur_key is None else s.cur_key[1]), ("p1", "a"))
+
+
 class PassthroughSwitchProbeTest(unittest.TestCase):
     """With transcoding off Switch probes the other stream's format first, and stays on the stream playing when
     the player would freeze on it (another codec, resolution, frame rate or audio format)."""
@@ -702,12 +856,47 @@ class PassthroughSwitchProbeTest(unittest.TestCase):
         self.assertEqual(s.cur_key, ("p2", "b"))
         self.assertEqual(calls, [], "probed with nothing to compare against")
 
+    def test_a_passthrough_channel_is_not_switched_to_the_antenna(self):
+        cfg = self._cfg()
+        probe, calls = self._spy()
+        h, _, s = self._open(cfg, probe, reading=False)
+        cfg["providers"][1]["type"] = "hdhomerun"      # after the tune, which would take the antenna first
+        slots = {k: len(v) for k, v in h._slots.items() if v}
+        with self.assertRaisesRegex(ValueError, "would freeze"):
+            h.switch(1, 0, "p2", "b")
+        self.assertEqual((s.cur_key, calls, {k: len(v) for k, v in h._slots.items() if v}), (("p1", "a"), [], slots))
+        cfg["transcode"] = "1080p60"        # turned on meanwhile: the session is still passthrough
+        h._engine_stuck(s)
+        self.assertTrue(wait_for(lambda: not s.auto_switching))
+        self.assertEqual((s.cur_key, h._is_bad("p2", "b")), (("p1", "a"), False))
+        s.had_video = False          # no player has set its decoders up yet
+        h.switch(1, 0, "p2", "b")
+        self.assertEqual(s.cur_key, ("p2", "b"))
+
     def test_switching_to_the_stream_playing_never_probes(self):
         probe, calls = self._spy()
         h, _, s = self._open(self._cfg(), probe, reading=False)
         h.switch(1, 0, "p1", "a")
         self.assertEqual(s.cur_key, ("p1", "a"))
         self.assertEqual(calls, [], "probed its own stream")
+
+    def test_transcode_turned_on_meanwhile_leaves_the_backups_behind_the_antenna_to_the_engine(self):
+        cfg = config([provider("p1", 1), provider("p2", 1), provider("p3", 1)],
+                     [channel(1, [("p1", "a"), ("p2", "b"), ("p3", "c")])], transcode="off")
+        h, _, s = self._open(cfg, lambda *a: dict(self.SAME))
+        cfg["providers"][1]["type"] = "hdhomerun"      # after the tune, which would take the antenna first
+        cfg["transcode"] = "1080p60"
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p3/l1/c"])
+
+    def test_disabling_the_playing_stream_passes_over_the_antenna(self):
+        cfg = config([provider("p1", 1, 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b"), ("p1", "c")])],
+                     transcode="off")
+        h, _, s = self._open(cfg, lambda *a: dict(self.SAME))
+        cfg["providers"][1]["type"] = "hdhomerun"      # after the tune, which would take the antenna first
+        cfg["channels"][0]["streams"][0]["disabled"] = True
+        self.assertIn("switched to stream c", h.feed_disabled(1, "p1", "a"))
+        cfg["channels"][0]["streams"][2]["disabled"] = True
+        self.assertIn("still playing: Stream b was not switched to", h.feed_disabled(1, "p1", "c"))
 
     def test_disabling_the_playing_stream_stays_when_the_next_would_freeze(self):
         # Two lines: the format is read on the spare one, never on the line playing.
@@ -888,6 +1077,120 @@ class PassthroughNoFailoverTest(unittest.TestCase):
         s.close()
 
 
+class TunerTranscodeTest(unittest.TestCase):
+    """Antenna video (MPEG-2) through coax is always transcoded, and a transcoded session stays transcoded."""
+
+    def setUp(self):
+        hubmod.RESTART_DELAY = 0.05
+
+    def cfg(self, *providers, streams):
+        return config(list(providers), [channel(1, streams)], transcode="off")
+
+    def tuner(self, pid="p5", kind="hdhomerun"):
+        return dict(provider(pid, 0, fmt="ts"), type=kind)
+
+    def run_session(self, cfg):
+        """A session being read, and the COAX_TRANSCODE of each engine it spawned."""
+        env = []
+        popen = hubmod.subprocess.Popen
+
+        def spy(cmd, **kw):
+            env.append(kw["env"].get("COAX_TRANSCODE"))
+            return popen(cmd, **kw)
+        patch = mock.patch.object(hubmod.subprocess, "Popen", spy)
+        patch.start()
+        self.addCleanup(patch.stop)
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.addCleanup(r.finished.wait, 10)
+        self.addCleanup(r.stop)
+        self.assertTrue(wait_for(lambda: s.had_video))
+        return h, s, env
+
+    def test_a_tuner_is_transcoded_with_transcoding_off(self):
+        for kind in ("hdhomerun", "dvrhdhr"):
+            self.assertEqual(hubmod._tc_preset({"transcode": "off"}, {"type": kind, "transcode_input": False}), "1080p60")
+        self.assertIsNone(hubmod._tc_preset({"transcode": "off"}, {"type": "fastchannels"}))
+        self.assertEqual(hubmod._tc_preset({"transcode": "720p60"}, {"type": "hdhomerun"}), "720p60")
+
+    def test_the_preset_survives_a_switch_and_the_plan_holds_the_backups(self):
+        h, s, env = self.run_session(self.cfg(self.tuner(), provider("p1", 0), streams=[("p5", "11.1"), ("p1", "a")]))
+        self.assertIsNone(s.encoder)     # the engine has not named it yet
+        self.assertFalse(h.passthrough_locked(1))
+        self.assertEqual(len(h._failover_plan(1)[2]), 2)
+        h.switch(1, 0, "p1", "a")
+        self.assertTrue(wait_for(lambda: len(env) == 2))
+        self.assertEqual(env, ["1080p60", "1080p60"])
+        self.assertFalse(h.passthrough_locked(1))
+
+    def test_before_any_video_a_move_off_the_tuner_is_passthrough_again(self):
+        env = []
+        h, _ = make(self.cfg(self.tuner(), provider("p1", 0), streams=[("p5", "11.1"), ("p1", "a")]))
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        s.encoder, s.provider_id = "the CPU", "p1"      # the tuner's engine named its encoder, then lost the tuner
+        with mock.patch.object(hubmod.subprocess, "Popen", lambda cmd, **kw: env.append(kw["env"].get("COAX_TRANSCODE"))):
+            s._spawn()
+        self.assertEqual((env, s.tc_preset, s.encoder), ([None], None, None))
+
+    def test_a_passthrough_engine_never_plays_a_tuner_backup_itself(self):
+        cfg = self.cfg(provider("p1", 0, fmt="ts"), self.tuner(), streams=[("p1", "a"), ("p5", "11.1")])
+        h, _ = make(cfg)
+        h._rank = lambda *a: (0,)
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        h._mark_bad_locked(("p5", "11.1"))   # keep the tuner from being the tune
+        s.close()
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        self.assertEqual((s.provider_id, s.tc_preset), ("p1", None))
+        self.assertEqual([(sid, reach) for _p, _l, sid, _r, reach, *_ in h._failover_plan(1)[2]],
+                         [("a", True), ("11.1", False)])
+
+    def refused(self, kind, streams, lines):
+        """Feed a session on a busy first stream the engine's lines; what Smart Standby was told."""
+        cfg = self.cfg(self.tuner(kind=kind), provider("p1", 0, fmt="ts"), provider("p2", 0), streams=streams)
+        h, eng = make(cfg, "--nulls-only")     # no video, or a passthrough session would rightly keep its stream
+        h.health = health = mock.Mock()
+        health.is_blocked.return_value = False
+        health.rank.return_value = (0, 0.0)
+        switched = threading.Event()
+        health.switched.side_effect = lambda *a: switched.set()
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.addCleanup(r.finished.wait, 10)
+        self.addCleanup(r.stop)
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None, 60))
+        refs = {sid: sorted(hubmod.url_refs("fake://%s/l1/%s" % (pid, sid)))[0] for pid, sid in streams}
+        h.backup_urls(1)
+        for line in lines:
+            s._watch(line % refs)
+        self.assertTrue(switched.wait(60))     # the event itself; the limit only ends a hung run
+        self.assertTrue(h._is_bad("p5", "11.1") or kind == "xtream")
+        return [c.args[1:3] for c in health.problem.call_args_list]
+
+    def test_a_busy_tuner_is_left_for_the_next_stream_without_a_dead_record(self):
+        reachable = ["[tsloop] stream 1 of 2 failed (refused with HTTP 503 before any video); not using it again for 60s [ref %(11.1)s]",
+                     "[tsloop] no new video for 8s (503); switching to stream 2 of 2 [ref %(a)s]"]
+        other_engine = ["[tsloop] the source refused with HTTP 503 before any video",
+                        "[tsloop] no new video for 8s (503); no backup stream on this channel, so staying on this feed"]
+        for kind in ("hdhomerun", "dvrhdhr"):
+            self.assertEqual(self.refused(kind, [("p5", "11.1"), ("p1", "a")], reachable), [])
+            self.assertEqual(self.refused(kind, [("p5", "11.1"), ("p2", "b")], other_engine), [])
+
+    def test_the_engine_says_what_the_hub_listens_for(self):
+        with open(os.path.join(os.path.dirname(hubmod.__file__), "engine", "tsloop.py"), encoding="utf-8") as f:
+            self.assertIn(hubmod.REFUSED, f.read())
+
+    def test_a_provider_that_refuses_is_still_charged(self):
+        lines = ["[tsloop] the source refused with HTTP 503 before any video",
+                 "[tsloop] no new video for 8s (503); no backup stream on this channel, so staying on this feed"]
+        self.assertEqual(self.refused("xtream", [("p5", "11.1"), ("p2", "b")], lines), [(("p5", "11.1"), "dead")])
+
+
 class CrossEngineFailoverTest(unittest.TestCase):
     """An engine fails over only to streams it can play itself; the hub switches engines for the others."""
 
@@ -1066,6 +1369,511 @@ class CrossEngineFailoverTest(unittest.TestCase):
         t.close()
 
 
+class SignalSwitchTest(unittest.TestCase):
+    """Signal errors on an antenna move the viewer to a backup, also one its engine could play itself."""
+
+    LINE = "The antenna signal had errors; switched to stream a"
+
+    def setUp(self):
+        hubmod.RESTART_DELAY = 0.05
+
+    def make(self, *backups, lines=1):
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        cfg = config([tuner, provider("p1", *([1] * lines), fmt="ts")],
+                     [channel(1, [("p5", "11.1")] + [("p1", b) for b in (backups or "a")])])
+        h, eng = make(cfg)
+        h.health = health = mock.Mock()
+        health.is_blocked.return_value = False
+        health.rank.return_value = (0, 0.0)
+        h.signals = mock.Mock(of=lambda *a: None)
+        h._delivers = lambda fmt, url, route: True
+        return h, eng, health
+
+    def apart(self, probe=None):
+        """The antenna and two backups on providers of one line each; `probe` answers for a backup's URL."""
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        cfg = config([tuner, provider("p1", 1, fmt="ts"), provider("p2", 1, fmt="ts")],
+                     [channel(1, [("p5", "11.1"), ("p1", "a"), ("p2", "b")]), channel(2, [("p1", "c")])])
+        h, eng, health = self.make()
+        h._get_config = lambda: cfg
+        if probe:
+            h._delivers = lambda fmt, url, route: probe(url)
+        return h, eng, health
+
+    @staticmethod
+    def dead(url):
+        raise OSError("HTTP 500")
+
+    def used(self, h):
+        return sorted((l["provider_id"], l["used"]) for l in h.line_status() if l["used"])
+
+    def over(self, s):
+        self.assertTrue(wait_for(lambda: not s.auto_switching))
+
+    def test_a_dead_backup_is_skipped_for_the_next(self):
+        probed = []
+
+        def probe(url):
+            probed.append((url, self.used(h), eng.count()))
+            return url.endswith("/b")
+        h, eng, health = self.apart(probe)
+        s = self.play(h)
+        self.judged(h, s)
+        self.assertTrue(wait_for(lambda: health.switched.called))
+        self.over(s)
+        # Each was read on a line held for it while the antenna kept playing.
+        self.assertEqual(probed, [("fake://p1/l1/a", [("p1", 1), ("p5", 1)], 1),
+                                  ("fake://p2/l1/b", [("p2", 1), ("p5", 1)], 1)])
+        self.assertEqual((s.cur_key, self.used(h)), (("p2", "b"), [("p2", 1)]))
+        self.assertTrue(h._is_bad("p1", "a"))
+        self.assertEqual([c.args[1] for c in health.problem.call_args_list], [("p5", "11.1")])
+        s.close()
+        self.assertEqual(self.used(h), [])
+
+    def test_with_every_backup_dead_the_viewer_stays_on_the_antenna(self):
+        h, eng, health = self.apart(self.dead)
+        s = self.play(h)
+        self.assertTrue(self.judged(h, s))
+        self.over(s)
+        self.untouched(h, eng, health, s)
+        self.assertEqual(self.used(h), [("p5", 1)])
+        self.assertTrue(h._is_bad("p1", "a") and h._is_bad("p2", "b"))
+        h._bad.clear()
+        self.assertFalse(self.judged(h, s))                      # not again for 60 s
+        s.signal_wait -= 61
+        self.assertTrue(self.judged(h, s))
+        self.over(s)
+
+    def test_a_line_in_use_is_never_read(self):
+        probed = []
+        h, eng, health = self.apart(lambda url: probed.append(url) or True)
+        other = h.open("uuid-2", "ip", "ua")                      # holds p1's only line
+        self.addCleanup(other.close)
+        h._mark_bad_locked(("p2", "b"))
+        s = self.play(h)
+        self.judged(h, s)
+        self.over(s)
+        self.assertEqual((probed, s.cur_key), ([], ("p5", "11.1")))
+        self.assertFalse(h._is_bad("p1", "a"))
+
+    def test_leaving_or_switching_by_hand_during_the_check_cancels_it(self):
+        for what in ("leave", "switch", "keep"):
+            entered, release = threading.Event(), threading.Event()
+
+            def probe(url):
+                entered.set()
+                release.wait(5)
+                raise OSError("cut off")
+            h, eng, health = self.apart(probe)
+            s = self.play(h)
+            self.judged(h, s)
+            self.assertTrue(entered.wait(5))
+            if what == "leave":
+                s.close()
+            else:
+                h.switch(1, 0, *(("p2", "b") if what == "switch" else ("p5", "11.1")))
+            release.set()
+            self.over(s)
+            self.assertEqual(s.cur_key, ("p2", "b") if what == "switch" else ("p5", "11.1"), what)
+            self.assertEqual(self.used(h), {"leave": [], "switch": [("p2", 1)], "keep": [("p5", 1)]}[what], what)
+            self.assertFalse(h._is_bad("p1", "a"), what)
+            health.problem.assert_not_called()
+            health.switched.assert_not_called()
+            s.close()
+
+    def test_two_sessions_with_a_dead_backup_stay(self):
+        h, eng, health = self.make(lines=2)
+        h._delivers = lambda *a: self.dead(None)
+        one, two = self.play(h), self.play(h)
+        h.signal_trouble("p5", "11.1")
+        self.over(one)
+        self.over(two)
+        self.assertEqual((one.cur_key, two.cur_key, eng.count()), (("p5", "11.1"), ("p5", "11.1"), 2))
+        self.assertEqual(self.used(h), [("p5", 2)])
+        health.problem.assert_not_called()
+
+    def check(self, h, cfg, session, pid, sid):
+        """What _check_backup says of this stream: it sends video, or None if no line may be read."""
+        sends, held = h._check_backup(session, cfg, h._providers(cfg)[pid], sid)
+        if held:
+            h._unhold(session, held)
+        return sends
+
+    def lineup(self, backup, *channels):
+        """The antenna on a tuner of two, `backup` providers, channel 1 as its antenna alone, plus `channels`."""
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun", tuners=2)
+        cfg = config([tuner] + backup, [channel(1, [("p5", "11.1")])] + list(channels))
+        h, eng, health = self.make()
+        h._get_config = lambda: cfg
+        return h, cfg
+
+    def viewer(self, h, uuid):
+        other = h.open(uuid, "ip", "ua")
+        self.addCleanup(other.close)
+        return other
+
+    def test_a_plain_fastchannels_line_others_are_on_is_checked(self):
+        fc = dict(provider("p9", 0, fmt="ts"), type="fastchannels")
+        h, cfg = self.lineup([fc], channel(2, [("p9", "a")]))
+        self.viewer(h, "uuid-2")
+        s = self.viewer(h, "uuid-1")
+        self.assertIs(self.check(h, cfg, s, "p9", "b"), True)
+        self.assertEqual(self.used(h), [("p5", 1), ("p9", 1)])
+
+    def test_a_second_antenna_channel_is_checked_while_a_tuner_is_free(self):
+        h, cfg = self.lineup([], channel(2, [("p5", "2.1")]))
+        s = self.viewer(h, "uuid-1")
+        self.assertIs(self.check(h, cfg, s, "p5", "12.1"), True)
+        self.viewer(h, "uuid-2")                                  # both tuners in use
+        self.assertIsNone(self.check(h, cfg, s, "p5", "12.1"))
+        self.assertEqual(self.used(h), [("p5", 2)])
+
+    def test_a_signal_switch_to_another_antenna_channel_holds_one_tuner(self):
+        h, cfg = self.lineup([])
+        cfg["channels"][0] = channel(1, [("p5", "11.1"), ("p5", "12.1")])
+        s = self.play(h)
+        self.assertTrue(self.judged(h, s))
+        self.assertTrue(wait_for(lambda: s.cur_key == ("p5", "12.1")))
+        self.over(s)
+        self.assertEqual(self.used(h), [("p5", 1)])
+
+    def test_an_iptv_line_with_no_limit_in_use_is_not_checked(self):
+        h, cfg = self.lineup([provider("p1", 0, fmt="ts")], channel(2, [("p1", "c")]))
+        self.viewer(h, "uuid-2")
+        s = self.viewer(h, "uuid-1")
+        self.assertIsNone(self.check(h, cfg, s, "p1", "a"))
+
+    def test_a_drm_bridge_line_in_use_is_not_checked(self):
+        from app.providers import fastchannels
+        fc = dict(provider("p9", 0, fmt="ts"), type="fastchannels")
+        fc["lines"].append({"id": "bridge", "server": "http://bridge.local:8765", "max_streams": 0})
+        fastchannels._bridged["p9"] = fastchannels.BridgeRoutes(
+            {x: "http://bridge.local:8765/fc/s/%s/playlist.m3u8" % x for x in "xy"}, {})
+        self.addCleanup(fastchannels._bridged.pop, "p9", None)
+        h, cfg = self.lineup([fc], channel(2, [("p9", "x")]))
+        self.assertEqual(self.viewer(h, "uuid-2").line_id, "bridge")
+        s = self.viewer(h, "uuid-1")
+        self.assertIsNone(self.check(h, cfg, s, "p9", "y"))
+
+    def test_the_status_card_names_the_provider_playing(self):
+        fc = dict(provider("p9", 0, fmt="ts"), type="fastchannels", name="FastChannels")
+        h, cfg = self.lineup([fc, provider("p1", 1, fmt="ts")])
+        cfg["channels"][0] = channel(1, [("p5", "11.1"), ("p9", "a"), ("p1", "b")])
+        s = self.play(h)
+
+        def card():
+            row = next(r for r in h.status() if r["channel_id"] == 1)
+            return row["provider"], row["provider_type"], row["line"]
+        h.switch(1, 0, "p9", "a")
+        self.assertEqual(card(), ("FastChannels", "fastchannels", "Line 1"))
+        h.switch(1, 0, "p1", "b")
+        self.assertEqual(card(), ("Provider p1", "xtream", "Line 1"))
+        h.switch(1, 0, "p9", "a")
+        # the engine fails over by itself: the session stays p9's, the card names what plays
+        cfg["providers"][2]["lines"][0]["name"] = "Second login"
+        h._remember("fake://p1/l1/b", "p1", "l1", "b")
+        h._follow(s, sorted(hubmod.url_refs("fake://p1/l1/b"))[0])
+        self.assertEqual(card(), ("Provider p1", "xtream", "Second login"))
+
+    def test_a_stream_chosen_by_hand_is_not_left_for_its_signal(self):
+        h, eng, health = self.make()
+        s = self.play(h)
+        h.switch(1, 0, "p5", "11.1")
+        self.assertTrue(wait_for(lambda: eng.count() == 2 and s.video_proc is s.proc))
+        self.assertFalse(self.judged(h, s))
+        other = self.play(h)                                       # tuned again: judged as usual
+        self.assertTrue(self.judged(h, other))
+        self.over(other)
+        other.close()
+        s._watch("[tsloop] no new video; switching to stream 2 of 2")   # this one played another stream since
+        s.locking = False
+        self.assertTrue(self.judged(h, s))
+        self.over(s)
+
+    def test_a_dead_engine_during_the_check_is_still_acted_on(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def probe(url):
+            entered.set()
+            release.wait(5)
+            raise OSError("down")
+        h, eng, health = self.apart(probe)
+        s = self.play(h)
+        self.judged(h, s)
+        self.assertTrue(entered.wait(5))
+        seen = []
+        stuck = h._engine_stuck
+
+        def spy(session, charge=False, bad_key=None):
+            seen.append((charge, bad_key))
+            return stuck(session, charge, bad_key)
+        h._engine_stuck = spy
+        h._engine_stuck(s, True)
+        release.set()
+        self.assertTrue(wait_for(lambda: len(seen) == 2))
+        self.assertEqual(seen, [(True, None), (True, None)])
+        self.over(s)
+
+    def test_a_failed_over_stream_is_judged_after_30_s_of_video(self):
+        h, eng, health = self.make()
+        s = self.play(h)
+        s._watch("[tsloop] no new video; switching to stream 2 of 2")
+        time.sleep(1.5)
+        self.assertTrue(s.locking)
+        h.signals.reset_mock()
+        s.locking -= 31
+        self.assertTrue(wait_for(lambda: s.locking is False))
+        h.signals.restart_of.assert_called_once_with("p5", "11.1")
+
+    def test_a_stuck_call_is_not_replayed_onto_a_stream_chosen_meanwhile(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def probe(url):
+            entered.set()
+            release.wait(5)
+            raise OSError("down")
+        h, eng, health = self.apart(probe)
+        s = self.play(h)
+        self.judged(h, s)
+        self.assertTrue(entered.wait(5))
+        h._engine_stuck(s, True)
+        h.switch(1, 0, "p2", "b")
+        release.set()
+        self.over(s)
+        time.sleep(0.3)                 # a replay would run on its own thread
+        self.assertEqual(s.cur_key, ("p2", "b"))
+        health.problem.assert_not_called()
+        health.switched.assert_not_called()
+        self.assertFalse(h._is_bad("p2", "b"))
+
+    def test_a_stuck_call_ends_the_check_before_the_next_backup(self):
+        probed = []
+
+        def probe(url):
+            probed.append(url)
+            h._engine_stuck(s, True)
+            raise OSError("down")
+        h, eng, health = self.apart(probe)
+        s = self.play(h)
+        self.judged(h, s)
+        self.assertTrue(wait_for(lambda: s.signal_wait > 0))
+        self.over(s)
+        self.assertEqual(probed, ["fake://p1/l1/a"])
+
+    def test_the_line_read_is_the_line_taken_and_no_slot_is_left(self):
+        tuner = dict(provider("p5", 1, 1, fmt="ts"), type="hdhomerun")
+        cfg = config([tuner, provider("p1", 1, fmt="ts")],
+                     [channel(1, [("p1", "a"), ("p5", "11.1"), ("p5", "22.1")])])
+        h, eng, health = self.make()
+        h._get_config = lambda: cfg
+        probed = []
+        h._delivers = lambda fmt, url, route: probed.append(url) or True
+        h._mark_bad_locked(("p5", "11.1"))
+        h._mark_bad_locked(("p5", "22.1"))
+        s = self.play(h)                                          # tunes p1
+        h._bad.clear()
+        h.backup_urls(1)
+        ref = sorted(hubmod.url_refs("fake://p5/l1/11.1"))[0]
+        s._watch("[tsloop] no new video; switching to stream 2 of 3 [ref %s]" % ref)
+        self.assertEqual(s.extra_slots, [("p5", "l1")])
+        s.locking = False
+        h._mark_bad_locked(("p1", "a"))
+        self.assertTrue(h.signal_bad(s, ("p5", "11.1")))
+        self.over(s)
+        self.assertEqual((probed, s.cur_key, s.line_id), (["fake://p5/l2/22.1"], ("p5", "22.1"), "l2"))
+        self.assertEqual(self.used(h), [("p5", 1)])
+        s.close()
+        self.assertEqual(self.used(h), [])
+
+    def held(self, h):
+        return sorted((key, len(v)) for key, v in h._slots.items() if v)
+
+    def test_a_checked_line_that_went_away_is_not_swapped_for_another(self):
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        cfg = config([tuner, provider("p1", 1, 1, fmt="ts")], [channel(1, [("p5", "11.1"), ("p1", "a")])])
+        h, eng, health = self.make()
+        h._get_config = lambda: cfg
+
+        def probe(fmt, url, route):
+            cfg["providers"][1]["lines"][0]["enabled"] = False      # the line being read
+            return True
+        h._delivers = probe
+        s = self.play(h)
+        self.judged(h, s)
+        self.over(s)
+        self.untouched(h, eng, health, s)
+        self.assertEqual(self.held(h), [(("p5", "l1"), 1)])
+        self.assertFalse(h._is_bad("p1", "a"))
+        s.close()
+        self.assertEqual(self.held(h), [])
+
+    def test_a_switch_on_the_sessions_own_provider_takes_the_line_that_was_read(self):
+        # Tuned on IPTV, moved to the antenna by its engine, so it still holds IPTV's first line.
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        cfg = config([tuner, provider("p1", 1, 1, fmt="ts")], [channel(1, [("p1", "a"), ("p5", "11.1"), ("p1", "b")])])
+        h, eng, health = self.make()
+        h._get_config = lambda: cfg
+        h._rank = lambda *a: (0,)
+        read = []
+        h._delivers = lambda fmt, url, route: read.append(url) or url.endswith("/b")
+        h._mark_bad_locked(("p5", "11.1"))
+        s = self.play(h)
+        self.assertEqual((s.provider_id, s.line_id), ("p1", "l1"))
+        s.home_socks = "127.0.0.1:1111"      # the route it was tuned on, and the one the backup is read on
+        h._bad.clear()
+        with h._lock:
+            h._mark_bad_locked(("p1", "a"))
+            h._hold_locked(s, ("p5", "l1"))
+            s.extra_slots = [("p5", "l1")]
+            s.cur_key, s.locking, s.fresh = ("p5", "11.1"), False, False
+        self.judged(h, s)
+        self.over(s)
+        self.assertEqual((read, s.cur_key, s.line_id), (["fake://p1/l2/b"], ("p1", "b"), "l2"))
+        self.assertEqual(s.egress_socks, "127.0.0.1:1111")
+        self.assertEqual(self.held(h), [(("p1", "l2"), 1)])
+        s.close()
+        self.assertEqual(self.held(h), [])
+
+    def test_the_own_line_coming_back_does_not_replace_the_one_that_was_read(self):
+        tuner = dict(provider("p5", 1, 1, fmt="ts"), type="hdhomerun")
+        cfg = config([tuner], [channel(1, [("p5", "11.1"), ("p5", "22.1")])])
+        h, eng, health = self.make()
+        h._get_config = lambda: cfg
+        own = cfg["providers"][0]["lines"][0]
+
+        switch = h.switch
+
+        def back_on(*args, **kwargs):
+            own["enabled"] = True       # after run() chose the line
+            return switch(*args, **kwargs)
+        h.switch = back_on
+        s = self.play(h)
+        plan = h._failover_plan
+
+        def then_off(*args):
+            got = plan(*args)
+            own["enabled"] = False      # after the plan, which leaves out a provider whose own line is off
+            return got
+        h._failover_plan = then_off
+        self.judged(h, s)
+        self.over(s)
+        self.assertEqual((s.cur_key, s.line_id), (("p5", "22.1"), "l2"))
+        self.assertEqual(self.held(h), [(("p5", "l2"), 1)])
+        s.close()
+        self.assertEqual(self.held(h), [])
+
+    def play(self, h):
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.addCleanup(r.finished.wait, 10)
+        self.addCleanup(r.stop)
+        self.assertTrue(wait_for(lambda: s.proc is not None and s.video_proc is s.proc))
+        h.signals.reset_mock()      # the first video starts the readings over too
+        return s
+
+    def judged(self, h, s):
+        return h.signal_bad(s, ("p5", "11.1"))
+
+    def untouched(self, h, eng, health, s, spawns=1):
+        self.assertTrue(wait_for(lambda: not getattr(s, "auto_switching", False)))
+        self.assertEqual((eng.count(), s.cur_key), (spawns, ("p5", "11.1")))
+        health.problem.assert_not_called()
+        health.switched.assert_not_called()
+        h.signals.restart_of.assert_not_called()
+        self.assertFalse(h._is_bad("p5", "11.1"))
+
+    def test_it_switches_although_the_engine_could_play_the_backup(self):
+        h, eng, health = self.make()
+        s = self.play(h)
+        self.assertTrue(h._failover_plan(1)[2][1][4])   # within the engine's reach
+        self.assertTrue(self.judged(h, s))
+        self.assertTrue(wait_for(lambda: health.switched.called))
+        self.assertEqual(s.cur_key, ("p1", "a"))
+        self.assertEqual([c.args[:3] for c in health.problem.call_args_list], [(1, ("p5", "11.1"), "dead")])
+        self.assertEqual(health.switched.call_args.args, (1, ("p5", "11.1"), ("p1", "a")))
+        self.assertTrue(h._is_bad("p5", "11.1"))
+        self.assertEqual(h.signals.restart_of.call_args_list[0].args, ("p5", "11.1"))
+        self.assertTrue(wait_for(lambda: any(e["text"] == self.LINE for e in s.events)))
+        for pattern, *_ in hubmod.PROBLEMS + hubmod.EVENT_RULES:
+            self.assertIsNone(pattern.search(self.LINE))
+        # The stream just left is not chosen again within its bad time.
+        self.assertTrue(wait_for(lambda: s.video_proc is s.proc and eng.count() == 2))
+        self.assertTrue(h.signal_bad(s, ("p1", "a")))
+        self.assertTrue(wait_for(lambda: not s.auto_switching))
+        self.assertEqual((eng.count(), s.cur_key), (2, ("p1", "a")))
+
+    def test_no_usable_backup_changes_nothing(self):
+        for why in ("bad", "blocked"):
+            h, eng, health = self.make()
+            s = self.play(h)
+            if why == "bad":
+                h._mark_bad_locked(("p1", "a"))
+            else:
+                health.is_blocked.return_value = True   # all of them: the plan keeps them then
+            self.judged(h, s)
+            self.untouched(h, eng, health, s)
+
+    def test_a_hand_switch_that_landed_first_wins(self):
+        h, eng, health = self.make("a", "b", lines=2)
+        s = self.play(h)
+        plan = h._failover_plan
+
+        def switched_meanwhile(*a):
+            got = plan(*a)
+            h.switch(1, 0, "p1", "b")
+            return got
+        h._failover_plan = switched_meanwhile
+        self.judged(h, s)
+        self.assertTrue(wait_for(lambda: not s.auto_switching and eng.count() == 2))
+        self.assertEqual(s.cur_key, ("p1", "b"))
+        health.problem.assert_not_called()
+        health.switched.assert_not_called()
+        self.assertFalse(self.judged(h, s))     # judged on a stream it no longer plays
+
+    def test_a_tuner_without_video_yet_is_not_judged(self):
+        h, eng, health = self.make()
+        s = self.play(h)
+        self.assertTrue(s.had_video)
+        video, s.video_proc = s.video_proc, None            # a restarted or switched engine, nothing from it yet
+        self.assertFalse(self.judged(h, s))
+        s.video_proc, s.fresh = video, True                 # a switch whose old engine is still being stopped
+        self.assertFalse(self.judged(h, s))
+        s.fresh = False
+        s._watch("[tsloop] no new video; switching to stream 2 of 2")     # an engine failover: old video still plays
+        self.assertFalse(self.judged(h, s))
+        self.untouched(h, eng, health, s)
+        s._watch('[tsloop] provider format: {"video": "MPEG-2 720p"}')
+        self.assertFalse(s.locking)
+
+    def test_one_switch_at_a_time_and_the_caller_never_waits(self):
+        h, eng, health = self.make()
+        s = self.play(h)
+        release, entered = threading.Event(), threading.Event()
+
+        def slow(*a, **k):
+            entered.set()
+            release.wait(5)
+            return ""
+        h.switch = slow
+        started = time.monotonic()
+        self.assertTrue(self.judged(h, s))
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertTrue(entered.wait(5))
+        self.assertFalse(self.judged(h, s))
+        self.assertFalse(h._engine_stuck(s))
+        release.set()
+        self.assertTrue(wait_for(lambda: not s.auto_switching))
+
+    def test_every_session_on_the_tuner_moves_once(self):
+        h, eng, health = self.make(lines=2)
+        one, two = self.play(h), self.play(h)
+        h.signal_trouble("p5", "11.1")
+        h.signal_trouble("p5", "11.1")
+        self.assertTrue(wait_for(lambda: health.switched.call_count == 2))
+        self.assertEqual((one.cur_key, two.cur_key, eng.count()), (("p1", "a"), ("p1", "a"), 4))
+
+
 class RankedFailoverTest(unittest.TestCase):
     def test_partial_refs_exclude_uhd_groups_from_automatic_failover(self):
         feeds = [("p1", sid) for sid in ("a", "b", "c", "d")]
@@ -1165,6 +1973,43 @@ class RankedFailoverTest(unittest.TestCase):
         s = hub.open("uuid-1", "ip", "ua")
         self.assertEqual((s.provider_id, s.stream_id), ("p1", "b"))
         s.close()
+
+
+class GameOrderTest(unittest.TestCase):
+    def test_a_game_channel_plays_in_its_own_order(self):
+        providers = [dict(provider("p9", 0), type="fastchannels"), dict(provider("p1", 0), type="hdhomerun")]
+        feeds = [("p9", "a"), ("p9", "c"), ("p1", "b")]    # c: the playing stream's group and the worst score
+        cfg = config(providers, [dict(channel(1, feeds), game={"key": "match"}), channel(2, feeds)])
+        for ref in cfg["channels"][0]["streams"][:2]:
+            ref["group"] = "Events"
+        hub, _ = make(cfg)
+
+        class Health:
+            blocked = None
+
+            def is_blocked(self, ch, key):
+                return key == self.blocked
+
+            def rank(self, ch, key):
+                return (0, {"a": 0.0, "c": 9.0, "b": -9.0}[key[1]])   # b scores best
+        hub.health = health = Health()
+        patch = mock.patch("app.providers.stream_format", return_value="hls")    # one engine reaches both
+        patch.start()
+        self.addCleanup(patch.stop)
+        game = hub.open("uuid-1", "ip", "ua")
+        self.addCleanup(game.close)
+        self.assertEqual(game.provider_id, "p9")
+        self.assertEqual(hub.backup_urls(1), ["fake://p9/l1/a", "fake://p9/l1/c", "fake://p1/l1/b"])
+        ordinary = hub.open("uuid-2", "ip", "ua")
+        self.addCleanup(ordinary.close)
+        self.assertEqual(ordinary.provider_id, "p1")
+        self.assertEqual(hub._best_own(cfg["channels"][0], hub._providers(cfg)), ("p9", "a"))
+        health.blocked = ("p9", "a")
+        self.assertEqual(hub._best_own(cfg["channels"][0], hub._providers(cfg)), ("p9", "c"))
+        game.close()
+        again = hub.open("uuid-1", "ip", "ua")
+        self.addCleanup(again.close)
+        self.assertEqual(again.stream_id, "c")
 
 
 class TimelineTest(unittest.TestCase):
@@ -1294,7 +2139,7 @@ class PlaceholderBlameTest(unittest.TestCase):
 
 
 class DrmBlameTest(unittest.TestCase):
-    def test_drm_blocks_the_stream_the_engine_names_and_marks_it_on_fastchannels(self):
+    def test_drm_blames_the_stream_the_engine_names(self):
         h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])]))
         seen, marked = [], []
 
@@ -1311,7 +2156,7 @@ class DrmBlameTest(unittest.TestCase):
             def rank(self, *a):
                 return (0, 0.0)
         h.health = Health()
-        h._mark_drm = marked.append
+        h._mark_drm = lambda key, ch: bool(marked.append(key))   # False: not FastChannels', so the caller blocks it
         s = h.open("uuid-1", "ip", "ua")
         h.backup_urls(1)
         ref_b = sorted(hubmod.url_refs("fake://p1/l1/b"))[0]
@@ -1363,6 +2208,8 @@ class DrmBlameTest(unittest.TestCase):
         import threading
         from unittest import mock
         h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a")])]))
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
         cfg = h._config()
         h._config = lambda: cfg
         threads, done = [], threading.Event()
@@ -1371,11 +2218,11 @@ class DrmBlameTest(unittest.TestCase):
             threads.append((threading.current_thread() is threading.main_thread(), fc_id))
             done.set()
         with mock.patch("app.providers.fastchannels.mark_drm", side_effect=mark):
-            h._mark_drm(("p1", "a"))
-            h._mark_drm(None)
+            h._mark_drm(("p1", "a"), s)
+            h._mark_drm(None, s)
             self.assertFalse(done.wait(0.3))
             cfg["providers"][0]["type"] = "fastchannels"
-            h._mark_drm(("p1", "a"))
+            h._mark_drm(("p1", "a"), s)
             self.assertTrue(done.wait(5))
         self.assertEqual(threads, [(False, "a")])   # not on the caller's (the engine log's) thread
 
@@ -1383,6 +2230,8 @@ class DrmBlameTest(unittest.TestCase):
         import threading
         from unittest import mock
         h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a")])]))
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
         cfg = h._config()
         cfg["providers"][0]["type"] = "fastchannels"
         h._config = lambda: cfg
@@ -1393,13 +2242,44 @@ class DrmBlameTest(unittest.TestCase):
             raise OSError("disk full")
         with mock.patch("app.providers.fastchannels.mark_drm", side_effect=boom), \
                 self.assertLogs("coax.hub", "ERROR") as logs:
-            h._mark_drm(("p1", "a"))
+            h._mark_drm(("p1", "a"), s)
             self.assertTrue(done.wait(5))
             for _ in range(50):
                 if logs.output:
                     break
                 threading.Event().wait(0.05)
         self.assertIn("could not mark stream", logs.output[0])
+
+    def test_drm_from_the_bridge_itself_is_blocked(self):
+        cfg = config([provider("p1", 0)], [channel(1, [("p1", "a")])])
+        cfg["providers"][0]["lines"][0]["id"] = "bridge-2"
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        calls, marked = [], []
+        h._health = lambda *a: calls.append(a)
+        h._mark_drm = lambda *a: marked.append(a) or True
+        s._watch("[hlsloop stream] stream is DRM-protected (SAMPLE-AES), which coax cannot decrypt [ref %s]"
+                 % next(r for r, hit in h._refs.items() if hit[2] == "a"))
+        self.assertEqual((calls, marked), ([("problem", 1, ("p1", "a"), "bridge_drm")], []))
+        s.close()
+
+    def test_drm_a_bridge_plays_is_not_blocked(self):
+        from unittest import mock
+        h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a")])]))
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        cfg = h._config()
+        cfg["providers"][0]["type"] = "fastchannels"
+        h._config = lambda: cfg
+        for answer, blocked in ((True, [("lift_drm", "p1", {"a"})]), (None, []), (False, [("problem", 1, ("p1", "a"), "drm")]),
+                                (OSError("disk full"), [("problem", 1, ("p1", "a"), "drm")])):
+            h.health = mock.Mock()
+            with mock.patch("app.providers.fastchannels.mark_drm", side_effect=[answer]):
+                self.assertTrue(h._mark_drm(("p1", "a"), s))
+                s.drm_mark.join(5)
+            self.assertEqual([(c[0], *c[1]) for c in h.health.method_calls], blocked)
+        self.assertEqual([e["text"] for e in s.events if e["kind"] == "drm"],
+                         ["Stream a plays through the DRM bridge from now on"])
 
 
 class DisabledStreamTest(unittest.TestCase):
@@ -1686,6 +2566,120 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.assertEqual(h.busy_lines("p9"), {"bridge-2"})
         self.assertFalse(h._is_bad("p9", "x"))
 
+    def test_an_only_stream_found_drm_moves_to_an_mpeg_ts_bridge_at_once(self):
+        self.only_stream_found_drm(stuck_first=False)
+
+    def test_an_engine_stuck_before_it_found_the_drm_moves_too(self):
+        self.only_stream_found_drm(stuck_first=True)
+
+    def only_stream_found_drm(self, stuck_first):
+        import tempfile
+        from unittest import mock
+        fc, url, engine = self.fastchannels, "http://bridge.local:8765/a.ts", EngineCommand()
+        h = hubmod.Hub(lambda: self.cfg, engine_command=engine)
+        save = fc.save_state
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(fc.catalog, "data_dir", return_value=tmp):
+            fc.save_state("p9", {"resolved": {"a": {"play_url": "/plain/a.m3u8"}}, "bridge_spare": {"a": [url, "bridge"]}})
+            s = h.open("uuid-3", "ip", "ua")
+            self.addCleanup(s.close)
+            self.assertEqual((s.line_id, s.fmt), ("l1", "hls"))
+            reader = Reader(s)
+            reader.start()
+            self.addCleanup(reader.stop)
+            self.assertTrue(wait_for(lambda: s.proc is not None))
+            ref = next(r for r, hit in h._refs.items() if hit[2] == "a")
+            # The engine logs both at once and the second one only once: a slow disk under the mark must not lose it.
+            with mock.patch.object(fc, "save_state", side_effect=lambda *a: (time.sleep(0.3), save(*a))):
+                stuck = "[hlsloop stream] %s; no backup stream on this channel, so staying on this feed"
+                if stuck_first:   # and it says so once per stall
+                    s._watch(stuck % "empty playlist")
+                    self.assertTrue(wait_for(lambda: not s.auto_switching))
+                s._watch("[hlsloop stream] stream is DRM-protected (SAMPLE-AES), which coax cannot decrypt [ref %s]" % ref)
+                if not stuck_first:
+                    s._watch(stuck % "this feed needs a DRM license")
+                self.assertTrue(wait_for(lambda: (s.line_id, s.fmt) == ("bridge", "ts")))
+                self.assertTrue(wait_for(lambda: engine.count() == 2))
+            self.assertEqual(engine.calls[-1][:2], ("ts", url))
+
+    def moved_to_an_hls_bridge(self, backup=False, had_video=False, cap=0):
+        engine = EngineCommand("--nulls-only")       # real video would set had_video itself, at any moment
+        self.cfg["providers"][0]["max_streams"] = cap
+        if backup:   # one only a new engine can play
+            self.cfg["channels"][2]["streams"].append({"provider": "p9", "stream_id": "x"})
+            self.fastchannels._bridged["p9"]["x"] = "http://second/x.ts"
+            self.fastchannels._bridged["p9"].owners["x"] = "bridge-2"
+            lines = self.cfg["providers"][0]["lines"]
+            lines.append(dict(lines[-1], id="bridge-2", server="http://second"))
+        h = hubmod.Hub(lambda: self.cfg, engine_command=engine, stream_url=lambda p, l, sid:
+                       self.fastchannels.bridged(p).get(sid) or "http://fc/plain/%s.m3u8" % sid)
+        s = h.open("uuid-3", "ip", "ua")
+        self.addCleanup(s.close)
+        reader = Reader(s)
+        reader.start()
+        self.addCleanup(reader.stop)
+        self.assertTrue(wait_for(lambda: s.proc is not None))
+        self.assertEqual((s.line_id, s.fmt), ("l1", "hls"))
+        s.had_video = had_video
+        routes = self.fastchannels._bridged["p9"]
+        self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(
+            {**routes, "a": "http://bridge.local:8765/fc/s/a/playlist.m3u8"}, {**routes.owners, "a": "bridge"})
+        with mock.patch.object(h, "_health") as health:
+            h._engine_stuck(s, charge=True)
+            self.assertTrue(wait_for(lambda: not s.auto_switching))
+        health.assert_not_called()                       # it did not fail: it moved
+        self.assertFalse(h._is_bad("p9", "a"))
+        self.assertEqual(s.cur_key, ("p9", "a"))
+        return h, s
+
+    def test_a_stream_moved_to_an_hls_bridge_is_not_left_for_a_backup(self):
+        _, s = self.moved_to_an_hls_bridge(backup=True)
+        self.assertEqual((s.line_id, s.fmt), ("bridge", "hls"))
+
+    def test_a_playing_engine_takes_the_hls_bridge_itself(self):
+        h, s = self.moved_to_an_hls_bridge(backup=True, had_video=True)
+        self.assertEqual(s.line_id, "l1")                # its engine and reserve are kept, and it is offered the bridge
+        self.assertEqual(h.backup_urls(3)[0], "http://bridge.local:8765/fc/s/a/playlist.m3u8")
+        h.health = mock.Mock(**{"is_blocked.return_value": False, "rank.return_value": (0, 0.0)})   # the playing stream first
+        h._engine_stuck(s)
+        self.assertTrue(wait_for(lambda: not s.auto_switching))
+        self.assertEqual(s.cur_key, ("p9", "a"))
+        with h._lock:
+            h._mark_bad_locked(("p9", "a"))              # the bridge does not answer either
+        h._engine_stuck(s)
+        self.assertTrue(wait_for(lambda: s.cur_key == ("p9", "x")))
+        self.assertEqual((s.line_id, s.fmt), ("bridge-2", "ts"))
+
+    def test_the_session_at_the_provider_limit_gives_its_own_slot_for_the_hls_bridge(self):
+        for had_video in (False, True):
+            with self.subTest(had_video=had_video):
+                self.fastchannels._bridged["p9"].pop("a", None)
+                h, s = self.moved_to_an_hls_bridge(cap=1, had_video=had_video)
+                self.assertEqual((s.line_id, h.busy_lines("p9")), ("bridge", {"bridge"}))
+                s.close()
+
+    def test_an_engine_that_found_a_backup_is_left_on_it(self):
+        from unittest import mock
+        h, session, _ = self.changed_transport(backup=True)
+        stuck, backup = session.cur_key, ("p9", "y")
+        gate = threading.Event()
+        session.drm_mark = threading.Thread(target=gate.wait, args=(5,), daemon=True)
+        session.drm_mark.start()
+        with mock.patch.object(h, "switch") as switch:
+            h._engine_stuck(session)          # waits for the mark
+            session.cur_key = backup          # and the engine moves meanwhile
+            gate.set()
+            self.assertTrue(wait_for(lambda: not session.auto_switching))
+            switch.assert_not_called()
+        session.stuck_on = stuck              # stuck on it once, but it plays the backup now
+        with mock.patch.object(h, "_engine_stuck") as again, mock.patch.object(self.fastchannels, "mark_drm", return_value=True):
+            self.assertTrue(h._mark_drm(stuck, session))
+            session.drm_mark.join(5)
+            again.assert_not_called()
+            session.cur_key = stuck
+            h._mark_drm(stuck, session)
+            session.drm_mark.join(5)
+            again.assert_called_once_with(session)
+
     def test_changed_transport_cannot_replace_another_sessions_slot(self):
         self.cfg["providers"][0]["max_streams"] = 2
         h, session, _ = self.changed_transport()
@@ -1798,6 +2792,22 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.addCleanup(plain.close)
         self.assertEqual([url for url, _ in self.h.backup_streams(4)], ["fake://p9/l1/a"])
 
+    def test_a_running_engine_gets_the_bridge_address_of_a_stream_found_drm(self):
+        import tempfile
+        from unittest import mock
+        fc, url = self.fastchannels, "http://bridge.local:8765/fc/s/a/playlist.m3u8"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(fc.catalog, "data_dir", return_value=tmp), \
+                mock.patch.object(self.h, "_stream_url", side_effect=lambda p, l, sid: fc.bridged(p).get(sid) or "http://fc/plain/" + sid):
+            fc.save_state("p9", {"bridge_spare": {"a": [url, "bridge"]}})
+            s = self.h.open("uuid-3", "ip", "ua")     # its only stream
+            self.addCleanup(s.close)
+            self.assertEqual((s.line_id, self.h.backup_urls(3)), ("l1", ["http://fc/plain/a"]))
+            self.assertTrue(fc.mark_drm(self.cfg["providers"][0], "a"))
+            self.assertEqual(self.h.backup_urls(3), [url])
+            s._watch("[hlsloop stream] this feed needs a DRM license; switching to stream 1 of 1 [ref %s]"
+                     % sorted(hubmod.url_refs(url))[0])
+            self.assertEqual((s.cur_key, s.extra_slots), (("p9", "a"), [("p9", "bridge")]))
+
     def test_bridged_channels_take_the_bridge_line_up_to_its_tune_count(self):
         s = self.h.open("uuid-1", "ip", "ua")
         self.assertEqual((s.provider_id, s.line_id), ("p9", "bridge"))
@@ -1864,10 +2874,10 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         s = self.h.open("uuid-1", "ip", "ua")                   # the bridge's one tune
         t = self.h.open("uuid-4", "ip", "ua")                   # stream a, on the plain line
         with mock.patch.object(self.h, "_evict_watch", return_value=False) as watch, \
-                mock.patch.object(self.h, "_evict_vod", return_value=False) as vod:
+                mock.patch.object(self.h, "_evict_hold", return_value=False) as held:
             self.assertIsNone(self.h.open("uuid-2", "ip", "ua"))
             self.assertEqual(watch.call_args.kwargs["lines"], {("p9", "bridge")})
-            self.assertEqual(vod.call_args.kwargs["lines"], {("p9", "bridge")})
+            self.assertEqual(held.call_args.kwargs["lines"], {("p9", "bridge")})
             watch.reset_mock()
             self.cfg["providers"][0]["max_streams"] = 2  # the switch would give up the plain slot
             with self.assertRaises(ValueError):
@@ -2071,7 +3081,7 @@ class HlsServingTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: session.proc is not None, 5))
         # The watcher notices the exit and closes the session: slot freed for a re-tune.
         self.assertTrue(wait_for(lambda: session.closed, 10))
-        self.assertEqual(h.status(), [])
+        self.assertTrue(wait_for(lambda: h.status() == []))   # freed once the engine is dead, just after closed is set
         self.assertEqual(sum(l["used"] for l in h.line_status()), 0)
 
     def test_a_hand_switch_restarts_the_engine_of_a_serving_session(self):
@@ -2106,34 +3116,3 @@ class HlsServingTests(unittest.TestCase):
         h.shutdown()
         h._hls_reaper.join(5)
         self.assertFalse(h._hls_reaper.is_alive())
-
-
-class VodHoldRouteTest(unittest.TestCase):
-    """A VOD play's hub hold pins its egress route (RevEngine review): the fetcher's reconnects ask
-    live_egress, which reports the hold, so a mid-play settings save cannot split the play across exits."""
-
-    def _hub(self, egress=None):
-        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a")])])
-        if egress is not None:
-            cfg["egress"] = egress
-        h, _eng = make(cfg)
-        return h
-
-    def _session(self, pid, socks):
-        return type("S", (), {"provider_id": pid, "egress_socks": socks, "on_air": True,
-                              "closed": False, "cur_key": (pid, "a")})()
-
-    def test_hold_takes_the_live_sessions_route(self):
-        h = self._hub()
-        h._sessions.append(self._session("p1", "127.0.0.1:1081"))
-        hold = h.vod_hold("p1", "VOD: a movie", lambda: None)
-        self.assertIsNotNone(hold)
-        self.assertEqual(hold.egress_socks, "127.0.0.1:1081")
-
-    def test_hold_without_a_live_session_takes_the_configured_endpoint(self):
-        h = self._hub({"enabled": True, "mode": "manual", "default_endpoint": "vpn1",
-                       "endpoints": [{"id": "vpn1", "kind": "gluetun", "socks": "127.0.0.1:1080"}],
-                       "providers": {"p1": "vpn1"}})
-        hold = h.vod_hold("p1", "VOD: a movie", lambda: None)
-        self.assertIsNotNone(hold)
-        self.assertEqual(hold.egress_socks, "127.0.0.1:1080")

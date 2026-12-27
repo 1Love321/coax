@@ -226,40 +226,16 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   for the channels without one) is unaffected.
 - **Reordering streams never switches.** Dragging a stream on the Status card (or reordering in the stream
   editor) only saves the order (main stream at the next tune, tiebreak in the score-ranked failover list); switching is the deliberate **Switch** button.
-- **On demand: available, Add all, hand-picks.** The Providers page only makes groups available (so a user can keep
-  adult and foreign groups out of the catalog); nothing goes to Channels DVR until a title is hand-picked and saved
-  or its group has Add all. Add all means every title, now and later: no hand-picking or single removal inside it,
-  turning it on absorbs the group's picks, turning it off removes the whole group (confirm first, with the count).
-  Add all groups keep the old dedupe (one copy, labeled with both groups). Groups are Channels DVR labels on the
-  titles, not collections (1.0.9-1: big collections opened slowly; old ones are deleted on the first sync). Hand-picked copies may be duplicates on
-  purpose (a smaller copy for a slow connection): tag them, never block them. "Maximum quality" was proposed and
-  rejected. No database: JSON and memory. Hand-picks go ahead of any Add all backlog. A pick deleted in Channels DVR
-  is dropped, never re-added. Every title stays listed in Movies and TV Shows (Channels DVR search only finds
-  titles there).
 - **The guide index is SQLite** (Dec 6): one file per guide source in `/data/cache` (`guide-<source>.db`), for the Guide page's
-  search over every provider's whole guide. It can always be rebuilt and is in no backup. On demand stays JSON and memory.
+  search over every provider's whole guide. It can always be rebuilt and is in no backup.
 - **Channel collections are channel lists, not category rules** (Dec 3). coax writes `coax-<id>` entries into the
   collection; a `categories` rule would pull in other sources' channels. In any collection, the maintainer's (the
   default answer when a name already exists) or coax's own, coax only ever removes entries it added; coax channels
   put there by hand are never claimed, and a collection coax made is deleted only when nothing of the user's is in
   it. A collection whose name changed since coax linked it (renamed, or another Channels DVR) is never touched.
-- **On demand goes to Plex first** (Oct 31): coax serves a virtual Plex server ("Coax", WonkVOD's design,
-  MIT, credited in the README and THIRD_PARTY_NOTICES.md) with identity, certificate and access checks from the
-  `coax-plex` sidecar (official `plexinc/pms-docker`, never patched) and its two control libraries *Coax Movies*
-  and *Coax TV Shows*. Channels DVR stays possible but slowed to a crawl at 92,000 movies (every movie request
-  walks its library): every Channels on demand description says large libraries slow it badly and points to
-  Plex. Each title and each group's Add all has its own Channels and Plex choice (`plex_all`, `plex_picks`).
-- **On demand rules name no player** (it has to work for everybody; Nov 2). They go by how a player reads and what the
-  app reports. One provider connection per play, and a player's new title never opens beside its old one, not even to measure.
-- **On demand lines:** stop report at once, reported pause or converter or probe 8 s after the reads end, else 45 s. 8 s for
-  everyone was tried: the line blinked through normal playback and a one-line provider could lose it in the gap. A pause
-  cannot be seen over HTTP, so it cannot be instant without a report.
-- **Browsing reads no file** (scrolling opened a line per episode). The file is read at the play queue, and that read must stay:
-  without it Plex for Apple TV asks for a conversion of every first play.
-- **Always convert old formats** (off by default, Plex only: Jellyfin and Emby convert for themselves) lists what is left alone, H.264,
-  HEVC, AV1, VP9, VVC in MKV, WebM, MP4, M4V, MOV, TS, MPG; everything else converts, MPEG-2 included. MPG stays on the list:
-  Channels DVR records H.264 in it. A failure cannot be caught and recovered from, so the choice is made up front. A deliberate
-  exception to the no-knobs rule.
+- **Video on demand was removed (2026-12-26), for now.** It may come back. The last commit with it is `871edec0`.
+  Existing VOD settings are preserved in config (keep them through every save), and its settled decisions, lessons and
+  open items are in git history at that commit.
 - **Event groups carry a per-group tag and time zone** (Dec 3). A provider group is marked as event slots by the user, with the
   zone its names are written in, because a bare time such as "10:30am" cannot say its clock and a wrong guess puts a recording
   hours off. A deliberate exception to the no-knobs rule. Everything else is fixed: slots are listed only with an event today or
@@ -283,13 +259,19 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **Smart Standby rules:** the user picks the streams, coax picks the order. Act only on real trouble; what
   the reserve absorbs is ignored. Block for long periods (12 h, 24 h, 3 days), never delete. Only a proven
   stream (10 clean minutes) becomes main. Move once, never rubber-band. Notifications go to the bell with Undo.
-- **Provider priority is the order of the Providers page** (Dec 9). Auto-match saves backups in that order (your own
+- **Provider priority is the order of the Providers page** (Dec 9; game channels excepted, Dec 26, 2026). A game
+  channel plays the user's own channels that list the game, lowest number first, then the other sources (those
+  confirmed to have the game before network-name guesses, Dec 27, 2026; the Sports page's sources too), and tunes and fails over in that stored
+  order. A game that is on keeps its first stream (while it is still matched or listed, or is a tuner). Elsewhere Auto-match saves backups in the Providers order (your own
   order still wins), and a main stream from the channel's top-priority provider is never moved below a
   lower-priority provider's stream; only a proven stream of the same provider may take its place.
-- **HDHomeRun as a provider: transcoding decides the route** (Dec 9). Transcoding on, coax plays the tuner and fails
-  over to other providers by starting the other engine; transcoding off, the M3U points straight at the tuner and
-  there is no failover (Settings > Transcode warns). No passthrough switch from the tuner's MPEG-2 to H.264
-  mid-stream (it can freeze the player).
+- **Antenna: Channels DVR plays its own tuner; everyone else plays through coax** (Dec 26, 2026, replacing Dec 9's
+  "transcoding decides the route"). A tuner Channels DVR has, when it is the stream the hub would tune, goes to it as
+  its own address, so a coax restart should not touch it, and there is no failover there (accepted). Checked
+  live Dec 26: Channels DVR plays and records its own address from a playlist, connecting to itself for it, so its
+  activity lists one connection more than there are viewers (`dvrmon._drop_own`). Through coax the antenna is always transcoded from MPEG-2,
+  whatever Transcode says, and can fail over. Still no passthrough switch from MPEG-2 to H.264 mid-stream (it can
+  freeze the player).
 - **coax never answers the HDHomeRun search of the Channels DVR set in Settings** (Dec 9): it has coax by M3U, and a
   tuner source would list every channel twice.
 - **A renumber is fixed with a whole-guide refresh, never by removing and re-adding the source** (Dec 9). Channels
@@ -304,7 +286,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **Switching is a last resort:** stay on a slow or briefly stalled feed to keep the viewer's place; switch on a
   placeholder, a dead feed (before the reserve runs out), a stuck download, audio and video timestamps more
   than 3 s apart, or a feed that stays far below real time for minutes (HLS below 0.75x while the reserve
-  drains, TS below 0.85x with the reserve nearly empty, 5 minutes).
+  drains, TS below 0.85x with the reserve nearly empty, 5 minutes). Antenna signal errors are one more trigger
+  (Dec 26, 2026): errors only, never strength or quality, only to a backup checked to send video, and never off a
+  stream picked with Switch.
 - **Auto-match:** backups come only from the provider's selected groups (searching the whole catalog once
   matched a Polish Comedy Central), and the Gracenote region (Settings > Auto-match region) decides which
   stations are trusted. Unmatched channels stay listed ("Everything has to be matched").
@@ -383,16 +367,6 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     live server (`-map 0:a:0` with a short probe crash-looped a live stream).
 38. After any live code patch, check for undefined names (`pyflakes`); a removed helper crashed a live stream.
 
-### On demand
-53. Reconnects do not slow the provider (98, 40, 178 Mbps straight after 25 in a row); it goes silent by itself for 5 to 30 s. The
-    "provider slows down" theory hid a scheduling bug: a 34 s piece was playback waiting behind small reads.
-54. Replay the player's real requests, in order, against the fake provider. A made-up player passed tests that the real trace failed.
-55. A rule shaped to one symptom ("small reads") misses the next: a 4 MB piece of the old episode took a second line.
-56. A reported symptom may be a word away from what was meant: "old episode opening" was a connection, not a picture. Ask once.
-57. A new test must fail on the old code. Several timing tests passed on both until replaced with direct ones.
-58. A restart guard that checks for running plays misses a play pressed a second ago: announce a restart before doing it mid-testing.
-59. A playlist with no end shows LIVE and cannot seek in an app that was only handed an address; the whole title up front can.
-
 ### Hub, Smart Standby and logs
 39. Engine log wording is an API to the hub: `PROBLEMS` and the timeline patterns match any line containing the
     phrase. Grep them before adding or rewording a log line (an informational line once blocked a good stream
@@ -445,7 +419,11 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **HDHomeRun:** discovery on UDP 65001 and SSDP UDP 1900 (Linux only, through the discovery compose files);
   TunerCount sums each provider switched on (its line limits, capped by its total stream limit), 10 when a
   provider has no limit at all (FastChannels always). As a provider: `/lineup.json`,
-  plays from `:5004/auto/v<channel>`, DRM channels left out, two to four tuners not counted by coax.
+  plays from `:5004/auto/v<channel>`, DRM channels left out; coax holds no more tunes than its `TunerCount`.
+- **Antenna signal** (the maintainer's tuner and DVR, Dec 26, 2026): one channel ran 63 to 81% signal quality with
+  100% symbol quality, so low quality is not trouble; another averaged 99% symbol quality with a moment at 0%. The
+  DVR's `signal.count` rose by 2 or 3 between reads 5 s apart, so an unchanged answer is stale. Starting thresholds,
+  never seen against real trouble: symbol under 90 three readings running, 0 twice, or recent errors 20+ twice.
 - **coax engine constants:** HLS reserve about 56 s plus a 4 s player lead; TS reserve about 20 s, lead 3 s;
   5 s head start per joining device; keepalive after 2 s (HLS) / 3 s (TS); no new video 60 s hands off (sooner
   near an empty reserve); A/V timestamp hold 3 s; refill 3% below half reserve (after 75 s HLS / 60 s TS, not
@@ -762,6 +740,29 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a restore signs out the default user's browser sessions and the devices on its other profiles;
   - the owner pass runs at every start, and a damaged `recording.json` logs an error each time;
   - a tick taken back cancels even when another admin saved the same change meanwhile.
+- Antenna routing, signal and game order (Dec 26, 2026). Run on production Dec 27, one channel, from the server
+  itself: 50 s through Channels DVR from coax's own playlist with a coax restart partway, no gap; and through coax,
+  MPEG-2 to 1080p60 H.264, 42 s on the CPU (about three cores) with no gap, and 32 s on VAAPI (the log showed no
+  problem; the output was not checked). Not run:
+  - against real signal trouble, or on a real TV or phone;
+  - several antenna channels transcoding at once;
+  - whether `signal.count` keeps rising with no lock (if not, a
+    total loss gives no switch through the DVR; the frozen-engine path still applies), and its answer when all tuners
+    are busy;
+  - NVENC, and a player across the switch.
+- The GPU recheck (`app/engine/gpu.py`, Dec 27, 2026) was tested with a faked check only, not with a GPU that really
+  disappears. On the production server the GPU device belonged to root only until Dec 27, so everything transcoded
+  there before that ran on the CPU.
+- Antenna known limits:
+  - a tuner stream that answers an HTTP error before video is never charged to Smart Standby, a channel that always
+    fails that way included;
+  - a block or score is kept under the path in use, so it lapses when the path changes;
+  - a one-connection line the session itself still holds is not checked before a signal switch; a tune wanting the
+    line being checked can be refused for up to 10 s;
+  - the direct-to-DVR routing starts once the direct tuner's catalog has been read (at startup for one saved without
+    its device id);
+  - idle per-channel figures are read only from a directly added tuner; the 7-day history only while coax plays;
+  - with two sessions on a channel, a backup that dies on the ordinary stuck path waits for the retunes.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real
@@ -769,9 +770,6 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   `EXT-X-DISCONTINUITY` at a failover, a Switch on a serving session, and how Channels DVR takes a window that
   starts three target durations long. A Switch onto a stream that only plays as MPEG-TS is refused on a serving
   session; a failover onto one inside the engine is not handled.
-- Plex: after the 20 s wait for another title's probe, a decision is made without the file's facts (direct play is
-  tried; a conversion is refused as "not read yet" while heavy conversion is off). Waiting longer was the old
-  behavior that stalled unrelated titles; left as it is.
 - A moved game's recording (the job deleted and made again) ran against the fake DVR and, by hand, as the same two
   calls on production; the syncer itself was not run live.
 - The transcode audio filter has not had a 10+ minute live watch on a healthy HE-AAC feed.
@@ -782,10 +780,6 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - `desync` entries in `feedhealth` `TEXT`/`RANK_W` and `verified()` have no producer; harmless.
 - A long, untouched coax run to compare with the Dispatcharr baseline.
 - 1.0.6 GPU paths (VAAPI/NVENC keep-feeding in tsloop, the GPU-decode fallback) to be confirmed on the production server.
-- On demand, not tested on a device: Infuse, Plezy, Plozz, NVENC, interlaced MPEG-2 in a conversion. Native Player gets its own Plex
-  support soon (per its developer): retest then.
-- Converted audio is AAC stereo, so the old formats switch loses surround.
-- `plexserver/server.py` `_background_sync` has no caller since browsing stopped reading files.
 - Dec 9 batch, nothing run live on the production server yet. Not tested:
   - HDHomeRun as a provider on real hardware, ATSC 3.0 tuners, and failover gap timing on the Linux server. An HLS
     to MPEG-TS failover still drops the HLS reserve (the viewer skips forward); building HDHomeRun as HLS waits on

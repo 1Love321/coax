@@ -1,4 +1,4 @@
-"""HDHomeRun provider: catalog from the tuner, server handling, and the direct M3U address with transcoding off."""
+"""HDHomeRun provider: catalog from the tuner, server handling, and its address in the M3U."""
 
 import json
 import tempfile
@@ -40,6 +40,18 @@ class CatalogTests(unittest.TestCase):
         self.fake.set("/discover.json", (200, {"Content-Type": "application/json"},
                                          json.dumps({"TunerCount": 2}).encode()))
         self.assertEqual(hdhomerun.fetch_catalog(self.provider)["tuners"], 2)
+
+    def test_the_device_id_is_cached_and_the_device_auth_never(self):
+        with tempfile.TemporaryDirectory() as data, mock.patch.object(catalog, "DATA_DIR", data):
+            self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
+            self.fake.set("/discover.json", (200, {"Content-Type": "application/json"},
+                                             b'{"TunerCount": 4, "DeviceID": "107AD491", "DeviceAuth": "sekrit"}'))
+            catalog.refresh(self.provider)
+            self.fake.set("/discover.json", (500, {}, b""))
+            catalog.refresh(self.provider)
+            self.assertEqual(catalog.load("p3")["device_id"], "107AD491")
+            with open(catalog.cache_path("p3")) as handle:
+                self.assertNotIn("sekrit", handle.read())
 
     def test_discover_count_survives_a_discover_failure(self):
         # A tuner that answers the lineup but not discover: the count is unknown (0), never an error.
@@ -128,38 +140,12 @@ def config(transcode, streams):
 
 
 class DirectUrlTests(unittest.TestCase):
-    HD_FIRST = [{"provider": "hd", "stream_id": "7.1"}, {"provider": "ip", "stream_id": "5"}]
+    """Without Channels DVR there is no address but coax's, whatever Transcode says (test_tuners has the DVR's)."""
 
-    def test_tuner_address_with_transcoding_off(self):
-        cfg = config("off", self.HD_FIRST)
-        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "http://192.168.1.50:5004/auto/v7.1")
-
-    def test_no_direct_address_when_the_tuner_transcodes_on_input(self):
-        # "Transcode on input" on the tuner provider: the video must pass through coax's transcoder, so
-        # the playlist keeps coax's own address even with the global setting off.
-        cfg = config("off", self.HD_FIRST)
-        cfg["providers"][0]["transcode_input"] = True
-        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
-
-    def test_coax_address_with_transcoding_on(self):
-        cfg = config("1080p60", self.HD_FIRST)
-        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
-
-    def test_only_when_the_tuner_is_the_main_stream(self):
-        cfg = config("off", list(reversed(self.HD_FIRST)))
-        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
-        cfg = config("off", [dict(self.HD_FIRST[0], disabled=True), self.HD_FIRST[1]])
-        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
-        cfg = config("off", self.HD_FIRST)
-        cfg["providers"][0]["enabled"] = False
-        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
-
-    def test_an_address_that_cannot_be_built_is_logged_and_coax_plays_it(self):
-        cfg = config("off", self.HD_FIRST)
-        cfg["providers"][0]["server"] = "http://[192.168.1.50]"
-        with self.assertLogs("coax.guide.output", "WARNING") as logs:
+    def test_coax_plays_a_tuner_channel(self):
+        for transcode in ("off", "1080p60"):
+            cfg = config(transcode, [{"provider": "hd", "stream_id": "7.1"}])
             self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
-        self.assertIn("provider hd", logs.output[0])
 
 
 BRIDGE_URL = "http://192.168.1.60:8765/fc/hbomax/channel-x/playlist.m3u8"

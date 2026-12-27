@@ -47,6 +47,20 @@ class ChannelsTest(unittest.TestCase):
         with open(channels.path(), encoding="utf-8") as f:
             return json.load(f)
 
+    def test_a_kept_first_stream_survives_its_provider_going_off_when_the_tuner_is_on(self):
+        from app.providers import catalog
+        catalog.atomic_write_json(catalog.cache_path("p5"),
+                                  {"device_id": "107AD491", "streams": [{"stream_id": "11.1"}]})
+        catalog.atomic_write_json(catalog.cache_path("dvr-hdhr"), {"streams": [{"stream_id": "107AD491/11.1"}]})
+        config = cfg(("league", "l/epl"))
+        config["channels_dvr"] = {"url": "http://dvr:8089"}
+        config["providers"] = [{"id": "p5", "type": "hdhomerun"}, {"id": "dvr-hdhr", "type": "dvrhdhr"}, {"id": "p1"}]
+        first = game("g1", NOW - H, sources=[("dvr-hdhr", "107AD491/11.1", "WNBC")])
+        channels.plan(config, NOW, games=[first])
+        config["providers"][1]["enabled"] = False
+        channels.plan(config, NOW + 60, games=[dict(first, sources=[{"provider": "p1", "stream_id": "9"}])])
+        self.assertEqual([s["provider"] for s in self.stored()["channels"]["6000"]["streams"]], ["dvr-hdhr", "p1"])
+
     def test_due_game_is_stored_with_its_streams_ranked(self):
         g = game("g1", NOW + 2 * H, sources=[("p1", "11", "US: FOX 4K"), ("p1", "12", "US: FOX"),
                                              ("p2", "21", "Arsenal v Bournemouth"), ("p2", "22", "UHD Arsenal"),
@@ -61,6 +75,82 @@ class ChannelsTest(unittest.TestCase):
         # no 4K or UHD stream; provider order, each stream once
         self.assertEqual(a["streams"], [{"provider": "p1", "stream_id": "12"}, {"provider": "p2", "stream_id": "21"}])
         self.assertEqual(channels.held(), {"g1": 6000})
+
+    def test_confirmed_streams_lead_across_providers(self):
+        g = game("g1", NOW + 2 * H, sources=[("p1", "guess", "FOX"), ("p2", "slot", "Arsenal v Bournemouth"),
+                                             ("p1", "listed", "FOX 5")])
+        for s in g["sources"]:
+            s["evidence"] = s["stream_id"] != "guess"
+        out = channels.plan(cfg(("league", "l/epl")), NOW, games=[g])
+        self.assertEqual([s["stream_id"] for s in out["6000"]["streams"]], ["listed", "slot", "guess"])
+
+    def test_a_guess_for_the_prelims_confirmed_for_the_main_card_is_confirmed(self):
+        def part(evidence, *ids):
+            return {"sources": [{"provider": "p1", "stream_id": s, "name": s, "evidence": evidence} for s in ids]}
+        got = channels._streams([part(False, "both", "guess"), part(True, "slot", "both")], cfg())
+        self.assertEqual([s["stream_id"] for s in got], ["slot", "both", "guess"])
+
+    def test_a_stored_stream_without_proof_never_leads_a_confirmed_one(self):
+        got = channels._streams([{"sources": [{"provider": "p1", "stream_id": "stored"}]},
+                                 {"sources": [{"provider": "p2", "stream_id": "slot", "name": "slot", "evidence": True}]}], cfg())
+        self.assertEqual([s["stream_id"] for s in got], ["slot", "stored"])
+
+    def test_first_streams_names_what_each_channel_starts_on(self):
+        channels.plan(cfg(("league", "l/epl")), NOW, games=[game("g1", NOW + 2 * H, sources=[("p1", "1", "A"), ("p2", "2", "B")]),
+                                                            game("g2", NOW + 2 * H, sources=[])])
+        self.assertEqual(channels.first_streams(), {"g1": {"provider": "p1", "stream_id": "1"}})
+
+    def own(self):
+        """A config with the user's channels 502 and 1215, a disabled and a UHD stream on 502."""
+        c = cfg(("league", "l/epl"))
+        chans = []
+        for cid, number, ids in (("1", "1215", ("far",)), ("2", "502", ("near", "off", "big"))):
+            ch = configmod.default_channel()
+            ch.update({"id": cid, "uuid": "u" + cid, "number": number, "enabled": True,
+                       "streams": [{"provider": "p1", "stream_id": s} for s in ids]})
+            chans.append(ch)
+        chans[1]["streams"][1]["disabled"] = True
+        c.update(channels=chans, lineups=[{"id": "l1", "channels": ["1", "2"]}])
+        patch = mock.patch("app.providers.catalog.find_stream",
+                           side_effect=lambda pid, sid: {"name": "Fox 4K"} if sid == "big" else {})
+        patch.start()
+        self.addCleanup(patch.stop)
+        return c, {ch["id"]: ch for ch in chans}
+
+    def test_streams_of_airing_channels_lead(self):
+        c, own = self.own()
+        g = game("g1", NOW + 2 * H, sources=[("p1", "m", "Matched"), ("p1", "far", "Far"), ("p2", "n", "Other")])
+        with mock.patch("app.sports.airs.channels", return_value={"g1": [own["2"], own["1"]]}):
+            out = channels.plan(c, NOW, games=[g])
+        self.assertEqual([s["stream_id"] for s in out["6000"]["streams"]], ["near", "far", "m", "n"])
+
+    def test_first_stream_is_kept_once_the_game_is_on(self):
+        """Kept while something still says it is this game (a listing or the matcher), else today's order."""
+        c, own = self.own()
+        start = NOW + 2 * H
+
+        def plan(at, airing=(), matched=("m",)):
+            g = game("g1", start, sources=[("p1", s, "Slot " + s) for s in matched])
+            with mock.patch("app.sports.airs.channels", return_value={"g1": [own[i] for i in airing]}):
+                return [s["stream_id"] for s in channels.plan(c, at, games=[g])["6000"]["streams"]]
+        self.assertEqual(plan(start - H), ["m"])
+        self.assertEqual(plan(start + 600, ("2",)), ["m", "near"])         # still matched: a new listing waits
+        self.assertEqual(plan(start + 900, ("2",), ("n",)), ["near", "n"])      # the slot moved on: today's order
+        own["2"]["streams"][0]["disabled"] = True
+        self.assertEqual(plan(start + 1200, ("1",), ("n", "near")), ["far", "n"])   # disabled is never kept
+
+    def test_a_tuner_first_stream_is_kept_without_a_listing(self):
+        for kind in ("hdhomerun", "dvrhdhr"):
+            with self.subTest(kind):
+                c, own = self.own()
+                c["providers"][0]["type"] = kind
+                start = NOW + 2 * H
+                g = game("g1", start, sources=[("p2", "m", "Matched")])
+                for at, airing, want in ((start - H, [own["1"]], ["far", "m"]), (start + 600, [], ["far", "m"])):
+                    with mock.patch("app.sports.airs.channels", return_value={"g1": airing}):
+                        out = channels.plan(c, at, games=[g])["6000"]["streams"]
+                    self.assertEqual([s["stream_id"] for s in out], want)
+                os.remove(channels.path())
 
     def test_a_game_with_only_4k_streams_keeps_its_number_without_a_feed(self):
         channels.plan(cfg(("league", "l/epl")), NOW, games=[game("g1", NOW + 2 * H, sources=[("p1", "11", "US: FOX 4K")])])
@@ -214,7 +304,7 @@ class ChannelsTest(unittest.TestCase):
 
         with mock.patch("app.providers.catalog.load", return_value={"streams": [{"stream_id": "1"}, {"stream_id": "2"}]}):
             restored = channels.plan(c, NOW, games=[])["6000"]["streams"]
-        self.assertEqual([r["stream_id"] for r in restored], ["1", "2", "3"])
+        self.assertEqual([r["stream_id"] for r in restored], ["2", "1", "3"])   # back, but the game is on: 2 stays first
 
     def test_a_source_found_later_joins_and_no_source_keeps_the_channel(self):
         g = game("g1", NOW + 2 * H)
