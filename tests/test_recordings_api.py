@@ -255,6 +255,8 @@ class StartTests(RecordingsCase):
                 mock.patch.object(self.app, "hub", hub):
             self.assertEqual([self.app.recorders.store.get(self.started(who))["stream"] for who in (self.pat, self.rae)], ["9", "10"])
             self.assertEqual(self.start(), (409, {"error": recorder.DUPLICATE}))     # not a second one from the next service
+            self.app.recorders.stop(next(rec["id"] for rec in self.app.recorders.store.all() if rec["stream"] == "9"))
+            self.assertEqual(self.start(self.rae), (409, {"error": recorder.DUPLICATE}))   # nor from the first, free again
 
     def test_a_source_that_does_not_answer(self):
         self.fake.set(FP + ".m3u8", (503, {}, b""))

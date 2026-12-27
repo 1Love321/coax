@@ -480,7 +480,7 @@ class Recorders:
         self._fetch, self.clock = fetch or fetch_source, clock
         self._lock = threading.Lock()
         self._running = {}       # recording id -> _Reader
-        self._starting = set()   # (owner, provider id, stream id) being looked at by start()
+        self._starting = set()   # (owner, channel uid, provider id, stream id) being looked at by start()
         self._closed = False
 
     def fetch(self, url, provider, binary):
@@ -491,15 +491,16 @@ class Recorders:
 
     def start(self, owner, channel, provider, entry, stream_id, end, claim=lambda take: take() is None):
         """The new recording, or Refused. claim(take): take() when the source has room for one more stream, else False."""
-        wanted = (owner, provider["id"], str(stream_id))
+        wanted = (owner, channel["uid"], provider["id"], str(stream_id))
         if not self.store.usable():
             raise Refused(NO_FOLDER)
         if self.store.full():
             raise Refused(FULL)
         with self._lock:
-            if wanted in self._starting or any(
-                    rec["state"] == "recording" and (rec.get("owner"), rec["provider"], rec["stream"]) == wanted
-                    for rec in self.store.all()):
+            # The same channel from another service is a second copy too, and so is the same stream on another channel.
+            going = [(rec.get("owner"), (rec.get("channel") or {}).get("uid"), rec["provider"], rec["stream"])
+                     for rec in self.store.all() if rec["state"] == "recording"]
+            if any(w[0] == owner and (w[1] == wanted[1] or w[2:] == wanted[2:]) for w in [*self._starting, *going]):
                 raise Refused(DUPLICATE)
             if not claim(lambda: self._starting.add(wanted)):
                 raise Refused(SOURCE_FULL)
@@ -535,7 +536,7 @@ class Recorders:
         goes on to run meanwhile is counted twice for a moment, never missed."""
         starting = list(self._starting)
         return [(("recording", r.id), r.name, r.provider_id, r.stream) for r in list(self._running.values())] \
-            + [(("recording", *wanted), "starting", *wanted[1:]) for wanted in starting]
+            + [(("recording", *wanted), "starting", *wanted[2:]) for wanted in starting]
 
     def stop(self, rec_id):
         """Ends a recording before its end, keeping what is saved. Nothing to do for one that is over or unknown."""
