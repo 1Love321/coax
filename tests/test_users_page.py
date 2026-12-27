@@ -58,7 +58,7 @@ NO_CHANGE = {"cut_add": [], "cut_remove": [], "add_add": [], "add_remove": []}
 # The dialogs, without a DOM: each openModal keeps its listeners and the parts asked for.
 INVITE = r"""const modals = [];
 openModal = ({ title, body }) => { const listeners = {}, parts = {};
-  const m = { title, body, listeners, parts, close() {},
+  const m = { title, body, listeners, parts, close() { this.closed = true; },
     el: { addEventListener(t, fn) { listeners[t] = fn; }, querySelector: (s) => (parts[s] ||= new El()) } };
   modals.push(m); return m; };
 confirmDialog = async () => true;
@@ -213,6 +213,37 @@ const seen = async (role) => { document.body = { dataset: { role } }; await moun
   return [page.innerHTML.includes('data-act="invite"'), asked.splice(0).includes("/api/invites")]; };
 return [await seen("manager"), await seen("admin")];""")
         self.assertEqual(got, [[False, False], [True, True]])
+
+    def test_leaving_the_page_closes_the_invite_dialog(self):
+        # A new mount forgets the dialog's picks: left open, Create would send All lineups under unticked boxes.
+        got = self.run_js(INVITE + """const m = await openInvite();
+change(m, "[data-all]", { checked: false }); await settle();
+unmount(); await mount(page); await settle();
+return [m.closed === true, sent];""")
+        self.assertEqual(got, [True, []])
+
+    def test_create_waits_for_the_lineups_after_all_lineups_is_unticked(self):
+        early, said, late = self.run_js(INVITE + """const real = globalThis.fetch; let answer;
+const m = await openInvite(); fill(m, "", "", "viewer");
+globalThis.fetch = (url, opt) => (String(url) !== "/api/lineups" ? real(url, opt)
+  : new Promise((ok) => { answer = () => ok(real(url, opt)); }));
+change(m, "[data-all]", { checked: false });
+await create(m);
+const early = [...sent], said = m.parts["[data-err]"].textContent;
+answer(); await settle(); await create(m);
+return [early, said, sent];""")
+        self.assertEqual(early, [])
+        self.assertEqual(said, "The lineups are still loading. Try Create again.")
+        self.assertEqual([body["grants"]["lineups"] for _, _, body in late], [["friends", "main", "off"]])
+
+    def test_a_picker_finished_after_the_link_is_shown_does_not_throw(self):
+        got = self.run_js(INVITE + """const m = await openInvite(); fill(m, "", "", "viewer");
+await hit(m, { pick: "cut" }); await settle();
+await create(m);
+const find = m.el.querySelector; m.el.querySelector = (s) => (s === "[data-access]" ? null : find(s));   // body replaced
+modals.at(-1).parts["[data-ok]"].onclick();
+return sent.length;""")
+        self.assertEqual(got, 1)
 
     def test_lists_the_default_user_first(self):
         got = self.run_js("""await mount(page);

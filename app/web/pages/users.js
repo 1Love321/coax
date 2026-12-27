@@ -11,7 +11,7 @@ const NO_MAIN_PIN = "The main profile has no PIN, so anyone on this account can 
 
 let root, timer, loadGen = 0;
 let data = { accounts: [], users: [] }, lineups = [], channels = [], signinHome = false;
-let open = new Set(), drafts = {}, devices = {}, deviceGen = {}, inviteGen = 0;
+let open = new Set(), drafts = {}, devices = {}, deviceGen = {}, inviteGen = 0, inviteModal;
 
 // ---------- What a row says ----------
 export function accessSummary(u, lineups) {
@@ -377,6 +377,7 @@ export async function mount(el) {
 export function unmount() {
   clearInterval(timer);
   loadGen++;
+  inviteModal?.close();   // the next mount forgets its picks: Create would then send more than it shows
 }
 
 // ---------- Editing ----------
@@ -523,7 +524,7 @@ async function onClick(e) {
 function inviteDialog() {
   const u = { id: "invite", name: "this invite", role: "viewer", grants: { lineups: "all", add: [], cut: [] }, profiles: [] };
   delete drafts.invite;
-  const m = openModal({
+  const m = inviteModal = openModal({
     title: "Invite someone",
     body: `<div class="stack" style="gap:14px">
       <div class="field"><label for="invName">Name</label><input class="input" id="invName" data-enter autocomplete="off" maxlength="64"></div>
@@ -534,12 +535,20 @@ function inviteDialog() {
     foot: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn btn-primary" data-save>Create</button>`,
   });
   const at = (sel) => m.el.querySelector(sel);
-  const paint = () => swap(at("[data-access]"), accessHtml(u, drafts.invite, lineups, signinHome));
-  let link = "", sending = false;
+  const paint = () => {
+    const el = at("[data-access]");   // gone once the link is shown
+    if (el) swap(el, accessHtml(u, drafts.invite, lineups, signinHome));
+  };
+  let link = "", sending = false, reading = 0;
   const create = async () => {
     if (sending || link) return;   // Enter again must not make a second invite
-    sending = true;
     at("[data-err]").hidden = true;
+    if (reading) {   // unticked, but still All lineups until the list arrives
+      at("[data-err]").textContent = "The lineups are still loading. Try Create again.";
+      at("[data-err]").hidden = false;
+      return;
+    }
+    sending = true;
     try {
       const got = await busy(at("[data-save]"), () => api.addInvite({ name_hint: at("#invName").value.trim(),
         email: at("#invEmail").value.trim(), role: u.role, grants: grantsOf(u, drafts.invite) }));
@@ -564,7 +573,7 @@ function inviteDialog() {
   });
   m.el.addEventListener("change", (e) => {
     const t = e.target;
-    if (t.matches("[data-all]")) return setAllLineups(u.id, t, paint);
+    if (t.matches("[data-all]")) { reading++; return setAllLineups(u.id, t, paint).finally(() => reading--); }
     if (t.matches("#invRole")) u.role = t.value;
     else if (t.matches("[data-lineup]")) tickLineup(u, t);
     else return;
