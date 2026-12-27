@@ -6,8 +6,9 @@ const button = document.getElementById("inviteBtn");
 const nameInput = document.getElementById("inviteName");
 const passInput = document.getElementById("invitePass");
 
-const code = new URLSearchParams(location.search).get("code") || "";
-history.replaceState(null, "", "/invite.html");   // the code stays out of the address bar and the history
+// Out of the address bar, but in the entry's state: a reload, or a phone that dropped the tab, keeps the invite.
+const code = new URLSearchParams(location.search).get("code") || history.state?.code || "";
+history.replaceState({ code }, "", "/invite.html");
 
 function show(message) {
   error.textContent = message;
@@ -38,7 +39,8 @@ form.addEventListener("submit", async (e) => {
   else button.disabled = false;
 });
 
-post("/api/invite/look", { code }).then((data) => {
+if (!code) show("This invite has ended or was already used.");   // nothing to ask, and asking counts a failed try
+else post("/api/invite/look", { code }).then((data) => {
   if (!data) return;
   nameInput.value = data.name_hint;
   form.hidden = false;

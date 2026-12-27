@@ -12,8 +12,8 @@ const el = (id) => (els[id] ||= { id, hidden: id === "inviteForm" || id === "inv
   disabled: false, listeners: {}, addEventListener(t, fn) { this.listeners[t] = fn; }, focus() {}, select() {} });
 globalThis.document = { getElementById: el };
 let replaced, went;
-globalThis.history = { replaceState: (state, title, url) => { replaced = url; } };
-globalThis.location = { search: "?code=abc123", replace: (url) => { went = url; } };
+globalThis.history = { state: STATE, replaceState(state, title, url) { this.state = state; replaced = url; } };
+globalThis.location = { search: SEARCH, replace: (url) => { went = url; } };
 globalThis.fetch = async (url, opt) => {
   sent.push([String(url), opt.method, JSON.parse(opt.body)]);
   const [status, body] = ANSWERS[String(url)];
@@ -29,10 +29,10 @@ LOOK = [200, {"name_hint": "Bo", "verify": False, "email_hint": ""}]
 
 @unittest.skipUnless(NODE, "node is not installed")
 class InvitePageTests(unittest.TestCase):
-    def run_js(self, body, look=LOOK, accept=(200, {"next": "/welcome.html"})):
+    def run_js(self, body, look=LOOK, accept=(200, {"next": "/welcome.html"}), search="?code=abc123", state=None):
         answers = {"/api/invite/look": look, "/api/invite/accept": accept}
-        script = "const ANSWERS = %s;\n%s\n%s\n(async () => { await settle(); %s })();" % (
-            json.dumps(answers), FAKE, plain(read("invite.js")), body)
+        script = "const ANSWERS = %s, SEARCH = %s, STATE = %s;\n%s\n%s\n(async () => { await settle(); %s })();" % (
+            json.dumps(answers), json.dumps(search), json.dumps(state), FAKE, plain(read("invite.js")), body)
         out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
         if out.returncode:
             raise AssertionError(out.stderr)
@@ -47,6 +47,16 @@ console.log(JSON.stringify({ name, first, replaced, sent, went }));""")
                                    ["/api/invite/look", "POST", {"code": "abc123"}],
                                    ["/api/invite/accept", "POST",
                                     {"code": "abc123", "name": "Mia", "password": "a-long-pass"}]]})
+
+    def test_a_reload_keeps_the_invite(self):
+        body = "console.log(JSON.stringify([history.state, replaced, sent, seen()]));"
+        first = self.run_js(body)
+        self.assertEqual(first[:2], [{"code": "abc123"}, "/invite.html"])
+        self.assertEqual(self.run_js(body, search="", state=first[0]), first)
+
+    def test_no_code_at_all_asks_nothing(self):
+        got = self.run_js("console.log(JSON.stringify([sent, seen()]));", search="")
+        self.assertEqual(got, [[], {"form": False, "error": "This invite has ended or was already used."}])
 
     def test_an_ended_invite_shows_why_and_no_form(self):
         got = self.run_js("console.log(JSON.stringify(seen()));", look=[404, {"error": "This invite has ended."}])
