@@ -16,9 +16,9 @@ def unfiltered(user, profile):
     return _manager(user, profile) or (user["grants"]["lineups"] == "all" and not user["grants"]["cut"])
 
 
-def _only_cuts(user, profile):
-    """True when a profile's cuts are taken from every channel, not from granted lineups."""
-    return bool((profile or {}).get("cut")) and (_manager(user, profile) or user["grants"]["lineups"] == "all")
+def _every_channel(user, profile):
+    """True when the base set is every config channel, not the granted lineups'; cuts only take from it."""
+    return _manager(user, profile) or user["grants"]["lineups"] == "all"
 
 
 def _permitted(cfg, user, profile):
@@ -28,7 +28,7 @@ def _permitted(cfg, user, profile):
     granted, others = [], []
     for lineup in cfg.get("lineups") or []:
         if lineup.get("enabled", True) is not False:
-            (granted if wanted == "all" or lineup.get("id") in wanted else others).append(lineup)
+            (granted if lineup.get("id") in wanted else others).append(lineup)
     cut = {str(c) for c in grants["cut"] + list((profile or {}).get("cut") or [])}
     return granted, others, {str(c) for c in grants["add"]} - cut, cut
 
@@ -41,8 +41,8 @@ def channels(cfg, user, profile):
     """The set of channel ids this user and profile may play, or None for no filter."""
     if unfiltered(user, profile):
         return None
-    if _only_cuts(user, profile):
-        cut = {str(c) for c in profile["cut"]}
+    if _every_channel(user, profile):
+        cut = {str(c) for c in (profile or {}).get("cut") or []}
         if not _manager(user, profile):
             cut |= {str(c) for c in user["grants"]["cut"]}
         return {str(c["id"]) for c in cfg.get("channels") or []} - cut
@@ -61,7 +61,7 @@ def lineup_ids(cfg, user, profile):
     granted one lists it: the first that does."""
     if unfiltered(user, profile):
         return None
-    if _only_cuts(user, profile):   # "all" or a manager: granted is every switched-on lineup
+    if _every_channel(user, profile):
         allowed = channels(cfg, user, profile)
         return {lineup.get("id") for lineup in cfg.get("lineups") or []
                 if lineup.get("enabled", True) is not False and _ids(lineup) & allowed}

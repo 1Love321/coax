@@ -52,6 +52,16 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(access.channels(cfg, user(), profile(cut=["2"])), {"1", "3", "4", "5"})
         self.assertEqual(access.channels(cfg, user(cut=["4"]), profile(cut=["2"])), {"1", "3", "5"})
 
+    def test_a_profile_cut_only_removes(self):
+        cfg = dict(CFG, channels=CFG["channels"] + [{"id": 5}])
+        for u in (user(cut=["4"]), user("admin", cut=["4"]), user("recorder", ["A"], add=["4"], cut=["1"])):
+            for ceiling in (None, "viewer"):
+                before = access.channels(cfg, u, profile(ceiling))
+                after = access.channels(cfg, u, profile(ceiling, ["2"]))
+                if before is None:   # no filter is every channel
+                    before = {"1", "2", "3", "4", "5"}
+                self.assertEqual(after, before - {"2"}, (u, ceiling))
+
     def test_granted_lineup_minus_cut(self):
         u = user(lineups=["A"], cut=["2"])
         self.assertEqual(access.channels(CFG, u, None), {"1"})
@@ -59,9 +69,9 @@ class AccessTest(unittest.TestCase):
         self.assertFalse(access.may_play(CFG, u, None, "2"))
         self.assertFalse(access.may_play(CFG, u, None, "4"))
 
-    def test_all_lineups_with_a_cut_leaves_out_lineups_switched_off(self):
+    def test_all_lineups_with_a_cut_is_every_channel_but_the_cut(self):
         u = user(cut=["2"])
-        self.assertEqual(access.channels(CFG, u, None), {"1", "4"})
+        self.assertEqual(access.channels(CFG, u, None), {"1", "3", "4"})
         self.assertEqual(access.lineup_ids(CFG, u, None), {"A", "C"})
 
     def test_add_needs_a_switched_on_lineup(self):
