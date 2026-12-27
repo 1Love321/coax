@@ -79,6 +79,12 @@ class InvitesServerTests(ApiTestCase):
         self.assertEqual(self.ask("POST", "/api/invites", {"grants": {"lineups": "all"}})[0], 409)
         self.assertEqual(self.app.invites.list(), [])
 
+    def test_changes_to_grants_are_refused_not_dropped(self):
+        for key in ("cut_add", "cut_remove", "add_add", "add_remove"):
+            status, answer = self.ask("POST", "/api/invites", {"grants": {"lineups": "all", key: ["1"]}})
+            self.assertEqual((status, answer), (400, {"error": "An invite takes whole lists."}), key)
+        self.assertEqual(self.app.invites.list(), [])
+
     def test_the_link_uses_a_connected_tunnel(self):
         for state, base, home_only in (("connected", "https://tv.example.com", False), ("starting", BASE, True)):
             self.app.tunnel = mock.Mock(status=lambda state=state: {"state": state, "url": "https://tv.example.com"})

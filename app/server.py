@@ -2451,9 +2451,10 @@ class Handler(BaseHTTPRequestHandler):
         base, home_only = self._invite_base()
         if not base:   # before the invite: its link is shown this once
             raise ApiError(409, "Set the Base URL in coax Settings first")
-        grants = self._users_call(self.app.users._clean_grants, self._known_lineups(body.get("grants")))
-        if grants["lineups"] is None:   # changes to a user's grants, and a new invite has none to change
-            raise bad_request("Grants need the lineups: all, or a list.")
+        wanted = body.get("grants")   # _clean_grants drops changes to a user's grants, which widens a new invite
+        if isinstance(wanted, dict) and any(k in wanted for k in ("cut_add", "cut_remove", "add_add", "add_remove")):
+            raise bad_request("An invite takes whole lists.")
+        grants = self._users_call(self.app.users._clean_grants, self._known_lineups(wanted))
         row, code = self._users_call(self.app.invites.make, self._recorder_user, body.get("name_hint", ""),
                                      body.get("email", ""), body.get("role", "viewer"), grants)
         return {"invite": row, "link": base + "/invite.html?code=" + code, "home_only": home_only,
