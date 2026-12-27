@@ -2237,7 +2237,7 @@ class HlsServingTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: session.proc is not None, 5))
         # The watcher notices the exit and closes the session: slot freed for a re-tune.
         self.assertTrue(wait_for(lambda: session.closed, 10))
-        self.assertEqual(h.status(), [])
+        self.assertTrue(wait_for(lambda: h.status() == []))   # freed once the engine is dead, just after closed is set
         self.assertEqual(sum(l["used"] for l in h.line_status()), 0)
 
     def test_a_hand_switch_restarts_the_engine_of_a_serving_session(self):
