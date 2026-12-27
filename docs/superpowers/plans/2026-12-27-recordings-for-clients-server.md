@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python standard library, `unittest`. Run tests with `~/src/coax/.venv/bin/python -m unittest <module>` from the repo root.
 
-**Spec:** the clients design of Dec 27, 2026 (private clients repo, `docs/superpowers/specs/2026-12-27-recordings-all-clients-design.md`, section "The server contract"; local copy at `~/src/coax-clients-wt/recordings-design/`). Everything the server needs from it is restated in the tasks below. The recorder's own design is `docs/superpowers/specs/2026-12-25-drm-recordings-design.md`.
+**Spec:** the clients design of Dec 27, 2026, kept outside this repo. Everything the server needs from it is restated in the tasks below. The recorder's own design is `docs/superpowers/specs/2026-12-25-drm-recordings-design.md`.
 
 ## Global Constraints
 
