@@ -1234,7 +1234,8 @@ Stream ids, URLs and credentials never reach the browser.
   (`app.pin_fails`, by address, by the account a device came from and by profile) and link starts (`app.link_starts`) have limits of their own.
 - `pvr.stream_descs` makes a channel's `streams`, in the order of the channel's streams, the main one first: coax's
   clear stream (`hls` when `hub.channel_hls_direct`, else `ts`) at the place of the first one coax can play, FairPlay and
-  Widevine each at the place of the first FastChannels stream that has it (only what `drmrelay.addresses` accepts, so the
+  Widevine each at the place of the first FastChannels stream that has it, before the clear one of the same (bridged)
+  stream (only what `drmrelay.addresses` accepts, so the
   relay answers every address named). The address does not name the stream, so `Relay.source` keeps the one a play started
   with (in memory, 24 hours after its last question): keys of another stream fit nothing. An encrypted
   channel nothing can play has `[]`. The channel list never names the source's addresses or headers; `/client/v1`

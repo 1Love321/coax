@@ -3387,7 +3387,8 @@ both ways when FastChannels redirects to both manifests; one that FastChannels s
 and the keys between FastChannels and the app, so this works away from home without reaching FastChannels, and the
 video goes from the source to the player. An app gets these in the order of the
 channel's streams, the main stream first: each at the place of the first stream that has it, and coax's own clear stream
-at the place of the first one coax can play.
+at the place of the first one coax can play. When a DRM bridge plays that same stream, the encrypted one comes before
+the bridge's clear one: a player that supports the encryption uses no bridge tune, and any other player gets the clear stream.
 
 Some sources refuse a player because of where it is. A FairPlay channel therefore has a second
 try, for when the first one fails, if Settings > VPN and WARP is on and has a WARP endpoint: the same encrypted stream, with coax reading its playlists and video through WARP

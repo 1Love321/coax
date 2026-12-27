@@ -976,13 +976,13 @@ class PvrStreamsTests(PvrChannelsCase):
             self.resolve_fc(**entry)
             self.assertEqual(self.kinds(), [("dash", "widevine")], entry)
 
-    def test_a_main_stream_coax_can_play_comes_first(self):
+    def test_a_bridged_stream_goes_to_the_player_as_drm_first_and_clear_after(self):
         self.resolve_fc()
         self.add_fc_channel_ref()
         self.assertEqual(self.kinds(), [("hls", "widevine")])
         self.bridge_fc()   # encrypted at its source, clear over the bridge
-        self.assertEqual(self.kinds(), [("ts", None), ("hls", "widevine")])
-        self.assertEqual(self.fc()["streams"][0], self.CLEAR)
+        self.assertEqual(self.kinds(), [("hls", "widevine"), ("ts", None)])
+        self.assertEqual(self.fc()["streams"][1], self.CLEAR)
         self.resolve_fc(license_type="")
         self.assertEqual(self.fc()["streams"], [self.CLEAR])
 

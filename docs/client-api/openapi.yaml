@@ -1002,7 +1002,7 @@ components:
         playable: {type: boolean, description: "False when `streams` is empty: list the channel, but gray it out."}
         streams:
           type: array
-          description: "In the order of the channel's streams, the main stream first. A key system appears once, from the first of them that has it. Play the first one the device supports, and go to the next when it fails."
+          description: "In the order of the channel's streams, the main stream first. A key system appears once, from the first of them that has it. Of one stream, the encrypted ones come before the server's clear one. Play the first one the device supports, and go to the next when it fails."
           items:
             oneOf:
               - {$ref: "#/components/schemas/ClearStream"}
