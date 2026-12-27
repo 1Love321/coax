@@ -91,9 +91,32 @@ class MigrationTests(unittest.TestCase):
         self.assertTrue(auth.migrate(self.dir, True))
         self.assertEqual(set(self.read("devices.json")), {"k1", "k2"})
 
+    def recording(self, store, owner):
+        return store.create(owner, {"uid": 1, "name": "C"}, "p", "s", 0, 1, "best")["id"]
+
+    def test_owners_wait_for_the_share_to_show_a_recording_to_move(self):
+        main.migrate_users(self.dir, {"access": {"home_device_admin": True}})
+        marker = os.path.join(self.dir, "users-migrating.json")
+        root = os.path.join(self.dir, "share")
+        store, dana = Store(root), auth.Users(self.dir).id_of("Dana")
+        for step in ("missing", "empty", "only a new one"):
+            with self.subTest(step):
+                if step == "empty":
+                    os.mkdir(root)
+                elif step != "missing":
+                    self.recording(store, dana)   # made before the share was mounted
+                with self.assertNoLogs("coax", "INFO"):
+                    main.reown_recordings(self.dir, store).join(30)
+                self.assertTrue(os.path.exists(marker))
+        old = self.recording(store, "Dana")
+        main.reown_recordings(self.dir, store).join(30)
+        self.assertEqual(store.get(old)["owner"], dana)
+        self.assertFalse(os.path.exists(marker))
+
     def test_startup_does_not_wait_for_the_recordings(self):
         main.migrate_users(self.dir, {"access": {"home_device_admin": True}})
         store, hung = Store(self.dir), threading.Event()
+        self.recording(store, "Dana")
         with mock.patch.object(store, "usable", lambda: hung.wait(30)):
             thread = main.reown_recordings(self.dir, store)
             self.assertTrue(thread.is_alive())

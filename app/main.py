@@ -250,7 +250,9 @@ def reown_recordings(data_dir, store):
     def run():
         try:
             from app import auth
-            if auth.reown_pending(data_dir, lambda mapping: store.reown(mapping) if store.usable() else False):
+            # Done only once a pass moved an owner: a missing or empty folder, or one with only new recordings, can be a
+            # share not mounted yet. Until then every start looks again, quietly.
+            if auth.reown_pending(data_dir, lambda mapping: bool(store.usable() and store.reown(mapping))):
                 log.info("recording owners moved to user ids")
         except Exception:  # noqa: BLE001 - the next start tries again
             log.exception("could not move the recording owners")

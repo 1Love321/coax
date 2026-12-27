@@ -118,16 +118,20 @@ class Store:
             try:
                 with self._lock:   # per recording: a recorder is writing beside this
                     recording = self.get(rec_id)
-                    if not recording:
+                    if recording is None:
+                        continue
+                    owner = recording.get("owner") if isinstance(recording, dict) else None
+                    if not isinstance(owner, str):   # not counted: it would keep the others' names waiting for good
+                        log.warning("recording %s names no owner", rec_id)
                         continue
                     folder = self._require(rec_id)
                     positions = self._positions(folder)
+                    positions = positions if isinstance(positions, dict) else {}
                     moved = {mapping.get(user.casefold(), user): at for user, at in positions.items()}
                     if moved != positions:
                         _write_json(os.path.join(folder, "positions.json"), moved)
-                    owner = recording["owner"].casefold()
-                    if owner in mapping:
-                        self.update(rec_id, owner=mapping[owner])
+                    if owner.casefold() in mapping:
+                        self.update(rec_id, owner=mapping[owner.casefold()])
                         changed += 1
             except (OSError, ValueError) as error:
                 failed += 1

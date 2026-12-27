@@ -69,6 +69,18 @@ class StoreTests(unittest.TestCase):
             self.store.reown({"pat": "u_pat"})
         self.assertEqual(self.store.get(good["id"])["owner"], "u_pat")
 
+    def test_reown_passes_over_a_recording_without_an_owner(self):
+        bad, numbered, listed, good = (self.new(start, owner="Pat") for start in (900.0, 700.0, 500.0, 100.0))
+        for rec, text in ((bad, '{"start": 1}'), (numbered, '{"owner": 7}'), (listed, "[1]")):
+            with open(os.path.join(self.root, rec["id"], "recording.json"), "w") as handle:
+                handle.write(text)
+        with open(os.path.join(self.root, good["id"], "positions.json"), "w") as handle:
+            handle.write("[1]")
+        with self.assertLogs("coax.recordings", "WARNING") as logs:
+            self.assertEqual(self.store.reown({"pat": "u_pat"}), 1)
+        self.assertEqual(len(logs.output), 3)
+        self.assertEqual(self.store.get(good["id"])["owner"], "u_pat")
+
     def test_update_and_delete(self):
         rec = self.new()
         self.assertEqual(self.store.update(rec["id"], state="done")["state"], "done")
