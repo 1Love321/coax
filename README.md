@@ -3390,10 +3390,9 @@ the user, signs out all of their devices and browsers. A device not used for 180
 working away from home. (At home, IPTV apps accept any login, so theirs is treated as the default user's.) Nothing is
 deleted. After you unblock them, each device signs in again.
 
-**At home these limits only hide channels.** They are enforced away from home and for every play by an app or device
-signed in as a user; a browser sign-in is ignored at home while *Require sign-in at home* is off.
-At home without a sign-in, anyone can still play any channel by its address and use the web pages as an admin,
-and a PIN keeps honest people out and nobody else. Turn on *Require sign-in at home* (Settings > Access) to make
+**At home, anyone can still play any channel without signing in.** These limits are enforced away from home and for
+every play by an app or device signed in as a user; a browser sign-in is ignored at home while *Require sign-in at home*
+is off. At home without a sign-in, anyone can also use the web pages as an admin, and a PIN keeps honest people out and nobody else. Turn on *Require sign-in at home* (Settings > Access) to make
 browsers, coax's apps and Kodi sign in there too. Stream addresses, playlists, guides and HDHomeRun at home stay
 open even then, and IPTV apps at home stay open without a login: they get the channels of the default user, or of the
 user whose app password they use.

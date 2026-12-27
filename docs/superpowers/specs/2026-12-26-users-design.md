@@ -179,7 +179,7 @@ old code.
   password is the cross-user path this design removes.
 - Its role is edited on the Users page like any user's and replaces `access.home_device_admin` (call): the old
   key is read once by the migration and ignored after. `_home_cap` returns the default user's role.
-- With `access.require_signin_at_home` on, the default user is listed but greyed as unused. No home request joins it,
+- With `access.require_signin_at_home` on, the default user is listed but greyed, with a note that new devices cannot join. No home request joins it,
   but its existing devices stay signed in (and can link a TV to it), and Xtream Codes logins at home still go by it.
 - The web UI at home without a sign-in keeps working exactly as today (admin); it is not the default user.
 - The Xtream Codes output: a login that matches a user's app password is that user, at home and away, so one

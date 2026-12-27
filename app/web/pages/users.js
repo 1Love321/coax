@@ -6,7 +6,7 @@ import { invalidate, loadConfig } from "../state.js";
 const POLL = 5000;
 const USER_ROLES = [["viewer", "Viewer"], ["recorder", "Recorder"], ["manager", "Manager"], ["admin", "Admin"]];
 const DEVICE_KIND = { app: "App", tv: "TV", home: "Home device" };
-const HOME_LIMITS = "At home these limits only hide channels. Turn on Require sign-in at home in Settings > Access to enforce them there.";
+const HOME_LIMITS = "At home, anyone can still play any channel without signing in. Require sign-in at home (Settings > Access) makes browsers and coax's apps sign in; stream addresses, playlists, HDHomeRun and IPTV apps stay open.";
 const NO_MAIN_PIN = "The main profile has no PIN, so anyone on this account can open it and change these limits.";
 
 let root, timer, loadGen = 0;
@@ -30,7 +30,7 @@ export function userHead(u, lineups, signinHome) {
   return `<span class="us-name"><b>${esc(u.name)}</b>${u.default ? ` <span class="badge">Home, no sign-in</span>` : ""}${u.blocked ? ` <span class="badge badge-bad">Blocked</span>` : ""}</span>
     <span class="us-role">${role}</span><span class="us-sum">${esc(accessSummary(u, lineups))}</span>
     <span class="us-count">${u.devices} device${u.devices === 1 ? "" : "s"}</span><span class="us-used faint">${u.used ? esc(fmtAgo(u.used)) : ""}</span>
-    ${off ? `<span class="us-note">Not used while sign-in at home is required.</span>` : ""}`;
+    ${off ? `<span class="us-note">New devices cannot join while sign-in at home is required. Its existing devices and IPTV apps at home still use it.</span>` : ""}`;
 }
 
 // ---------- Unsaved edits of an open row: only what was touched ----------

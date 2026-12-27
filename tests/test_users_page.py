@@ -154,7 +154,7 @@ return [row("u_2").querySelector(".us-body").hidden, kept, sec("u_2", "account")
         self.assertEqual(got[1], {"user": {}, "profiles": {"pk": {"role": "viewer"}}})   # still below a recorder
 
     def test_the_home_warning_shows_only_with_a_limit_and_sign_in_at_home_off(self):
-        warning = "At home these limits only hide channels. Turn on Require sign-in at home in Settings > Access to enforce them there."
+        warning = "At home, anyone can still play any channel without signing in. Require sign-in at home (Settings > Access) makes browsers and coax's apps sign in; stream addresses, playlists, HDHomeRun and IPTV apps stay open."
         capped = user("u_3", "Sam", profiles=user("u_3", "Sam")["profiles"]
                       + [{"id": "pk", "name": "Kid", "owner": False, "pin": False, "role": "viewer", "cut": []}])
         got = self.run_js("""const u = %s;
@@ -198,8 +198,8 @@ return tick === undefined;""")
 
     def test_the_default_row_is_greyed_while_sign_in_at_home_is_required(self):
         got = self.run_js("return [true, false].map((on) => userHead(%s, [], on));" % json.dumps(HOME))
-        self.assertIn("Not used while sign-in at home is required.", got[0])
-        self.assertNotIn("Not used", got[1])
+        self.assertIn("New devices cannot join while sign-in at home is required. Its existing devices and IPTV apps at home still use it.", got[0])
+        self.assertNotIn("New devices cannot join", got[1])
 
     def test_the_role_picker_is_off_on_the_only_admin(self):
         odd = user("u_9", 'S"am', "owner")
