@@ -1,5 +1,6 @@
 """Streams in a format many players cannot decode are transcoded from their start, with Transcode off."""
 import http.server
+import json
 import os
 import shutil
 import subprocess
@@ -43,7 +44,7 @@ class LookTests(unittest.TestCase):
         for streams, what in (([h264, aac], ""), ([(0x02, b""), (0x81, b"")], ""), ([(0x24, b""), (0x87, b"")], ""),
                               ([h264, dts], "DTS sound"), ([h264, dts, aac], ""), ([h264, (0x11, b"")], "LATM sound"),
                               ([h264, (6, b"\x7b\1\0")], "DTS sound"), ([(0xEA, b""), aac], "VC-1 video"),
-                              ([(6, b"\5\4AV01"), dts], "AV1 video and DTS sound"), ([h264, (6, b"\x56\1\0")], ""), ([h264], "")):
+                              ([(6, b"\5\4AV01"), dts], ""), ([h264, (6, b"\x56\1\0")], ""), ([h264], "")):
             self.assertEqual(unusual.Look().see(table(*streams)), what, streams)
 
     def test_a_table_over_two_packets_and_in_pieces(self):
@@ -52,13 +53,14 @@ class LookTests(unittest.TestCase):
         self.assertEqual([look.see(data[i:i + 188]) for i in range(0, len(data), 188)], [None, None, None, "DTS sound"])
 
     def test_mp4(self):
-        self.assertEqual(unusual.Look().see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0av01\0stsd\0mp4a"), "AV1 video")
+        self.assertEqual(unusual.Look().see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0vp09\0stsd\0mp4a"), "VP9 video")
+        self.assertEqual(unusual.Look().see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0av01\0stsd\0dtsc"), "")    # too much work
         self.assertEqual(unusual.Look().see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0avc1\0stsd\0mp4a"), "")
 
     def test_the_init_segment_decides_not_a_media_one(self):
         look = unusual.Look()
         self.assertIsNone(look.see(b"\0\0\0\x18styp" + b"\0" * 900))
-        self.assertEqual(look.see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0av01"), "AV1 video")
+        self.assertEqual(look.see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0vp09"), "VP9 video")
 
     def test_a_damaged_table_is_passed_over(self):
         good = table((0x1B, b""), (0x82, b""))
@@ -89,7 +91,7 @@ class RestartTests(unittest.TestCase):
 class EngineTests(unittest.TestCase):
     """The real hub and engines on a local feed."""
 
-    def feed(self, *sound, files=None):
+    def feed(self, *sound, files=None, backups=None):
         data = files or subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30", "-f", "lavfi", "-i",
                                "sine=r=48000", "-t", "12", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p",
                                *sound, "-f", "mpegts", "-"], capture_output=True, check=True).stdout
@@ -100,13 +102,18 @@ class EngineTests(unittest.TestCase):
 
             def do_GET(self):
                 body = data
+                if self.path.startswith("/dead"):
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if files is not None and not self.path.startswith("/internal"):
                     with open(os.path.join(files, os.path.basename(self.path)), "rb") as f:
                         body = f.read()
                 elif self.path.endswith(".m3u8"):
                     body = b"#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:12.0,\ns.ts\n"
                 elif self.path.startswith("/internal"):
-                    body = b"[]" if self.path.endswith("streams") else b'{"uuid": "u"}'
+                    body = json.dumps(backups or []).encode() if self.path.endswith("streams") else b'{"uuid": "u"}'
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -120,13 +127,16 @@ class EngineTests(unittest.TestCase):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         return srv.server_address[1]
 
-    def play(self, port, kind):
+    def play(self, port, kind, name="live", socks=None, said=None):
         cfg = config([provider("p1", 1, fmt=kind)], [channel(1, [("p1", "a")])], transcode="off")
         cfg.setdefault("server", {})["port"] = port
-        url = "http://127.0.0.1:%d/live.%s" % (port, "ts" if kind == "ts" else "m3u8")
+        url = "http://127.0.0.1:%d/%s.%s" % (port, name, "ts" if kind == "ts" else "m3u8")
         hub = hubmod.Hub(lambda: cfg, stream_url=lambda *a: url)
         s = hub.open("uuid-1", "ip", "ua")
         self.addCleanup(s.close)
+        s.egress_socks = socks
+        watch = s._watch
+        s._watch = lambda line: (said is not None and said.append(line), watch(line))
         got = bytearray()
 
         def read():
@@ -151,6 +161,21 @@ class EngineTests(unittest.TestCase):
                     tables = {bytes(got[i + 5:i + 188]) for i in range(0, len(got) - 187, 188)
                               if got[i] == 0x47 and got[i + 1] & 0x5F == 0x50 and got[i + 2] == 0}
                     self.assertEqual(len(tables), 1)
+
+    def test_a_backup_after_a_dead_stream(self):
+        """It goes on with the backup, by the backup's own route: the tuned stream's leads nowhere here."""
+        for kind, ext, socks in (("hls", "m3u8", "127.0.0.1:1"), ("ts", "ts", None)):
+            with self.subTest(kind=kind):
+                rows, said = [], []
+                port = self.feed("-c:a", "dca", "-strict", "-2", backups=rows)
+                rows += [{"url": "http://127.0.0.1:%d/%s.%s" % (port, name, ext), "socks": way}
+                         for name, way in (("dead", socks or ""), ("live", ""))]
+                s, got = self.play(port, kind, "dead", socks, said)
+                at = next(i for i, line in enumerate(said) if "starting again with transcoding" in line)
+                self.assertTrue(any("switching to stream 2" in line for line in said[:at]))
+                self.assertFalse([line for line in said[at + 1:] if "stream a failed" in line or "switching" in line
+                                  or "did not line up" in line or "404" in line])
+                self.assertEqual({codec for codec, _rate, _n in screen.format_of(got)["audio"]}, {"aac"})
 
     def test_fmp4(self):
         for sound, preset in ((("-c:a", "dca", "-strict", "-2"), "1080p60"), (("-c:a", "aac"), None)):

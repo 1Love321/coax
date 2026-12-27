@@ -1861,6 +1861,7 @@ LOOK = [unusual.Look()]
 
 def adapt(d):
     """Before a stream's first bytes are passed on."""
+    global wlast, wpart
     if ADAPT and LOOK[0]:
         try:
             what = LOOK[0].see(d)
@@ -1869,6 +1870,8 @@ def adapt(d):
             what = ""
         if what:
             killall()
+            if last is None:
+                wlast = wpart = None    # the stream before a failover: the backup counts its segments on its own
             save()
             unusual.restart(what, ADAPT, log, list(fq), RT[0])
         if what is not None:

@@ -1001,7 +1001,7 @@ LOOK = [unusual.Look()]
 
 def adapt(d):
     """Before a stream's first bytes are passed on."""
-    global wcur
+    global wcur, prim
     if ADAPT and LOOK[0]:
         try:
             what = LOOK[0].see(d)
@@ -1010,7 +1010,9 @@ def adapt(d):
             what = ""
         if what:
             killall()
-            wcur = cur      # the writer has not reached it yet
+            if wcur != cur:     # a failover the writer has not reached: nothing of the backup was sent
+                wcur, prim = cur, None
+                dl.clear()
             save()
             unusual.restart(what, ADAPT, log, list(fq))
         if what is not None:
