@@ -2,7 +2,7 @@
 // service, then a new GitHub issue. GitHub takes no file in a link, so the files are saved for the user to drag in.
 // Nothing is sent anywhere by coax itself. Clipboard and screen capture need https, which a LAN coax lacks.
 import { api } from "./api.js";
-import { $, can, esc, openModal, toast, toastError } from "./ui.js";
+import { $, can, esc, confirmDialog, openModal, toast, toastError } from "./ui.js";
 
 const REPO = "https://github.com/keithah/coax/issues/new";
 const URL_MAX = 7000;   // GitHub refuses links past about 8,000 characters
@@ -188,6 +188,7 @@ export async function openReport(saved) {
   });
   // By hand: an opened link does not say that GitHub took the issue.
   $("[data-posted]", m.el)?.addEventListener("click", async () => {
+    if (!await confirmDialog({ title: "Mark as posted?", message: "Only when the issue is on GitHub. coax then deletes the report.", confirm: "Mark as posted" })) return;
     try { await api.reportPosted(saved.id); m.close(); toast("Marked as posted", "It no longer waits.", "ok"); }
     catch (err) { toastError("Could not mark it", err); }
   });
@@ -205,10 +206,11 @@ export async function openReport(saved) {
     const files = [];
     if (withShot) files.push(["coax-screenshot.png", shot]);
     if (log) files.push(["coax-log.txt", URL.createObjectURL(new Blob([log], { type: "text/plain" }))]);
-    if (!files.length) { if (!saved) m.close(); return; }   // a saved one is still to be marked posted
+    const next = saved ? "Once the issue is there, press Mark as posted. " : "";
+    if (!files.length) { if (saved) $("#rpSaved", m.el).textContent = next; else m.close(); return; }
     files.forEach(([name, href]) => save(name, href));
     // A browser may hold back a second download, so the dialog stays with a link for each.
-    $("#rpSaved", m.el).innerHTML = `Drag these from your downloads into the issue. If one is missing, save it here: ${
+    $("#rpSaved", m.el).innerHTML = `${next}Drag these from your downloads into the issue. If one is missing, save it here: ${
       files.map(([name, href]) => `<a href="${href}" download="${name}">${name}</a>`).join(" · ")}`;
     $("#rpSaved", m.el).scrollIntoView({ block: "nearest" });
   });

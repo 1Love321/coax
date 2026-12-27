@@ -8500,9 +8500,9 @@ class Handler(BaseHTTPRequestHandler):
         return found
 
     def h_reports_posted(self, report_id):
-        if not lazy("app.reports").posted(self._reports_dir(), report_id):
-            raise not_found("no such report")
-        self._send_no_content()
+        """A manager says it is on GitHub. Nothing of it is kept: no page would show it again."""
+        self.h_reports_get(report_id)   # 404 for one that is not there
+        self.h_reports_delete(report_id)
 
     def h_reports_delete(self, report_id):
         lazy("app.reports").delete(self._reports_dir(), report_id)
@@ -8519,9 +8519,12 @@ class Handler(BaseHTTPRequestHandler):
                 return "\n".join(scrub(line) for line in value.split("\n"))
 
             out = {"log": clean(reports.text(body, "log", reports.LOG_CHARS))}
-            # Words are cut after cleaning, so no cut leaves half a secret for the cleaner to miss.
+            # Words are cut only after cleaning, so no cut leaves half a secret for the cleaner to miss.
             for key, limit in (("what", 4000), ("app", 100), ("app_version", 100), ("device", 100)):
-                out[key] = clean(reports.string(body, key)[:limit * 10])[:limit]
+                value = reports.string(body, key)
+                if len(value) > limit * 10:
+                    raise ValueError("%s is too long" % key)
+                out[key] = clean(value)[:limit]
             return body, out, cfg, scrub
         except ValueError as exc:
             raise bad_request(str(exc))

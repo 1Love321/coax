@@ -547,7 +547,7 @@ paths:
         "413": {$ref: "#/components/responses/Error"}
   /client/v1/report:
     post:
-      summary: Send a problem report. It waits on the server until a manager posts or discards it.
+      summary: Send a problem report. It waits on the server until a manager marks it posted or an admin discards it. 429 while five wait.
       description: The text is cleaned again and the server keeps its own cleaned log beside it.
       requestBody:
         required: true

@@ -52,9 +52,11 @@ class ClientReportTests(ClientApiCase):
         self.assertNotIn(ids[0], [r["id"] for r in self.request("GET", "/api/reports")[1]])
         self.assertEqual(self.ask("POST", "/report", token, {"what": "x"})[0], 200)
         self.assertEqual(self.request("POST", "/api/reports/%s/posted" % ("0" * 32), {})[0], 404)
+        self.assertEqual(self.request("GET", "/api/reports/" + ids[0])[0], 404)
 
     def test_what_is_refused(self):
         token = self.login()[1]["token"]
+        self.assertEqual(self.ask("POST", "/report", token, {"what": "x" * 40001})[0], 400)
         self.assertEqual(self.ask("POST", "/report", token, {"screenshot": "bm90IGEgcG5n"})[0], 400)
         self.assertEqual(self.ask("POST", "/report", token, {"log": ["no"]})[0], 400)
         huge = PNG + "A" * reports.SHOT_CHARS   # refused, never dropped without a word
