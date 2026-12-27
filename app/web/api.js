@@ -189,6 +189,8 @@ export function list(data, key) {
 
 export const api = {
   me: () => get("/api/auth/me"),
+  account: () => get("/client/v1/me"),
+  testMail: (body) => post("/api/mail/test", body, { timeout: 90000 }),
   logout: () => post("/api/auth/logout", {}),
   users: () => get("/api/users"),
   addUser: (name, password, role) => post("/api/users", { name, password, role }),

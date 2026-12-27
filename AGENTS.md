@@ -67,6 +67,8 @@ app/
                      backup before a signal switch (10 s: a picture size read, fMP4 and AES-128
                      understood, placeholders and DRM fail)
   reports.py         problem reports apps sent, kept in data/reports until a manager marks them posted or an admin discards them
+  mail.py            the mail server of Settings > Access (config key mail): send, and digest/ready for "a test passed
+                     with these settings"
   report.py          Report a problem (web/report.js): the log and the page's words for a public GitHub issue, with
                      logins, header, cookie and key values, addresses, IPs, the names of devices and every provider's name but FastChannels and
                      HDHomeRun hidden

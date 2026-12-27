@@ -821,6 +821,9 @@ function render() {
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account from the Users page.</p></div></div>
       <div class="card-body stack" id="tnBody" style="gap:14px"><span class="skel" style="height:40px"></span></div></section>
 
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Mail server</h2><p class="faint small">Optional. coax sends mail through this server. Port 465 is encrypted from the start; any other port has to offer STARTTLS.</p></div></div>
+      <div class="card-body stack" id="mlBody" style="gap:14px"></div></section>
+
     <section class="card" data-tab="vpn"><div class="card-head"><div><h2>VPN and WARP (egress)</h2><p class="faint small">Where coax's provider traffic leaves by. Run one Gluetun container per VPN provider or location, and the WARP container, each with its own SOCKS port; coax measures every path against every provider and keeps each provider on its own best one. Nothing here starts a container: bring the sidecars up with <code>docker-compose.endpoints.yml</code> first. <code>docker-compose.vpn.yml</code> already sends everything through its own Gluetun and needs none of this.</p></div>
       <button class="btn btn-sm" data-egtest>${icon("refresh")}Test paths</button></div>
       <div class="card-body stack" style="gap:14px">
@@ -1461,7 +1464,7 @@ function wire() {
   const form = $("#sForm", root);
   form.addEventListener("input", (e) => {
     const t = e.target;
-    if (t.closest("#tnBody")) return;   // the Tunnel card saves itself (PUT /api/tunnel)
+    if (t.closest("#tnBody, #mlBody")) return;   // the Tunnel and Mail server cards save themselves
     if (t.closest("[data-dvradmin]")) {   // the DVR admin reads: a search, never a setting, and never dirty
       if (t.matches("[data-dvrclientq]")) { dvrAdminClientQ = t.value; drawDvrAdminClientList(); }
       return;
@@ -1812,7 +1815,7 @@ function wireExtra() {
     }
   });
   loadBackups();
-  if (can("admin")) { loadDevices(); loadTunnel(); }
+  if (can("admin")) { loadDevices(); loadTunnel(); loadMail(); }
 }
 
 // ---------- Access: devices signed in to coax's own apps (kept in /data/devices.json) ----------
@@ -1841,6 +1844,71 @@ document.addEventListener("visibilitychange", () => {
   loadDevices();
   setTimeout(() => { if (root.isConnected) loadDevices(); }, 4000);
 });
+
+// ---------- Access: the mail server (config key mail, saved on its own with PUT /api/config) ----------
+function mailForm(m, to) {
+  const field = (id, label, value, extra = "") => `<div class="field"><label for="${id}">${label}</label><input class="input" id="${id}" value="${esc(value ?? "")}" autocomplete="off" autocapitalize="none" spellcheck="false" ${extra}></div>`;
+  const locked = !m.tested && !m.verify_invites;
+  return `${field("mlHost", "Host", m.host, 'placeholder="smtp.example.com"')}
+    ${field("mlPort", "Port", m.port || 587, 'type="number" min="1" max="65535"')}
+    ${field("mlUser", "User name", m.user)}
+    <div class="field"><label for="mlPass">Password</label><input class="input" id="mlPass" type="password" autocomplete="new-password" placeholder="${m.password ? "Saved" : ""}"></div>
+    ${field("mlFrom", "From address", m.sender, 'type="email" placeholder="coax@example.com"')}
+    <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" id="mlVerify" ${m.verify_invites ? "checked" : ""} ${locked ? "disabled" : ""}><span class="track"></span><span>Verify email on invites</span></label>
+      ${locked ? `<p class="faint small">Send a test first.</p>` : ""}</div>
+    <div class="row" style="gap:8px"><button type="button" class="btn btn-primary btn-sm" data-mlsave>Save</button></div>
+    ${field("mlTo", "To", to, 'type="email"')}
+    <div class="row" style="gap:8px"><button type="button" class="btn btn-sm" data-mltest>Send a test</button></div>
+    <div id="mlResult" class="faint small" role="status"></div>`;
+}
+
+// What a save sends: a blank password keeps the saved one, and the switch goes only when it was changed.
+function mailBody(f, saved) {
+  const user = f.user.trim();
+  return { host: f.host.trim(), port: Number(f.port) || 587, user, sender: f.sender.trim(),
+    ...(f.password || !user ? { password: f.password } : {}),
+    ...(f.verify !== (saved.verify_invites === true) ? { verify_invites: f.verify } : {}) };
+}
+
+async function loadMail() {
+  const el = $("#mlBody", root);
+  if (!el) return;
+  const draw = (to) => { el.innerHTML = mailForm(cfg.mail || {}, to); };
+  const value = (id) => $(id, el).value;
+  const save = async () => {
+    const mail = mailBody({ host: value("#mlHost"), port: value("#mlPort"), user: value("#mlUser"), password: value("#mlPass"),
+      sender: value("#mlFrom"), verify: $("#mlVerify", el).checked }, cfg.mail || {});
+    cfg.mail = (await api.putConfig({ mail })).mail;
+    invalidate("config");
+  };
+  draw("");
+  el.onclick = async (e) => {
+    const b = e.target.closest("[data-mlsave], [data-mltest]");
+    if (!b) return;
+    const to = value("#mlTo").trim();
+    if (b.dataset.mlsave != null) {
+      try { await busy(b, save); draw(to); toast("Mail server saved", "", "ok"); } catch (err) { toastError("Save failed", err); }
+      return;
+    }
+    let said = "";
+    try {
+      await busy(b, async () => {
+        await save();   // the test runs with what is stored
+        try { await api.testMail({ to }); said = "The test was sent."; }
+        catch (err) { said = err.message; }
+        cfg.mail = (await api.getConfig()).mail;   // the test stores or clears tested
+        invalidate("config");
+      });
+      draw(to);
+      $("#mlResult", el).textContent = said;
+    } catch (err) { toastError("Send failed", err); }
+  };
+  try {   // the signed-in admin's own address; at home without a sign-in there is none
+    const email = (await api.account()).email;
+    const to = $("#mlTo", el);
+    if (email && to && !to.value) to.value = email;
+  } catch { /* no account to ask */ }
+}
 
 // ---------- Access: the built-in Cloudflare Tunnel (config key tunnel, saved with PUT /api/tunnel) ----------
 let tunnelTimer = null;

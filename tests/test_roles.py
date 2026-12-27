@@ -155,7 +155,7 @@ MATRIX = {
         "PUT /api/users/Sam/role", "GET /api/invites", "POST /api/invites", "DELETE /api/invites/0123456789ab",
         "POST /api/users/Sam/app-password", "DELETE /api/users/Sam/app-password", "GET /api/audit",
         "GET /api/log/download", "GET /api/tunnel", "PUT /api/tunnel", "POST /api/tunnel/test",
-        "POST /api/tunnel/connect", "POST /api/dvr/maintenance/scan", "POST /api/dvr/clients/remove",
+        "POST /api/tunnel/connect", "POST /api/mail/test", "POST /api/dvr/maintenance/scan", "POST /api/dvr/clients/remove",
         "POST /api/dvr/jobs/cancel", "POST /api/dvr/backups/create", "POST /api/dvr/backups/delete",
         "POST /api/dvr/backups/restore", "GET /api/dvr/backups/download", "POST /api/plex/connect",
         "GET /api/plex/connect/abc", "POST /api/plex/disconnect", "POST /api/jellyfin/connect",

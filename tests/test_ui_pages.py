@@ -1194,6 +1194,39 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         for old in ('data-tab="vod"', 'data-tab="dvr"'):
             self.assertNotIn(old, source("settings.js"))
 
+    def mail_form(self, mail, to=""):
+        fn = re.search(r"^function mailForm\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
+        return run(ui_esc() + fn + "console.log(JSON.stringify(mailForm(%s, %s)))" % (json.dumps(mail), json.dumps(to)))
+
+    def test_the_mail_server_card(self):
+        tab, card = self.card_with('id="mlBody"')
+        self.assertEqual(tab, "access")
+        self.assertIn("<h2>Mail server</h2>", card)
+        empty = self.mail_form({"host": "", "port": 587, "user": "", "password": "", "sender": "", "tested": "",
+                                "verify_invites": False})
+        self.assertRegex(empty, r'id="mlVerify"[^>]*disabled')
+        self.assertIn("Send a test first.", empty)
+        html = self.mail_form({"host": "smtp.example.com", "port": 465, "user": "u", "password": "********",
+                               "sender": "a@example.com", "tested": "********", "verify_invites": False},
+                              "<me>@example.com")
+        self.assertNotIn("********", html)   # the key field is never filled
+        self.assertIn('placeholder="Saved"', html)
+        self.assertNotRegex(html, r'id="mlVerify"[^>]*disabled')
+        self.assertNotIn("Send a test first.", html)
+        self.assertIn('value="&lt;me&gt;@example.com"', html)
+        on = self.mail_form({"tested": "", "verify_invites": True})   # a later test failed: it can still go off
+        self.assertNotRegex(on, r'id="mlVerify"[^>]*disabled')
+
+    def test_the_mail_block_sends_only_what_it_should(self):
+        fn = re.search(r"^function mailBody\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
+        body = lambda form, saved: run(fn + "console.log(JSON.stringify(mailBody(%s, %s)))" % (json.dumps(form), json.dumps(saved)))
+        form = {"host": " smtp.example.com ", "port": "465", "user": " u ", "password": "", "sender": " a@b.co ", "verify": False}
+        base = {"host": "smtp.example.com", "port": 465, "user": "u", "sender": "a@b.co"}
+        self.assertEqual(body(form, {"verify_invites": False}), base)   # a blank key keeps the saved one
+        self.assertEqual(body(dict(form, password="pw", verify=True), {"verify_invites": False}),
+                         dict(base, password="pw", verify_invites=True))
+        self.assertEqual(body(dict(form, user=""), {}), dict(base, user="", password=""))
+
     def settings_cards(self):
         """Each card of the Settings form as written in the page: (its section, its source text)."""
         js = source("settings.js")

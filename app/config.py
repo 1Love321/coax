@@ -146,7 +146,14 @@ def default_config():
         # Settings > Access: require_signin_at_home True makes the web UI and coax's own apps sign in on the home network
         # too. home_device_admin only sets the default user's first role (auth.migrate, Users.default): False, a viewer.
         "access": {"require_signin_at_home": False, "home_device_admin": True},
+        # Settings > Access: the mail server (app/mail.py). password is masked like a line's; tested is the digest
+        # of the settings the last passed test ran with.
+        "mail": default_mail(),
     }
+
+
+def default_mail():
+    return {"host": "", "port": 587, "user": "", "password": "", "sender": "", "tested": "", "verify_invites": False}
 
 
 TUNNEL_MODES = ("off", "free", "account")
@@ -409,6 +416,9 @@ def fill_defaults(cfg):
     if not isinstance(cfg.get("tunnel"), dict):
         cfg["tunnel"] = {}
     _fill(cfg["tunnel"], default_tunnel())
+    if not isinstance(cfg.get("mail"), dict):
+        cfg["mail"] = {}
+    _fill(cfg["mail"], default_mail())
     if not isinstance(cfg.get("recorder"), dict):
         cfg["recorder"] = {}
     _fill(cfg["recorder"], default_recorder())
@@ -635,6 +645,12 @@ def validate(cfg):
     _require(isinstance(cfg.get("access"), dict) and isinstance(cfg["access"].get("require_signin_at_home"), bool),
              "access.require_signin_at_home must be true or false")
     _require(isinstance(cfg["access"].get("home_device_admin"), bool), "access.home_device_admin must be true or false")
+    block = cfg.get("mail")
+    _require(isinstance(block, dict), "mail must be an object")
+    for key in ("host", "user", "password", "sender", "tested"):
+        _str(block.get(key), "mail." + key)
+    _int_in(block.get("port"), 1, 65535, "mail.port")
+    _require(isinstance(block.get("verify_invites"), bool), "mail.verify_invites must be true or false")
     tunnel = cfg.get("tunnel")
     _require(isinstance(tunnel, dict), "tunnel must be an object")
     _require(tunnel.get("mode") in TUNNEL_MODES, "tunnel.mode must be off, free or account")
@@ -894,6 +910,9 @@ def mask(cfg):
                 line["password"] = MASK
     if out.get("thesportsdb_key"):
         out["thesportsdb_key"] = MASK
+    for key in ("password", "tested"):   # tested is a hash over the password
+        if isinstance(out.get("mail"), dict) and out["mail"].get(key):
+            out["mail"][key] = MASK
     for key in ("api_token", "tunnel_token"):
         if isinstance(out.get("tunnel"), dict) and out["tunnel"].get(key):
             out["tunnel"][key] = MASK
@@ -979,6 +998,8 @@ def unmask(new_cfg, old_cfg):
                 line["password"] = previous.get("password", "")
     if new_cfg.get("thesportsdb_key") == MASK:
         new_cfg["thesportsdb_key"] = old_cfg.get("thesportsdb_key", "")
+    if isinstance(new_cfg.get("mail"), dict) and new_cfg["mail"].get("password") == MASK:
+        new_cfg["mail"]["password"] = (old_cfg.get("mail") or {}).get("password", "")
     for key in ("api_token", "tunnel_token"):
         if isinstance(new_cfg.get("tunnel"), dict) and new_cfg["tunnel"].get(key) == MASK:
             new_cfg["tunnel"][key] = (old_cfg.get("tunnel") or {}).get(key, "")

@@ -790,7 +790,8 @@ PROVIDER_ADDRESSES = ("server", "m3u_url", "xmltv_url")
 # are the addresses coax asks itself and answers from: at its own port it gets in from 127.0.0.1 without a sign-in, and
 # apps send their token to the Base URL.
 ADMIN_SETTINGS = {"channels_dvr": ("url",), "server": ("base_url", "port"),
-                  "jellyfin": ("url", "api_key", "token", "user"), "emby": ("url", "api_key")}
+                  "jellyfin": ("url", "api_key", "token", "user"), "emby": ("url", "api_key"),
+                  "mail": tuple(configmod.default_mail())}
 
 
 def hide_logins(provider):
@@ -1490,6 +1491,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/recordings/([0-9a-f]{32})/fairplay/certificate", "h_client_recordings_certificate", "recorder"),
         ("POST", RECORDING_LICENSE, "h_client_recordings_license", "recorder"),
         ("GET", r"/api/audit", "h_audit", "admin"),
+        ("POST", r"/api/mail/test", "h_mail_test", "admin"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
         ("POST", r"/api/tunnel/test", "h_tunnel_test", "admin"),
@@ -4210,6 +4212,7 @@ class Handler(BaseHTTPRequestHandler):
             for lineup in cfg["lineups"]:
                 rename_groups(lineup, label)
             cfg.pop("dvr_collections", None)   # coax's own record, by group name: no page reads it
+            cfg.pop("mail", None)   # only an admin's
             logins = lazy("app.guide").Logins(self.app.store.get())   # the masked copy has none to look for
             for channel in cfg["channels"]:
                 hide_text_logins(logins, channel, "Channel %s" % channel["id"])
@@ -4323,6 +4326,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.is_admin:
                 self._keep_for_admin(body, merged)
             configmod.unmask(body, merged)
+            self._save_mail(body.pop("mail", None), merged["mail"])
             keep_vod_blocks(body, merged)
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
@@ -4408,6 +4412,39 @@ class Handler(BaseHTTPRequestHandler):
         if (self.app.store.get().get("gracenote") or {}).get("guide") != gracenote_guide:
             lazy("app.sports.channels").plan(self.app.store.get(), time.time(), self.app.health)    # never raises
         return self._config_view()
+
+    @staticmethod
+    def _save_mail(new, block):
+        """A settings save's mail block into the stored one (in place). Changed settings need a new test."""
+        if not isinstance(new, dict):
+            return
+        mail = lazy("app.mail")
+        before, was_on = mail.digest(block), block["verify_invites"]
+        block.update((k, v) for k, v in new.items() if k in configmod.default_mail() and k != "tested")
+        changed = mail.digest(block) != before
+        if changed:
+            block["tested"] = ""
+        if block["verify_invites"] is True and not was_on and not mail.ready(block):
+            raise bad_request("Send a test first.")
+        if changed:
+            block["verify_invites"] = False
+
+    def h_mail_test(self):
+        mail = lazy("app.mail")
+        to = self._users_call(authmod.Users._check_email, self._body_object(limit=64 * 1024).get("to"))
+        if not to:
+            raise bad_request("Enter where to send the test.")
+        block = dict(self.app.store.get()["mail"])   # what is sent with is what counts as tested
+        if not block["host"] or not block["sender"]:
+            raise bad_request("Save a mail server and a From address first.")
+        try:
+            mail.send(block, to, "coax test", "This is a test message from coax.")
+        except mail.MailError as exc:
+            self.app.store.update(lambda cfg: cfg["mail"].update(tested=""))
+            log.warning("mail test: %s", exc)
+            raise bad_request(str(exc))
+        self.app.store.update(lambda cfg: cfg["mail"].update(tested=mail.digest(block)))
+        return {"ok": True}
 
     @staticmethod
     def _settle_sources(cfg, sources):
