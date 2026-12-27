@@ -313,6 +313,8 @@ Project 1 (groundwork). Where one of these differs from the plan or an earlier l
   granted switched-on lineups plus `add`. The user's cut applies below manager, the profile's cut under any role.
 - **Only the main profile can be a manager or admin.** Any other profile is at most a recorder, so a second profile
   cannot get around the main profile's PIN to the admin routes. This changes the design.
+- **A profile does not see recordings of channels cut from it** (404, the `t=` address included). A cut on the user
+  still leaves their recordings theirs.
 - **Grants also hold on the web pages** for a signed-in viewer or recorder (Watch, Guide, `/livetv`). A browser
   sign-in acts as the main profile.
 - **The `/output` lists are not filtered,** since Channels DVR's paths are not touched. Names can be read there;

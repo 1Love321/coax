@@ -112,6 +112,37 @@ class RoleTests(RecordingsCase):
         self.assertEqual([(row["id"], row["mine"]) for row in self.list(self.admin)], [(rec_id, False)])
 
 
+class CutTests(RecordingsCase):
+    def test_a_profile_does_not_see_recordings_of_channels_cut_from_it(self):
+        rec_id = self.started()
+        self.poll(rec_id)
+        master = "/client/v1/recordings/%s/fairplay/master.m3u8" % rec_id
+        status, text, _ = self.request("GET", master, headers={"Authorization": "Bearer " + self.pat})
+        self.assertEqual(status, 200)
+        track = next(line for line in text.decode().splitlines()
+                     if line.startswith("/") and "?t=" in line)   # minted before the switch
+        with remote():
+            self.assertEqual(self.request("GET", track)[0], 200)
+        users = self.app.users
+        pid = users.add_profile("Pat", "Kids")
+        users.set_profile("Pat", pid, cut=["3"])
+        device, = self.app.devices.list(users.id_of("Pat"))
+        self.app.devices.set_profile(device["id"], pid)
+        self.assertEqual(self.list(), [])
+        self.assertEqual(self.ask("GET", master[len("/client/v1"):], self.pat)[0], 404)
+        self.assertEqual(self.request("GET", track)[0], 404)
+        self.assertEqual((self.position(rec_id, 5), self.delete(rec_id)), (404, 404))
+        with remote():
+            self.assertEqual(self.request("GET", track)[0], 404)
+        self.assertIsNotNone(self.app.recorders.store.get(rec_id))
+
+    def test_a_cut_on_the_user_does_not_hide_their_own(self):
+        rec_id = self.started()
+        self.app.users.set_grants("Pat", {"lineups": "all", "add": [], "cut": ["3"]})
+        self.assertEqual([row["id"] for row in self.list()], [rec_id])
+        self.assertEqual(self.delete(rec_id), 204)
+
+
 class StartTests(RecordingsCase):
     def test_started_saved_and_listed(self):
         before = int(time.time())

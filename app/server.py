@@ -2966,9 +2966,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _any_recording(self, rec_id):
         rec = self._recordings_call("read recording " + rec_id, self.app.recorders.store.get, rec_id)
-        if rec is None:
+        if rec is None or self._cut_from_profile(rec):
             raise not_found("no such recording")
         return rec
+
+    def _cut_from_profile(self, rec):
+        """True when the open profile has the recording's channel cut. A cut on the user does not hide their recordings."""
+        cut = (self.profile or {}).get("cut") or []
+        return str((rec.get("channel") or {}).get("uid")) in cut
 
     def _own_recording(self, rec_id):
         """The recording when the caller may play and change it: their own, or any for an admin."""
@@ -2980,7 +2985,8 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_recordings(self):
         found = self._recordings_call("list the recordings", self.app.recorders.store.all)
         mine = None if self.is_admin else self._recorder_user
-        return {"recordings": [self._recording(rec) for rec in found if self.is_admin or rec["owner"] == mine]}
+        return {"recordings": [self._recording(rec) for rec in found
+                               if (self.is_admin or rec["owner"] == mine) and not self._cut_from_profile(rec)]}
 
     def h_client_recordings_start(self):
         body = self._body_object(limit=4096)

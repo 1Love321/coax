@@ -3367,7 +3367,8 @@ each user's devices.
 
 **Profiles** are for a *Who's watching* screen inside one account, and an app shows only that account's profiles.
 Every account has a main profile with the account's role. A profile you add can only have less: at most Recorder
-(or Viewer), and fewer channels through its own *Cut channels*. Admins manage everyone's profiles on the Users page;
+(or Viewer), and fewer channels through its own *Cut channels*. A profile does not list, play or delete
+recordings of the channels cut from it. Admins manage everyone's profiles on the Users page;
 a user manages their own from an app, on a device that has the main profile open with the account's full rights.
 Removing a profile signs its devices out.
 
