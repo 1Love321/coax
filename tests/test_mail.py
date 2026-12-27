@@ -4,6 +4,7 @@ import logging
 import os
 import smtplib
 import ssl
+import threading
 import unittest
 from unittest import mock
 
@@ -292,6 +293,30 @@ class ServerMailTests(ApiTestCase, Faked):
         self.assertEqual((status, answer), (400, {"error": "The mail server refused the user name or password."}))
         self.assertEqual(self.stored()["tested"], "")
         self.assertNotIn(SECRET, "\n".join(logs.output))
+
+    def test_a_slow_test_leaves_a_newer_ones_result_alone(self):
+        for outcome in (mail.MailError("Could not connect to the mail server."), None):
+            self.put(BLOCK)
+            started, release, calls, got = threading.Event(), threading.Event(), [], []
+
+            def send(cfg, *args):
+                calls.append(cfg["host"])
+                if len(calls) > 1:
+                    return
+                started.set()
+                release.wait(10)
+                if outcome:
+                    raise outcome
+            with mock.patch("app.mail.send", send), self.assertLogs("coax", logging.INFO):
+                slow = threading.Thread(target=lambda: got.append(self.send_test()[0]))
+                slow.start()
+                self.assertTrue(started.wait(10))
+                self.put({"host": "mx.example.com", "password": SECRET})
+                self.assertEqual(self.send_test()[0], 200)
+                release.set()
+                slow.join()
+            self.assertEqual(got, [400 if outcome else 200])
+            self.assertTrue(mail.ready(self.stored()), outcome)
 
     def test_a_bad_address_or_no_server_sends_nothing(self):
         self.assertEqual(self.send_test()[0], 400)

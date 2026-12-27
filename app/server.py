@@ -4513,13 +4513,20 @@ class Handler(BaseHTTPRequestHandler):
         block = dict(self.app.store.get()["mail"])   # what is sent with is what counts as tested
         if not block["host"] or not block["sender"]:
             raise bad_request("Save a mail server and a From address first.")
+        sent = mail.digest(block)
+
+        def record(tested):   # not onto settings saved while the mail was going out: they have their own test
+            def mutate(cfg):
+                if mail.digest(cfg["mail"]) == sent:
+                    cfg["mail"].update(tested=tested)
+            self.app.store.update(mutate)
         try:
             mail.send(block, to, "coax test", "This is a test message from coax.")
         except mail.MailError as exc:
-            self.app.store.update(lambda cfg: cfg["mail"].update(tested=""))
+            record("")
             log.warning("mail test: %s", exc)
             raise bad_request(str(exc))
-        self.app.store.update(lambda cfg: cfg["mail"].update(tested=mail.digest(block)))
+        record(sent)
         return {"ok": True}
 
     @staticmethod
