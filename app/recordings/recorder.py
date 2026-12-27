@@ -678,9 +678,11 @@ class Recorders:
         log.info("recording %s (%s) started", rec["id"], channel["name"])
         return rec
 
-    def stop(self, rec_id):
-        """Ends a recording before its end, keeping what is saved. Nothing to do for one that is over or unknown."""
-        reader = self._finish(rec_id, "stopped")   # one whose state cannot be written goes on, and can be stopped again
+    def stop(self, rec_id, state="stopped"):
+        """Ends a recording before its end, keeping what is saved. Nothing to do for one that is over or unknown. "done"
+        is a user's stop: its end becomes now."""
+        # One whose state cannot be written goes on, and can be stopped again.
+        reader = self._finish(rec_id, state, cut=state == "done")
         if reader and reader.thread:
             reader.thread.join(STOP_WAIT)
 
@@ -754,16 +756,16 @@ class Recorders:
         if self._running.get(stream) is reader:
             del self._running[stream]
 
-    def _finish(self, rec_id, state, reason="", end=None):
+    def _finish(self, rec_id, state, reason="", end=None, cut=False):
         """The one way a recording ends: whoever comes second changes nothing. With an end only if that is still its end.
-        The reader when this was its last recording."""
+        cut moves an end that is still ahead to now. The reader when this was its last recording."""
         with self._lock:
             rec = self.store.get(rec_id)
             if rec is None or rec["state"] != "recording" or (end is not None and rec["end"] > end):
                 return None
             reader = self._running.get((rec["provider"], rec["stream"]))
             with reader.lock if reader else nullcontext():   # no row comes between the length and the end
-                saved = {}
+                saved = {"end": min(rec["end"], self.clock.time())} if cut else {}
                 try:
                     video = next((track["id"] for track in rec["tracks"] if track["kind"] == "video"), None)
                     saved["duration"] = sum(row["duration"] for row in self.store.rows(rec_id, video)) if video else 0

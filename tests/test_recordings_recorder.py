@@ -948,6 +948,17 @@ class StopTests(RecorderCase):
         self.start()
 
 
+    def test_a_stop_for_done_ends_it_now(self):
+        rec_id = self.start()
+        self.poll(rec_id, 1)
+        self.clock.now += 7
+        self.recorders.stop(rec_id, "done")
+        rec = self.store.get(rec_id)
+        self.assertEqual((rec["state"], rec["end"], rec["duration"]),
+                         ("done", self.clock.now, sum(row["duration"] for row in self.rows(rec_id))))
+        self.assertTrue(os.path.exists(self.store.path(rec_id, self.files(rec_id)[0])))
+
+
 class ThreadCase(RecorderCase):
     def setUp(self):
         super().setUp()
@@ -1228,6 +1239,27 @@ class MemberTests(RecorderCase):
             self.recorders.stop(kept)
             self.assertTrue(reader.stopped.is_set())
             self.assertEqual(self.recorders._running, {})
+
+    def test_stopping_one_of_two_on_a_reader_leaves_the_other_recording(self):
+        one, two = self.pair()
+        reader, masters, end = reader_of(self.recorders, two), self.masters(), self.store.get(two)["end"]
+        self.recorders.stop(one, "done")
+        self.poll(two, 1)
+        self.assertEqual(self.state(one), ("done", ""))
+        self.assertEqual((self.state(two)[0], self.store.get(two)["end"]), ("recording", end))
+        self.assertEqual((self.saved(two), self.gaps(two)), (["v-106.mp4"], [False]))
+        self.assertFalse(reader.stopped.is_set())
+        self.assertEqual(self.masters(), masters)
+
+    def test_a_stop_never_moves_an_end_forward(self):
+        """One past its end, waiting with the other for a held segment."""
+        with self.assertLogs("coax.recordings", "WARNING"):
+            one, _ = self.shows(True, {"v-112.mp4"})
+        end = self.store.get(one)["end"]
+        self.clock.now += 1
+        self.assertGreater(self.clock.now, end)
+        self.recorders.stop(one, "done")
+        self.assertEqual((self.state(one)[0], self.store.get(one)["end"]), ("done", end))
 
     def test_one_that_joins_as_the_first_stops_has_its_init_segment(self):
         one, two = self.pair()

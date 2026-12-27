@@ -797,7 +797,7 @@ paths:
       summary: The recordings of protected channels, the newest first.
       description: |
         Every signed-in user sees and plays every recording, whoever made it. Starting one needs the role `recorder`;
-        deleting one needs that role and to be its owner or an admin. A channel cut from the open profile hides its
+        stopping or deleting one needs that role and to be its owner or an admin. A channel cut from the open profile hides its
         recordings, and an account with lineup limits or cuts does not see (404) another user's recording of a channel it may
         not play. coax saves the encrypted video as the source sends it and never decrypts it.
       responses:
@@ -870,6 +870,24 @@ paths:
         - {$ref: "#/components/parameters/Recording"}
       responses:
         "204": {description: Deleted.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NoRecording"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/stop:
+    post:
+      summary: Stop a recording in progress and keep what is saved.
+      description: |
+        It becomes `done`, its `end` the time of the stop, and its playlists get an end mark. One that is over already is
+        answered unchanged. Other recordings of the channel go on. No body is needed, and one that is sent is ignored.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+      responses:
+        "200":
+          description: The recording.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Recording"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/NotYours"}
         "404": {$ref: "#/components/responses/NoRecording"}
@@ -1185,7 +1203,7 @@ components:
             uid: {type: integer}
             name: {type: string}
         start: {type: integer, description: "Unix seconds."}
-        end: {type: integer, description: "Unix seconds. When it was to end, also for one that stopped before."}
+        end: {type: integer, description: "Unix seconds. When it was to end, also for one that coax stopped before (`stopped`). Ended by a stop call: the time of that call."}
         state: {type: string, enum: [recording, done, stopped]}
         reason: {type: string, description: "Why coax stopped it before its end, in words for the user, else empty."}
         systems: {type: array, items: {type: string, enum: [fairplay, widevine]}, description: "The key systems of what is saved."}

@@ -1057,7 +1057,7 @@ Stream ids, URLs and credentials never reach the browser.
   HDHomeRun root. It does nothing while there is no account, and cannot be turned on then; a
   `users.json` that cannot be read refuses instead (`Users.none_made`), and sign-ins, link starts and new accounts answer 503. *Open in VLC* plays
   `/api/watch`, so it stops working with it.
-- Roles (`auth.ROLES`): viewer, recorder (a viewer plus starting and deleting recordings of protected channels), manager, admin. The fourth column of
+- Roles (`auth.ROLES`): viewer, recorder (a viewer plus starting, stopping and deleting recordings of protected channels), manager, admin. The fourth column of
   `ROUTES` is the least role, `open`, or `machine` (any account; an Xtream Codes login is checked by its handler).
   `_check_role` runs before the handler, for HEAD too; a route without a role is refused with 500, and
   `tests/test_roles.py` fails. An account without a stored role is an admin (it is from before roles); an unknown role
@@ -1249,7 +1249,8 @@ Stream ids, URLs and credentials never reach the browser.
   and a window that moved past what is saved become a discontinuity. So does a protected segment that arrives later
   without both keys on fMP4 (`hls.on_every_device`): it is not fetched and its key lines are not written; clear segments
   are saved. It asks FastChannels for fresh addresses when a playlist fails or nothing is new for 60 s. A recording ends at
-  its `end` (`done`), on a delete, or `stopped` with a reason (the disk under `store.FLOOR`, 5 GB free; a playlist that
+  its `end` (`done`), on a stop (`POST <id>/stop`: `done`, `end` moved to now but never later, files kept; one that is over
+  is answered unchanged), on a delete, or `stopped` with a reason (the disk under `store.FLOOR`, 5 GB free; a playlist that
   cannot be read). `main.resume_recordings` goes on after a restart.
 - The folder is `recorder.root` (default `/recordings`, the compose mount `RECORDINGS_FOLDER`; no UI sets it). Not a
   writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.
@@ -1266,8 +1267,8 @@ Stream ids, URLs and credentials never reach the browser.
   users, or more than `ONE_PLAY`, 120 s, apart) make `unlicensed_since`, and a later license clears it.
 - Owner: the user's id, the default user's for a request at home with no sign-in and no token. Recordings are household-wide:
   viewer and up lists and plays all of them (`_hidden_recording`: a channel cut from the open profile stays hidden, and an
-  account's limits hide other users' recordings of channels it may not play, 404), starting and deleting need
-  recorder, a delete is for the owner or an admin, and a manager or above also gets the owner's name.
+  account's limits hide other users' recordings of channels it may not play, 404), starting, stopping and deleting need
+  recorder, a stop or a delete is for the owner or an admin, and a manager or above also gets the owner's name.
 
 ## Web UI (app/web)
 

@@ -83,6 +83,7 @@ class RoleTests(RecordingsCase):
         for method, path, body in (("GET", "/recordings", None),
                                    ("POST", "/recordings", {"channel": 3, "end": time.time() + 600}),
                                    ("DELETE", "/recordings/" + rec_id, None),
+                                   ("POST", "/recordings/%s/stop" % rec_id, None),
                                    ("PUT", "/recordings/%s/position" % rec_id, {"position": 5})):
             with remote():
                 self.assertEqual(self.ask(method, path, None, body)[0], 401, (method, path))
@@ -434,6 +435,65 @@ class PositionTests(RecordingsCase):
                 break
             time.sleep(0.02)
         self.assertEqual(rows, [("DELETE", "/client/v1/recordings/" + rec_id), ("POST", "/client/v1/recordings")])
+
+
+class StopTests(RecordingsCase):
+    def stop(self, rec_id, token=None, body=None):
+        return self.ask("POST", "/recordings/%s/stop" % rec_id, token or self.pat, body)
+
+    def stored(self, rec_id):
+        return self.app.recorders.store.get(rec_id)
+
+    def test_stop_ends_it_done_and_keeps_the_files(self):
+        rec_id = self.started()
+        self.poll(rec_id)
+        files = sorted(os.listdir(os.path.join(self.root, rec_id)))
+        status, answer = self.stop(rec_id, body=["ignored"])
+        self.assertEqual(status, 200, answer)
+        self.assertAnswer({"recordings": [answer]}, "recordings")
+        self.assertEqual((answer["state"], answer["reason"]), ("done", ""))
+        self.assertGreater(answer["duration"], 0)
+        self.assertEqual(self.list(), [answer])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, rec_id))), files)
+
+    def test_stop_sets_the_end_to_now(self):
+        rec_id = self.started()
+        planned, before = self.stored(rec_id)["end"], time.time()
+        answer = self.stop(rec_id)[1]
+        self.assertTrue(before <= self.stored(rec_id)["end"] <= time.time() < planned)
+        self.assertEqual(answer["end"], int(self.stored(rec_id)["end"]))
+
+    def test_stop_of_an_ended_recording_changes_nothing(self):
+        rec_id = self.started()
+        for state, reason in (("done", ""), ("stopped", "the recordings disk is full")):
+            self.app.recorders.store.update(rec_id, state=state, reason=reason)
+            kept = self.stored(rec_id)
+            status, answer = self.stop(rec_id)
+            self.assertEqual((status, answer["state"], answer["reason"]), (200, state, reason))
+            self.assertEqual(self.stored(rec_id), kept)
+
+    def test_another_recorder_cannot_stop_it(self):
+        rec_id = self.started()
+        for token in (self.rae, self.viewer):
+            self.assertEqual(self.stop(rec_id, token)[0], 403)
+        self.assertEqual(self.stored(rec_id)["state"], "recording")
+        self.assertEqual(self.stop(UNKNOWN)[0], 404)
+        status, answer = self.stop(rec_id, self.admin)
+        self.assertEqual((status, answer["state"]), (200, "done"))
+
+    def test_its_playlists_have_an_end_mark_after_stop(self):
+        rec_id = self.started()
+        self.poll(rec_id)
+        auth = {"Authorization": "Bearer " + self.pat}
+        names = ["widevine/%s.m3u8" % track["id"] for track in self.stored(rec_id)["tracks"] if track.get("url") != ""]
+        self.assertIn("widevine/a0.m3u8", names)
+
+        def marked():
+            return ["#EXT-X-ENDLIST" in self.request(
+                "GET", "/client/v1/recordings/%s/%s" % (rec_id, name), headers=auth)[1].decode() for name in names]
+        self.assertEqual(marked(), [False] * len(names))
+        self.assertEqual(self.stop(rec_id)[0], 200)
+        self.assertEqual(marked(), [True] * len(names))
 
 
 class DeleteTests(RecordingsCase):

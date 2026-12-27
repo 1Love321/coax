@@ -1468,6 +1468,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/recordings", "h_client_recordings", "viewer"),
         ("POST", r"/client/v1/recordings", "h_client_recordings_start", "recorder"),
         ("DELETE", r"/client/v1/recordings/([0-9a-f]{32})", "h_client_recordings_delete", "recorder"),
+        ("POST", r"/client/v1/recordings/([0-9a-f]{32})/stop", "h_client_recordings_stop", "recorder"),
         ("PUT", RECORDING_POSITION, "h_client_recordings_position", "viewer"),
         ("GET", r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/master\.m3u8", "h_client_recordings_master",
          "viewer"),
@@ -3055,7 +3056,7 @@ class Handler(BaseHTTPRequestHandler):
         return uid is None or not self._may_play(uid)
 
     def _own_recording(self, rec_id):
-        """The recording when the caller may delete it: their own, or any for an admin."""
+        """The recording when the caller may stop or delete it: their own, or any for an admin."""
         rec = self._any_recording(rec_id)
         if rec.get("owner") != self._recorder_user and not self.is_admin:
             raise ApiError(403, "this is another user's recording")
@@ -3107,6 +3108,12 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001 - a recording does not need the guide
             log.warning("cannot read the guide for channel %s: %s", uid, type(exc).__name__)
         return None
+
+    def h_client_recordings_stop(self, rec_id):
+        self._raw_body()   # ignored, but left unread it could cost the client the answer
+        self._own_recording(rec_id)
+        self._recordings_call("stop recording " + rec_id, self.app.recorders.stop, rec_id, "done")
+        return self._recording(self._any_recording(rec_id))
 
     def h_client_recordings_delete(self, rec_id):
         self._own_recording(rec_id)
