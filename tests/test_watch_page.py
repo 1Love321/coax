@@ -249,6 +249,7 @@ return [
   reasonText("no_line", { provider: "Acme TV", message: "every line of this provider is busy" }),
   reasonText("no_line", { message: "every line of this provider is busy" }),
   reasonText("no_line"),
+  reasonText("full", { provider: "Acme TV", message: "this channel's service is at its stream limit" }),
   reasonText("taken"), reasonText("no_video"), reasonText("dvr", { message: "Channels DVR did not answer" }), reasonText("browser"),
   reasonText("engine_ended"), reasonText("engine_ended", { message: "the stream did not start" }),
   reasonText("cannot_play", { message: "this row has nothing coax can play" }),
@@ -257,6 +258,7 @@ return [
 ];""")
         self.assertEqual(got, [
             "Every line of Acme TV is busy.", "Every line of this provider is busy.", "Every line of this provider is busy.",
+            "This channel's service is at its stream limit.",
             "The line was needed for a TV or a recording.", "The stream stopped sending video.", "Channels DVR did not answer.",
             "This browser cannot play video here.",
             "The stream ended.", "The stream did not start.", "This row has nothing coax can play.", "",

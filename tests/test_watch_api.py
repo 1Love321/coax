@@ -430,7 +430,7 @@ class WatchApiTest(ApiTestCase):
 
     def test_a_refusal_says_why_no_line_would_help(self):
         self.hub.refuse = True
-        for why, answer in (("never", (409, "never")), ("full", (503, "no_line"))):
+        for why, answer in (("never", (409, "never")), ("full", (503, "full"))):
             with unittest.mock.patch.object(self.hub, "refusal", return_value=why):
                 status, body, _ = self.request("GET", "/api/watch?row=s:p1:9&wid=refusal-0001")
             self.assertEqual((status, body["reason"]), answer)

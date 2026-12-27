@@ -651,8 +651,8 @@ class Watches:
                         raise Refused(409, "Sling plays this channel on one device at a time, so coax never plays it from "
                                            "Sling", "never")
                     if session is None:
-                        raise Refused(503, "this channel's service is at its stream limit" if why == "full"
-                                      else "every line of this provider is busy", "no_line")
+                        raise Refused(503, *(("this channel's service is at its stream limit", "full") if why == "full"
+                                             else ("every line of this provider is busy", "no_line")))
                     watch.session = session
             except Refused:
                 with self._lock:
