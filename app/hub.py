@@ -530,8 +530,11 @@ class Session:
         else:
             env.pop("COAX_TRANSCODE", None)
         env.pop("COAX_ADAPT", None)
-        if not self.tc_preset and not self.had_video and getattr(self, "hls_last_seen", None) is None \
-                and not isinstance(self, WatchSession):      # the browser player converts what it has to itself
+        env.pop("COAX_NO_AV1", None)
+        looks = getattr(self, "hls_last_seen", None) is None and not isinstance(self, WatchSession)   # the browser player converts for itself
+        if looks and not preset:
+            env["COAX_NO_AV1"] = "1"        # too much work to convert, unless Settings say to
+        if looks and not self.tc_preset and not self.had_video:
             env["COAX_ADAPT"] = "1080p60"   # should the stream turn out to be in a format players cannot decode
         if self.limit:
             env["COAX_LIMIT"] = quality.text(*self.limit)
@@ -721,7 +724,7 @@ class Session:
                 # connections still delivers: try it last for a while, but do not count it in Smart Standby.
                 hit = self.hub._refs.get(m.group(1))
                 self.hub._note_bad(m.group(1), self, charge=not any(
-                    p in line for p in ("during provider proxy errors", "after short connections"))
+                    p in line for p in ("during provider proxy errors", "after short connections", "(AV1 video is not supported)"))
                     and not (refused and hit and self.hub._tuner(hit[0])))
                 if hit:
                     self.hub._ask_fastchannels(self, (hit[0], hit[2]))

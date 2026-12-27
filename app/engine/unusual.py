@@ -49,7 +49,7 @@ def _tags(desc):
 
 
 class Unsupported(ValueError):
-    """The stream is in a format coax neither passes on nor converts: it failed, before its first video."""
+    """The stream is in a format coax neither passes on nor converts: it failed."""
 
 
 class Look:
@@ -102,16 +102,16 @@ class Look:
         return None
 
 
-def restart(what, preset, log, procs, route=None):
+def restart(what, preset, log, procs, av1=(), route=None):
     """This engine again, on the same output, transcoding, from the state it just saved (after a failover that is the backup's).
-    procs: its killed ffmpegs. route: the SOCKS address the stream playing leaves by ("" direct), None for the one it began on."""
+    procs: its killed ffmpegs. av1: the streams found to be AV1. route: the SOCKS address the stream playing leaves by ("" direct), None for the one it began on."""
     log("this stream has %s, which many players cannot decode; starting again with transcoding" % what)
     for p in procs:
         try:
             p.wait(1)
         except Exception:  # noqa: BLE001 - only so that none stays a zombie
             pass
-    env = dict(os.environ, COAX_TRANSCODE=preset, COAX_RESTART="1")
+    env = dict(os.environ, COAX_TRANSCODE=preset, COAX_RESTART="1", COAX_AV1="\n".join(av1))
     for key in ("COAX_ADAPT", "COAX_NEWSTREAM"):
         env.pop(key, None)
     if route is not None:

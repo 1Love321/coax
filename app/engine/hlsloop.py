@@ -1290,6 +1290,10 @@ RT = [os.environ.get("COAX_PROXY") or ""]   # the route this session leaves by n
 if "COAX_HOME_PROXY" in os.environ:
     ROUTES[src] = os.environ["COAX_HOME_PROXY"]   # the tuned stream's own route, for a failback coax did not list
 
+# Never AV1 where Transcode in Settings is off (COAX_NO_AV1), not even in an engine that transcodes for another reason.
+NO_AV1 = os.environ.get("COAX_NO_AV1") == "1"
+AV1 = set(filter(None, os.environ.get("COAX_AV1", "").split("\n")))     # stream URLs found to be AV1, see unusual.restart
+
 def feeds():
     if not chid.isdigit():
         return [src]
@@ -1325,7 +1329,7 @@ def feeds():
             out.append(u)
     if not only and src not in DRMS and src not in out and not any(XC.sub("/", src) == XC.sub("/", x) for x in out):
         out.append(src)
-    return out
+    return out[:1] + [u for u in out[1:] if u not in AV1]      # a probe cannot tell AV1 from a stream coax can play
 if os.environ.get("COAX_NEWSTREAM"):
     # The hub switched this channel to another stream by hand: keep the output clock, start the new stream fresh.
     last = wlast = None
@@ -1427,7 +1431,9 @@ def handoff(why, depth=None, fl=None, failback=False, take=None):
     if len(fl) < 2:
         if not stalled:
             ost = got
-            if mono() - PXE[0] < 30:   # as on the failed line: the hub does not charge a switch for it
+            if cur in AV1:
+                log("this feed's failure is not held against it (AV1 video is not supported)")
+            elif mono() - PXE[0] < 30:   # as on the failed line: the hub does not charge a switch for it
                 log("this feed's failure is not held against it (provider proxy errors)")
             log(why + "; no backup stream on this channel, so staying on this feed")
         stalled = True
@@ -1443,7 +1449,7 @@ def handoff(why, depth=None, fl=None, failback=False, take=None):
         # During provider proxy errors the whole line hiccups; the hub then does not hold it against this stream.
         # A failback is not a failure: the stream being left is healthy and stays unmarked, ready again at once
         # if the preferred feed dies (CodeRabbit review, PR #48).
-        log("stream %d of %d failed%s; not using it again for %.0fs [ref %s]" % (i0 + 1, len(fl), " during provider proxy errors" if mono() - PXE[0] < 30 else "", mark(cur), ref(cur)))
+        log("stream %d of %d failed%s; not using it again for %.0fs [ref %s]" % (i0 + 1, len(fl), " (AV1 video is not supported)" if cur in AV1 else " during provider proxy errors" if mono() - PXE[0] < 30 else "", mark(cur), ref(cur)))
     cand = [u for u in fl if u != cur]  # coax lists the channel's streams best first (by score)
     cand = [u for u in cand if fbad.get(u, [0])[0] <= mono()] or sorted(cand, key=lambda u: fbad.get(u, [0])[0])
     busy = False
@@ -1467,7 +1473,7 @@ def handoff(why, depth=None, fl=None, failback=False, take=None):
             BZN.pop(u, None)
             break
         BZN[u] = BZN.get(u, 0) + 1 if BZ[0] else 0
-        if BZ[0] and BZN[u] <= 3:
+        if BZ[0] and BZN[u] <= (10 if cur in AV1 else 3):     # no feed to stay on: asked every 2 s
             # A busy answer (the provider may still count the stream just left) says nothing about the backup:
             # do not mark it bad, try the next one, and if none answers, ask again in a few seconds. A backup
             # that stays busy three rounds running is treated as not answering (normal backoff).
@@ -1477,7 +1483,7 @@ def handoff(why, depth=None, fl=None, failback=False, take=None):
         log("backup stream %d of %d is not answering%s; not trying it again for %.0fs [ref %s]" % (fl.index(u) + 1, len(fl), " during provider proxy errors" if mono() - PXE[0] < 30 else "", mark(u), ref(u)))
     if nxt is None:
         if busy:
-            lpr = mono() - 25   # only busy answers: the next round comes in about 5 s, not 30
+            lpr = mono() - (28 if cur in AV1 else 25)   # only busy answers: the next round comes in about 5 s, not 30
         if not stalled:
             ost = got
             log(why + "; no backup stream is answering right now, so staying on this feed")
@@ -1562,6 +1568,7 @@ for g in (15, 2, 1):
     signal.signal(g, stop)
 if rcur:
     cur = hsu(rcur)
+AVC = re.compile('CODECS="[^"]*av01')
 bw = re.compile("(?<![A-Z-])BANDWIDTH=(\\d+)")
 media = None
 err = 0
@@ -1857,29 +1864,31 @@ def tpos(ix, x, dur):
 
 FMTU = [None]
 ADAPT = None if TRANSCODE else os.environ.get("COAX_ADAPT")   # the preset for a stream in a format players cannot decode
-LOOK = [unusual.Look()]
+LOOK = [None, None]     # the stream looked at, and its unusual.Look until that knows
 
 def adapt(d):
     """Before a stream's first bytes are passed on."""
     global wlast, wpart
-    if ADAPT and LOOK[0]:
+    if LOOK[0] != cur:
+        LOOK[:] = [cur, unusual.Look() if ADAPT or NO_AV1 else None]
+    if LOOK[1]:
         try:
-            what = LOOK[0].see(d)
+            what = LOOK[1].see(d)
         except Exception as x:
             log("could not read the stream's program table (%s); passing it through" % x)
             what = ""
+        if what is not None:
+            LOOK[1] = None
         if what == "AV1":
-            LOOK[0] = unusual.Look()    # for the backup
-            DRMS[cur] = mono()          # it rests like a DRM one: a probe cannot tell it from a stream coax can play
-            raise unusual.Unsupported("AV1 video is not supported")
-        if what:
+            if NO_AV1:
+                AV1.add(cur)
+                raise unusual.Unsupported("AV1 video is not supported")
+        elif what and ADAPT and not SV[0]:
             killall()
             if last is None:
                 wlast = wpart = None    # the stream before a failover: the backup counts its segments on its own
             save()
-            unusual.restart(what, ADAPT, log, list(fq), RT[0])
-        if what is not None:
-            LOOK[0] = None
+            unusual.restart(what, ADAPT, log, list(fq), AV1, RT[0])
 
 def fmtnote(u, d, dur):
     # Describe the first segment of each stream played, for the Status card's "From provider" line.
@@ -2070,12 +2079,21 @@ if rstk:
     handoff("the previous process got stuck reading this feed")
 while not gone():
     rb = mono()
+    if cur in AV1:
+        # Never opened again: on a line for one connection that would keep the backup from being reached.
+        handoff("AV1 video is not supported")
+        if stalled:
+            rb = mono() + 2
+            time.sleep(2)
+        continue
     try:
         r = s.get(media or cur, timeout=(5, 10), stream=True)
         L = [x.strip() for x in grab(r, 30, 2000000).decode("utf-8", "replace").splitlines() if x.strip()]
         if not L or not L[0].startswith("#EXTM3U"):
             raise ValueError("response is not an m3u8 playlist")
         v = [(int(m.group(1)) if (m := bw.search(x)) else 0, L[i + 1]) for i, x in enumerate(L[:-1]) if x.startswith("#EXT-X-STREAM-INF")]
+        if NO_AV1:
+            v = [(b, u) for b, u in v if not any(L[i + 1] == u and AVC.search(x) for i, x in enumerate(L[:-1]))] or v
         if v:
             MH[0] += 1
             if MH[0] > 3:   # a master playlist that never leads to a media playlist
@@ -2429,6 +2447,9 @@ while not gone():
                 log(why + "; no backup stream on this channel, so staying on this feed")
         rb = mono() + w
         time.sleep(w)
+    except unusual.Unsupported:
+        err = 0
+        e0 = media = None
     except Exception as e:
         if e0 is None:
             e0 = mono()
@@ -2449,14 +2470,13 @@ while not gone():
         empty = isinstance(e, ValueError) and "empty playlist" in str(e).lower()
         nf = cold and (c == 404 or (c >= 400 and c != 407 and c not in BUSY and mono() - e0 > COLDT)
                        or (empty and mono() - e0 > COLDV))
-        av = isinstance(e, unusual.Unsupported)
-        if c == 410 or nf or av or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
-            handoff(str(e) if av else "HTTP 410 Gone" if c == 410 else "HTTP 404 Not Found" if nf and c == 404 else "feed unreachable for %ds" % (mono() - e0))
+        if c == 410 or nf or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
+            handoff("HTTP 410 Gone" if c == 410 else "HTTP 404 Not Found" if nf and c == 404 else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
                 # Failed handoffs already wait below. Pace only repeated successful switches.
                 # The same for streams whose probe answers but whose playlist does not, before the first video.
-                cold_n += bool(nf or av)
-                n = gone_streak if c == 410 else cold_n if nf or av else 0
+                cold_n += bool(nf)
+                n = gone_streak if c == 410 else cold_n if nf else 0
                 if n > 1:
                     time.sleep(min(n - 1, 5))
                 err = 0
@@ -2468,8 +2488,6 @@ while not gone():
         dl = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
         if cold_empty(empty, SV[0], e0, mono()):
             dl = 1
-        if av:
-            dl = 10     # each look at it is a segment read for nothing
         if not stalled:
             dl = max(0.5, min(dl, max(cushlim(), DEADT) - (mono() - got)))
         log("playlist error (%s); retry %d in %ds" % (e, err, dl))

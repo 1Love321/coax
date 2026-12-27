@@ -45,7 +45,7 @@ def extract(name, wanted, namespace):
 
 def base_namespace():
     import requests
-    return {"os": os, "json": json, "re": re, "up": urllib.parse, "requests": requests}
+    return {"AV1": set(), "os": os, "json": json, "re": re, "up": urllib.parse, "requests": requests}
 
 
 class QuickServer(ThreadingHTTPServer):
@@ -526,7 +526,7 @@ class GoneTest(unittest.TestCase):
                 failure = OSError("gone")
                 failure.response = SimpleNamespace(status_code=410, headers={})
                 handoff = Mock()
-                ns = dict(failure=failure, unusual=SimpleNamespace(Unsupported=UnicodeError), short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
+                ns = dict(failure=failure, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
                           e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
                           FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
                           BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
@@ -563,7 +563,7 @@ class GoneTest(unittest.TestCase):
         def run(sent, status=404, e0=None, serving=""):
             failure.response = SimpleNamespace(status_code=status, headers={}) if status else None
             handoff = Mock()
-            ns = dict(failure=failure, unusual=SimpleNamespace(Unsupported=UnicodeError), gone_streak=0, handoff=handoff, mono=lambda: 1, e0=e0, got=1, err=0,
+            ns = dict(failure=failure, gone_streak=0, handoff=handoff, mono=lambda: 1, e0=e0, got=1, err=0,
                       stalled=False, DEADT=60, cushlim=lambda: 30, Qs=[0], wlead=0, time=Mock(),
                       log=Mock(), inc=Mock(), SV=[sent], SEGSTORE=serving, cold_n=0, cold_empty=lambda *args: False, **consts)
             exec(compile(test, "hlsloop", "exec"), ns)
