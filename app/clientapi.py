@@ -129,6 +129,6 @@ def recording(rec, store, user):
 def capabilities(cfg, catalogs, place, recordings):
     """place: "home" or "away", where the caller is now. recordings: whether coax can save any."""
     limits = cfg.get("quality") or {}
-    return dict(pvr.capabilities(cfg, catalogs=catalogs), recordings=recordings, roles=True, profiles=True, link=True,
+    return dict(pvr.capabilities(cfg, catalogs=catalogs), recordings=recordings, roles=True, profiles=True, link=True, report=True,
                 hls_everywhere=False, abr=False,
                 quality={"now": place, "home": limits.get("home"), "away": limits.get("away")})

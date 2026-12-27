@@ -459,6 +459,64 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /client/v1/report/preview:
+    post:
+      summary: Clean a report's text, for the user to read before sending it. Nothing is stored.
+      description: Logins, tokens, addresses and provider names are removed. It is automatic and can miss things.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                what: {type: string, description: "What happened. The newest 4000 characters are kept."}
+                log: {type: string, description: "The app's own log. The newest 1000000 characters are kept."}
+      responses:
+        "200":
+          description: The cleaned text.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [what, log]
+                properties:
+                  what: {type: string}
+                  log: {type: string}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+  /client/v1/report:
+    post:
+      summary: Send a problem report. It waits on the server until a manager posts or discards it.
+      description: The text is cleaned again and the server keeps its own cleaned log beside it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                what: {type: string}
+                log: {type: string}
+                app: {type: string, description: "Such as \"Apple TV\" or \"Android\"."}
+                app_version: {type: string}
+                device: {type: string}
+                screenshot: {type: string, description: "A PNG of up to 2 MB, in base64. It cannot be cleaned, so show it to the user first."}
+      responses:
+        "200":
+          description: Kept.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: string}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+        "429": {$ref: "#/components/responses/Error"}
   /client/v1/capabilities:
     get:
       summary: What this server can do.
@@ -478,6 +536,7 @@ paths:
                   roles: {type: boolean}
                   profiles: {type: boolean}
                   link: {type: boolean}
+                  report: {type: boolean, description: "True: apps can send problem reports, see /client/v1/report. Absent from an older server."}
                   hls_everywhere: {type: boolean, description: "True: every clear stream is HLS. False: some are MPEG-TS."}
                   abr: {type: boolean, description: "True: the server's own HLS has more than one quality."}
                   quality:

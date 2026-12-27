@@ -82,6 +82,7 @@ server. Everything you set lives in one folder, `./data`.
 - [Troubleshooting](#troubleshooting)
   - [Check that it's working](#check-that-its-working)
   - [What coax can't fix](#what-coax-cant-fix)
+  - [Report a problem](#report-a-problem)
 - [Building from source](#building-from-source)
 - [Credits](#credits)
 - [Acknowledgments](#acknowledgments)
@@ -3879,6 +3880,21 @@ Common lines:
   busy at that moment, the switch may have to wait.
 - **MPEG-TS only:** video from an outage longer than the reconnect overlap is lost, a reconnect onto a
   different provider timeline shows a small skip or repeat, and the cushion is about 20 s instead of 60 s.
+
+### Report a problem
+
+The flag button at the bottom of the sidebar opens a new GitHub issue with your coax version, what kinds of
+provider you use, the latest log lines and a picture of the page you were on. Both the log and the picture are
+included unless you untick them, and you can delete lines from the log first. coax sends nothing itself: GitHub
+opens in your browser, and the picture and the full log are saved to your downloads for you to drag into the issue.
+
+Before they leave coax, logins, tokens, web addresses, IP addresses and your provider's name are removed. FastChannels and
+HDHomeRun are named; any other provider is listed only as *IPTV*. Channel and group names stay, so look over both
+before you post: issues are public.
+
+A coax app can send a report too. It waits on your server, the bell shows it, and you open it, look it over and
+post it (an admin can also discard it): nothing reaches GitHub until you do. coax keeps at most 20, five from each account, for 30
+days. A viewer sends only their own device's log; the server's log is added by coax and only a manager sees it.
 
 ## Building from source
 
