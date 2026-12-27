@@ -269,13 +269,14 @@ class ScreenHubTests(unittest.TestCase):
 
     def test_only_a_stuck_feed(self):
         s = self.play([("p1", "a")], stuck=False)
-        self.assertTrue(wait_for(lambda: s.had_video))
-        s._watch("[hlsloop x] provider is delivering 0.70x real time and the reserve fell 40s to 9s; no backup stream on this channel, so staying on this feed")
-        time.sleep(1.5)
-        s._watch("[hlsloop x] no new video for 28s; no backup stream on this channel, so staying on this feed")
-        s._watch("[hlsloop x] this feed delivers new video, no longer stuck")
-        time.sleep(1.5)
-        self.assertEqual(FakeScreen.made, [])
+        self.assertTrue(wait_for(lambda: s.had_video and s.recording is False))
+        s.close()       # the copy loop would show it between two of these lines
+        s.no_video = 9.0
+        for line, due in (("provider is delivering 0.70x real time and the reserve fell 40s to 9s; no backup stream on this channel, so staying on this feed", False),
+                          ("no new video for 28s; no backup stream on this channel, so staying on this feed", True),
+                          ("this feed delivers new video, no longer stuck", False)):
+            s._watch("[hlsloop x] " + line)
+            self.assertEqual(s._screen_due(), due, line)
 
     def test_waits_to_know_of_a_recording(self):
         s = self.play([("p1", "a")])
