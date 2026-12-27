@@ -344,11 +344,23 @@ function onChange(e) {
   if (t.matches("[data-block]")) return setBlocked(u, t);
   if (t.dataset.d === "role") draft(uid).role = t.value;
   else if (t.dataset.pf === "role") profileDraft(uid, t.closest("[data-p]").dataset.p).role = t.value || null;
-  else if (t.matches("[data-all]")) draft(uid).lineups = t.checked ? "all" : lineups.map((l) => l.id);   // unticking starts from the same access
+  else if (t.matches("[data-all]")) return setAllLineups(uid, t);
   else if (t.dataset.lineup) {
     const now = grantsOf(u, drafts[uid]).lineups;
     draft(uid).lineups = t.checked ? [...now, t.dataset.lineup] : now.filter((id) => id !== t.dataset.lineup);
   } else return;
+  paintRow(uid);
+}
+
+// Unticking starts from the same access: every lineup there is now, not as loaded (one may be deleted since).
+async function setAllLineups(uid, box) {
+  if (box.checked) draft(uid).lineups = "all";
+  else {
+    try { lineups = await api.listLineups(); }
+    catch (e) { box.checked = true; return toastError("Could not read the lineups", e); }
+    if (box.checked) return;   // ticked again meanwhile
+    draft(uid).lineups = lineups.map((l) => l.id);
+  }
   paintRow(uid);
 }
 

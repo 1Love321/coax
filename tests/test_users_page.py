@@ -268,6 +268,23 @@ return ["add", "cut", "pcut"].map((m) => grouped(offered(m, u, {}, "pu_2", l, c)
             json.dumps(dict(DANA, grants={"lineups": ["friends"], "add": ["5"], "cut": ["1"]})), json.dumps(LINEUPS), json.dumps(channels)))
         self.assertEqual(got, [[], [1, 2, 3], [2, 3]])
 
+    def test_unticking_all_lineups_writes_no_deleted_lineup(self):
+        got = self.run_js("""await mount(page); await openRow("u_1");
+SERVER.lineups = SERVER.lineups.filter((l) => l.id !== "off");   // deleted in another tab
+await page.onchange({ target: target("u_1", { all: "" }, { checked: false }) }); await settle();
+await page.onclick({ target: target("u_1", { act: "save", f: "save" }) }); await settle();
+return sent[0][2].grants.lineups;""")
+        self.assertEqual(got, ["friends", "main"])
+
+    def test_all_lineups_ticked_again_while_the_lineups_load_stays_all(self):
+        got = self.run_js("""await mount(page); await openRow("u_1");
+const box = target("u_1", { all: "" }, { checked: false });
+const first = page.onchange({ target: box });
+box.checked = true; page.onchange({ target: box });
+await first; await settle();
+return sec("u_1", "foot");""")
+        self.assertNotIn('data-act="save"', got)
+
     def test_the_first_account_is_known_from_the_server_not_the_rows(self):
         got = self.run_js("""const out = [];
 openModal = (m) => { out.push(/id="acRole" disabled/.test(m.body)); throw new Error("opened"); };
