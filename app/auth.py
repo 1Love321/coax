@@ -571,24 +571,33 @@ class Users:
             return now["name"], create(now["name"])
 
 
-def migrate(data_dir, home_admin, reown=None):
+def migrate(data_dir, home_admin, reown=None, defer=False):
     """Rewrites files from before users had ids and a default user, before the server listens. True when it changed
     anything.
 
     users-migrating.json keeps the ids until users.json is saved, so a run cut short finishes with the same ones.
-    reown(mapping) moves what else is keyed by account name: {name casefolded, "" for no sign-in: user id}. It returns
-    False when it could not look; then, and when it raises, the file stays and later starts call only reown again."""
+    Then reown_pending() moves what else is keyed by account name; with defer the caller does that, later."""
     obj = Users(data_dir)
     marker = os.path.join(data_dir, "users-migrating.json")
     users = obj._all()
     if not users and not obj.none_made():
         return False   # an unreadable users.json: going on would drop every device
-    rewrite = not any(u.get("default") for u in users) or any(not u.get("id") for u in users)
+    kept = _load(marker, None)
+    rewrite = (not any(u.get("default") for u in users) or any(not u.get("id") for u in users)
+               or bool(kept) and not kept.get("saved"))   # cut short: the ids in the map may not be the ones in use
     if rewrite:
         _rewrite(obj, users, marker, home_admin)
+    moved = False if defer else reown_pending(data_dir, reown)
+    return rewrite or moved
+
+
+def reown_pending(data_dir, reown=None):
+    """reown(mapping): {name casefolded, "" for no sign-in: user id}. It returns False when it could not look; then,
+    and when it raises, users-migrating.json stays for the next start. True when the file is done with."""
+    marker = os.path.join(data_dir, "users-migrating.json")
     mapping = _load(marker, {}).get("reown")
     if not mapping or reown and reown(mapping) is False:
-        return rewrite
+        return False
     os.remove(marker)
     return True
 
@@ -625,10 +634,13 @@ def _rewrite(obj, users, marker, home_admin):
             user["role"] = "admin" if home_admin else "viewer"
             default = user["id"]
     owner_profile = {u["id"]: pids[u["name"].casefold()] for u in users}
+    roles = {u["id"]: obj._role(u) for u in users}
     # Accounts only: the kept map can name one since removed, and a leftover "default" is not the default user.
     names = {u["name"].casefold(): u["id"] for u in users if not u["default"]}
-    mapping = kept.get("reown") or dict(names, **{"": default})   # a map still to be used is never made again
-    _save(marker, {"users": ids, "profiles": pids, "reown": mapping})
+    # An earlier run's names stay (one may have been renamed since); current names and the default id win.
+    mapping = dict(kept.get("reown", {}), **names, **{"": default})
+    kept = {"users": ids, "profiles": pids, "reown": mapping}
+    _save(marker, kept)
 
     def user_id(value):   # a name, or the id an earlier, cut-short run already wrote
         value = str(value or "")
@@ -643,8 +655,11 @@ def _rewrite(obj, users, marker, home_admin):
             uid = user_id(item.get("linked_by") or item.get("user"))
             if not uid:
                 continue
-            if user_id(item.get("user")) != uid:   # switched to another account: back to who signed it in
-                item.update(pin=None, top=None)
+            on = user_id(item.get("user"))
+            if not on:
+                continue
+            if on != uid:   # switched to another account: back to who signed it in, with no more rights than it had
+                item.update(cap=lower_role(item.get("cap"), roles[on]), pin=None, top=None)
             item.update(user=uid, linked_by=uid, profile=owner_profile[uid])
             moved[token] = item
         _save(paths[1], moved)
@@ -653,6 +668,7 @@ def _rewrite(obj, users, marker, home_admin):
         _save(paths[2], {k: dict(v, user=user_id(v.get("user"))) for k, v in sessions.items()
                          if isinstance(v, dict) and user_id(v.get("user"))})
     _save(paths[0], users)
+    _save(marker, dict(kept, saved=True))
 
 
 class Sessions:

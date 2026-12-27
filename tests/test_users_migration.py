@@ -2,6 +2,7 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -72,7 +73,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual((tv["user"], tv["linked_by"], tv["profile"]),
                          (dana["id"], dana["id"], dana["profiles"][0]["id"]))
         self.assertEqual((phone["user"], phone["linked_by"], phone["profile"], phone["pin"], phone["top"], phone["cap"]),
-                         (keith["id"], keith["id"], keith["profiles"][0]["id"], None, None, "admin"))
+                         (keith["id"], keith["id"], keith["profiles"][0]["id"], None, None, "viewer"))
         self.assertEqual(self.read("sessions.json"), {"s1": dict(OLD_SESSIONS["s1"], user=dana["id"])})
 
     def test_a_device_that_was_not_switched_keeps_its_pin_lift(self):
@@ -90,12 +91,49 @@ class MigrationTests(unittest.TestCase):
         self.assertTrue(auth.migrate(self.dir, True))
         self.assertEqual(set(self.read("devices.json")), {"k1", "k2"})
 
-    def test_startup_leaves_the_recordings_alone_once_moved(self):
-        cfg = {"recorder": {"root": self.dir}, "access": {"home_device_admin": True}}
-        main.migrate_users(self.dir, cfg)
-        with mock.patch.object(Store, "usable") as usable:
-            main.migrate_users(self.dir, cfg)
+    def test_startup_does_not_wait_for_the_recordings(self):
+        main.migrate_users(self.dir, {"access": {"home_device_admin": True}})
+        store, hung = Store(self.dir), threading.Event()
+        with mock.patch.object(store, "usable", lambda: hung.wait(30)):
+            thread = main.reown_recordings(self.dir, store)
+            self.assertTrue(thread.is_alive())
+            self.assertTrue(os.path.exists(os.path.join(self.dir, "users-migrating.json")))
+            hung.set()
+            thread.join(30)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "users-migrating.json")))
+        with mock.patch.object(store, "usable") as usable:
+            main.reown_recordings(self.dir, store).join(30)
         usable.assert_not_called()
+
+    def test_a_switched_device_gains_no_rights(self):
+        self.write("devices.json", {"k": dict(OLD_DEVICES["k1"], user="Dana", linked_by="Keith", cap="admin")})
+        auth.migrate(self.dir, True)
+        device = self.read("devices.json")["k"]
+        self.assertEqual((device["user"], device["cap"]), (auth.Users(self.dir).id_of("Keith"), "viewer"))
+
+    def cut_short(self):
+        save = auth._save
+
+        def fail(path, data):
+            if path.endswith("users.json"):
+                raise OSError("disk")
+            save(path, data)
+
+        with mock.patch.object(auth, "_save", fail), self.assertRaises(OSError):
+            auth.migrate(self.dir, True)
+
+    def test_a_default_user_made_after_a_cut_short_run_gets_the_recordings(self):
+        for accounts in (True, False):
+            with self.subTest(accounts=accounts):
+                if not accounts:
+                    for name in os.listdir(self.dir):
+                        os.remove(os.path.join(self.dir, name))
+                self.cut_short()
+                made = auth.Users(self.dir).default()["id"]   # the server went on serving
+                reown = mock.Mock(return_value=0)
+                auth.migrate(self.dir, True, reown)
+                self.assertEqual(reown.call_args[0][0][""], made)
+                self.assertEqual(auth.Users(self.dir).default()["id"], made)
 
     def test_recording_owners_are_mapped(self):
         reown = mock.Mock(return_value=0)
@@ -113,15 +151,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual([self.raw(n) for n in names], before)
 
     def test_interrupted_run_finishes_with_the_same_ids(self):
-        save = auth._save
-
-        def fail(path, data):
-            if path.endswith("users.json"):
-                raise OSError("disk")
-            save(path, data)
-
-        with mock.patch.object(auth, "_save", fail), self.assertRaises(OSError):
-            auth.migrate(self.dir, True)
+        self.cut_short()
         first = self.read("devices.json")
         self.assertTrue(auth.migrate(self.dir, True))
         dana = auth.Users(self.dir).get("Dana")

@@ -114,9 +114,9 @@ class Store:
         """Moves owners and resume points from account names (casefolded keys, "" for no sign-in) to user ids. The
         number of recordings that changed owner. OSError, after trying all of them, when one could not be moved."""
         changed, failed = 0, 0
-        with self._lock:
-            for rec_id in os.listdir(self.root):   # not all(): it passes over what it cannot read
-                try:
+        for rec_id in os.listdir(self.root):   # not all(): it passes over what it cannot read
+            try:
+                with self._lock:   # per recording: a recorder is writing beside this
                     recording = self.get(rec_id)
                     if not recording:
                         continue
@@ -129,9 +129,9 @@ class Store:
                     if owner in mapping:
                         self.update(rec_id, owner=mapping[owner])
                         changed += 1
-                except (OSError, ValueError) as error:
-                    failed += 1
-                    log.warning("cannot change the owner of recording %s: %s", rec_id, type(error).__name__)
+            except (OSError, ValueError) as error:
+                failed += 1
+                log.warning("cannot change the owner of recording %s: %s", rec_id, type(error).__name__)
         if failed:
             raise OSError("%d recordings keep their old owner until the next start" % failed)
         return changed

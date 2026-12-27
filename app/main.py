@@ -238,14 +238,25 @@ def migrate_users(data_dir, cfg):
     """Before App, which reads sessions and devices into memory."""
     try:
         from app import auth
-        from app.recordings.store import Store
-        recordings = Store(cfg["recorder"]["root"])
-        # The folder is looked at only while owners are still to be moved: a share that hangs must not hold up every start.
-        if auth.migrate(data_dir, cfg["access"]["home_device_admin"],
-                        lambda mapping: recordings.reown(mapping) if recordings.usable() else False):
+        if auth.migrate(data_dir, cfg["access"]["home_device_admin"], defer=True):
             log.info("users updated (any old account files are kept as .bak)")
     except Exception:  # noqa: BLE001 - live TV still starts; the next start finishes it with the same ids
         log.exception("could not move the accounts to the new form")
+
+
+def reown_recordings(data_dir, store):
+    """Move recording owners from names to user ids. In a thread, as resume_recordings: a share that hangs must not
+    hold up live TV. store: the recorder's own, for its lock."""
+    def run():
+        try:
+            from app import auth
+            if auth.reown_pending(data_dir, lambda mapping: store.reown(mapping) if store.usable() else False):
+                log.info("recording owners moved to user ids")
+        except Exception:  # noqa: BLE001 - the next start tries again
+            log.exception("could not move the recording owners")
+    thread = threading.Thread(target=run, name="reown-recordings", daemon=True)
+    thread.start()
+    return thread
 
 
 def main(argv=None):
@@ -280,6 +291,7 @@ def main(argv=None):
             log.exception("could not tell the provider client which lines are streaming")
     migrate_users(store.data_dir, cfg)
     app = servermod.App(store, hub)
+    reown_recordings(store.data_dir, app.recorders.store)
     start_tv_groups(store)
     # Where provider traffic leaves the house: the downloads read the store directly, and the prober's timer is
     # started here so a switch happens without a restart. Switched off, every request is direct as before.
