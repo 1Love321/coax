@@ -2194,7 +2194,7 @@ coax can read an HDHomeRun antenna tuner on your network, so your local channels
 
 **Who plays the antenna.**
 
-- **Channels DVR plays its own tuner itself** when the antenna is the channel's first stream and Channels DVR has that tuner: the playlist coax gives it points at Channels DVR's own stream address, whatever *Transcode* says. The video never passes through coax, so restarting coax does not touch it, and coax cannot fail it over to a backup.
+- **Channels DVR plays its own tuner itself** when the antenna is the stream coax would tune first and Channels DVR has that tuner. coax tries an antenna before FastChannels and IPTV whatever order they are saved in (a game channel keeps its stored order). The playlist coax gives it points at Channels DVR's own stream address, whatever *Transcode* says. The video never passes through coax, so restarting coax does not touch it, and coax cannot fail it over to a backup.
 - **Every other player gets the channel from coax** (coax's own apps, Kodi, Plex, Xtream apps and the `/livetv` playlists, and Channels DVR when it does not have the tuner). coax converts the tuner's MPEG-2 to H.264 whatever *Transcode* says (at the preset in Settings, or `1080p60` when it is off), so it can fail over to a FastChannels or IPTV backup and keep sending the same format. A computer too slow to transcode cannot play the antenna through coax. A session that started on the antenna stays converted after it moves to a backup, so it can still fail over. With *Transcode* off, a channel that started unconverted on another provider's feed does not fail over once it has shown a picture.
 
 A failover between the tuner and an HLS backup changes coax's stream engine, so the picture stops for a few seconds. The output clock carries over. From the tuner to HLS, the backup joins only as far behind live as the viewer was, so nothing is replayed. From HLS to the tuner, the reserve is lost and the viewer skips forward to live.
@@ -2550,7 +2550,8 @@ Coax leaves gaps for later additions. Existing channels keep their numbers, so a
 outside its group if no number fits between the surrounding leagues.
 
 **Which stream a game channel plays.** Your own channels whose guide lists the game (both teams, starting within
-half an hour of it) come first, lowest channel number first, then every other source as backups. A game channel
+half an hour of it) come first, lowest channel number first, then every other source as backups. A game that is on
+keeps its first stream while that stream is still matched or listed, or is an antenna. A game channel
 tunes and fails over in that order, with blocked and recently failed streams last. The guide read is Channels DVR's,
 and a channel's XMLTV listing; without Channels DVR, only XMLTV channels can come first. 4K and disabled streams
 are left out. If the first of these streams is an antenna that Channels DVR has, Channels DVR plays its own tuner

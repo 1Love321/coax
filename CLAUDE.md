@@ -285,12 +285,14 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   stream (10 clean minutes) becomes main. Move once, never rubber-band. Notifications go to the bell with Undo.
 - **Provider priority is the order of the Providers page** (Dec 9; game channels excepted, Dec 26, 2026). A game
   channel plays the user's own channels that list the game, lowest number first, then the other sources, and tunes and
-  fails over in that stored order. Elsewhere Auto-match saves backups in the Providers order (your own
+  fails over in that stored order. A game that is on keeps its first stream (while it is still matched or listed, or
+  is a tuner). Elsewhere Auto-match saves backups in the Providers order (your own
   order still wins), and a main stream from the channel's top-priority provider is never moved below a
   lower-priority provider's stream; only a proven stream of the same provider may take its place.
 - **Antenna: Channels DVR plays its own tuner; everyone else plays through coax** (Dec 26, 2026, replacing Dec 9's
-  "transcoding decides the route"). A tuner Channels DVR has goes to it as its own address, so a coax restart never
-  touches it, and there is no failover there (accepted). Through coax the antenna is always transcoded from MPEG-2,
+  "transcoding decides the route"). A tuner Channels DVR has, when it is the stream the hub would tune, goes to it as
+  its own address, so a coax restart should not touch it, and there is no failover there (accepted). That Channels
+  DVR plays that address from coax's playlist is still to be checked live. Through coax the antenna is always transcoded from MPEG-2,
   whatever Transcode says, and can fail over. Still no passthrough switch from MPEG-2 to H.264 mid-stream (it can
   freeze the player).
 - **coax never answers the HDHomeRun search of the Channels DVR set in Settings** (Dec 9): it has coax by M3U, and a

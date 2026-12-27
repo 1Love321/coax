@@ -71,7 +71,8 @@ address from a playlist.
 ### 2. Who goes where
 
 - `output.direct_url` gives Channels DVR its own address for the channel
-  (`/devices/<tuner>/channels/<number>/stream.mpg`) when the channel's first stream is a tuner Channels DVR has. This
+  (`/devices/<tuner>/channels/<number>/stream.mpg`) when the stream the hub would tune (enabled, by provider type then stored order, a game
+  channel by stored order alone, blocks ignored) is a tuner Channels DVR has. This
   holds for game channels, and whatever Transcode says: Channels DVR handles MPEG-2 itself.
 - With Channels DVR off, `/output/m3u` gives coax's address. Today it gives the tuner's.
 - Every other output keeps coax's address. Another player given `/output/m3u` by hand gets the Channels DVR address, as

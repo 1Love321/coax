@@ -205,8 +205,9 @@ their last-seen time on the next start).
 ## Request flow
 
 1. Channels DVR reads `/output/m3u/<lineup>.m3u` (stream URLs `/stream/<uuid>.ts`, Gracenote ids, logos) and
-   `/output/xmltv/<lineup>.xml`. A channel (game channels included) whose first enabled routed stream is a tuner
-   Channels DVR has gets the DVR's own `stream.mpg` address there instead (`output.direct_url`, `tuners.dvr_url`),
+   `/output/xmltv/<lineup>.xml`. A channel (game channels included) whose stream the hub would tune (enabled, by
+   `tuners.stream_rank`, blocks ignored so the address stays put) is a tuner
+   Channels DVR has is never HLS-served and gets the DVR's own `stream.mpg` address there instead (`output.direct_url`, `tuners.dvr_url`),
    whatever Transcode says. Every other output, `/livetv/<lineup>.m3u` included, keeps coax's address.
 2. A tune hits `/stream/<uuid>.ts` (`server.h_stream`). `Hub.tune()` picks the channel's streams in order
    (`Hub._candidates` skips disabled refs; blocked streams last), takes the first line with a free slot
@@ -302,7 +303,8 @@ own while the DVR is connected:
   (`hub.channel_of`, `Hub._path`; a session keeps the ref it tuned if Channels DVR goes on or off under it).
   `events.main_ref` picks by the routed path but returns the saved ref, so its provider group tags apply, and channel
   numbers read saved refs. A routed pair is disabled only when every saved ref of it is. A direct provider is routed
-  only once its catalog holds a `device_id`, and not while it is switched off.
+  only once its catalog holds a `device_id`, and not while it is switched off. A saved
+  tuner catalog without one is read once at each start, also with refresh off (`scheduler._unnamed_due`).
 - **`tc_preset` is the one transcoding flag** (the plan, `passthrough_locked`). `_tc_preset`: the global preset,
   else `1080p60` for a tuner, `transcode_input` or a quality limit. A session that has sent transcoded video keeps
   transcoding after any switch. A tuner that refuses with an HTTP error before any video (tsloop's "refused with
@@ -630,7 +632,7 @@ status.js): `h_dvrmon_get` adds `coax_id` from `viewers.channel_of` (the number-
 reads), and each viewer row carries the play's badges and Stop. A play of a tuner source joins the session playing
 that tuner channel. Plays that are no coax session get a card per channel (`groupPlays`). `_viewer_plays` drops the
 `6-stream-` connections that are the DVR's or coax's own, and `_dvr_plays_itself` keeps the DVR's viewers off a coax
-session of a channel the DVR plays from its tuner. Each tuner play carries the activity's `tuner.signal`.
+session of a channel (game channels included) the DVR plays from its tuner. Each tuner play carries the activity's `tuner.signal`.
 
 `main.start_dvrmon` runs `dvrmon.Monitor` while `channels_dvr.url` is set: every 10 s it reads `GET /dvr` (the
 `activity` map: live, file playback, web player and `0-job-<id>` recording lines; `disk`) and `/dvr/activity` (stream
