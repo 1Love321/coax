@@ -8832,6 +8832,11 @@ class Handler(BaseHTTPRequestHandler):
         limit = parse_int(self.query.get("limit"), "limit", 500, 1, 10000)
         return self.app.log_buffer.tail(since, limit)
 
+    def _household(self):
+        """The names a report must not carry: every user's and profile's, but for "default", a word logs use."""
+        return [name for u in self.app.users.detail() for name in [u["name"]] + [p["name"] for p in u["profiles"]]
+                if name.casefold() != "default"]
+
     def h_report(self):
         """What a GitHub issue may carry: the log, and the screenshot's words the page sends, both scrubbed."""
         report = lazy("app.report")
@@ -8839,7 +8844,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(texts, list):
             raise ApiError(400, "texts must be a list")
         cfg = self.app.store.get()
-        scrub = report.scrubber(cfg, self.app.users.list())
+        scrub = report.scrubber(cfg, self._household())
         return dict(self._report_setup(report, cfg), log=self._report_log(scrub), texts=[scrub(t) for t in texts])
 
     def _report_setup(self, report, cfg):
@@ -8871,7 +8876,7 @@ class Handler(BaseHTTPRequestHandler):
         report, reports = lazy("app.report"), lazy("app.reports")
         body = self._body_object(limit=reports.BODY_BYTES)
         cfg = self.app.store.get()
-        scrub = report.scrubber(cfg, self.app.users.list())
+        scrub = report.scrubber(cfg, self._household())
         try:
             out = {key: "\n".join(scrub(line) for line in reports.text(body, key, limit).split("\n"))
                    for key, limit in (("what", 4000), ("log", reports.LOG_CHARS), ("app", 100),

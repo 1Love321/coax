@@ -109,6 +109,14 @@ class UsersServerTests(ApiTestCase):
             status, me = self.ask("GET", "/me", token)
             self.assertEqual((status, me.get("role")), (200, role), path)
 
+    def test_a_report_names_nobody_in_the_household(self):
+        self.users.add_profile("Sam", "Rosalind")
+        self.users.update(self.users.default()["id"], name="Grandma")
+        status, out = self.ask("POST", "/report/preview", self.login(),
+                               {"what": "Grandma and Rosalind lost Sam's default channel", "log": ""})
+        self.assertEqual((status, out["what"]),
+                         (200, "<private> and <private> lost <private>'s default channel"))
+
     def test_the_check_names_the_profile(self):
         self.users.set_pin("Sam", "246824")
         token, owner = self.login(), self.users.profile("Sam", None)["id"]
