@@ -402,7 +402,9 @@ return out;""")
         ids = lambda role: self.run_js("document.body = { dataset: { role: %s } };\n%s\n%s\nreturn pages().map((p) => p.id);" % (
             json.dumps(role), re.search(r"^const PAGES = \[.*?^\];\n", app, re.S | re.M).group(0),
             re.search(r"^const pages = .*\n", app, re.M).group(0)))
-        self.assertEqual(ids("admin")[5:8], ["lineups", "users", "settings"])
+        admin = ids("admin")
+        at = admin.index("users")
+        self.assertEqual(admin[at - 1:at + 2], ["lineups", "users", "settings"])
         self.assertNotIn("users", ids("manager"))
 
     def test_settings_no_longer_renders_the_accounts_card(self):
