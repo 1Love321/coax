@@ -261,6 +261,13 @@ done();
 return sec("u_2", "access");""")
         self.assertIn("Cut channels (3)", got)
 
+    def test_the_picker_leaves_out_source_only_channels(self):
+        channels = CHANNELS[:3] + [dict(CHANNELS[3], event=True), dict(CHANNELS[4], event=True)]
+        got = self.run_js("""const u = %s, l = %s, c = %s;
+return ["add", "cut", "pcut"].map((m) => grouped(offered(m, u, {}, "pu_2", l, c), l, c).flatMap(([, list]) => list.map((x) => x.id)));""" % (
+            json.dumps(dict(DANA, grants={"lineups": ["friends"], "add": ["5"], "cut": ["1"]})), json.dumps(LINEUPS), json.dumps(channels)))
+        self.assertEqual(got, [[], [1, 2, 3], [2, 3]])
+
     def test_the_first_account_is_known_from_the_server_not_the_rows(self):
         got = self.run_js("""const out = [];
 openModal = (m) => { out.push(/id="acRole" disabled/.test(m.body)); throw new Error("opened"); };

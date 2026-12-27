@@ -170,7 +170,8 @@ export function offered(mode, u, d, pid, lineups, channels) {
 
 // Each channel once, under the first lineup that lists it.
 export function grouped(offer, lineups, channels) {
-  const byId = new Map(channels.map((c) => [String(c.id), c])), seen = new Set(), out = [];
+  // Not slot or team (source only) channels: the server shares them with no filtered user.
+  const byId = new Map(channels.filter((c) => !c.event).map((c) => [String(c.id), c])), seen = new Set(), out = [];
   const take = (name, ids) => {
     const list = ids.filter((id) => offer.has(id) && byId.has(id) && !seen.has(id));
     list.forEach((id) => seen.add(id));
