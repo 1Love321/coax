@@ -1677,7 +1677,8 @@ Per-provider settings (stream format, refresh interval, lines and stream limits,
 Optional. In Settings > Access > Mail server, enter your mail provider's host, port, user name, password and a *From
 address*, and press *Save*. Port 465 is encrypted from the start; any other port has to offer STARTTLS, or coax does
 not send. The password is never shown again, and it is hidden in problem reports and, when it has 6 or more
-characters, in the log. Only admins can see or change these settings. To try them, type an address under *To* and press
+characters, in the log. If you change the host, port or user name, coax forgets the saved password, so it is never
+sent to a server you did not type it for: enter it again. Only admins can see or change these settings. To try them, type an address under *To* and press
 *Send a test*, which saves the settings first.
 
 With a passed test:
@@ -3167,7 +3168,8 @@ through its network without one of its paid video products. Watch through the tu
 Tailscale the video never touches Cloudflare.
 
 **Audit.** Logs > Audit lists every sign-in, failed sign-in (a wrong PIN too), sign-out, change (anything that saves,
-switches or deletes, with the address that was used and its result), accepted invite, Watch play and IPTV app play from
+switches or deletes, with the address that was used and its result), accepted invite, wrong or ended invite link, wrong
+emailed invite code, Watch play and IPTV app play from
 outside, and every device that is linked, added or revoked, with the user and where they came from. What coax's own apps play is not listed.
 Sign-ins turned away by the 10-wrong-passwords limit are not listed one by one.
 Requests from your network without a sign-in show as `local`, with the device's name when it has one. Request contents (which can

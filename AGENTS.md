@@ -1065,7 +1065,8 @@ Stream ids, URLs and credentials never reach the browser.
   splits the header by hand (SimpleCookie stops at another site's JSON cookie). `server.port` may not be 7781, and
   main starts no tunnel when 7781 cannot be bound.
 - Audit (`audit.record`): `login`, `login_failed` (`pin` for a wrong PIN), `logout`, `device_added`, `device_revoked`,
-  `link_started`, `link_approved`, `link_failed`, `invite_accepted`, `change` (every routed POST/PUT/DELETE except `AUTH_EVENTS` and DRM
+  `link_started`, `link_approved`, `link_failed`, `invite_accepted`, `invite_failed` (a wrong or ended invite link),
+  `invite_code_failed` (a wrong mailed code), `change` (every routed POST/PUT/DELETE except `AUTH_EVENTS` and DRM
   key requests, written in `_dispatch`'s `finally` with the status `send_response` saw) and `watch` (`h_watch`, after
   the first chunk, and Xtream Codes plays from outside). What coax's own apps play is not in it. Never a body, query string, cookie,
   header, link code or device code. `GET /api/audit` adds `host` for local rows.
@@ -1093,19 +1094,24 @@ Stream ids, URLs and credentials never reach the browser.
   address; `recode` stores a fresh code only after the mail server took the message, expiry unchanged). Open routes:
   `POST /api/invite/look`, `code` and `accept` (`code`, `name`, `password`, `email_code`; signs the browser in and
   answers `{next: "/welcome.html"}`). A wrong link or mail code counts with `app.fails`; a refused name or password
-  is refunded and keeps the invite. An invite dies when its maker is deleted, blocked or no longer an admin (the
+  is refunded and keeps the invite. So does any other failure before the account is written (`atomic_write` raises
+  only when it wrote nothing). A mailed code is forgotten when its invite is used, revoked, expired or dropped with
+  its maker. An invite dies when its maker is deleted, blocked or no longer an admin (the
   default user, an at-home maker, never ends one), and also when no admin account exists; both are checked again when
   the link is opened (look, code and accept). A lineup leaves grants in an order that depends on the path: deleting it
   (`h_lineup_delete`) takes it from users' grants, then invites', before the config write; the config listener
   (`_lineup_grants`, any swap that makes or removes a lineup, a restore's included) takes invites' first, then users';
   a restore that brought back `users.json` then takes ids the config lacks from users', then invites'. `GET /api/welcome` (any account) answers `{name, xtream_user, web_player}`.
 - **Invite locks:** `Invites.lock`, then `Users.lock`, never the other way (`take` runs `Users.add` under the invite's
-  lock, and the callback must not call back into `Invites` except `check_email_code`, which has its own
+  lock and puts the invite back if the callback raises, so it must not raise once the account is written; it must not
+  call back into `Invites` except `check_email_code`, which has its own
   `codes_lock`). No mail is sent while a lock is held. Mail codes are in memory only.
 - **Mail:** config key `mail` (`host`, `port`, `user`, `password`, `sender`, `tested`, `verify_invites`) is admin-only:
   it is in `ADMIN_SETTINGS`, left out of a manager's config, its `password` and `tested` masked, its password redacted
   from problem reports, and from logs when it has 6 or more characters. `POST /api/mail/test` (admin) stores `tested`,
-  a digest of the settings, or clears it; a save that changes a setting clears `tested` and leaves `verify_invites` as
+  a digest of the settings it sent with, or clears it, and leaves it alone when the settings changed meanwhile. A save
+  that changes `host`, `port` or `user` without a newly typed password clears the password (`config.mail_moved`, also
+  where `unmask` would restore the mask). A save that changes a setting clears `tested` and leaves `verify_invites` as
   it was (`_save_mail`), and turning the switch on needs a passed test. `mail.ready` is a passed test with the settings
   as they are. With the switch on and mail not ready no code is sent, so an invite with an address is accepted only
   with a code sent earlier that is still good. An email address is one recipient everywhere (`Users._check_email`:
