@@ -150,7 +150,7 @@ class DvrMonitorRoutes(ApiTestCase):
                                            "lines": [{"id": "l1", "name": "Tuner", "max_streams": 0}]}])))
         self.app.hub = mock.Mock(playing=lambda: list(playing))
         plays = [{"kind": "live", "key": "6-stream-107AD491-11.1-" + ip} for ip in keys]
-        with mock.patch.object(servermod, "address_toward", lambda ip: toward, create=True), \
+        with mock.patch.object(servermod, "address_toward", lambda ip: ip if ip == "127.0.0.1" else toward), \
                 mock.patch.object(hdhr, "_gateways", lambda: set(gateways)), \
                 mock.patch.object(self.app.dvrmon, "snapshot", return_value={"now_playing": plays}):
             body = self.request("GET", "/api/dvr/monitor")[1]
@@ -168,6 +168,9 @@ class DvrMonitorRoutes(ApiTestCase):
         # the DVR's own connection is left out without using up coax's one
         for keys in ([dvr, gateway], [gateway, dvr], ["127.0.0.1", gateway]):
             self.assertEqual(self.viewer_keys(keys, on), [], keys)
+        # loopback is the DVR's, not coax's, unless the DVR is set at loopback and the two share it
+        self.assertEqual(self.viewer_keys(["127.0.0.1", other], on), [])
+        self.assertEqual(self.viewer_keys(["127.0.0.1", other], on, url="http://127.0.0.1:8089"), [other])
         # coax and the DVR on one address (host network): that one is coax's
         self.assertEqual(self.viewer_keys([dvr, other], on, toward=dvr), [other])
 

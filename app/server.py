@@ -5811,9 +5811,10 @@ class Handler(BaseHTTPRequestHandler):
             return plays
         cfg = self.app.store.get()
         tuner = lazy("app.hdhr")
-        dvr = {"127.0.0.1"} | (tuner.dvr_addresses(cfg) or set())
+        set_to = tuner.dvr_addresses(cfg) or set()
+        dvr = set_to | {"127.0.0.1"}   # the added loopback is never taken for the way coax reaches the DVR
         host = urllib.parse.urlsplit(((cfg.get("server") or {}).get("base_url") or "").strip()).hostname
-        coax = {address_toward(ip) for ip in dvr} | (tuner._addresses(host) if host else set())
+        coax = {address_toward(ip) for ip in set_to} | (tuner._addresses(host) if host else set())
         dvrs = {str(p.get("id")) for p in cfg.get("providers") or [] if p.get("type") == "dvrhdhr"}
         hub = self.app.hub
         drop = [p for p, m in direct if m[3] in dvr or m[3] in coax]

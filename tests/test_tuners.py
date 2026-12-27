@@ -202,6 +202,17 @@ class SavedRefTests(Catalogs):
         self.assertEqual(server.fallback_stream_urls(cfg, cfg["channels"][0]), [DVR_URL])
 
 
+class DvrUrlTests(unittest.TestCase):
+    def test_a_provider_with_no_address_is_warned_about_once_until_it_works(self):
+        cfg = {"channels_dvr": {"url": "http://dvr:8089"}, "providers": [{"id": "warn1", "type": "dvrhdhr"}]}
+        ref = {"provider": "warn1", "stream_id": "107AD491/11.1"}
+        with mock.patch.object(tuners.log, "warning") as warned:
+            for server_url, calls in (("", 1), ("", 1), ("http://dvr:8089", 1), ("", 2)):
+                cfg["providers"][0]["server"] = server_url
+                tuners.dvr_url(cfg, ref)
+                self.assertEqual(warned.call_count, calls, server_url)
+
+
 class Store:
     def __init__(self, cfg):
         self.cfg = cfg

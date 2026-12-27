@@ -14,6 +14,7 @@ from . import catalog, dvrhdhr, is_enabled
 log = logging.getLogger("coax.providers.tuners")
 
 TYPES = ("hdhomerun", "dvrhdhr")
+_warned = set()   # provider ids with no usable address, logged once: Status asks on every poll
 
 
 def _direct(config):
@@ -125,8 +126,13 @@ def dvr_url(config, ref):
     if provider is None:
         return ""
     try:
-        return dvrhdhr.stream_url(provider, ref.get("stream_id"))
+        url = dvrhdhr.stream_url(provider, ref.get("stream_id"))
+        _warned.discard(str(ref.get("provider")))
+        return url
     except Exception as exc:  # noqa: BLE001 - no address: coax's own stream URL instead
+        if str(ref.get("provider")) in _warned:
+            return ""
+        _warned.add(str(ref.get("provider")))
         log.warning("no Channels DVR address for a tuner stream on provider %s (%s); it plays through coax",
                     ref.get("provider"), exc)
         return ""
