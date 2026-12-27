@@ -2018,6 +2018,7 @@ class Hub:
                 key, now = session.cur_key, time.monotonic()
                 if key != was:
                     was, since = key, now       # a Switch or a failover: the new stream gets its time
+                    session.back_at = session.back_since = 0.0      # the old one's video
                 back = now - session.back_at < 10 and session.back_at - session.back_since >= 3     # not one burst
                 if back:
                     with self._lock:

@@ -237,6 +237,13 @@ class ScreenHubTests(unittest.TestCase):
         self.assertIsNotNone(s.screen)
         self.assertFalse(self.hub._is_bad("p2", "b"))
 
+    def test_the_video_of_the_stream_before_is_not_the_channel_back(self):
+        s = self.play([("p1", "a"), ("p2", "b")], video=False)
+        shown = self.shown("No backup source was found. coax keeps trying.")
+        s.back_since, s.back_at, s.cur_key = time.monotonic() - 5, time.monotonic(), ("p2", "b")
+        time.sleep(1.5)
+        self.assertNotIn("The channel is back.", "".join(shown.said))
+
     def test_one_burst_is_not_the_channel_back(self):
         s = self.play([("p1", "a")], video=False)
         shown = self.shown("No backup source was found. coax keeps trying.")
