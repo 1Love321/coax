@@ -1,6 +1,8 @@
 """Requests carry the user record and its open profile, and what they store names users by id."""
+import json
 import time
 import unittest
+from unittest import mock
 
 from app import auth
 from app import clientapi
@@ -82,6 +84,13 @@ class UsersServerTests(ApiTestCase):
         self.assertEqual((status, answer["user"], answer["role"]), (200, "Keith", "viewer"), answer)
         self.assertEqual(self.app.devices.list()[0]["user"], self.users.id_of("Keith"))
 
+    def test_the_check_names_the_profile(self):
+        self.users.set_pin("Keith", "246824")
+        owner = self.users.profile("Keith", None)["id"]
+        with mock.patch.object(self.users, "check_pin", wraps=self.users.check_pin) as check:
+            self.assertEqual(self.ask("POST", "/profiles/select", body={"name": "Keith", "pin": "246824"})[0], 200)
+        self.assertEqual(check.call_args.args[2], owner)
+
     def test_rename_keeps_devices_signed_in(self):
         token = self.login()
         self.users.rename("Sam", "Samantha")
@@ -94,6 +103,47 @@ class UsersServerTests(ApiTestCase):
         self.assertEqual(self.request("DELETE", "/api/users/Sam")[0], 200)
         self.assertEqual((self.app.devices.list(), self.app.sessions.items), ([], {}))
         self.assertEqual(self.ask("GET", "/me", token)[0], 401)
+
+
+class NoIdTests(ApiTestCase):
+    """users.json from before ids, the migration not run (main.migrate_users logs a failure and serves anyway)."""
+    ask = UsersServerTests.ask
+    login = UsersServerTests.login
+
+    def setUp(self):
+        super().setUp()
+        self.users = self.app.users
+        rows = [{"name": "Keith", "role": "admin", "hash": auth.hash_password(PASSWORD),
+                 "pin": auth.hash_password("246824"), "pin_digits": 6},
+                {"name": "Sam", "role": "viewer", "hash": auth.hash_password(PASSWORD)}]
+        with open(self.users.path, "w") as handle:
+            json.dump(rows, handle)
+
+    def device(self, name, role):
+        """Made directly, as an unmigrated devices.json holds it: by name."""
+        return self.app.devices.create(name, name, "tv", role)[1]
+
+    def test_a_viewer_cannot_set_the_admins_pin(self):
+        token = self.device("Sam", "viewer")
+        status, _, _ = self.request("PUT", "/api/users/Keith/pin", {"pin": "999999"}, {"Authorization": "Bearer " + token})
+        self.assertEqual(status, 403)
+        self.assertTrue(self.users.check_pin("Keith", "246824"))
+
+    def test_a_viewer_lists_only_its_own_devices(self):
+        self.device("Keith", "admin")
+        token = self.device("Sam", "viewer")
+        status, data, _ = self.request("GET", "/api/devices", headers={"Authorization": "Bearer " + token})
+        self.assertEqual((status, [d["user"] for d in data["devices"]]), (200, ["Sam"]))
+
+    def test_a_client_sign_in_works(self):
+        status, me = self.ask("GET", "/me", self.login())
+        self.assertEqual((status, me["user"]), (200, "Sam"))
+
+    def test_a_web_sign_in_gives_a_session(self):
+        _, _, res = self.request("POST", "/api/auth/login", {"name": "Sam", "password": PASSWORD})
+        cookie = {"Cookie": res.getheader("Set-Cookie").split(";")[0]}
+        with remote():
+            self.assertEqual(self.request("GET", "/api/auth/me", headers=cookie)[1]["user"], "Sam")
 
 
 class RecordingOwnerTests(RecordingsCase):

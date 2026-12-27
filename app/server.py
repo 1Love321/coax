@@ -2394,7 +2394,7 @@ class Handler(BaseHTTPRequestHandler):
         return [{k: u[k] for k in ("name", "role", "pin")} for u in self.app.users.detail()
                 if authmod.role_at_least(u["role"], "viewer")]
 
-    def _check_pin(self, name, pin):
+    def _check_pin(self, name, pin, profile):
         """403 unless pin is the profile's. A wrong one counts for the address, and from a device also for the account that
         signed it in and for the profile: a new device, another address or account gives no new tries, and neither does a
         right PIN in between."""
@@ -2410,7 +2410,7 @@ class Handler(BaseHTTPRequestHandler):
                     fails.refund(other)
                 raise ApiError(429, "Too many wrong PINs. Try again in 15 minutes.")
             held.append(key)
-        if not self.app.users.check_pin(name, pin):
+        if not self.app.users.check_pin(name, pin, profile):
             self._audit("login_failed", name=name, pin=True, via_client=True)
             raise ApiError(403, "Wrong PIN.")
         for key in held:
@@ -2448,7 +2448,7 @@ class Handler(BaseHTTPRequestHandler):
         opened = users.profile(uid, None)
         pin = users.pin_mark(uid, opened["id"])   # before the check: a PIN changed meanwhile lifts nothing
         if pin:
-            self._check_pin(name, body.get("pin"))
+            self._check_pin(name, body.get("pin"), opened["id"])
         elif device and not authmod.role_at_least(device["cap"], role) and uid != users.id_of(device["linked_by"]):
             raise ApiError(403, "This device cannot switch to that profile.")
         out = {}
@@ -2896,7 +2896,8 @@ class Handler(BaseHTTPRequestHandler):
             profile = self._profile(body["name"])
             user, account_name, own, cap = profile["id"], profile["name"], profile["role"], self._home_cap()
             # before the check, as in a profile pick
-            pin = self.app.users.pin_mark(user, self.app.users.profile(user, None)["id"])
+            opened = self.app.users.profile(user, None)["id"]
+            pin = self.app.users.pin_mark(user, opened)
             if not pin:
                 own = authmod.lower_role(own, cap)
         elif self.device:   # the TV ends as its approver does: with whoever linked that
@@ -2908,7 +2909,7 @@ class Handler(BaseHTTPRequestHandler):
         if not authmod.role_at_least(own, role):
             raise ApiError(403, "This device can be at most a %s." % own)
         if self.trusted and pin:
-            self._check_pin(account_name, body.get("pin"))
+            self._check_pin(account_name, body.get("pin"), opened)
         fails, address = self.app.fails, self.client_address[0]
         if not fails.reserve(address):
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")

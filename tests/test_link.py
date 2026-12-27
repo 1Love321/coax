@@ -131,7 +131,9 @@ class LinkApiTests(ClientApiCase):
                 tokens.append(token)
             waiting = self.linked(token=phone)   # approved, not collected yet
             own = self.poll(self.linked(None, name="Sam"))[1]["token"]
-            self.assertNotIn("Pat", json.dumps([self.ask("GET", "/me", token), self.app.devices.list(self.app.users.id_of("Sam"))]))
+            seen = json.dumps([self.ask("GET", "/me", token), self.app.devices.list(self.app.users.id_of("Sam"))])
+            for secret in ("Pat", self.app.users.id_of("Pat")):   # linked_by holds the id
+                self.assertNotIn(secret, seen)
             self.assertEqual(self.request(method, path, body)[0], 200)
             self.assertEqual([self.ask("GET", "/me", t)[0] for t in tokens], [401, 401], path)
             self.assertEqual(self.poll(waiting)[1], {"status": "expired"}, path)
@@ -261,14 +263,15 @@ class LinkApiTests(ClientApiCase):
 
     def test_a_damaged_accounts_file(self):
         """Not "no accounts": everything says the same, and adding one never replaces the file."""
+        keith = self.app.users.id_of("Keith")
         with open(self.app.users.path, "w") as handle:
             handle.write('[{"name": "Keith", "ha')
         with remote():
             self.assertEqual((self.start()[0], self.login()[0]), (503, 503))
             self.assertIs(self.ask("GET", "/server")[1]["accounts"], True)
-        phone = self.app.devices.create(self.app.users.id_of("Keith"), "Phone", "app", "admin")[0]
+        phone = self.app.devices.create(keith, "Phone", "app", "admin")[0]
         self.assertEqual(self.request("POST", "/api/users", {"name": "Keith", "password": PASSWORD})[0], 503)
-        self.assertEqual([d["id"] for d in self.app.devices.list(self.app.users.id_of("Keith"))], [phone])   # the file may come back
+        self.assertEqual([d["id"] for d in self.app.devices.list(keith)], [phone])   # the file may come back
         with self.assertRaises(ValueError):
             self.app.users.add("Keith", PASSWORD)
         with open(self.app.users.path) as handle:

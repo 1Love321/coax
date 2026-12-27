@@ -176,12 +176,18 @@ class Users:
         """What callers see of a user: never a hash. pin: the owner profile has one."""
         profiles = [self._shape_profile(p, self._role(user)) for p in self._profiles(user)]
         grants = user.get("grants") or {}
-        return {"id": user.get("id"), "name": user["name"], "role": self._role(user), "email": user.get("email") or "",
+        return {"id": self._id(user), "name": user["name"], "role": self._role(user), "email": user.get("email") or "",
                 "default": bool(user.get("default")), "blocked": bool(user.get("blocked")), "app": bool(user.get("app")),
                 "pin": any(p["pin"] for p in profiles if p["owner"]),
                 "grants": {"lineups": grants.get("lineups", "all"), "add": list(grants.get("add") or []),
                            "cut": list(grants.get("cut") or [])},
                 "profiles": profiles}
+
+    @staticmethod
+    def _id(user):
+        """A record from before ids (a migration that failed) goes by its name, so no two users are ever both None and
+        the next start's migration still finds what was stored."""
+        return user.get("id") or user["name"]
 
     def get(self, key):
         user = self._find(self._all(), key)
@@ -192,7 +198,7 @@ class Users:
 
     def id_of(self, key):
         user = self._find(self._all(), key)
-        return user.get("id") if user else None
+        return self._id(user) if user else None
 
     def profile(self, key, pid):
         """The profile, the owner profile when pid is None or unknown, None without such a user."""

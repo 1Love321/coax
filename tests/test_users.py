@@ -183,7 +183,7 @@ class UsersTest(unittest.TestCase):
         with open(self.users.path, "w") as handle:
             json.dump([old], handle)
         u = self.users.get("keith")
-        self.assertEqual((u["id"], u["role"], u["pin"]), (None, "admin", True))
+        self.assertEqual((u["id"], u["role"], u["pin"]), ("Keith", "admin", True))   # no id: it goes by its name
         self.assertEqual(u["grants"], {"lineups": "all", "add": [], "cut": []})
         self.assertEqual([(p["name"], p["owner"], p["pin"]) for p in u["profiles"]], [("Keith", True, True)])
         self.assertTrue(self.users.check_pin("Keith", "123456"))
