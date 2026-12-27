@@ -817,6 +817,10 @@ paths:
         "503": {$ref: "#/components/responses/RecordingsFolder"}
     post:
       summary: Record a protected channel from now on.
+      description: |
+        A program that is being recorded already, by anyone, is not recorded twice: the answer is that recording (200), its
+        `end` moved to the later of the two, and it stays its owner's. Another program on a channel being recorded is a
+        recording of its own.
       requestBody:
         required: true
         content:
@@ -832,6 +836,11 @@ paths:
                     Unix seconds, at most 12 hours ahead. Without it: the end of the program now on the channel plus the
                     recorder's end padding (2 minutes), at most 12 hours ahead. With no program known, 400.
       responses:
+        "200":
+          description: The program was being recorded already. This is that recording, perhaps with a later `end`.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Recording"}
         "201":
           description: It records.
           content:
@@ -848,8 +857,8 @@ paths:
         "409":
           description: |
             It cannot be recorded, and the message says why in words for the user. The channel has no copy that plays with
-            both key systems, its source did not answer, this user records it already, the recordings folder is not there, or
-            the end passed while the source was read.
+            both key systems, its source did not answer, the recordings folder is not there, or the end passed while the
+            source was read.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -1195,7 +1204,7 @@ components:
           description: "The program that was on the channel when the recording started, as the EPG had it, else null."
           anyOf: [{$ref: "#/components/schemas/Program"}, {type: "null"}]
         duration: {type: number, description: "Seconds. In progress: since the start. Ended: what was saved."}
-        rotating: {type: boolean, description: "The source changed keys during it. This server does not check yet: false."}
+        rotating: {type: boolean, description: "The source changed keys during it, as far as it is saved."}
         timer: {type: "null", description: "Always null."}
     Kind:
       type: string

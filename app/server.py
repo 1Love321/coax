@@ -3088,11 +3088,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("end is needed: the guide has no program on this channel now")
             end = min(program["end"] + cfg["recorder"]["pad"]["post"], now + RECORD_AHEAD)
         try:
-            rec = self._recordings_call("start a recording", self.app.recorders.start, self._recorder_user,
-                                        {"uid": uid, "name": name}, *source, stream_id, end, program)
+            rec, created = self._recordings_call("start a recording", self.app.recorders.start, self._recorder_user,
+                                                 {"uid": uid, "name": name}, *source, stream_id, end, program)
         except recorder.Refused as exc:
             raise ApiError(409, str(exc))
-        self._send_json(201, self._recording(rec))
+        self._send_json(201 if created else 200, self._recording(rec))
 
     def _program_on_now(self, cfg, uid, now):
         """The EPG row of what is on the channel now, None when the guide has none or cannot be read."""

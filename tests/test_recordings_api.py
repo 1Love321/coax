@@ -16,7 +16,7 @@ from app.recordings import recorder, store
 from tests.test_auth_server import remote
 from tests.test_client_api import PASSWORD
 from tests.test_drm_relay import FAIRPLAY, FP, WIDEVINE, RelayCase
-from tests.test_recordings_recorder import CDN, TOKEN, ByHand, Source, Usage
+from tests.test_recordings_recorder import CDN, TOKEN, ByHand, Source, Usage, reader_of
 
 UNKNOWN = "0" * 32
 BESIDE = {k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}
@@ -41,6 +41,11 @@ class RecordingsCase(RelayCase):
         self.viewer = self.token
         self.pat, self.rae, self.admin = (self.login(name)[1]["token"] for name in ("Pat", "Rae", "Keith"))
 
+    def next_program(self):
+        """Another show is on now, so a start is another recording."""
+        self.guide(guide_index.Program(channel="x", start=self.ends - 3000, stop=self.ends, title="Trash Talk", subtitle="",
+                                       desc="", image="", program_id="", episode="", genres=""))
+
     def guide(self, *programs):
         self.app._browser = mock.Mock(**{"programmes.return_value": {3: list(programs)}})
 
@@ -54,7 +59,7 @@ class RecordingsCase(RelayCase):
         return answer["id"]
 
     def poll(self, rec_id):
-        self.app.recorders._running[rec_id].poll_once()
+        reader_of(self.app.recorders, rec_id).poll_once()
 
     def list(self, token=None):
         status, answer = self.ask("GET", "/recordings", token or self.pat)
@@ -112,7 +117,9 @@ class RoleTests(RecordingsCase):
         self.assertEqual((status, self.position(rec_id, 5, self.viewer)), (404, 404))
 
     def test_a_limited_account_gets_only_what_it_may_watch_and_its_own(self):
-        theirs, own = self.started(), self.started(self.rae)
+        theirs = self.started()
+        self.next_program()
+        own = self.started(self.rae)
         self.poll(theirs)
         self.poll(own)
         base = "/client/v1/recordings/%s/" % theirs
@@ -143,7 +150,9 @@ class RoleTests(RecordingsCase):
             self.assertEqual(self.list(token)[0].get("owner"), owner)
 
     def test_only_the_owner_or_an_admin_deletes(self):
-        mine, hers = self.started(), self.started(self.rae)
+        mine = self.started()
+        self.next_program()
+        hers = self.started(self.rae)
         self.assertEqual({row["id"]: row["mine"] for row in self.list()}, {mine: True, hers: False})
         self.assertEqual({row["id"]: row["mine"] for row in self.list(self.admin)}, {mine: False, hers: False})
         for token in (self.rae, self.manager(), self.viewer):
@@ -168,9 +177,9 @@ class RoleTests(RecordingsCase):
         row, = self.ask("GET", "/recordings")[1]["recordings"]
         self.assertEqual(dict(row, duration=answer["duration"]), answer)   # it is still recording
         home = self.ask("POST", "/profiles/select", None, {"name": "default"})[1]["token"]
-        # The default user's, as at home without a token: so the same channel again is refused as already its own.
-        self.assertEqual(self.ask("POST", "/recordings", home, {"channel": 3, "end": time.time() + 600}),
-                         (409, {"error": "you are already recording this channel"}))
+        # The default user's, as at home without a token.
+        status, again = self.ask("POST", "/recordings", home, {"channel": 3, "end": time.time() + 600})
+        self.assertEqual((status, again["id"], again["mine"]), (200, answer["id"], True))
         self.assertEqual([row["mine"] for row in self.list(self.rae)], [False])
 
     def test_an_account_named_local_is_not_the_home_without_a_sign_in(self):
@@ -243,7 +252,8 @@ class StartTests(RecordingsCase):
             row, = self.list(token)
             self.assertEqual((row["id"], row["mine"], "owner" in row), (rec_id, False, False))
         self.assertEqual(self.delete(rec_id), 403)
-        self.assertEqual(self.start()[0], 201)   # no duplicate of a recording that is nobody's
+        status, answer = self.start()   # joined like anybody's
+        self.assertEqual((status, answer["id"], answer["mine"]), (200, rec_id, False))
 
     def test_started_saved_and_listed(self):
         before = int(time.time())
@@ -273,10 +283,27 @@ class StartTests(RecordingsCase):
         self.app.recorders.store.update(rec_id, systems=["widevine"])
         self.assertEqual(self.list()[0]["playable"], {"fairplay": False, "widevine": True})
 
-    def test_the_same_channel_twice(self):
-        self.started()
-        self.assertEqual(self.start(), (409, {"error": recorder.DUPLICATE}))
-        self.assertEqual(self.start(self.rae)[0], 201)
+    def test_the_same_program_twice(self):
+        first = self.start()[1]
+        for token, mine in ((self.pat, True), (self.rae, False)):
+            status, answer = self.start(token, seconds=900)
+            self.assertAnswer(answer, "recording")
+            self.assertEqual((status, answer["id"], answer["mine"]), (200, first["id"], mine))
+            self.assertGreater(answer["end"], first["end"])
+        self.assertEqual(self.app.recorders.store.get(first["id"])["owner"], self.app.users.id_of("Pat"))
+        self.assertEqual(len(self.list()), 1)
+
+    def test_the_next_program_is_another_recording(self):
+        first = self.started()
+        self.poll(first)
+        asked = len(self.source.requests)
+        self.next_program()
+        second = self.started(self.rae)
+        self.assertEqual(len(self.source.requests), asked)
+        self.source.first += 1
+        self.poll(second)
+        self.assertEqual({row["id"]: (row["title"], row["mine"], row["playable"]["widevine"]) for row in self.list()},
+                         {first: ("News", True, True), second: ("Trash Talk", False, True)})
 
     def test_a_channel_without_a_shared_copy(self):
         self.resolve(WIDEVINE)
@@ -412,7 +439,7 @@ class PositionTests(RecordingsCase):
 class DeleteTests(RecordingsCase):
     def test_it_is_stopped_first(self):
         rec_id = self.started()
-        reader = self.app.recorders._running[rec_id]
+        reader = reader_of(self.app.recorders, rec_id)
         self.assertEqual(self.delete(rec_id), 204)
         self.assertTrue(reader.stopped.is_set())
         self.assertEqual(os.listdir(self.root), [])

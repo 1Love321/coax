@@ -37,7 +37,7 @@ app/
   recordings/        recordings of protected channels (/client/v1/recordings), saved encrypted; see "Client API"
     hls.py           reads a source playlist and builds coax's own for one key system; no I/O
     store.py         one folder per recording: recording.json, <track>.jsonl rows, segment files, positions.json
-    recorder.py      one thread per recording saves the source's segments as sent; Recorders starts, stops, resumes
+    recorder.py      one thread per recorded stream saves the source's segments as sent; Recorders starts, stops, resumes
   hub.py             one playing stream = one Session = one engine process = one line slot; recovery
   share.py           the viewers of one Session: every /stream connection is a Viewer reading its short buffer
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
@@ -1232,14 +1232,23 @@ Stream ids, URLs and credentials never reach the browser.
   FastChannels entry, then asks the relay for the FairPlay play address and takes it only when every protected segment of
   every track's playlist (each quality level, and each audio track with a playlist of its own) has both a FairPlay and
   a Widevine key on fMP4; a quality level needs at least one protected segment, and a playlist that lists nothing yet
-  is no copy. Else 409 with the reason. The same owner and
-  stream is refused while the first is still recording; two owners get two recordings.
-- The recorder thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
+  is no copy. Else 409 with the reason. A stream that is being
+  recorded is not asked for again, whoever starts: the same program (equal `program.start`, or both without one) is the
+  recording there is, with the later of the two ends and its owner (200, not 201), and another program is a new recording
+  on the running reader. Two starts at once for one stream wait for each other.
+- One reader per recorded stream (`Recorders._running`, by provider and stream id) feeds every recording of it
+  (`_Reader.members`). Each recording has its own folder, rows and `recording.json`: a segment is fetched once, written for the
+  first and hard-linked into the others (`Store.link`, a copy where the disk has no hard links). One that joins gets the reader's track
+  list and target durations when it is made, the init segments, and the segments from then on. Each ends at its own `end`,
+  a stop or a delete; the reader ends with its last one. A full disk or a playlist that cannot be read ends them all. A
+  segment whose key lines differ from the recording's last one on that track sets `rotating`. Lock order:
+  `Recorders._lock`, the reader's lock, the store's.
+- The reader's thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
   segments with their key lines, four tracks at a time (`WORKERS`; one request at a time fell behind a real source), starting with the newest 3 and going on by media sequence number. A missing segment
   and a window that moved past what is saved become a discontinuity. So does a protected segment that arrives later
   without both keys on fMP4 (`hls.on_every_device`): it is not fetched and its key lines are not written; clear segments
-  are saved. It asks FastChannels for fresh addresses when a playlist fails or nothing is new for 60 s. It ends at
-  `end` (`done`), on a delete, or `stopped` with a reason (the disk under `store.FLOOR`, 5 GB free; a playlist that
+  are saved. It asks FastChannels for fresh addresses when a playlist fails or nothing is new for 60 s. A recording ends at
+  its `end` (`done`), on a delete, or `stopped` with a reason (the disk under `store.FLOOR`, 5 GB free; a playlist that
   cannot be read). `main.resume_recordings` goes on after a restart.
 - The folder is `recorder.root` (default `/recordings`, the compose mount `RECORDINGS_FOLDER`; no UI sets it). Not a
   writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.
@@ -1455,10 +1464,11 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - The recorder never decrypts, and stores no key or license.
 - No source playlist or segment address is written to disk or logged (the key lines of a saved segment are stored
   verbatim, their URI included).
-- One reader, so one stream on the source, per recording; never an engine or a provider line.
+- One reader, so one stream on the source, per recorded stream, however many recordings it feeds; never an engine or a
+  provider line.
 - A recording's media token is signed with a key of its own.
 - The recorder's give-up limits count clock time, never polls: a segment that does not come is skipped after 300 s
-  (`HOLD`; after the recording's end it is skipped at once, and the track gives up 300 s after the later of the end
+  (`HOLD`; after the end of the reader's last recording it is skipped at once, and the track gives up 300 s after the later of the end
   and the last save), a playlist that cannot be read stops the recording after 300 s (`UNREADABLE_FOR`). A source that does not
   answer is retried until the end.
 - The recorder fetches the source's addresses, redirects included, from public addresses only.

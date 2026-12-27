@@ -141,6 +141,7 @@ class PlaylistTests(PlaybackCase):
         self.text("widevine/master.m3u8", self.pat)
 
     def test_nothing_saved_yet(self):
+        self.next_program()
         self.rec = self.started(self.rae)
         self.app.recorders.store.update(self.rec, systems=["fairplay", "widevine"])
         self.assertEqual(self.call("widevine/master.m3u8", self.rae)[0], 404)
@@ -154,6 +155,7 @@ class PlaylistTests(PlaybackCase):
         self.text("fairplay/v0.m3u8", self.pat)
 
     def test_sound_inside_the_video(self):
+        self.app.recorders.stop(self.rec)   # else the next one joins its reader and has its tracks
         self.source.master = [MUXED, VARIANT, "v.m3u8"]
         self.rec = self.started(self.rae)
         self.poll(self.rec)
@@ -258,6 +260,7 @@ class WhoTests(PlaybackCase):
         self.assertEqual([self.call(p + query)[0] for p in ("widevine/v0.m3u8", "files/v0-1.mp4")], [404, 404])
 
     def test_a_token_is_for_the_tracks_and_files_of_one_recording(self):
+        self.next_program()
         other = self.started(self.rae)
         with remote():
             answers = self.ask_all(None, "?t=" + self.mint())
@@ -288,7 +291,9 @@ class WhoTests(PlaybackCase):
 
     def test_one_recordings_token_on_another(self):
         ours = self.addresses(self.text("widevine/master.m3u8", self.pat))[0].partition("?t=")[2]
+        self.next_program()
         self.rec = self.started(self.rae)
+        self.source.first += 1
         self.poll(self.rec)
         with remote():
             for path in ("files/" + self.file(), "widevine/v0.m3u8"):

@@ -119,6 +119,11 @@ class ByHand(recorder.Recorders):
         pass
 
 
+def reader_of(recorders, rec_id):
+    """The reader that feeds the recording."""
+    return next(reader for reader in recorders._running.values() if rec_id in [member.id for member in reader.members])
+
+
 class RecorderCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -138,14 +143,19 @@ class RecorderCase(unittest.TestCase):
     def make(self, kind=ByHand):
         return kind(self.store, self.source, lambda: {"providers": [PROVIDER]}, fetch=self.source, clock=self.clock)
 
-    def start(self, seconds=600, owner="pat"):
-        return self.recorders.start(owner, CHANNEL, PROVIDER, ENTRY, "s1", self.clock.now + seconds)["id"]
+    def begin(self, seconds=600, owner="pat", program=None):
+        """(the recording, whether it is a new one); program is its start time."""
+        return self.recorders.start(owner, CHANNEL, PROVIDER, ENTRY, "s1", self.clock.now + seconds,
+                                    program and {"start": program, "title": "Program %d" % program})
+
+    def start(self, *args, **more):
+        return self.begin(*args, **more)[0]["id"]
 
     def poll(self, rec_id, slide=0):
         """The source moves on by some segments and the clock with it, then one poll."""
         self.source.first += slide
         self.clock.now += slide * 4
-        return self.recorders._running[rec_id].poll_once()
+        return reader_of(self.recorders, rec_id).poll_once()
 
     def wait(self, rec_id, seconds):
         """The clock goes on by this much, the source does not; one poll."""
@@ -165,6 +175,14 @@ class RecorderCase(unittest.TestCase):
             with open(self.store.path(rec_id, name), "rb") as handle:
                 out.append(handle.read().decode())
         return out
+
+    def masters(self):
+        """How often the source's master playlist was read."""
+        return sum("master.m3u8" in url for url in self.source.requests)
+
+    def state(self, rec_id):
+        rec = self.store.get(rec_id)
+        return rec["state"], rec["reason"]
 
     def gaps(self, rec_id, track="v0"):
         return [row["discontinuity"] for row in self.rows(rec_id, track)]
@@ -273,20 +291,52 @@ class StartTests(RecorderCase):
         self.usage.return_value = Usage(9, 9, store.FLOOR)
         self.start()
 
-    def test_same_owner_and_stream_is_refused(self):
+    def test_a_stopped_recording_is_not_joined(self):
         first = self.start()
-        self.refused("you are already recording this channel")
-        self.start(owner="sam")
         self.recorders.stop(first)
-        self.start()
+        rec, created = self.begin()
+        self.assertEqual((created, rec["id"] != first), (True, True))
 
-    def test_two_starts_at_once_make_one(self):
-        def again(url):
-            self.source.on_fetch = None
-            self.refused("you are already recording this channel")
-        self.source.on_fetch = again
-        self.start()
-        self.assertEqual(len(self.store.all()), 1)
+    def test_two_starts_at_once_read_the_source_once(self):
+        together, answers = threading.Barrier(2), []
+
+        def go(owner):
+            together.wait(5)
+            answers.append(self.begin(owner=owner))
+        threads = [threading.Thread(target=go, args=(owner,)) for owner in ("pat", "sam")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(sorted(created for _, created in answers), [False, True])
+        self.assertEqual((len(self.store.all()), self.source.asked, self.masters()), (1, 1, 1))
+
+    def test_a_start_that_waited_for_a_refused_one_tries_itself(self):
+        inside, go, answers = threading.Event(), threading.Event(), []
+        self.addCleanup(go.set)
+
+        def first_only(url):
+            self.source.broken = set() if inside.is_set() else {"master.m3u8"}
+            if not inside.is_set():
+                inside.set()
+                go.wait(10)
+
+        def begin():
+            try:
+                answers.append(self.begin()[1])
+            except recorder.Refused as error:
+                answers.append(str(error))
+        self.source.on_fetch = first_only
+        threads = [threading.Thread(target=begin) for _ in range(2)]
+        threads[0].start()
+        self.assertTrue(inside.wait(10))
+        threads[1].start()
+        while threads[1].is_alive() and not self.recorders._settled._waiters:
+            threads[1].join(0.01)
+        go.set()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual((answers, len(self.store.all())), ([recorder.UNANSWERED, True], 1))
 
     def test_a_form_it_cannot_read_is_refused(self):
         self.source.extra = "#EXT-X-BYTERANGE:100@0"
@@ -741,10 +791,6 @@ class AddressTests(RecorderCase):
 
 
 class EndTests(RecorderCase):
-    def state(self, rec_id):
-        rec = self.store.get(rec_id)
-        return rec["state"], rec["reason"]
-
     def test_done_at_the_end(self):
         rec_id = self.start(seconds=6)
         self.poll(rec_id)
@@ -837,10 +883,8 @@ class EndTests(RecorderCase):
         self.poll(rec_id)
         self.source.on_fetch = lambda url: "v-106" in url and self.store.delete(rec_id)
         with self.assertNoLogs("coax.recordings", "WARNING"):
-            self.poll(rec_id, 1)
-            self.source.on_fetch = None
-            self.assertIsNone(self.poll(rec_id))
-        self.assertEqual(os.listdir(self.root), [])
+            self.assertIsNone(self.poll(rec_id, 1))
+        self.assertEqual((os.listdir(self.root), self.recorders._running), ([], {}))
 
 
 class ResumeTests(RecorderCase):
@@ -874,12 +918,12 @@ class ResumeTests(RecorderCase):
         self.assertEqual(self.saved(rec_id), ["v-%d.mp4" % n for n in range(103, 110)])
 
     def test_resume_marks_ended_ones_done(self):
-        rec_id, other = self.start(seconds=10), self.start(owner="sam")
+        rec_id, other = self.start(seconds=10, program=1), self.start(program=2)
         self.recorders = self.make()
         self.clock.now += 11
         self.recorders.resume_all()
         self.assertEqual(self.store.get(rec_id)["state"], "done")
-        self.assertEqual(list(self.recorders._running), [other])
+        self.assertEqual([m.id for m in reader_of(self.recorders, other).members], [other])
 
     def test_a_stopped_one_stays_stopped(self):
         rec_id = self.start()
@@ -904,7 +948,7 @@ class StopTests(RecorderCase):
         self.start()
 
 
-class ThreadTests(RecorderCase):
+class ThreadCase(RecorderCase):
     def setUp(self):
         super().setUp()
         self.recorders = self.make(recorder.Recorders)
@@ -914,8 +958,10 @@ class ThreadTests(RecorderCase):
 
     def reader(self, rec_id):
         self.assertTrue(self.fetched.wait(10))
-        return self.recorders._running[rec_id]
+        return reader_of(self.recorders, rec_id)
 
+
+class ThreadTests(ThreadCase):
     def test_stop_ends_the_thread(self):
         rec_id = self.start()
         reader = self.reader(rec_id)
@@ -943,12 +989,342 @@ class ThreadTests(RecorderCase):
         self.source.on_fetch = slow
         rec_id = self.start()
         self.assertTrue(inside.wait(10))
-        reader = self.recorders._running[rec_id]
+        reader = reader_of(self.recorders, rec_id)
         with mock.patch.object(recorder, "STOP_WAIT", 0.01):
             self.recorders.stop(rec_id)
         go.set()
         reader.thread.join(10)
         self.assertEqual((self.rows(rec_id), self.store.get(rec_id)["state"]), ([], "stopped"))
+
+
+class MemberTests(RecorderCase):
+    """Several recordings of one stream, on one reader."""
+
+    def inode(self, rec_id, name):
+        return os.stat(os.path.join(self.root, rec_id, name)).st_ino
+
+    def pair(self, first=600, second=1200):
+        """Two shows on one channel: the first with three segments saved, the second just started."""
+        one = self.start(seconds=first, program=1)
+        self.poll(one)
+        return one, self.start(seconds=second, program=2, owner="sam")
+
+    def test_the_same_program_twice_is_one_recording_with_the_later_end(self):
+        for program in (None, 1):
+            asked, masters = self.source.asked, self.masters()
+            rec, created = self.begin(program=program)
+            self.assertTrue(created)
+            again, created = self.begin(seconds=900, owner="sam", program=program)
+            self.assertEqual((created, again["id"], again["owner"], again["end"]),
+                             (False, rec["id"], "pat", self.clock.now + 900))
+            self.assertEqual(self.begin(seconds=5, program=program)[0]["end"], self.clock.now + 900)   # never earlier
+            self.assertEqual(self.store.get(rec["id"])["end"], self.clock.now + 900)
+            self.assertEqual((self.source.asked - asked, self.masters() - masters), (1, 1))
+            self.recorders.stop(rec["id"])
+
+    def test_a_recording_with_no_program_key_is_one_without_a_program(self):
+        """One made before programs were stored."""
+        rec_id = self.start()
+        rec = self.store.get(rec_id)
+        del rec["program"]
+        store._write_json(os.path.join(self.root, rec_id, "recording.json"), rec)
+        self.assertEqual(self.start(), rec_id)
+        self.assertNotEqual(self.start(program=2), rec_id)
+
+    def test_another_program_joins_the_reader_without_a_source_request(self):
+        one = self.start(program=1)
+        self.poll(one)
+        requests, asked = len(self.source.requests), self.source.asked
+        rec, created = self.begin(program=2, owner="sam")
+        self.assertEqual((created, rec["owner"], len(self.recorders._running)), (True, "sam", 1))
+        self.assertEqual((len(self.source.requests), self.source.asked), (requests, asked))
+        self.assertIs(reader_of(self.recorders, one), reader_of(self.recorders, rec["id"]))
+        self.poll(one, 1)
+        self.assertEqual((self.source.asked, self.masters()), (asked, 2))   # the start's own read, then the reader's
+
+    def test_a_joined_recording_lists_the_tracks_and_targets_at_once(self):
+        self.source.extra = "#EXT-X-TARGETDURATION:6"
+        one, two = self.pair()
+        self.assertEqual(self.store.get(two)["tracks"], self.store.get(one)["tracks"])
+        self.assertEqual([track["target"] for track in self.store.get(two)["tracks"]], [6, 6])
+
+    def test_one_that_joins_before_the_first_poll_is_like_the_first(self):
+        one, two = self.start(program=1), self.start(program=2)
+        self.poll(one)
+        self.assertEqual(self.store.get(two)["tracks"], self.store.get(one)["tracks"])
+        self.assertEqual(self.rows(two), self.rows(one))
+        self.assertEqual(len(self.rows(two)), 3)
+
+    def test_a_joined_recording_starts_at_its_own_first_segment(self):
+        one, two = self.pair()
+        self.poll(one, 2)
+        for track in ("v0", "a0"):
+            self.assertEqual(self.saved(two, track), ["%s-%d.mp4" % (track[0], n) for n in (106, 107)])
+            self.assertEqual(self.gaps(two, track), [False, False])
+            self.assertEqual(len(self.rows(one, track)), 5)
+        with open(self.store.path(two, self.rows(two)[0]["map"]), "rb") as handle:
+            self.assertEqual(handle.read(), init(b"\x11"))
+        rec = self.store.get(two)
+        self.assertEqual((rec["systems"], rec["key_ids"]), (["fairplay", "widevine"], ["11" * 16]))
+        self.assertEqual(sum("v-init-" in url for url in self.source.requests), 1)
+
+    def test_a_segment_is_one_file_in_both_recordings(self):
+        one, two = self.pair()
+        self.poll(one, 1)
+        row = self.rows(two)[0]
+        self.assertEqual(row, self.rows(one)[-1])
+        for name in (row["file"], row["map"]):
+            self.assertEqual(self.inode(one, name), self.inode(two, name))
+        self.assertEqual(sum("v-106" in url for url in self.source.requests), 1)
+
+    def test_without_hard_links_the_segment_is_copied(self):
+        one, two = self.pair()
+        with mock.patch("os.link", side_effect=OSError("not here")):
+            self.poll(one, 1)
+        row = self.rows(two)[0]
+        self.assertNotEqual(self.inode(one, row["file"]), self.inode(two, row["file"]))
+        self.assertEqual((self.saved(one)[-1], self.saved(two)), ("v-106.mp4", ["v-106.mp4"]))
+
+    def test_the_first_ends_on_time_and_the_second_goes_on(self):
+        one, two = self.pair(first=8)
+        self.assertEqual(self.poll(one, 1), 4.0)
+        reader = reader_of(self.recorders, two)
+        self.poll(one, 1)
+        self.assertEqual((self.state(one), self.state(two)), (("done", ""), ("recording", "")))
+        self.assertEqual(self.store.get(one)["duration"], sum(row["duration"] for row in self.rows(one)))
+        self.poll(two, 3)
+        self.assertEqual((self.saved(one)[-1], self.saved(two)),
+                         ("v-107.mp4", ["v-%d.mp4" % n for n in range(106, 111)]))
+        self.assertEqual((reader.stopped.is_set(), list(self.recorders._running.values())), (False, [reader]))
+        self.assertIsNone(self.poll(two, 400))
+        self.assertEqual((self.state(two), self.recorders._running), (("done", ""), {}))
+
+    def test_the_wait_is_until_the_next_end(self):
+        one, two = self.pair(first=6)
+        self.assertEqual(self.poll(two, 1), 2.0)
+
+    def test_an_outage_at_the_first_end_ends_only_the_first(self):
+        one, two = self.pair(first=4)
+        self.source.on_fetch = mock.Mock(side_effect=RuntimeError("x"))
+        self.assertEqual(self.poll(two, 1), recorder.POLL)
+        self.assertEqual((self.state(one), self.state(two)), (("done", ""), ("recording", "")))
+
+    def test_a_backlog_at_the_first_end_is_saved_for_the_first(self):
+        one, two = self.pair(first=30 * 4)
+        self.source.count = 46
+        self.clock.now += 40 * 4
+        self.assertEqual(self.poll(two), 0)
+        self.assertEqual(self.state(one)[0], "recording")
+        while self.poll(two) == 0:
+            pass
+        self.assertEqual(self.state(one)[0], "done")
+        self.assertEqual(self.saved(one)[-1], "v-135.mp4")   # the last that begins before its end
+        self.assertEqual(self.saved(two)[-1], "v-145.mp4")
+
+    def test_an_end_moved_while_the_last_poll_runs_is_kept(self):
+        rec_id = self.start(seconds=4)
+        self.poll(rec_id)
+
+        def later(url):
+            self.source.on_fetch = None
+            self.assertFalse(self.begin(seconds=100)[1])
+        self.source.on_fetch = later
+        self.assertIsNotNone(self.poll(rec_id, 1))
+        self.assertEqual(self.state(rec_id)[0], "recording")
+        self.poll(rec_id, 2)
+        self.assertEqual((self.saved(rec_id)[-1], self.gaps(rec_id)), ("v-108.mp4", [False] * 6))
+
+    def test_stopping_one_keeps_the_other_recording(self):
+        for stopped in (0, 1):
+            pair = self.pair()
+            gone, kept = pair[stopped], pair[1 - stopped]
+            self.poll(kept, 1)
+            reader = reader_of(self.recorders, kept)
+            self.recorders.stop(gone)
+            rows = self.rows(gone)
+            self.poll(kept, 1)
+            self.assertEqual((self.state(gone), self.rows(gone)), (("stopped", ""), rows))
+            self.assertFalse(reader.stopped.is_set())
+            self.assertEqual((self.state(kept)[0], self.gaps(kept)), ("recording", [False] * len(self.rows(kept))))
+            self.assertEqual(len(self.rows(kept)), 2 if kept == pair[1] else 5)
+            self.recorders.stop(kept)
+            self.assertTrue(reader.stopped.is_set())
+            self.assertEqual(self.recorders._running, {})
+
+    def test_one_that_joins_as_the_first_stops_has_its_init_segment(self):
+        one, two = self.pair()
+        self.recorders.stop(one)
+        self.store.delete(one)
+        self.poll(two, 1)
+        self.assertEqual((self.saved(two), self.gaps(two)), (["v-106.mp4"], [False]))
+        self.assertTrue(os.path.exists(self.store.path(two, self.rows(two)[0]["map"])))
+
+    def test_deleting_one_mid_poll_keeps_the_other_whole(self):
+        for deleted in (0, 1):
+            pair = self.pair()
+            gone, kept = pair[deleted], pair[1 - deleted]
+            self.source.on_fetch = lambda url: "-107" in url and self.store.delete(gone)
+            self.source.count, self.source.first = 6, 102
+            with self.assertNoLogs("coax.recordings", "WARNING"):
+                self.poll(kept)
+                self.source.on_fetch = None
+                self.poll(kept, 1)
+            self.assertEqual(self.saved(kept)[-3:], ["v-106.mp4", "v-107.mp4", "v-108.mp4"])
+            self.assertEqual((self.gaps(kept), os.listdir(self.root)), ([False] * len(self.rows(kept)), [kept]))
+            self.recorders.stop(kept)
+            self.store.delete(kept)
+            self.source.first = 100
+
+    def test_the_first_deleted_between_two_files_leaves_the_second_its_own(self):
+        one, two = self.pair()
+        link = self.store.link
+
+        def deleted_first(from_id, to_id, name):
+            self.store.delete(from_id)
+            link(from_id, to_id, name)
+        with mock.patch.object(self.store, "link", deleted_first), self.assertNoLogs("coax.recordings", "WARNING"):
+            self.poll(two, 1)
+        self.assertEqual((self.saved(two), self.saved(two, "a0"), os.listdir(self.root)),
+                         (["v-106.mp4"], ["a-106.mp4"], [two]))
+        self.assertTrue(os.path.exists(self.store.path(two, self.rows(two)[0]["map"])))
+
+    def test_a_row_that_fails_for_one_is_not_doubled_for_the_other(self):
+        one, two = self.pair()
+        append, failed = self.store.append, []
+
+        def once(rec_id, track_id, row):
+            if (rec_id, track_id) == (two, "v0") and not failed:
+                failed.append(row)
+                raise OSError("x")
+            append(rec_id, track_id, row)
+        with mock.patch.object(self.store, "append", once):
+            self.poll(two, 1)
+            self.poll(two)
+        self.assertEqual(self.saved(one), ["v-%d.mp4" % n for n in range(103, 107)])
+        self.assertEqual((self.saved(two), self.gaps(one) + self.gaps(two)), (["v-106.mp4"], [False] * 5))
+
+    def test_one_whose_file_cannot_be_read_does_not_hold_up_the_other(self):
+        one, two = self.pair()
+        path = os.path.join(self.root, one, "recording.json")
+        with open(path, encoding="utf-8") as handle:
+            whole = handle.read()
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("{")
+        with self.assertLogs("coax.recordings", "WARNING"):
+            self.assertEqual(self.poll(two, 1), recorder.POLL)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(whole)
+        self.poll(two, 1)
+        self.assertEqual((len(self.rows(one)), len(self.rows(two))), (5, 2))
+
+    def test_a_full_disk_and_an_unreadable_form_end_both(self):
+        one, two = self.pair()
+        self.usage.return_value = Usage(9, 9, 0)
+        self.assertIsNone(self.poll(two, 1))
+        self.assertEqual({self.state(one), self.state(two)}, {("stopped", recorder.FULL)})
+        self.usage.return_value = Usage(9, 0, 1 << 40)
+        one, two = self.pair()
+        self.source.extra = "#EXT-X-BYTERANGE:100@0"
+        self.poll(two)
+        self.assertIsNone(self.wait(two, recorder.UNREADABLE_FOR))
+        self.assertEqual({self.state(one), self.state(two)}, {("stopped", recorder.UNREADABLE)})
+        self.assertEqual(self.recorders._running, {})
+
+    def test_a_restart_puts_both_back_on_one_reader(self):
+        one, two = self.pair()
+        self.poll(two, 1)
+        self.recorders.close()
+        rows = self.store.rows(one, "v0")
+        with open(os.path.join(self.root, one, "v0.jsonl"), "w", encoding="utf-8") as handle:   # its last row was lost
+            handle.write("".join(store.json.dumps(row) + "\n" for row in rows[:-1]))
+        self.recorders = self.make()
+        self.recorders.resume_all()
+        self.recorders.resume_all()
+        self.assertEqual(len(self.recorders._running), 1)
+        self.assertIs(reader_of(self.recorders, one), reader_of(self.recorders, two))
+        asked = self.source.asked
+        self.poll(two, 1)
+        self.assertEqual(self.source.asked, asked + 1)
+        self.assertEqual((self.saved(two), self.gaps(two)), (["v-106.mp4", "v-107.mp4"], [False, False]))
+        self.assertEqual((self.saved(one)[-2:], self.gaps(one)), (["v-105.mp4", "v-107.mp4"], [False] * 3 + [True]))
+        self.assertEqual((self.saved(one, "a0")[-1], self.gaps(one, "a0")), ("a-107.mp4", [False] * 5))
+
+    def test_a_start_before_the_resume_goes_on_with_what_is_there(self):
+        one = self.start(program=1)
+        self.poll(one)
+        self.recorders.close()
+        self.recorders = self.make()
+        requests = len(self.source.requests)
+        two = self.start(program=2)
+        self.assertEqual((self.start(program=1), len(self.source.requests)), (one, requests))
+        self.recorders.resume_all()
+        self.assertEqual(len(self.recorders._running), 1)
+        self.poll(one, 1)
+        self.assertEqual((len(self.rows(one)), len(self.rows(two))), (4, 1))
+
+    def test_a_key_change_marks_it_rotating(self):
+        one, two = self.pair()
+        self.source.keys = {107: both("two")}
+        self.poll(one, 1)
+        self.assertNotIn("rotating", self.store.get(one))
+        self.recorders.close()
+        self.recorders = self.make()   # the keys of its last segment are read back
+        self.recorders.resume_all()
+        self.poll(one, 1)
+        self.assertIs(self.store.get(one)["rotating"], True)
+        three = self.start(program=3)
+        self.poll(three, 1)
+        self.assertNotIn("rotating", self.store.get(three))   # one key as far as it goes
+
+    def test_a_join_after_the_last_recording_was_deleted_is_not_lost(self):
+        one = self.start(program=1)
+        self.poll(one)
+        reader, joined = reader_of(self.recorders, one), []
+        self.store.delete(one)
+        retire = self.recorders._retire
+
+        def late(reader):
+            if not joined:
+                joined.append(self.start(program=2))
+            return retire(reader)
+        with mock.patch.object(self.recorders, "_retire", late):
+            self.assertEqual(reader.poll_once(), 0)
+        self.poll(joined[0], 1)
+        self.assertEqual(self.saved(joined[0]), ["v-106.mp4"])
+
+
+class MemberThreadTests(ThreadCase):
+    def test_one_thread_until_the_last_is_stopped(self):
+        one = self.start(program=1)
+        thread = self.reader(one).thread
+        two = self.start(program=2)
+        self.assertIs(reader_of(self.recorders, two).thread, thread)
+        self.recorders.stop(one)
+        self.assertTrue(thread.is_alive())
+        self.recorders.stop(two)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.recorders._running, {})
+
+    def test_a_start_after_a_stop_is_not_ended_by_the_old_thread(self):
+        go, inside = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def slow(url):
+            if "v-103" in url and not inside.is_set():
+                inside.set()
+                go.wait(10)
+        self.source.on_fetch = slow
+        one = self.start()
+        self.assertTrue(inside.wait(10))
+        old = reader_of(self.recorders, one)
+        with mock.patch.object(recorder, "STOP_WAIT", 0.01):
+            self.recorders.stop(one)
+        two = self.start()
+        go.set()
+        old.thread.join(10)
+        self.assertFalse(old.thread.is_alive())
+        self.assertIsNot(reader_of(self.recorders, two), old)
+        self.assertEqual(self.rows(one), [])
 
 
 class FetchTests(unittest.TestCase):
