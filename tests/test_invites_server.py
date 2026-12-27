@@ -65,6 +65,15 @@ class InvitesServerTests(InviteCase):
         self.assertEqual(self.request("PUT", "/api/users/default/role", {"role": "viewer"})[0], 200)
         self.assertEqual(len(self.app.invites.list()), 1)   # the default user never ends one
 
+    def test_neither_route_takes_an_address_list(self):
+        for bad in ("x,sam@example.com", "a@b;c", "<svg/onload=alert(1)>@x"):
+            for method, path, body in (("POST", "/api/invites", {"email": bad, "grants": {"lineups": "all"}}),
+                                       ("PUT", "/client/v1/me", {"email": bad})):
+                self.assertEqual(self.ask(method, path, body),
+                                 (400, {"error": "That is not an email address."}), (path, bad))
+        self.assertEqual(self.ask("PUT", "/client/v1/me", {"email": "ann@example.com"}),
+                         (200, {"email": "ann@example.com"}))
+
     def test_a_manager_and_a_viewer_cannot(self):
         for role in ("manager", "viewer"):
             self.users.add(role, PASSWORD, role)

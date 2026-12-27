@@ -25,6 +25,12 @@ class UsersTest(unittest.TestCase):
         with open(self.users.path) as handle:
             return json.load(handle)
 
+    def test_an_address_is_one_recipient(self):
+        for bad in ("x,sam@example.com", "a@b;c", "<svg/onload=alert(1)>@x", "a@b.co(x)", '"a"@b.co', "a b@c.co"):
+            with self.assertRaisesRegex(ValueError, "^That is not an email address.$", msg=bad):
+                auth.Users._check_email(bad)
+        self.assertEqual(auth.Users._check_email(" sam+tv.o'b@ex-ample.co.uk "), "sam+tv.o'b@ex-ample.co.uk")
+
     def test_add_takes_grants_and_an_email_in_one_write(self):
         self.users.add("Admin", PW)
         with mock.patch.object(auth, "_save", wraps=auth._save) as save:

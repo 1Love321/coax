@@ -5,7 +5,6 @@ Not in backups: a restore must not bring back a revoked link.
 import hashlib
 import hmac
 import os
-import re
 import secrets
 import threading
 import time
@@ -71,11 +70,7 @@ class Invites:
             raise ValueError("That is not a role.")
         if not isinstance(name_hint, str) or len(name_hint) > 64:
             raise ValueError("A name is at most 64 characters.")
-        if not isinstance(email, str):
-            raise ValueError("An email address is text.")
-        email = email.strip()   # the check of auth.Users.set_email
-        if email and (len(email) > 254 or not email.isprintable() or not re.fullmatch(r"[^@\s]+@[^@\s]+", email)):
-            raise ValueError("That is not an email address.")
+        email = auth.Users._check_email(email)
         now = time.time() if now is None else now
         code = secrets.token_urlsafe(32)
         row = {"id": secrets.token_hex(6), "name_hint": name_hint, "email": email, "role": role, "grants": grants,

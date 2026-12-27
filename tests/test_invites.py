@@ -41,7 +41,8 @@ class InvitesTest(unittest.TestCase):
         self.assertEqual(json.loads(self.read()), {})
 
     def test_bad_input_is_refused(self):
-        for bad in ({"role": "owner"}, {"name_hint": "x" * 65}, {"name_hint": None}, {"email": "sam"}, {"email": 3}):
+        for bad in ({"role": "owner"}, {"name_hint": "x" * 65}, {"name_hint": None}, {"email": "sam"}, {"email": 3},
+                    {"email": "x,sam@example.com"}, {"email": "a@b;c"}, {"email": "<svg/onload=alert(1)>@x"}):
             with self.assertRaises(ValueError, msg=bad):
                 self.inv.make("u_1", **bad)
         self.assertEqual(self.inv.list(), [])

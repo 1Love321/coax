@@ -48,7 +48,8 @@ def send(cfg, to, subject, body, timeout=15):
             server.starttls(context=context)
         if cfg.get("user"):
             server.login(cfg["user"], cfg.get("password", ""))
-        server.send_message(message)
+        if server.send_message(message, to_addrs=[to]):   # one recipient, whatever the header parser reads
+            raise MailError("The mail server refused the address to send to.")
     except MailError:
         raise
     except smtplib.SMTPAuthenticationError:

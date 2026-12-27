@@ -22,6 +22,7 @@ BLOCK = {"host": "smtp.example.com", "port": 587, "user": "coax-sender", "passwo
 class FakeSMTP:
     """Stands for smtplib.SMTP and SMTP_SSL: records what was asked of it."""
     log, starttls_offered, failure, contexts, quit_failure = [], True, None, [], None
+    envelopes, refused = [], {}
 
     def __init__(self, host, port, timeout=None, context=None):
         self.ssl = context is not None
@@ -58,8 +59,10 @@ class FakeSMTP:
         if self.failure:
             raise self.failure
 
-    def send_message(self, message):
+    def send_message(self, message, from_addr=None, to_addrs=None):
+        self.envelopes.append(to_addrs)
         self.log.append(("send", message["From"], message["To"], message["Subject"], message.get_content()))
+        return self.refused
 
 
 class FakeSMTP_SSL(FakeSMTP):
@@ -70,6 +73,7 @@ class Faked(unittest.TestCase):
     def fake(self, offered=True, failure=None):
         FakeSMTP.log, FakeSMTP.contexts = [], []
         FakeSMTP.starttls_offered, FakeSMTP.failure, FakeSMTP.quit_failure = offered, failure, None
+        FakeSMTP.envelopes, FakeSMTP.refused = [], {}
         for name, cls in (("SMTP", FakeSMTP), ("SMTP_SSL", FakeSMTP_SSL)):
             patch = mock.patch.object(smtplib, name, cls)
             patch.start()
@@ -99,6 +103,14 @@ class SendTests(Faked):
         with self.assertRaisesRegex(mail.MailError, "^The mail server offers no encryption.$"):
             mail.send(BLOCK, "sam@example.com", "Hi", "Hello")
         self.assertEqual([step[0] for step in log], ["connect", "ehlo"])
+
+    def test_the_envelope_has_exactly_one_recipient(self):
+        self.fake()
+        mail.send(BLOCK, "sam@example.com", "Hi", "Hello")
+        self.assertEqual(FakeSMTP.envelopes, [["sam@example.com"]])
+        FakeSMTP.refused = {"sam@example.com": (550, SECRET.encode())}
+        with self.assertRaisesRegex(mail.MailError, "^The mail server refused the address to send to.$"):
+            mail.send(BLOCK, "sam@example.com", "Hi", "Hello")
 
     def test_no_user_no_login(self):
         log = self.fake()
@@ -180,7 +192,7 @@ class ServerMailTests(ApiTestCase, Faked):
 
     def test_a_bad_from_address_is_not_saved(self):
         self.put(BLOCK)
-        for sender in ('"', "<>", "a@b.co, c@d.co", 5):
+        for sender in ('"', "<>", "a@b.co, c@d.co", "x,sam@example.com", "a@b;c", "<svg/onload=alert(1)>@x", 5):
             status, answer = self.put({"sender": sender})
             self.assertEqual(status, 400, sender)
             self.assertIn("email address", answer["error"])
