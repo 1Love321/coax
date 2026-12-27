@@ -72,6 +72,7 @@ class Output:
 
     def __init__(self, proc):
         self.proc, self.times, self.sound, self.types, self.log = proc, [], [], set(), []
+        self.ads = 0            # pictures marked as an ad's, see admarks.py
         self.kbps = None        # what the viewer's connection carries
         threading.Thread(target=self.read, daemon=True).start()
         threading.Thread(target=lambda: self.log.extend(x.decode() for x in proc.stderr), daemon=True).start()
@@ -83,6 +84,7 @@ class Output:
             body = p[4 + (p[4] + 1 if p[3] & 32 else 0):]
             if not p[1] & 64:
                 continue
+            self.ads += b'{"ad":' in body
             if body[:3] == b"\0\0\1" and 192 <= body[3] <= 239 and body[7] & 128:
                 q = body[9:14]
                 (self.times if body[3] > 223 else self.sound).append(((q[0] >> 1 & 7) << 30 | q[1] << 22 | q[2] >> 1 << 15 | q[3] << 7 | q[4] >> 1) / 90000)
@@ -188,7 +190,7 @@ class LimitInTheEnginesTest(unittest.TestCase):
         """Limited from the start: the hub ends a passthrough one, whose format it cannot know."""
         self.play("hlsloop", "fmp4/live.m3u8", "0:1000")
 
-    def cut(self, path):
+    def cut(self, path, between=lambda: None):
         """A passthrough engine stopped inside a segment, then another: the seconds of picture and of sound missing between."""
         Feed.begun = time.monotonic()
         state = lambda: [f for f in glob.glob("/tmp/hlsloop-*.json") if self.mine(f)]
@@ -201,11 +203,23 @@ class LimitInTheEnginesTest(unittest.TestCase):
         old.proc.wait(10)
         self.assertTrue(0.3 < part()[1] / size < 0.9)
         time.sleep(0.3)
+        between()
         new = self.engine("hlsloop", self.base + path, COAX_RESTART="1")
         new.wait(lambda: len(new.times) > 90 and len(new.sound) > 9)
+        self.new = new
         for a, b in ((old.times, new.times), (old.sound, new.sound)):
             self.assertEqual(a + b, sorted(a + b))         # no time ever steps back
         return new.times[0] - old.times[-1], new.sound[0] - old.sound[-1]
+
+    def test_passthrough_cut_inside_a_segment_of_an_ad(self):
+        """The tag that opened the break has left the playlist when the second engine starts."""
+        plain, ad = (os.path.join(self.dir, "ts", name) for name in ("live.m3u8", "ad.m3u8"))
+        with open(plain) as f, open(ad, "w") as out:
+            out.write(f.read().replace("#EXTINF", "#EXT-X-CUE-OUT:300\n#EXTINF", 1))
+        picture, sound = self.cut("ts/ad.m3u8", lambda: shutil.copy(plain, ad))
+        self.assertLess(sound, 0.5)
+        self.assertLess(picture, 2.2)
+        self.assertGreater(self.new.ads, 1)
 
     def test_passthrough_cut_inside_a_segment(self):
         self.assertLess(max(self.cut("fmp4/live.m3u8")), 2.5)       # from the next segment, of 2 s; sound comes in lumps of 0.3 s

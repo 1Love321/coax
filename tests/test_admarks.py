@@ -164,6 +164,26 @@ class PlaylistTests(unittest.TestCase):
         self.read(text.replace(out, out + "\n" + ended), m)
         self.assertEqual([len(m.of[n]) for n in range(5)], [1, 1, 0, 0, 0])
 
+    def test_the_ads_of_a_break_count_as_one(self):
+        ads = "".join('#EXT-X-DATERANGE:ID="%d",START-DATE="2026-12-27T19:12:%02d.000Z",DURATION=%s,SCTE35-OUT=0xFC30\n' % (i, at, length)
+                      for i, at, length in ((1, 6, 6), (2, 12, 11.5), (3, 24, 6), (4, 40, 5)))
+        m, _ = self.read("#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00.000Z\n" + ads + "a\nb\nc\nd\ne\nf")
+        self.assertEqual([[round(a[1]) for a in m.of[n]] for n in range(6)], [[], [24], [18], [12], [6], []])
+        m = admarks.Marks()
+        m.put(tables() + cue(12, 8, ident=1) + cue(20, 30, ident=2) + cue(55, 9, ident=3))
+        got = marks(m.put(b"".join(picture(t) for t in (10, 12, 20, 49, 51))))
+        self.assertEqual([x and x["left"] for x in got], [None, 38.0, 30.0, 1.0, None])
+
+    def test_a_restarted_engine_marks_the_same_after_the_tag_is_gone(self):
+        m, _ = self.read("a\n#EXT-X-CUE-OUT:30\nb\nc")
+        again = admarks.Marks(json.loads(json.dumps(m.keep())))
+        video = tables() + picture(100) + picture(103)
+        self.assertEqual(again.put(video, 2), m.put(video, 2))
+        lines = ["#EXTINF:6,", "c", "#EXTINF:6,", "d"]
+        for x in (m, again):
+            x.playlist(lines, [{"n": 2, "d": 6.0}, {"n": 3, "d": 6.0}])
+        self.assertEqual(marks(again.put(video, 3))[0]["left"], 18.0)
+
     def test_a_date_range_that_is_no_break_marks_nothing(self):
         text = ('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n#EXT-X-DATERANGE:ID="x",START-DATE="2026-12-27T19:12:00Z",'
                 "DURATION=60,SCTE35-CMD=0xFC30\na")
@@ -181,6 +201,17 @@ class RealVideoTests(unittest.TestCase):
         r = subprocess.run(["ffmpeg", "-hide_banner", "-v", "warning", "-y", *args], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stderr
+
+    def test_a_broadcast_without_idr_pictures_is_marked_at_each_keyframe(self):
+        with tempfile.TemporaryDirectory() as d:
+            clean = str(Path(d) / "a.ts")
+            self.run_ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=6", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2",
+                        "-g", "30", "-x264-params", "open-gop=1:keyint=30:min-keyint=30:scenecut=0", "-pix_fmt", "yuv420p", clean)
+            data = Path(clean).read_bytes()
+            self.assertLess(data.count(b"\0\0\1\x65"), 3)
+            m = admarks.Marks()
+            m.of = {0: [(0.0, 60.0, "x")]}
+            self.assertEqual(sum(1 for x in marks(m.put(data, 0)) if x), 6)
 
     def test_marked_video_plays_as_before_and_keeps_its_marks_through_a_copy(self):
         with tempfile.TemporaryDirectory() as d:

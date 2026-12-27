@@ -2,7 +2,7 @@
 
 Announced are ads in the HLS playlist (EXT-X-CUE-OUT and its kin, EXT-X-DATERANGE with SCTE35-OUT) and in the SCTE 35
 track of MPEG-TS. The mark is an H.264 SEI message (user data unregistered) with the UUID below and {"ad": id, "left":
-seconds to the ad's end, absent while that is not known} on every keyframe in an ad; a keyframe without one is in no ad.
+seconds to the end of the ads, absent while that is not known} on every keyframe in an ad; a keyframe without one is in no ad.
 The DRM bridge (fastchannels-wv-bridge, "Ad marks" in its README) writes the same one: it is a contract with the players.
 A mark sits on its picture, so no clock is needed, and players that do not know it ignore it. A transcode loses it.
 """
@@ -78,6 +78,14 @@ def _date(text):
     return datetime.fromisoformat(text.strip().strip('"').replace("Z", "+00:00")).timestamp()
 
 
+def _until(end, ads):
+    """The end of the last ad that follows at once, so that a break of several ads is one. ads: (start, end) of each."""
+    for start, stop in sorted(ads):
+        if start <= end + 1 and stop > end:
+            end = stop
+    return end
+
+
 def _number(text):
     try:
         return max(float(text), 0.0) or None
@@ -88,7 +96,7 @@ def _number(text):
 class Marks:
     """The ads of one stream. playlist() for each HLS playlist read, put() for each piece of video, in their order."""
 
-    def __init__(self):
+    def __init__(self, kept=None):
         self.of = {}            # segment number: its ads as (seconds after its start, seconds to the ad's end or None, id)
         self.last = None        # the newest segment number read
         self.open = None        # the ad cue tags opened: [id, seconds left or None, seconds so far]
@@ -96,6 +104,13 @@ class Marks:
         self.pmt = self.video = self.cues = None      # PIDs
         self.parts = {}
         self.now = None
+        if kept:
+            of, self.last, self.open = kept
+            self.of = {int(n): a for n, a in of.items()}
+
+    def keep(self):
+        """What a restarted engine goes on with: the tag that opened a break may have left the playlist by then."""
+        return [dict(self.of), self.last, self.open]
 
     # --- the playlist ---
 
@@ -130,6 +145,7 @@ class Marks:
                 rows.append((q, tags, date))
                 tags, date = [], None if date is None else date + q["d"]
         outs = [(r["start"], r["length"], i.strip('"')) for i, r in ranges.items() if r.get("out") and "start" in r]
+        spans = [(start, start + length) for start, length, _ in outs if length]
         for q, tags, date in rows:
             n = q["n"]
             if self.last is None or n > self.last:
@@ -138,7 +154,7 @@ class Marks:
             # Read each time: the end of an ad can come after its first segments.
             if date is not None and n in self.of:
                 self.of[n] = [a for a in self.of[n] if a[3:]] + [
-                    (start - date, None if length is None else start - date + length, i) for start, length, i in outs
+                    (start - date, None if length is None else _until(start + length, spans) - date, i) for start, length, i in outs
                     if start < date + q["d"] and date < start + (length or MOST)]
         first = segs[0]["n"] if segs else 0
         self.of = {n: a for n, a in self.of.items() if n >= first}
@@ -233,9 +249,10 @@ class Marks:
     def _ad(self, at, since, given):
         """(id, seconds left or None) of the ad a picture is in: the one that goes on longest."""
         found = [(a[2], None if a[1] is None else a[1] - since) for a in given if a[0] <= since + 0.1]
+        spans = [(_since(a[0], at), _since(a[1], at)) for a in self.ads if a[1] is not None]
         for start, end, ident, _ in self.ads:
             if _since(at, start) >= -0.1 and (end is not None or _since(at, start) < MOST):
-                found.append((ident, None if end is None else _since(end, at)))
+                found.append((ident, None if end is None else _until(_since(end, at), spans)))
         self.ads = [a for a in self.ads if (_since(at, a[0]) < MOST if a[1] is None else _since(at, a[1]) < 60)]
         found = [f for f in found if f[1] is None or f[1] > 0.1]
         return max(found, key=lambda f: f[1] or 0.0, default=None)
