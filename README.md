@@ -2817,7 +2817,15 @@ stream through WARP uses your upload at home and keeps to the quality limits in 
 direct route. WARP usually leaves from your own region, so it does not make a source think you are in another country.
 
 A play straight from the source uses no provider line and has no reserve or failover. The Status
-page shows it as *direct (DRM)* until 2 minutes after its last key.
+page shows it as *direct (DRM)*.
+
+**What an app reports.** While something plays, coax's apps tell your coax server every 30 seconds, and at each change, what
+it is, how far it is, and how well it plays: picture size, bitrate, buffer, measured speed, stalls, dropped frames and errors.
+The names are those of CMCD, the industry's standard for player figures. The Status page shows it with the account and the
+device, for encrypted and other channels alike and for recordings. A play leaves the page when the app says it is over, or
+after 90 seconds without a report. The figures go only to your coax server, are kept only while the play is on, and never
+make coax switch a stream. A figure the player does not know is left out. An app that does not report yet shows a play
+straight from the source until 2 minutes after its last key.
 
 ## GPU transcoding
 

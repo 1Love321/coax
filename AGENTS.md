@@ -33,6 +33,7 @@ app/
                      "Client API"
   pvr.py             the lineups, channels (with every way to play each) and EPG /client/v1 answers with
   renditions.py      a direct HLS channel's separate audio and subtitle tracks, read through coax for a signed-in device
+  playing.py         /client/v1/playing: what coax's own apps say they play, and how well, for Status
   drmrelay.py        /client/v1/drm: a FastChannels channel's manifest, certificate and keys for coax's own apps
   recordings/        recordings of protected channels (/client/v1/recordings), saved encrypted; see "Client API"
     hls.py           reads a source playlist and builds coax's own for one key system; no I/O
@@ -1212,7 +1213,14 @@ Stream ids, URLs and credentials never reach the browser.
   Widevine stream is kept under `widevine` in its entry: both are named, FairPlay first, unless FastChannels serves that
   manifest itself as HLS (`manifest_own`; by its code Amazon's and Hulu's Widevine). This does not wait for FairPlay's own
   manifest check: FastChannels names FairPlay for a whole source, and answers 503 for a channel that has none.
-  No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key.
+  No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key, for an app that
+  reports nothing: a report takes that row away (`Relay.forget`).
+- `POST /client/v1/playing` (`app/playing.py`, `server.h_client_playing`): an app's report of its play every `playing.EVERY`
+  seconds (`capabilities.playing`) and at each change, in CMCD version 2 names. In memory only, gone 90 seconds after the last
+  one (`PLAY_FOR`); an ended play stays unlisted that long, so a late report does not bring it back. A wrong figure is dropped,
+  never the report. `playing.join` puts the play of a clear channel on the viewer at its address (`clients[].app`), or adds a
+  viewer to the channel's session (HLS players share one); protected ones and recordings are rows of `drm_plays`. The program
+  is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
 - The log has one line for each step of a protected play (`_drm_step`: manifest, certificate, license), with the channel,
   or the id of the recording, the viewer's address and app (`_log_viewer`: the name and kind the device signed in with, else
   its User-Agent), and why one failed. A report leaves out the device's name. A name goes in without a URL or a login
