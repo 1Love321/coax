@@ -112,22 +112,28 @@ class Store:
 
     def reown(self, mapping: dict) -> int:
         """Moves owners and resume points from account names (casefolded keys, "" for no sign-in) to user ids. The
-        number of recordings that changed owner. One that cannot be written keeps its names and is logged."""
-        changed = 0
+        number of recordings that changed owner. OSError, after trying all of them, when one could not be moved."""
+        changed, failed = 0, 0
         with self._lock:
-            for recording in self.all():
-                rec_id, owner = recording["id"], recording["owner"].casefold()
+            for rec_id in os.listdir(self.root):   # not all(): it passes over what it cannot read
                 try:
+                    recording = self.get(rec_id)
+                    if not recording:
+                        continue
                     folder = self._require(rec_id)
                     positions = self._positions(folder)
                     moved = {mapping.get(user.casefold(), user): at for user, at in positions.items()}
                     if moved != positions:
                         _write_json(os.path.join(folder, "positions.json"), moved)
+                    owner = recording["owner"].casefold()
                     if owner in mapping:
                         self.update(rec_id, owner=mapping[owner])
                         changed += 1
                 except (OSError, ValueError) as error:
+                    failed += 1
                     log.warning("cannot change the owner of recording %s: %s", rec_id, type(error).__name__)
+        if failed:
+            raise OSError("%d recordings keep their old owner until the next start" % failed)
         return changed
 
     def refuse(self, rec_id: str, user: str, now: float):

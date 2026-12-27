@@ -572,15 +572,30 @@ class Users:
 
 
 def migrate(data_dir, home_admin, reown=None):
-    """Rewrites files from before users had ids, once, before the server listens. True when it did.
+    """Rewrites files from before users had ids and a default user, before the server listens. True when it changed
+    anything.
 
-    users-migrating.json keeps the ids until users.json is saved, last, so a run cut short finishes with the same ones.
-    reown(mapping) moves what else is keyed by account name: {name casefolded, "" for no sign-in: user id}."""
+    users-migrating.json keeps the ids until users.json is saved, so a run cut short finishes with the same ones.
+    reown(mapping) moves what else is keyed by account name: {name casefolded, "" for no sign-in: user id}. It returns
+    False when it could not look; then, and when it raises, the file stays and later starts call only reown again."""
     obj = Users(data_dir)
     marker = os.path.join(data_dir, "users-migrating.json")
     users = obj._all()
-    if not users or not (os.path.exists(marker) or any(not u.get("id") for u in users)):
-        return False   # no users includes an unreadable users.json: going on would drop every device
+    if not users and not obj.none_made():
+        return False   # an unreadable users.json: going on would drop every device
+    rewrite = not any(u.get("default") for u in users) or any(not u.get("id") for u in users)
+    if rewrite:
+        _rewrite(obj, users, marker, home_admin)
+    mapping = _load(marker, {}).get("reown")
+    if not mapping or reown and reown(mapping) is False:
+        return rewrite
+    os.remove(marker)
+    return True
+
+
+def _rewrite(obj, users, marker, home_admin):
+    """users.json, devices.json and sessions.json in the new shape, users.json last."""
+    data_dir = os.path.dirname(marker)
     paths = [os.path.join(data_dir, n) for n in ("users.json", "devices.json", "sessions.json")]
     for path in paths:
         if os.path.exists(path) and not os.path.exists(path + ".bak"):
@@ -609,11 +624,11 @@ def migrate(data_dir, home_admin, reown=None):
         if user["default"]:
             user["role"] = "admin" if home_admin else "viewer"
             default = user["id"]
-    _save(marker, {"users": ids, "profiles": pids})
-
     owner_profile = {u["id"]: pids[u["name"].casefold()] for u in users}
     # Accounts only: the kept map can name one since removed, and a leftover "default" is not the default user.
     names = {u["name"].casefold(): u["id"] for u in users if not u["default"]}
+    mapping = kept.get("reown") or dict(names, **{"": default})   # a map still to be used is never made again
+    _save(marker, {"users": ids, "profiles": pids, "reown": mapping})
 
     def user_id(value):   # a name, or the id an earlier, cut-short run already wrote
         value = str(value or "")
@@ -637,11 +652,7 @@ def migrate(data_dir, home_admin, reown=None):
     if isinstance(sessions, dict):
         _save(paths[2], {k: dict(v, user=user_id(v.get("user"))) for k, v in sessions.items()
                          if isinstance(v, dict) and user_id(v.get("user"))})
-    if reown:
-        reown(dict(names, **{"": default}))
     _save(paths[0], users)
-    os.remove(marker)
-    return True
 
 
 class Sessions:

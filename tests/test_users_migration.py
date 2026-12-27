@@ -167,10 +167,33 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self.read("devices.json"), OLD_DEVICES)
         self.assertEqual(self.raw("users.json"), b"{broken")
 
-    def test_a_fresh_install_writes_nothing(self):
+    def test_an_install_without_accounts_gets_the_default_user(self):
         with tempfile.TemporaryDirectory() as empty:
-            self.assertFalse(auth.migrate(empty, False))
-            self.assertEqual(os.listdir(empty), [])
+            reown = mock.Mock(return_value=0)
+            self.assertTrue(auth.migrate(empty, False, reown))
+            users = auth.Users(empty)
+            self.assertEqual((users.default()["role"], users.empty(), users.none_made()), ("viewer", True, True))
+            reown.assert_called_once_with({"": users.default()["id"]})
+            self.assertEqual(os.listdir(empty), ["users.json"])
+            self.assertFalse(auth.migrate(empty, True, reown))
+            self.assertEqual(auth.Users(empty).default()["role"], "viewer")
+            reown.assert_called_once()
+
+    def test_recording_owners_are_retried_with_the_same_map(self):
+        reown = mock.Mock(side_effect=[OSError("share"), False, 0])
+        with self.assertRaises(OSError):
+            auth.migrate(self.dir, True, reown)
+        users = auth.Users(self.dir)
+        self.assertEqual(users.get("Dana")["id"], self.read("devices.json")["k1"]["user"])
+        users.rename("Dana", "Dee")
+        written = [self.raw(n) for n in ("users.json", "devices.json", "sessions.json")]
+        self.assertFalse(auth.migrate(self.dir, False, reown))   # the folder is missing
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "users-migrating.json")))
+        self.assertTrue(auth.migrate(self.dir, False, reown))
+        self.assertEqual(reown.call_args_list, [reown.call_args_list[0]] * 3)
+        self.assertIn("dana", reown.call_args[0][0])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "users-migrating.json")))
+        self.assertEqual([self.raw(n) for n in ("users.json", "devices.json", "sessions.json")], written)
 
 
 if __name__ == "__main__":

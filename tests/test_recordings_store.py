@@ -64,8 +64,9 @@ class StoreTests(unittest.TestCase):
                 raise OSError("read-only")
             write(path, value)
 
-        with mock.patch.object(store, "_write_json", fail), self.assertLogs("coax.recordings", "WARNING"):
-            self.assertEqual(self.store.reown({"pat": "u_pat"}), 1)
+        with mock.patch.object(store, "_write_json", fail), self.assertLogs("coax.recordings", "WARNING"), \
+                self.assertRaises(OSError):
+            self.store.reown({"pat": "u_pat"})
         self.assertEqual(self.store.get(good["id"])["owner"], "u_pat")
 
     def test_update_and_delete(self):
