@@ -558,11 +558,11 @@ class DvrOwnConnectionTest(Base):
 
     def play(self, extra=(), recording=False, tuner_of=lambda cid: {"coax-12": "107AD491/9.1"}.get(cid, "")):
         signal = {k: {"last": 100, "count": 6} for k in ("strength", "quality", "symbol")}
-        streams = {self.OWN: ("Watching ch9.1 KQED-HD from 172.17.0.1: buf=0% drop=0%", "107AD491", "9.1", signal)}
+        streams = {self.OWN: ("Watching ch9.1 CATS-HD from 172.17.0.1: buf=0% drop=0%", "107AD491", "9.1", signal)}
         if not recording:
-            streams[self.VIEWER] = ("Watching ch9998 KQED from 192.168.1.50: buf=0% drop=0%", "M3U-coaxmain", "9998", None)
+            streams[self.VIEWER] = ("Watching ch9998 CATS from 192.168.1.50: buf=0% drop=0%", "M3U-coaxmain", "9998", None)
         for ip in extra:
-            streams["6-stream-107AD491-9.1-" + ip] = ("Watching ch9.1 KQED-HD from %s: buf=0%%" % ip, "107AD491", "9.1", signal)
+            streams["6-stream-107AD491-9.1-" + ip] = ("Watching ch9.1 CATS-HD from %s: buf=0%%" % ip, "107AD491", "9.1", signal)
         text = {k: v[0] for k, v in streams.items()}
         rows = [{"key": k, "channel": n, "kind": "live", "tuner": {"device_id": d, "channel": n, **({"signal": g} if g else {})}}
                 for k, (_t, d, n, g) in streams.items()]
@@ -595,6 +595,13 @@ class DvrOwnConnectionTest(Base):
     def test_a_channel_that_plays_through_coax_hides_nothing(self):
         plays = self.play(tuner_of=lambda cid: "")["now_playing"]
         self.assertEqual({p["key"] for p in plays}, {self.VIEWER, self.OWN})
+
+    def test_a_failed_lookup_still_shows_who_watches(self):
+        def broken(cid):
+            raise ValueError("no config")
+        with self.assertLogs("coax.dvrmon", "ERROR"):
+            plays = self.play(tuner_of=broken)["now_playing"]
+        self.assertIn(self.VIEWER, {p["key"] for p in plays})
 
     def test_the_dvrs_connection_is_not_in_the_history(self):
         self.play()

@@ -7,6 +7,7 @@ The data directory defaults to /data; COAX_CONFIG overrides the config path for 
 import importlib
 import logging
 import os
+import re
 import signal
 import sys
 import threading
@@ -90,8 +91,10 @@ def dvr_tuner_of(cfg, channel_id):
     """The tuner channel Channels DVR plays itself for its playlist channel "coax-<id>" or "coax-game-<n>", or ""."""
     from app import hub
     from app.guide import output
-    kind, _, number = channel_id.removeprefix("coax-").rpartition("-")
-    ch = hub.channel_of(cfg, **({"uuid": "game-" + number} if kind == "game" else {"id": number}))
+    m = re.fullmatch(r"coax-(game-)?(\d+)", channel_id)    # another source's ids are its own
+    if not m:
+        return ""
+    ch = hub.channel_of(cfg, **({"uuid": "game-" + m[2]} if m[1] else {"id": m[2]}))
     return output.direct_tuner(cfg, ch) if ch else ""
 
 

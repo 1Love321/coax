@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Work in this worktree. Python is `/Users/hermes/src/coax/.venv/bin/python`. No new dependency.
+- Work in this worktree. Python is `.venv/bin/python`. No new dependency.
 - One commit per task, one pull request for all. Commit messages end with the session's `Co-Authored-By` line.
 - Read `CLAUDE.md` sections 1, 4 and 5 first. Grep `PROBLEMS` in `app/hub.py` before adding or rewording a log line.
 - UI and README text: plain American English, no em dashes. Check every UI change at phone and desktop width.

@@ -187,7 +187,7 @@ class StatusTests(Catalogs):
         with mock.patch.object(channels, "find", side_effect=lambda *_a, uuid=None, **_k: game if uuid == "game-6000" else None):
             for name in ("coax-%s" % cid, "coax-game-6000"):
                 self.assertEqual(main.dvr_tuner_of(cfg, name), DEV + "/11.1", name)
-            for name in ("coax-999", "coax-game-6001", "espn.us"):
+            for name in ("coax-999", "coax-game-6001", "espn.us", str(cid), "fc-%s" % cid):
                 self.assertEqual(main.dvr_tuner_of(cfg, name), "", name)
             cfg["channels_dvr"] = {"url": ""}
             self.assertEqual(main.dvr_tuner_of(cfg, "coax-%s" % cid), "")

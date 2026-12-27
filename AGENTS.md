@@ -626,6 +626,10 @@ answers 409 `{clash: {name, items}}` (`POST /api/lineups/<id>/collections`); the
 
 ## Channels DVR monitoring (app/dvrmon.py)
 
+Channels DVR connects to itself for a playlist channel at its own tuner address (`output.direct_url`) and lists that as one more
+viewer: `Monitor._drop_own` leaves it out (Status and history) and gives its signal to the plays it feeds. `tuner_of`
+(`main.dvr_tuner_of`) says which playlist channels those are.
+
 Status shows one card per coax session and puts the DVR's live plays of that channel on it (`joinPlays` in
 status.js): `h_dvrmon_get` adds `coax_id` from `viewers.channel_of` (the number-to-channel map `dvr_watchers`
 reads), and each viewer row carries the play's badges and Stop. A play of a tuner source joins the session playing

@@ -24,8 +24,8 @@ Read from the maintainer's QUATRO (HDHR5-4US) and Channels DVR on Dec 26, 2026:
 - The tuner's `/lineup.json` gives `SignalStrength` and `SignalQuality` per channel, also when idle. Channels it has no
   reading for leave them out. `/status.json` lists each tuner; idle ones show only their name.
 - Channels DVR's `/devices` gives each tuner's id, address and channels.
-- **Low quality is not trouble.** KNTV 11.1 ran at 63 to 81% signal quality in five sessions, all with 100% symbol
-  quality (no errors). KRON 4.1 averaged 99% symbol quality once, with a moment at 0%.
+- **Low quality is not trouble.** One channel ran at 63 to 81% signal quality in five sessions, all with 100% symbol
+  quality (no errors). Another averaged 99% symbol quality once, with a moment at 0%.
 - 12 of the 14 channels led by the antenna have only that tuner twice (`hdhomerun` and `dvrhdhr`): no real backup.
 - Channels DVR reads `/output/m3u/<lineup>.m3u`. `/livetv` and the Xtream output write coax's own addresses only.
 - Both tuner catalogs have an empty `tvg_id`, so the sports matcher can never prove a tuner stream by a guide listing.
@@ -42,8 +42,8 @@ closed cleanly):
   `6-stream-<tuner>-<channel>-<ip>`. coax playing the antenna for an app will look like one more viewer.
 - Both channels are MPEG-2 with AC-3: 11.1 is 1080i, 2.1 is 720p60.
 
-Not seen yet: any of these figures during real signal trouble, and `/dvr/activity` for Channels DVR playing its own
-address from a playlist.
+Not seen yet: any of these figures during real signal trouble. `/dvr/activity` for Channels DVR playing its own
+address from a playlist is in part 2.
 
 ## Approaches
 
@@ -161,7 +161,7 @@ One pull request, one commit per change, in this order:
 ## Testing
 
 - Offline, with a fake tuner and a fake Channels DVR: each output's address with Channels DVR on, off and without the
-  tuner; a real engine switching from MPEG-2 to H.264 and staying transcoded; each signal rule, with KNTV's 63 to 81%
+  tuner; a real engine switching from MPEG-2 to H.264 and staying transcoded; each signal rule, with the 63 to 81% channel
   readings never switching.
 - Live, only when nobody is watching: Channels DVR playing and recording its own address, a coax restart during both,
   and one coax app on an antenna channel.

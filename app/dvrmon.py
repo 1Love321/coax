@@ -362,7 +362,10 @@ class Monitor:
             a = parse_activity(key, text)
             if a:
                 found[key] = self._enrich(a, streams.get(key) or {}, clients, channels, guide_now, now)
-        self._drop_own(found, activity, now)
+        try:
+            self._drop_own(found, activity, now)
+        except Exception:  # noqa: BLE001 - one viewer too many beats no fresh Status
+            log.exception("dvrmon: could not tell Channels DVR's own connections from the viewers")
         answers = self._ask_devices([a for a in found.values() if a["kind"] != "job"], now) if watched else {}
         view = self._card(found, streams, channels, dvr, now)
         closed = []
