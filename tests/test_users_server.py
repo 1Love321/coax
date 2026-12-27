@@ -9,6 +9,7 @@ from unittest import mock
 from app import access as accessmod
 from app import auth
 from app import clientapi
+from app import server as servermod
 from tests.test_pvr_api import _channel
 from tests.test_recordings_api import RecordingsCase
 from tests.test_server_api import ApiTestCase
@@ -122,6 +123,24 @@ class UsersServerTests(ApiTestCase):
         self.store.update(lambda cfg: cfg["access"].update(home_device_admin=False))
         status, answer = self.ask("POST", "/profiles/select", body={"name": "default"})
         self.assertEqual((status, answer.get("role")), (200, "viewer"), answer)
+
+    def test_a_profile_deleted_mid_request_never_becomes_the_main_one(self):
+        pid = self.users.add_profile("Sam", "Kids")
+        self.users.set_profile("Sam", pid, role="viewer")
+        token = self.login()
+        self.app.devices.set_profile(self.app.devices.list()[0]["id"], pid)
+        with self.deleted_after_the_check(pid):
+            status, me = self.ask("GET", "/me", token)
+        self.assertEqual((status, me.get("profile"), me.get("role")), (200, "Kids", "viewer"), me)
+
+    def deleted_after_the_check(self, pid):
+        check = servermod.Handler._profile_gone
+
+        def gone(account, profile):
+            answer = check(account, profile)
+            self.users.delete_profile(account["id"], pid)
+            return answer
+        return mock.patch.object(servermod.Handler, "_profile_gone", staticmethod(gone))
 
     def test_the_check_names_the_profile(self):
         self.users.set_pin("Sam", "246824")

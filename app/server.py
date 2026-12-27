@@ -1824,7 +1824,9 @@ class Handler(BaseHTTPRequestHandler):
     def _set_account(self, account, profile_id=None):
         """The request is this user's, on this profile (the owner one for None)."""
         self.account, self.user = account, account["name"]
-        self.profile = self.app.users.profile(account["id"], profile_id)
+        # From the record _profile_gone just checked: read again, one deleted meanwhile would answer as the main one.
+        self.profile = next(p for p in account["profiles"]
+                            if (p["owner"] if profile_id is None else p["id"] == profile_id))
 
     @staticmethod
     def _profile_gone(account, pid):
