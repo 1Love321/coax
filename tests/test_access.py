@@ -1,0 +1,99 @@
+"""app.access: what a user and profile may list and play."""
+import unittest
+
+from app import access
+
+CFG = {"lineups": [{"id": "A", "channels": ["1", "2"]},
+                   {"id": "B", "enabled": False, "channels": ["3"]},
+                   {"id": "C", "enabled": True, "channels": ["2", "4"]}],
+       "channels": [{"id": i} for i in "1234"]}
+
+
+def user(role="viewer", lineups="all", add=(), cut=()):
+    return {"role": role, "grants": {"lineups": lineups, "add": list(add), "cut": list(cut)}}
+
+
+def profile(role=None, cut=()):
+    return {"role": role, "cut": list(cut)}
+
+
+class AccessTest(unittest.TestCase):
+    def test_all_lineups_is_no_filter(self):
+        u = user()
+        self.assertTrue(access.unfiltered(u, None))
+        self.assertIsNone(access.channels(CFG, u, profile()))
+        self.assertIsNone(access.lineup_ids(CFG, u, None))
+        self.assertTrue(access.may_play(CFG, u, None, "999"))
+
+    def test_admin_ignores_grants(self):
+        for role in ("admin", "manager"):
+            u = user(role, [], cut=["1"])
+            self.assertIsNone(access.channels(CFG, u, profile(cut=["2"])))
+            self.assertIsNone(access.lineup_ids(CFG, u, None))
+            self.assertTrue(access.may_play(CFG, u, None, "3"))
+
+    def test_profile_role_ceiling_binds_an_admin_to_the_grants(self):
+        u = user("admin")
+        self.assertEqual(access.channels(CFG, u, profile("viewer", ["2"])), {"1", "4"})
+
+    def test_granted_lineup_minus_cut(self):
+        u = user(lineups=["A"], cut=["2"])
+        self.assertEqual(access.channels(CFG, u, None), {"1"})
+        self.assertTrue(access.may_play(CFG, u, None, "1"))
+        self.assertFalse(access.may_play(CFG, u, None, "2"))
+        self.assertFalse(access.may_play(CFG, u, None, "4"))
+
+    def test_all_lineups_with_a_cut_leaves_out_lineups_switched_off(self):
+        u = user(cut=["2"])
+        self.assertEqual(access.channels(CFG, u, None), {"1", "4"})
+        self.assertEqual(access.lineup_ids(CFG, u, None), {"A", "C"})
+
+    def test_add_needs_a_switched_on_lineup(self):
+        u = user(lineups=["A"], add=["4", "3", "77"])
+        self.assertEqual(access.channels(CFG, u, None), {"1", "2", "4"})
+
+    def test_a_switched_off_lineup_grants_nothing(self):
+        u = user(lineups=["B"])
+        self.assertEqual(access.channels(CFG, u, None), set())
+        self.assertEqual(access.lineup_ids(CFG, u, None), set())
+
+    def test_profile_cut_narrows_and_cannot_add(self):
+        u = user(lineups=["A"])
+        self.assertEqual(access.channels(CFG, u, profile(cut=["1", "4"])), {"2"})
+        everything = user()
+        self.assertFalse(access.unfiltered(everything, profile(cut=["1"])))
+        self.assertEqual(access.channels(CFG, everything, profile(cut=["1"])), {"2", "4"})
+
+    def test_deleted_lineup_and_channel_ids_are_ignored(self):
+        u = user(lineups=["A", "Z"], cut=["88"])
+        self.assertEqual(access.channels(CFG, u, None), {"1", "2"})
+        self.assertEqual(access.lineup_ids(CFG, u, None), {"A"})
+
+    def test_lineup_ids_lists_only_lineups_with_something(self):
+        u = user(lineups=["A"], add=["4"], cut=["1", "2"])
+        self.assertEqual(access.lineup_ids(CFG, u, None), {"C"})
+
+    def test_a_granted_lineup_does_not_pull_in_others_sharing_a_channel(self):
+        self.assertEqual(access.lineup_ids(CFG, user(lineups=["A"]), None), {"A"})
+        self.assertEqual(access.lineup_ids(CFG, user(lineups=["A"], add=["2"]), None), {"A"})
+        self.assertEqual(access.lineup_ids(CFG, user(lineups=["C"], add=["2"]), None), {"C"})
+        self.assertEqual(access.lineup_ids(CFG, user(lineups=[], add=["2"]), None), {"A"})
+
+    def test_channel_ids_are_compared_as_text(self):
+        cfg = {"lineups": [{"id": "A", "channels": [1, 2]}]}
+        u = user(lineups=["A"], cut=["2"])
+        self.assertEqual(access.channels(cfg, u, None), {"1"})
+        self.assertTrue(access.may_play(cfg, u, None, 1))
+        self.assertFalse(access.may_play(cfg, u, None, 2))
+
+    def test_role_is_the_lowest_of_user_profile_and_cap(self):
+        recorder, admin = user("recorder"), user("admin")
+        self.assertEqual(access.role(recorder, {"role": "viewer"}, "admin", False, None), "viewer")
+        self.assertEqual(access.role(admin, {"role": None}, "viewer", True, None), "admin")
+        self.assertEqual(access.role(admin, None, "viewer", False, None), "viewer")
+        self.assertEqual(access.role(admin, None, "viewer", True, "manager"), "manager")
+        self.assertEqual(access.role(admin, {"role": "recorder"}, "viewer", True, None), "recorder")
+
+
+if __name__ == "__main__":
+    unittest.main()
