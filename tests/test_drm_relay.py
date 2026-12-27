@@ -469,7 +469,7 @@ seg7.m4s
 
 
 class WarpTests(RelayCase):
-    """The second FairPlay entry of an app away from home: the encrypted stream read through the WARP endpoint."""
+    """The WARP entry of a FairPlay channel: the encrypted stream read through the WARP endpoint."""
     PROXIES = {"http": "socks5h://coax-warp:1080", "https": "socks5h://coax-warp:1080"}
 
     def setUp(self):

@@ -3393,7 +3393,8 @@ Some sources refuse a player because of where it is. A FairPlay channel therefor
 way to play, if Settings > VPN and WARP is on and has a WARP endpoint: the same encrypted stream, with coax reading its playlists and video through WARP
 and sending them on. It is tried when the direct one fails, or first for a viewer coax knows to be in another country than the
 WARP endpoint. That is decided when the app loads its channel list, so after a trip the old order can stay until the next load. A
-viewer on Tailscale counts as at home: the direct one is first. coax's own stream keeps its place in the order above. The
+viewer on Tailscale counts as at home: the direct one is first. The country is Cloudflare's for a viewer through the tunnel;
+another address is looked up at ipinfo.io or ip-api.com, as for the Status page. coax's own stream keeps its place in the order above. The
 stream through WARP uses your upload at home and keeps to the quality limits in Settings. FastChannels itself and the keys stay on the
 direct route. WARP usually leaves from your own region, so it does not make a source think you are in another country.
 
