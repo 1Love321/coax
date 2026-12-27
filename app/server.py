@@ -3118,14 +3118,20 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(409, recorder.NO_COPY)
         mains = list({row[0]: row for row in reversed(rows)}.values())[::-1]   # the first way of each stream
 
+        no_copy = set()
+
         def start(row):
             """The recording, or None when the next stream is to be tried."""
+            if row[0] in no_copy:
+                return None     # asked its source already
             _place, (_provider_id, stream_id), _system, *source = row
             try:
                 return self._recordings_call("start a recording", self.app.recorders.start, self._recorder_user,
                                              {"uid": uid, "name": name}, *source, stream_id, end,
                                              lambda take: self._claim(row, take))
             except recorder.Refused as exc:
+                if str(exc) == recorder.NO_COPY:
+                    no_copy.add(row[0])
                 if str(exc) == recorder.SOURCE_FULL or str(exc) == recorder.NO_COPY and row is not mains[0]:
                     return None
                 raise ApiError(409, str(exc))
