@@ -74,6 +74,11 @@ class ReportScrubTest(unittest.TestCase):
         self.assertNotIn("Gone", text)
         self.assertIn("CNN HD", text)
 
+    def test_a_host_in_odd_capitals_is_still_hidden(self):
+        scrub = report.scrubber({})
+        self.assertEqual(scrub("redirect to cdn.other-service.cOm"), "redirect to <host>")
+        self.assertEqual(scrub("requests.exceptions.ConnectionError"), "requests.exceptions.ConnectionError")
+
     def test_long_token_is_quick(self):
         start = time.monotonic()
         for text in ("a" * 200000, " /a" + "/." * 20000, "-/" * 20000, "refresh of " * 10000, "provider " * 10000):

@@ -3893,8 +3893,8 @@ HDHomeRun are named; any other provider is listed only as *IPTV*. Channel and gr
 before you post: issues are public.
 
 A coax app can send a report too. It waits on your server, the bell shows it, and you open it, look it over and
-post it (an admin can also discard it): nothing reaches GitHub until you do. coax keeps at most 20, five from each account, for 30
-days. A viewer sends only their own device's log; the server's log is added by coax and only a manager sees it.
+post it: nothing reaches GitHub until you do. Press **Mark as posted** once the issue is there, and coax deletes
+the report (an admin can also discard one). coax keeps at most 20 for 30 days, and takes no more from an account with five still waiting. A viewer sends only their own device's log; the server's log is added by coax and only a manager sees it.
 
 ## Building from source
 

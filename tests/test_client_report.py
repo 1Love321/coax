@@ -38,10 +38,29 @@ class ClientReportTests(ClientApiCase):
         kept = self.request("GET", "/api/reports/" + sent["id"])[1]
         self.assertEqual((kept["app"], kept["log"]), ("someone ## hi", "last"))
 
+    def test_a_long_one_line_value_is_shortened_not_erased(self):
+        token = self.login()[1]["token"]
+        status, seen = self.ask("POST", "/report/preview", token, {"what": "a " * 3000})
+        self.assertEqual((status, seen["what"]), (200, ("a " * 3000)[:4000]))
+        sent = self.ask("POST", "/report", token, {"device": "d" * 101})[1]
+        self.assertEqual(self.request("GET", "/api/reports/" + sent["id"])[1]["device"], "d" * 100)
+
+    def test_a_posted_report_no_longer_waits(self):
+        token = self.login()[1]["token"]
+        ids = [self.ask("POST", "/report", token, {"what": "x"})[1]["id"] for _ in range(reports.PER_ACCOUNT)]
+        self.assertEqual(self.request("POST", "/api/reports/%s/posted" % ids[0], {})[0], 204)
+        self.assertNotIn(ids[0], [r["id"] for r in self.request("GET", "/api/reports")[1]])
+        self.assertEqual(self.ask("POST", "/report", token, {"what": "x"})[0], 200)
+        self.assertEqual(self.request("POST", "/api/reports/%s/posted" % ("0" * 32), {})[0], 404)
+        self.assertEqual(self.request("GET", "/api/reports/" + ids[0])[0], 404)
+
     def test_what_is_refused(self):
         token = self.login()[1]["token"]
+        self.assertEqual(self.ask("POST", "/report", token, {"what": "x" * 40001})[0], 400)
         self.assertEqual(self.ask("POST", "/report", token, {"screenshot": "bm90IGEgcG5n"})[0], 400)
         self.assertEqual(self.ask("POST", "/report", token, {"log": ["no"]})[0], 400)
+        huge = PNG + "A" * reports.SHOT_CHARS   # refused, never dropped without a word
+        self.assertEqual(self.ask("POST", "/report", token, {"screenshot": huge})[0], 400)
         for _ in range(reports.PER_ACCOUNT):
             self.assertEqual(self.ask("POST", "/report", token, {"what": "x"})[0], 200)
         self.assertEqual(self.ask("POST", "/report", token, {"what": "x"})[0], 429)

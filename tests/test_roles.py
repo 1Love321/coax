@@ -139,6 +139,7 @@ MATRIX = {
         "PUT /api/channels/1", "POST /api/lineups", "PUT /api/lineups/main", "POST /api/guide/add", "GET /api/sports",
         "POST /api/sports/guide", "POST /api/sports/record", "PUT /api/suggestions", "POST /api/automatch/start",
         "POST /api/notifications/clear", "GET /api/reports",
+        "POST /api/reports/0123456789abcdef0123456789abcdef/posted",
         "GET /api/egress", "POST /api/lineups/main/dvr",
         "POST /api/lineups/main/jellyfin", "GET /api/backups", "POST /api/backups"],
     "admin": [

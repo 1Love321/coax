@@ -1641,6 +1641,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/report", "h_report", "manager"),
         ("GET", r"/api/reports", "h_reports", "manager"),
         ("GET", r"/api/reports/([0-9a-f]{32})", "h_reports_get", "manager"),
+        ("POST", r"/api/reports/([0-9a-f]{32})/posted", "h_reports_posted", "manager"),
         ("DELETE", r"/api/reports/([0-9a-f]{32})", "h_reports_delete", "admin"),
     ]
     COMPILED = [(m, re.compile("^" + p + "$"), n, role[0] if role else None) for m, p, n, *role in ROUTES]
@@ -8498,6 +8499,11 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("no such report")
         return found
 
+    def h_reports_posted(self, report_id):
+        """A manager says it is on GitHub. Nothing of it is kept: no page would show it again."""
+        self.h_reports_get(report_id)   # 404 for one that is not there
+        self.h_reports_delete(report_id)
+
     def h_reports_delete(self, report_id):
         lazy("app.reports").delete(self._reports_dir(), report_id)
         self._send_no_content()
@@ -8509,9 +8515,16 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.app.store.get()
         scrub = report.scrubber(cfg, self.app.users.list())
         try:
-            out = {key: "\n".join(scrub(line) for line in reports.text(body, key, limit).split("\n"))
-                   for key, limit in (("what", 4000), ("log", reports.LOG_CHARS), ("app", 100),
-                                      ("app_version", 100), ("device", 100))}
+            def clean(value):
+                return "\n".join(scrub(line) for line in value.split("\n"))
+
+            out = {"log": clean(reports.text(body, "log", reports.LOG_CHARS))}
+            # Words are cut only after cleaning, so no cut leaves half a secret for the cleaner to miss.
+            for key, limit in (("what", 4000), ("app", 100), ("app_version", 100), ("device", 100)):
+                value = reports.string(body, key)
+                if len(value) > limit * 10:
+                    raise ValueError("%s is too long" % key)
+                out[key] = clean(value)[:limit]
             return body, out, cfg, scrub
         except ValueError as exc:
             raise bad_request(str(exc))
