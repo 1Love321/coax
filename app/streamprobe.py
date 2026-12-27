@@ -36,20 +36,23 @@ def _short(exc):
     return str(exc) or type(exc).__name__
 
 
-def _get(session, url, proxies, deadline, limit, whole=False):
+def _get(session, url, proxies, deadline, limit, whole=False, span=None):
     """(first bytes, final URL) of one address, up to limit bytes or the deadline.
 
     read1 hands back what has arrived instead of waiting for a whole chunk, so a source that trickles a few bytes
     a second cannot hold the probe past its deadline (a read timeout only bounds one silent read). The bytes are
     asked for and taken as sent: decoding a compressed answer makes read1 read again until it has decoded bytes,
     which a trickled gzip header never gives. An older urllib3 without read1 falls back to a plain read, which
-    blocks at most one read timeout at a time. whole: a ProbeError unless all of it arrived."""
+    blocks at most one read timeout at a time. whole: a ProbeError unless all of it arrived.
+    span: (length, offset) of the part of the file to ask for."""
     left = max(deadline - time.monotonic(), 0.5)
     timeout = (min(SAMPLE_TIMEOUT[0], left), min(SAMPLE_TIMEOUT[1], left))
-    resp = session.get(url, timeout=timeout, stream=True, proxies=proxies,
-                       headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
+    headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+    if span:
+        headers["Range"] = "bytes=%d-%d" % (span[1], span[1] + span[0] - 1)
+    resp = session.get(url, timeout=timeout, stream=True, proxies=proxies, headers=headers)
     try:
-        if resp.status_code != 200:
+        if resp.status_code not in ((200, 206) if span else (200,)):
             raise ProbeError("HTTP %d" % resp.status_code)
         raw = getattr(resp, "raw", None)
         read1 = getattr(raw, "read1", None)
@@ -177,12 +180,14 @@ def _drm(key):
 
 
 def _keyed(text, final):
-    """[(init URL or None, segment URL, (key method, key format, key URL, IV) or None)] of a media playlist, each key
-    chosen as hlsloop chooses it: of adjacent key lines, a plain AES-128 one beats a DRM one. IV is the 16 bytes."""
+    """[(init URL or None, segment URL, (key method, key format, key URL, IV) or None, (length, offset) or None)] of a
+    media playlist, each key chosen as hlsloop chooses it: of adjacent key lines of different formats, a plain AES-128
+    one beats a DRM one. IV is the 16 bytes."""
     out = []
-    key = init = None
+    key = init = span = None
     after_key = segment = False
     seq = 0
+    ends = {}       # {segment URL: where its last part ended}
     for line in text.splitlines():
         line = line.strip()
         adjacent, after_key = after_key, line.startswith("#EXT-X-KEY:")
@@ -191,18 +196,26 @@ def _keyed(text, final):
             new = None if attrs.get("METHOD", "NONE") == "NONE" else (
                 attrs["METHOD"], attrs.get("KEYFORMAT", "").lower(), urllib.parse.urljoin(final, attrs.get("URI", "")),
                 attrs.get("IV"))
-            if not (adjacent and key and new and not _drm(key) and _drm(new)):
+            if not (adjacent and key and new and (key[1] or "identity") != (new[1] or "identity")
+                    and not _drm(key) and _drm(new)):
                 key = new
         elif line.startswith("#EXT-X-MAP:") and attrs.get("URI"):
             init = urllib.parse.urljoin(final, attrs["URI"])
         elif line.startswith("#EXT-X-MEDIA-SEQUENCE:"):
             seq = int(line.partition(":")[2])
+        elif line.startswith("#EXT-X-BYTERANGE:"):
+            span = line.partition(":")[2]
         elif line.startswith("#EXTINF:"):
             segment = True
         elif segment and line and not line.startswith("#"):
             iv = int(key[3], 16) if key and key[3] else seq    # without one, the segment's number
-            out.append((init, urllib.parse.urljoin(final, line), key and (*key[:3], iv.to_bytes(16, "big"))))
-            seq += 1
+            url = urllib.parse.urljoin(final, line)
+            if span:
+                size, _, at = span.partition("@")
+                span = (int(size), int(at) if at else ends.get(url, 0))
+                ends[url] = sum(span)
+            out.append((init, url, key and (*key[:3], iv.to_bytes(16, "big")), span))
+            seq, span = seq + 1, None
             segment = False
     return out
 
@@ -241,24 +254,24 @@ def delivers(fmt, url, socks=""):
                     raise ProbeError("its playlist has no segments yet")
                 time.sleep(1)           # a bridge answers an empty playlist while its tune starts
             # As the engine judges it: most of the playlist, so that a clear ad does not hide a DRM channel.
-            if 2 * sum(_drm(k) for _, _, k in segments) > len(segments):
+            if 2 * sum(_drm(k) for _, _, k, _ in segments) > len(segments):
                 raise ProbeError("it needs a DRM license")
-            init, segment, key = [s for s in segments if not _drm(s[2])][-1]
+            init, segment, key, span = [s for s in segments if not _drm(s[2])][-1]
             if key:
                 secret, _ = _get(session, key[2], proxies, fetch, 64, whole=True)
-                data, _ = _get(session, segment, proxies, fetch, WHOLE_BYTES, whole=True)
+                data, _ = _get(session, segment, proxies, fetch, WHOLE_BYTES, whole=True, span=span)
                 if not data or len(data) % 16 or len(secret) != 16:     # AES-CBC comes in whole blocks
                     raise ProbeError("its encrypted segment or key is not one")
                 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
                 aes = Cipher(algorithms.AES(secret), modes.CBC(key[3])).decryptor()
                 data = (aes.update(data) + aes.finalize())[:SAMPLE_BYTES]
             else:
-                data, _ = _get(session, segment, proxies, fetch, SAMPLE_BYTES)
+                data, _ = _get(session, segment, proxies, fetch, SAMPLE_BYTES, span=span)
             if init:
                 # The init segment alone states the picture size: the segment has to hold media itself.
                 if b"moof" not in data or b"mdat" not in data:
                     raise ProbeError("its segment has no media")
-                if init != segment:
+                if init != segment or span:
                     data = _get(session, init, proxies, fetch, SAMPLE_BYTES)[0] + data
     except ProbeError:
         raise

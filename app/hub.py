@@ -2319,6 +2319,8 @@ class Hub:
         session.home_socks = route or None
         if not route:
             session.egress_name = "direct"
+        elif session.egress_name in ("direct", "failover"):     # what it was called on the stream it leaves
+            session.egress_name = "live"
         try:
             from app import egress as egressmod
             egressmod.yield_to(session.provider_id, session.egress_socks)

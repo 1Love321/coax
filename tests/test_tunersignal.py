@@ -323,6 +323,29 @@ class Trouble(Base):
 
 
 class History(Base):
+    def test_stop_waits_for_a_save_under_way(self):
+        self.playing = [("p5", "2.1")]
+        write, entered = tunersignal.configmod.atomic_write, threading.Event()
+
+        def slow(*args):
+            entered.set()
+            time.sleep(0.3)
+            write(*args)
+        with mock.patch.object(tunersignal.configmod, "atomic_write", slow):
+            thread = threading.Thread(target=self.signals.poll)
+            thread.start()
+            self.addCleanup(thread.join)
+            self.assertTrue(entered.wait(5))
+            self.signals.stop()
+            self.assertTrue(os.path.exists(self.path))
+
+    def test_a_tuner_at_a_new_address_is_not_filed_under_the_old_device(self):
+        catalog.load("p5")["tuner_server"] = "http://old-tuner"
+        self.playing = [("p5", "2.1")]
+        self.signals.poll()
+        self.assertEqual((self.signals.of("p5", "2.1"), self.signals.idle(DEV)), (None, {}))
+        self.assertEqual(self.signals.provider(self.cfg["providers"][0]), {})
+
     def test_low_average_errors_and_the_provider_view(self):
         self.playing = [("dvr", DEV + "/11.1")]
         for i, (quality, recent) in enumerate(((63, 0), (81, 0), (72, 25))):
@@ -331,8 +354,8 @@ class History(Base):
         want = {"low": 63, "avg": 72, "errors_pct": 33.3}
         self.assertEqual(self.signals.history(DEV, "11.1"), want)
         self.assertIsNone(self.signals.history(DEV, "2.1"))
-        self.assertEqual(self.signals.provider("dvr"), {DEV + "/11.1": dict(want)})
-        self.assertEqual(self.signals.provider("p5"), {"2.1": {"strength": 100, "quality": 100}})
+        self.assertEqual(self.signals.provider(self.cfg["providers"][1]), {DEV + "/11.1": dict(want)})
+        self.assertEqual(self.signals.provider(self.cfg["providers"][0]), {"2.1": {"strength": 100, "quality": 100}})
 
     def test_written_once_a_minute_and_old_days_dropped(self):
         os.makedirs(os.path.dirname(self.path))
@@ -367,7 +390,7 @@ class History(Base):
         self.playing = [("p5", "2.1")]
         with self.assertNoLogs("coax.tunersignal"):
             self.poll()
-        self.assertNotIn("SECRET", json.dumps([self.signals.live(DEV, "2.1"), self.signals.provider("p5")]))
+        self.assertNotIn("SECRET", json.dumps([self.signals.live(DEV, "2.1"), self.signals.provider(self.cfg["providers"][0])]))
 
 
 class Wiring(unittest.TestCase):

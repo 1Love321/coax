@@ -134,6 +134,7 @@ class DeliversTest(unittest.TestCase):
         ffmpeg("-f", "mpegts", "a.ts")
         ffmpeg(*hls, "ts.m3u8")
         ffmpeg(*hls, "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4", "mp4.m3u8")
+        ffmpeg("-f", "hls", "-hls_time", "1", "-hls_list_size", "0", "-hls_flags", "omit_endlist+single_file", "single.m3u8")
         cls.write("k.key", b"0123456789abcdef")
         cls.write("k.info", ("k.key\n%s\n" % os.path.join(cls.dir, "k.key")).encode())
         ffmpeg(*hls, "-hls_key_info_file", "k.info", "aes.m3u8")
@@ -165,6 +166,13 @@ class DeliversTest(unittest.TestCase):
 
             def do_GET(self):
                 name = self.path.lstrip("/")
+                if name == "single.ts":
+                    cls.ranges.append(self.headers.get("Range"))
+                    first, last = map(int, cls.ranges[-1][6:].split("-"))
+                    self.send_response(206)
+                    self.end_headers()
+                    self.wfile.write(cls.read(name)[first:last + 1])
+                    return
                 if name == "gone.ts":
                     self.send_response(302)
                     self.send_header("Location", "/black.ts")
@@ -206,7 +214,7 @@ class DeliversTest(unittest.TestCase):
             return f.read()
 
     def setUp(self):
-        type(self).asked = 0
+        type(self).asked, type(self).ranges = 0, []
 
     def test_video_in_every_form_the_engine_plays(self):
         for fmt, name in (("ts", "a.ts"), ("hls", "ts.m3u8"), ("hls", "mp4.m3u8"), ("hls", "aes.m3u8"), ("hls", "noiv.m3u8"),
@@ -217,8 +225,22 @@ class DeliversTest(unittest.TestCase):
     def test_the_iv_is_the_playlists_or_the_segments_number(self):
         text = ('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:41\n#EXT-X-KEY:METHOD=AES-128,URI="k"\n#EXTINF:1,\na.ts\n#EXTINF:1,\nb.ts\n'
                 '#EXT-X-KEY:METHOD=AES-128,URI="k",IV=0xAB\n#EXTINF:1,\nc.ts\n')
-        self.assertEqual([k[2:] for _i, _u, k in streamprobe._keyed(text, "http://h/p.m3u8")],
+        self.assertEqual([k[2:] for _i, _u, k, _s in streamprobe._keyed(text, "http://h/p.m3u8")],
                          [("http://h/k", n.to_bytes(16, "big")) for n in (41, 42, 0xAB)])
+
+    def test_a_segment_that_is_part_of_a_file_is_asked_for_by_its_range(self):
+        self.assertTrue(streamprobe.delivers("hls", self.base + "single.m3u8"))
+        size, at = [line[17:].split("@") for line in self.read("single.m3u8").decode().splitlines()
+                    if line.startswith("#EXT-X-BYTERANGE:")][-1]
+        self.assertEqual(type(self).ranges, ["bytes=%s-%d" % (at, int(at) + int(size) - 1)])
+        text = "#EXTM3U\n#EXT-X-BYTERANGE:10@5\n#EXTINF:1,\na.ts\n#EXT-X-BYTERANGE:7\n#EXTINF:1,\na.ts\n#EXTINF:1,\nb.ts\n"
+        self.assertEqual([s for *_x, s in streamprobe._keyed(text, "http://h/p.m3u8")], [(10, 5), (7, 15), None])
+
+    def test_a_key_line_of_the_same_format_replaces_the_one_before_it(self):
+        text = '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="k"\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="k"%s\n#EXTINF:1,\na.ts\n'
+        for form, method in (("", "SAMPLE-AES"), (',KEYFORMAT="identity"', "SAMPLE-AES"),
+                             (',KEYFORMAT="com.apple.streamingkeydelivery"', "AES-128")):
+            self.assertEqual(streamprobe._keyed(text % form, "http://h/p.m3u8")[0][2][0], method, form)
 
     def test_no_video(self):
         for fmt, name, why in (("hls", "ended.m3u8", "offline placeholder"), ("ts", "gone.ts", "offline placeholder"),

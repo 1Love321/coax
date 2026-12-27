@@ -3876,7 +3876,7 @@ class Handler(BaseHTTPRequestHandler):
                            if entry else None)
         view["refresh"] = self.app.refresh_status().get(provider["id"])
         if provider.get("type") in ("hdhomerun", "dvrhdhr") and self.app.signals is not None:
-            view["signal"] = self.app.signals.provider(provider["id"])
+            view["signal"] = self.app.signals.provider(provider)
         if provider.get("type") == "hdhomerun":
             view["via_dvr"] = provider["id"] in lazy("app.providers.tuners").via_dvr(self.app.store.get())
         if provider.get("type") == "fastchannels":

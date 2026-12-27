@@ -35,15 +35,22 @@ def stream_rank(channel_cfg, provider):
     return 0 if channel_cfg.get("game") is not None else rank(provider)
 
 
+def device_id(provider):
+    """The device id of a direct tuner, or None. A catalog read at another address says nothing of the tuner set now
+    (until the next refresh)."""
+    cached = catalog.load(provider.get("id")) or {}
+    if cached.get("tuner_server", provider.get("server")) == provider.get("server"):
+        return cached.get("device_id")
+    return None
+
+
 def _direct(config):
     """{provider id: device id} of the direct tuners switched on whose device id is known."""
     out = {}
     for p in config.get("providers") or []:
         if p.get("type") == "hdhomerun" and is_enabled(p):
-            cached = catalog.load(p.get("id")) or {}
-            device = cached.get("device_id")
-            # A catalog read at another address says nothing of the tuner set now (until the next refresh).
-            if device and cached.get("tuner_server", p.get("server")) == p.get("server"):
+            device = device_id(p)
+            if device:
                 out[str(p.get("id"))] = device
     return out
 

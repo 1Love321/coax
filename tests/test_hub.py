@@ -401,8 +401,12 @@ class HubTests(unittest.TestCase):
         s = h.open("uuid-1", "ip", "ua")
         s.egress_socks = s.home_socks = "A:1080"
         s.egress_socks, s.cur_key = "B:1080", ("p2", "b")          # what _follow leaves after the failover
+        s.egress_name = "failover"
         h.switch(1, 0, "p1", "z")
-        self.assertEqual(s.egress_socks, "A:1080")
+        self.assertEqual((s.egress_socks, s.egress_name), ("A:1080", "live"))
+        s.egress_socks, s.egress_name, s.cur_key = None, "direct", ("p2", "b")     # the same, from the antenna
+        h.switch(1, 0, "p1", "z")
+        self.assertEqual((s.egress_socks, s.egress_name), ("A:1080", "live"))
         self.assertEqual(h.live_egress("p1"), "A:1080")
         s.close()
 

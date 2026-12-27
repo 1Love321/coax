@@ -13,7 +13,7 @@ import time
 
 from app import channels_dvr
 from app import config as configmod
-from app.providers import catalog, dvrhdhr, hdhomerun, is_enabled, net
+from app.providers import catalog, dvrhdhr, hdhomerun, is_enabled, net, tuners
 
 log = logging.getLogger("coax.tunersignal")
 
@@ -100,6 +100,7 @@ class Signals:
         self._due = {}       # direct provider id: next /lineup.json read
         self._failing = set()
         self._dirty, self._saved = False, float("-inf")
+        self._saving = threading.Lock()
         self._days = self._load()   # "device/number": {day: [low, sum, count, errors]}, of the quality figure
 
     # ------------------------------------------------------------ reads of memory
@@ -142,15 +143,15 @@ class Signals:
         return {"low": min(d[0] for d in days), "avg": round(sum(d[1] for d in days) / count),
                 "errors_pct": round(100.0 * sum(d[3] for d in days) / count, 1)}
 
-    def provider(self, provider_id):
+    def provider(self, provider):
         """{stream id: idle strength and quality, plus 7-day low, avg and errors_pct} of one tuner provider."""
-        cat = catalog.load(provider_id) or {}
+        cat, own = catalog.load(provider["id"]) or {}, tuners.device_id(provider)
         out = {}
         for s in cat.get("streams") or []:
             sid = str(s.get("stream_id"))
             device, number = dvrhdhr.parse_stream_id(sid)
             if not number:
-                device, number = cat.get("device_id"), sid
+                device, number = own, sid
             figures = dict((self._idle.get(device) or {}).get(number) or {}, **(self.history(device, number) or {}))
             if figures:
                 out[sid] = dict(figures, name=s["name"]) if s.get("name") else figures
@@ -185,7 +186,7 @@ class Signals:
             if kind == "dvrhdhr":
                 device, number = dvrhdhr.parse_stream_id(sid)
             elif kind == "hdhomerun":
-                device, number = (catalog.load(pid) or {}).get("device_id"), str(sid)
+                device, number = tuners.device_id(providers[str(pid)]), str(sid)
             else:
                 continue
             if device and number:
@@ -236,7 +237,7 @@ class Signals:
         for pid, p in providers.items():
             if p["type"] != "hdhomerun" or not is_enabled(p) or now < self._due.get(pid, now):
                 continue
-            device = (catalog.load(pid) or {}).get("device_id")
+            device = tuners.device_id(p)
             if not device:
                 continue
             self._due[pid] = now + LINEUP_EVERY
@@ -295,19 +296,20 @@ class Signals:
             return {}
 
     def _save(self):
-        first = self._first_day()
-        with self._lock:
-            if not self._dirty:
-                return
-            self._days = {k: kept for k, days in self._days.items()
-                          if (kept := {d: v for d, v in days.items() if d >= first})}
-            data = json.dumps(self._days).encode()
-            self._dirty, self._saved = False, self.clock()
-        try:
-            configmod.atomic_write(self.path, data)
-        except OSError as exc:
-            self._dirty = True
-            log.info("tuner signal: could not save the history (%s)", type(exc).__name__)
+        with self._saving:      # stop() returns only once a save under way is on disk
+            first = self._first_day()
+            with self._lock:
+                if not self._dirty:
+                    return
+                self._days = {k: kept for k, days in self._days.items()
+                              if (kept := {d: v for d, v in days.items() if d >= first})}
+                data = json.dumps(self._days).encode()
+                self._dirty, self._saved = False, self.clock()
+            try:
+                configmod.atomic_write(self.path, data)
+            except OSError as exc:
+                self._dirty = True
+                log.info("tuner signal: could not save the history (%s)", type(exc).__name__)
 
 
 def start(store, playing, trouble=None):
