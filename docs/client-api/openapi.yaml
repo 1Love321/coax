@@ -654,6 +654,59 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "413": {$ref: "#/components/responses/Error"}
         "429": {$ref: "#/components/responses/Error"}
+  /client/v1/playing:
+    post:
+      summary: What the app is playing, how far it is and how well.
+      description: |
+        Only while `capabilities.playing` is there: it is the number of seconds between two reports. Send one when a play
+        starts, at every change of `cmcd.sta`, every `playing` seconds in between (paused too), and a last one with `e` or
+        `q` when it is over. Another channel is another play: end the old one first. One play at a time, in order, and
+        never let a failed report touch the playback: no retry, the next one says it all. A play without a report for 90
+        seconds is over for coax.
+
+        Quality has the names and units of CMCD version 2 (CTA-5004-B), each value a plain number. Leave out what the
+        player does not know; never send a guess. An unknown field is ignored, and so is a figure that is no number.
+        Nothing of it goes to the video's source.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [play, kind, id, stream, cmcd]
+              properties:
+                play: {type: string, pattern: "^[A-Za-z0-9-]{8,64}$", description: "A new UUID for each play."}
+                kind: {type: string, enum: [channel, recording]}
+                id: {type: string, description: "The channel's uid or the recording's id."}
+                stream: {type: string, enum: [fairplay, widevine, hls, ts], description: "What is playing. A play that moves on to another stream of the channel keeps its `play`."}
+                elapsed: {type: number, minimum: 0, description: "Seconds since the play started, pauses included."}
+                position: {type: number, minimum: 0, description: "A recording: seconds from its start."}
+                duration: {type: number, minimum: 0, description: "A recording: its length in seconds."}
+                width: {type: integer, description: "Of the picture as it is decoded now."}
+                height: {type: integer}
+                fps: {type: number}
+                cmcd:
+                  type: object
+                  required: [sta]
+                  properties:
+                    sta: {type: string, enum: [s, p, k, r, a, e, f, q], description: "starting, playing, seeking, rebuffering (not at the start or after a seek), paused, ended, fatal error, quit."}
+                    br: {type: number, description: "Bitrate of the quality level that plays, kbps."}
+                    tb: {type: number, description: "Top bitrate there is, kbps."}
+                    bl: {type: number, description: "Buffered ahead of the picture, ms."}
+                    mtp: {type: number, description: "Measured throughput, kbps."}
+                    ltc: {type: number, description: "Behind live, ms."}
+                    msd: {type: number, description: "From the tap to the first picture, ms. Once is enough."}
+                    bsa: {type: number, description: "Times it rebuffered since the play started."}
+                    bsda: {type: number, description: "Time spent rebuffering since the play started, ms."}
+                    dfa: {type: number, description: "Dropped frames since the play started."}
+                    pr: {type: number, description: "Playback rate when it is not 1."}
+                    ec: {type: array, items: {type: string}, description: "The player's error codes, with `f`. Never an address."}
+      responses:
+        "204": {description: Noted.}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /client/v1/capabilities:
     get:
       summary: What this server can do.
@@ -674,6 +727,7 @@ paths:
                   profiles: {type: boolean}
                   link: {type: boolean}
                   report: {type: boolean, description: "True: apps can send problem reports, see /client/v1/report. Absent from an older server."}
+                  playing: {type: integer, description: "Seconds between an app's reports of what it plays, see /client/v1/playing. Absent from an older server, which takes none."}
                   hls_everywhere: {type: boolean, description: "True: every clear stream is HLS. False: some are MPEG-TS."}
                   abr: {type: boolean, description: "True: the server's own HLS has more than one quality."}
                   quality:

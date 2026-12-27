@@ -316,6 +316,11 @@ class Relay:
             play.update(user=user, device=device["name"] if device else "", client_ip=ip, channel=channel,
                         system=system, seen=now)
 
+    def forget(self, user, device, ip):
+        """The device's app reports its plays itself (app.playing), which says more than its key requests."""
+        with self._lock:
+            self._plays.pop((user, device["id"] if device else ip), None)
+
     def plays(self):
         """The rows of the Status page."""
         now = time.monotonic()

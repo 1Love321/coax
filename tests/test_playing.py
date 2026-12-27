@@ -1,0 +1,122 @@
+"""What coax's apps report as playing (POST /client/v1/playing), and how Status shows it."""
+import time
+import types
+import unittest
+from unittest import mock
+
+from app import audit
+from app import playing
+from tests.test_auth_server import remote
+from tests.test_drm_relay import RelayCase
+from tests.test_pvr_api import _prog
+
+PLAY = "11111111-2222-3333-4444-555555555555"
+
+
+def report(sta="p", play=PLAY, uid="3", stream="fairplay", cmcd=(), **more):
+    return dict({"play": play, "kind": "channel", "id": uid, "stream": stream, "cmcd": dict({"v": 2, "sta": sta}, **dict(cmcd))}, **more)
+
+
+class ReportTests(RelayCase):
+    def setUp(self):
+        super().setUp()
+        self.browser = self.app._browser = types.SimpleNamespace(programmes=mock.Mock(return_value={}))
+
+    def send(self, body, token=True):
+        return self.ask("POST", "/playing", self.token if token is True else token, body)
+
+    def test_a_protected_play_stays_on_status_with_its_quality(self):
+        now = int(time.time())
+        self.browser.programmes.return_value = {3: [_prog(now - 600, now + 3000, "The Game", "", "", "", "")]}
+        with remote():
+            self.drm("/3/fairplay/manifest")
+            self.assertEqual(self.send(report("s"))[0], 204)
+            self.assertEqual(self.send(report(elapsed=3840, height=1080, cmcd={"br": 7800, "bl": 24000, "ltc": 12000, "bsa": 1}))[0], 204)
+        deadline = time.time() + 5   # the program is read after the answer
+        while "program" not in self.rows()[0] and time.time() < deadline:
+            time.sleep(0.02)
+        row, = self.rows()   # not a second one from its key requests
+        self.assertEqual((row["user"], row["device"], row["state"], row["stream"], row["height"], round(row["seconds"])),
+                         ("Sam", "Den TV", "playing", "fairplay", 1080, 3840))
+        self.assertEqual(row["quality"], {"br": 7800, "bl": 24000, "ltc": 12000, "bsa": 1})
+        self.assertEqual(row["program"], {"title": "The Game", "start": now - 600, "end": now + 3000})
+        self.assertNotIn("change", [r["event"] for r in audit.read(self.store.data_dir) if "playing" in r.get("path", "")])
+
+    def test_it_ends_when_the_app_says_so_and_a_late_report_does_not_bring_it_back(self):
+        self.drm("/3/fairplay/manifest")
+        for sta in ("p", "q", "p"):
+            self.assertEqual(self.send(report(sta))[0], 204)
+        self.assertEqual(self.rows(), [])
+
+    def test_an_app_that_says_nothing_more_leaves(self):
+        self.send(report())
+        next(iter(self.app.playing._plays.values()))["seen"] -= playing.PLAY_FOR
+        self.assertEqual(self.rows(), [])
+
+    def test_refused(self):
+        for bad in (report("x"), report(play="short"), report(play=7), report(uid="nope"), report(uid=True), report(stream="rtmp"),
+                    dict(report(), kind="movie"), dict(report(), cmcd="p"), dict(report(), cmcd={"sta": ["p"]})):
+            self.assertEqual(self.send(bad)[0], 400, bad)
+        self.assertEqual(self.send(report(uid="99"))[0], 404)
+        with remote():
+            self.assertEqual(self.send(report(), token=None)[0], 401)
+        self.assertEqual(self.rows(), [])
+
+    def test_a_wrong_figure_costs_only_itself(self):
+        self.send(report(height="1080", elapsed=-5, new=1, cmcd={"br": True, "bl": -1, "mtp": 1e300, "dfa": 3, "ec": "x", "zz": 1}))
+        row, = self.rows()
+        self.assertEqual((row["quality"], "height" in row), ({"dfa": 3}, False))
+
+    def test_an_error_is_logged_once_without_an_address(self):
+        with self.assertLogs("coax.server", "WARNING") as logs:
+            for _ in range(2):
+                self.send(report("f", cmcd={"ec": ["-11800 https://host.example/live/u/p/1.m3u8?token=abc"]}))
+        line, = [r.getMessage() for r in logs.records]
+        self.assertIn("the player gave up for 127.0.0.1 (Den TV, app): -11800", line)
+        self.assertNotIn("abc", line)
+        self.assertEqual(self.rows()[0]["state"], "error")
+
+    def test_a_recording_is_the_owners(self):
+        self.assertEqual(self.send(dict(report(), kind="recording", id="0" * 32))[0], 403)   # Sam is a viewer
+
+    def test_the_program_is_read_once(self):
+        now = int(time.time())
+        self.browser.programmes.return_value = {3: [_prog(now - 600, now + 3000, "The Game", "", "", "", "")]}
+        for _ in range(3):
+            self.send(report())
+            time.sleep(0.05)
+        self.assertEqual(self.browser.programmes.call_count, 1)
+
+
+class JoinTests(unittest.TestCase):
+    def play(self, ip="10.0.0.5", uid="3", stream="hls", **more):
+        return dict({"target": ("channel", uid), "stream": stream, "client_ip": ip, "user": "Sam", "seconds": 5.0}, **more)
+
+    def test_a_clear_play_is_the_viewer_at_its_address(self):
+        session = {"channel_id": 3, "clients": [{"ip": "10.0.0.9", "channel_id": 3}, {"ip": "10.0.0.5", "channel_id": 3}]}
+        play = self.play()
+        self.assertEqual(playing.join([play], [session]), [])
+        self.assertEqual([c.get("app") for c in session["clients"]], [None, play])
+
+    def test_two_at_one_address(self):
+        session = {"channel_id": 3, "clients": [{"ip": "10.0.0.5", "channel_id": 3}]}
+        a, b = self.play(), self.play(user="Mia")
+        self.assertEqual(playing.join([a, b], [session]), [])
+        self.assertEqual([c["app"]["user"] for c in session["clients"]], ["Sam", "Mia"])
+
+    def test_a_channel_on_another_channels_session(self):
+        session = {"channel_id": 1, "clients": [{"ip": "10.0.0.9", "channel_id": 1}, {"ip": "10.0.0.8", "channel_id": 3}]}
+        self.assertEqual(playing.join([self.play()], [session]), [])
+        self.assertEqual((session["clients"][2]["channel_id"], len(session["clients"])), (3, 3))
+
+    def test_the_rest_has_its_own_card(self):
+        session = {"channel_id": 3, "clients": [{"ip": "10.0.0.5", "channel_id": 3}]}
+        plays = [self.play(stream="fairplay"), self.play(target=("recording", "0" * 32)), self.play(uid="4")]
+        self.assertEqual(playing.join(plays, [session]), plays)
+        self.assertEqual(len(session["clients"]), 1)
+
+    def test_a_viewer_has_a_limit(self):
+        plays = playing.Plays()
+        for i in range(playing.PER_VIEWER + 3):
+            plays.note("Sam", None, "10.0.0.5", ("channel", "3"), "One", playing.read(report(play="play-%04d" % i), str))
+        self.assertEqual(len(plays.rows()), playing.PER_VIEWER)
