@@ -199,6 +199,22 @@ class FeedHealth:
             self._persist(now)
             return True
 
+    def lift_drm(self, provider_id, sids, now=None):
+        """A DRM bridge plays these streams from now on: end the blocks they got for their DRM, and no others. A block
+        for what a bridge itself sent stays, as its stream was at a bridge already."""
+        now = now or time.time()
+        with self.lock:
+            lifted = False
+            for k, rec in self.feeds.items():
+                _ch, pid, sid = k.split("|", 2)
+                if pid != str(provider_id) or sid not in sids:
+                    continue
+                for b in rec.get("blocks", []):
+                    if b[2] == "drm" and b[1] > now:
+                        b[1], lifted = now, True
+            if lifted:
+                self._persist(now)
+
     def _forgive(self, ch, key, rec):
         """Clear a stream's strikes (unblocked or undone by hand), including the confirmed deaths that would
         block it again at its next failure."""

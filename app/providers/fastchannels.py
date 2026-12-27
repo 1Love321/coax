@@ -275,7 +275,7 @@ def retain_routes(before, provider):
 
 
 def publish_routes(pid, changes, commit_catalog=None):
-    """Merge only catalog fields so concurrent resolver and sync writes survive."""
+    """Merge only catalog fields so concurrent resolver and sync writes survive. Returns the FC ids new at a bridge."""
     with state_lock(pid):
         state = load_state(pid)
         # Found DRM since the refresh read the marks: at the bridge already (mark_drm), and it stays there.
@@ -297,6 +297,7 @@ def publish_routes(pid, changes, commit_catalog=None):
                     save_state(pid, state)
                 raise
         _bridged[str(pid)] = BridgeRoutes(changes["bridged"], changes["bridge_lines"])
+        return set(changes["bridged"]) - set(state["bridged"])
 
 
 class BridgeRoutes(dict):

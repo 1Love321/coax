@@ -655,6 +655,8 @@ class App:
             self._apply_renamed(provider.get("id"), report.get("renamed") or {})
         except Exception:  # noqa: BLE001 - never break a refresh
             log.exception("could not carry renamed stream ids over for provider %s", provider.get("id"))
+        if self.health is not None and report.get("new_bridged"):
+            self.health.lift_drm(provider.get("id"), report["new_bridged"])
         self._remember_tv_groups()
         try:
             cfg = self.store.get()

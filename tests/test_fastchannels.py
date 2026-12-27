@@ -85,6 +85,22 @@ class ProviderTypeTests(ApiTestCase):
                         [dict(rows[0], max_streams=True)], [dict(rows[1], max_streams=101)]):
             self.assertEqual(self.request("PUT", path, {"bridges": invalid})[0], 400)
 
+    def test_another_server_drops_the_spare_routes_and_a_new_route_lifts_the_drm_block(self):
+        from app.feedhealth import FeedHealth
+        old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir
+        self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)
+        created = self.request("POST", "/api/providers", dict(FC, bridges=[{"url": "http://wv/channels.m3u8"}]))[1]
+        pid = created["id"]
+        self.addCleanup(fastchannels.forget_bridged, pid)
+        health = self.app.health = FeedHealth(self.store, self.dir)
+        for sid in ("1", "2"):
+            health._rec(5, (pid, sid))["blocks"].append([time.time(), time.time() + 3600, "drm"])
+        self.app.on_refresh(created, {"new_bridged": {"1"}})
+        self.assertEqual([health.is_blocked(5, (pid, sid)) for sid in ("1", "2")], [False, True])
+        fastchannels.publish_routes(pid, {"bridged": {}, "bridge_lines": {}, "bridge_spare": {"3": ["http://wv/c", "bridge"]}})
+        self.assertEqual(self.request("PUT", "/api/providers/" + pid, {"server": "http://other.local:5523"})[0], 200)
+        self.assertEqual(fastchannels.load_state(pid)["bridge_spare"], {})
+
     def test_bridge_edits_preserve_ids_routes_and_pending_refresh(self):
         old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir
         self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)
@@ -694,6 +710,11 @@ class CatalogTests(unittest.TestCase):
             fastchannels.save_state("p9", state)
             self.assertEqual(self.streams()["A&E"]["url"], url)           # also once coax's own mark lapsed
             fastchannels.save_state("p9", dict(fastchannels.load_state("p9"), drm=marks))
+        # A refresh names the streams new at a bridge, once (their DRM blocks are lifted then).
+        fastchannels.publish_routes("p9", {"bridged": {}, "bridge_lines": {}, "bridge_spare": {}})
+        for new in ({sid}, None):
+            self.serve_pages()
+            self.assertEqual(catalog.refresh(self.provider).get("new_bridged"), new)
         # A refresh that read the marks before this one was set keeps the route: published after it, or its rows read before.
         fastchannels.publish_routes("p9", {"bridged": {}, "bridge_lines": {}, "bridge_spare": {sid: [url, "bridge"]}})
         self.assertEqual(fastchannels.bridged(self.provider), {sid: url})
