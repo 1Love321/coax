@@ -36,7 +36,8 @@ app/
     hls.py           reads a source playlist and builds coax's own for one key system; no I/O
     store.py         one folder per recording: recording.json, <track>.jsonl rows, segment files, positions.json
     recorder.py      one thread per recording saves the source's segments as sent; Recorders starts, stops, resumes
-  hub.py             one DVR connection = one Session = one engine process = one line slot; recovery
+  hub.py             one playing stream = one Session = one engine process = one line slot; recovery
+  share.py           the viewers of one Session: every /stream connection is a Viewer reading its short buffer
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
   channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync;
                      devices() reads GET /devices for the lineup view
@@ -237,15 +238,29 @@ their last-seen time on the next start).
 5. The engine calls back into coax on 127.0.0.1 only: `/internal/channels/<id>/streams` (failover list, from
    `Hub.backup_urls`: playing stream first, then by Smart Standby rank, disabled streams never, blocked streams
    left out while any other remains; `server.fallback_stream_urls` also skips disabled streams) and
-   `/internal/channels/<id>` (uuid for the DVR viewer buffer).
+   `/internal/channels/<id>` (uuid for the DVR viewer buffer; `shared`: the uuids of the other channels whose viewers
+   read this stream). The id is the one the engine started for; `Hub.viewed` says which channel it plays for now.
 6. Other clients tune the same way: Xtream Codes apps through `/live/<user>/<pass>/<channel id>.ts`
    (`server.h_xc_live` -> `h_stream`), HDHomeRun clients (Plex) through the lineup's `/stream/<uuid>.ts`.
-7. On disconnect, `Session.close()` kills the engine's whole process group, reaps it, then releases the slot.
+7. When the last viewer disconnects, `Session.close()` kills the engine's whole process group, reaps it, then releases the slot.
 
 ## The hub (app/hub.py)
 
-Follows ah4c: no fan-out (Channels DVR shares its own tuner), kill then release. It never ends a stream on its
-own while the DVR is connected:
+Follows ah4c (one engine, one line slot, kill then release), except that a stream takes more than one viewer since
+Dec 27, 2026 (`share.py`). It never ends a stream on its own while a viewer is connected:
+- **Sharing.** `h_stream` asks `Hub.view`, which gives a `share.Viewer`. `_playing_for` finds a session to join: one
+  playing the very stream this tune would pick, or for a game channel any stream marked `sure` (one of the user's own
+  channels lists the game, or the match has evidence) that is not blocked. Never a session with a quality limit, one
+  read as HLS, one in trouble (`_takes`), or a browser watch. A channel Channels DVR is due to record now
+  (`viewers.recorded`, asked only when there is something to join) tunes its own stream and shares only when no line
+  is free.
+- There is no pump thread: the viewer that has read everything pulls the next chunk out of `Session.iter_bytes`. One
+  viewer alone holds the engine back as before; with others, one `share.MAX_BYTES` behind is dropped alone. A joiner
+  starts at a keyframe at least `share.START` seconds back in the buffer, with the PAT and PMT sent first.
+- `Hub.leave`: the last viewer closes the session. When nobody of the session's channel is left, the channel of the
+  viewer there longest takes the session over (`channel_id`, `uuid`, `name`, `instance` change), and a stream that
+  channel does not have is switched to one it has. `Session.engine` keeps the first (channel id, instance): the engine's
+  state files and its questions to coax go by it (the `X-Coax-Session` header says which instance asks). `_failover_plan` puts the streams every viewer's channel has first.
 - Engine exits: restart on the same line, resuming from its state file (`COAX_RESTART=1` trusts it for 60 s).
 - Frozen (no bytes for 25 s after video flowed): kill and restart.
 - No real video for 90 s (only null packets): retune; every second retune moves to another free line of the
@@ -522,7 +537,8 @@ threads). `hlsloop.py` is the recommended path.
   stream switch.
 - **TS transcode pacing:** like hlsloop, while the encoder's output has been silent for 0.7 s (`OWT`) the
   writer keeps feeding it (within the lead cap), because a GPU encoder holds a few seconds.
-- **Viewer buffer:** polls Channels DVR `/dvr/activity`; a joining device gets a 5 s head start.
+- **Viewer buffer:** polls Channels DVR `/dvr/activity`; a joining device gets a 5 s head start. It covers every channel
+  whose viewers read the stream, recordings included; another channel's first device joined in coax and gets none.
 - **Recordings:** extends coax recordings in Channels DVR by the delay plus 45 s (max 3 min); job files in
   `cache/*-jobs-<channel>.json`, read by both engines (one extension per job across an engine switch).
 - **10-minute status line:** `status: ... reserve Ns ...; last 10 min: N playlist retries, N catch-ups,
@@ -1364,7 +1380,7 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   and the last save), a playlist that cannot be read stops the recording after 300 s (`UNREADABLE_FOR`). A source that does not
   answer is retried until the end.
 - The recorder fetches the source's addresses, redirects included, from public addresses only.
-- One DVR connection, one engine, one slot. Kill the engine before releasing the slot.
+- One playing stream, one engine, one slot, however many viewers. Kill the engine before releasing the slot.
 - Never two connections on one provider line beyond its limit. Probes use other lines or the DVR's shared tuner;
   the exceptions are the Switch format probe and the backup check before a signal switch, which may take a free
   connection on a line in use when that line's `max_streams` is 2 or more (never with a limit of 1, no limit set, or

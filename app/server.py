@@ -3147,7 +3147,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(503, "stream hub is not running")
         viewer = self._viewer()      # a bad limit takes no line
         # One attempt says both: the session, or why there is none (every line taken is the stream limit).
-        session, full = hub.tune(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
+        session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""),
+                                 limited=self.app.limit_of(*viewer) is not None)
         if session is None:
             if full:
                 return self._stream_limit()
@@ -3627,7 +3628,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_internal_streams(self, channel_id):
         channel_id = int(channel_id)
         cfg = self.app.store.get()
-        channel = find_playable(cfg, channel_id)
+        channel, _others = self._engine_channels(cfg, channel_id)
         pairs = None
         hub = self.app.hub
         # The exit each stream must leave by, decided per provider: a failover onto another provider's stream is
@@ -3635,13 +3636,13 @@ class Handler(BaseHTTPRequestHandler):
         # session tuned on. It comes back with its URL from the same call; absent means "the session's own route",
         # which the engine already has.
         if hub is not None and hasattr(hub, "backup_streams"):
-            pairs = hub.backup_streams(channel_id)
+            pairs = hub.backup_streams(channel_id, self._engine_instance())
         elif hub is not None and hasattr(hub, "backup_urls"):
             pairs = [(u, None) for u in hub.backup_urls(channel_id)]
         if pairs is None:
             pairs = [(u, None) for u in fallback_stream_urls(cfg, channel)]
         out = []
-        only = hub is not None and hasattr(hub, "passthrough_locked") and hub.passthrough_locked(channel_id)
+        only = hub is not None and hasattr(hub, "passthrough_locked") and hub.passthrough_locked(channel_id, self._engine_instance())
         for u, route in pairs:
             if not u:
                 continue
@@ -3654,9 +3655,27 @@ class Handler(BaseHTTPRequestHandler):
         return out
 
     def h_internal_channel(self, channel_id):
-        channel = find_playable(self.app.store.get(), int(channel_id))
+        channel, others = self._engine_channels(self.app.store.get(), int(channel_id))
         return {"id": channel["id"], "uuid": channel["uuid"], "name": channel["name"],
-                "number": channel["number"]}
+                "number": channel["number"], "shared": [c["uuid"] for c in others]}
+
+    def _engine_instance(self):
+        """Which of a channel's engines asks (Session.engine), or None from one that does not say."""
+        said = self.headers.get("X-Coax-Session") or ""
+        return int(said) if said.isdigit() else None
+
+    def _engine_channels(self, cfg, channel_id):
+        """(the channel an engine started for this one plays for now, the other channels whose viewers it has too). The
+        engine keeps its first channel's id when that channel's viewers, or a game channel itself, are gone."""
+        hub = self.app.hub
+        ids = hub.viewed(channel_id, self._engine_instance()) if hub is not None and hasattr(hub, "viewed") else []
+        found = []
+        for cid in ids:
+            try:
+                found.append(find_playable(cfg, cid))
+            except ApiError:     # a game past its end is still being watched
+                continue
+        return (found[0], found[1:]) if found else (find_playable(cfg, channel_id), [])
 
     # ------------------------------------------------------------ config
     def _config_view(self):
@@ -7866,8 +7885,18 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             if self._dvr_plays_itself(cfg, s):
                 s["direct_play"] = True
-            elif watching.get(s.get("channel_id")):
-                s["watchers"] = [dict(w, **viewers.describe(w["ip"])) for w in watching[s["channel_id"]]]
+            rows, named = [], False
+            for cid in dict.fromkeys([s.get("channel_id"), *(c.get("channel_id") for c in s.get("clients") or [])]):
+                seen = [c for c in s.get("clients") or [] if c.get("channel_id", s.get("channel_id")) == cid]
+                if watching.get(cid) and not self._dvr_plays_itself(cfg, dict(s, channel_id=cid, clients=seen)):
+                    # Channels DVR has one connection for all of its people on a channel; an app's or Plex's stays a row.
+                    named, on = True, {"channel": seen[0]["channel"]} if seen and seen[0].get("channel") else {}
+                    rows += [dict(w, **viewers.describe(w["ip"]), **on) for w in watching[cid]]
+                    dvr = next((c for c in seen if lazy("app.hdhr")._from_dvr(cfg, c.get("ip"))), None) or (seen or [None])[0]
+                    seen = [c for c in seen if c is not dvr]
+                rows += seen
+            if named:
+                s["watchers"] = rows
         direct = self.app.drm.plays()
         for p in direct:
             seen = viewers.describe(p.get("client_ip"))

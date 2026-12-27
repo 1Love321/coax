@@ -48,6 +48,7 @@ server. Everything you set lives in one folder, `./data`.
   - [The reserve](#the-reserve)
   - [Keepalive](#keepalive)
   - [Offline placeholders and failover](#offline-placeholders-and-failover)
+  - [Shared streams](#shared-streams)
   - [Tuner sharing](#tuner-sharing)
   - [Recovery](#recovery)
   - [Smart Standby](#smart-standby)
@@ -111,7 +112,8 @@ Channel names, providers and logos below are made up for the demo.
   first stream of the channel that has a free line, across providers.
 - **Backup streams per channel**, mixed across providers, with automatic failover in the stream engine (with
   transcoding on, or from an antenna channel) and suggested matches (same name, call sign, or provider guide ID).
-- **Tuner sharing**: a second viewer of the same channel shares the running stream and uses no extra line.
+- **Shared streams**: viewers of the same stream use one provider line, also from two channels (a network and the game it
+  is airing), and whether they came through Channels DVR, Plex or an app. See [Shared streams](#shared-streams).
 - **Smart Standby**: switches to a backup only on real trouble, tries the least troubled backup first, blocks
   streams that keep failing for a while (never deletes them), and moves the stream that proves stable ahead of
   the troubled one (to the top when the troubled one was the main stream). Changes appear under the bell with
@@ -1749,6 +1751,23 @@ checked.
   and after a switch coax holds that line for the channel. The Status page shows which stream is playing.
 - **At the switch,** timestamps continue where the old feed stopped and the new remuxer starts before the
   old one finishes, so the output does not pause.
+
+### Shared streams
+
+When someone tunes a channel whose stream is already playing, coax adds them to that stream instead of opening it a
+second time. It takes no extra provider line. NFL Network and the channel of the game it is airing are one connection,
+and so are Channels DVR and Plex on the same channel.
+
+- A viewer gets the stream their own channel would have started on, never a lower choice because someone else has it
+  open. A game channel is less strict: it takes any stream known to have the game.
+- The new viewer starts a few seconds behind live, out of what coax has already received.
+- The stream runs until the last viewer leaves. A viewer whose connection is too slow is dropped without disturbing
+  the others.
+- The Status page shows one card with everyone on it. *Stop stream* and *Switch* act on all of them.
+- When Channels DVR tunes a channel to record it, it gets a stream of its own; if no line is free, it shares. Others can
+  still join the recording's stream, and a *Switch* then changes the recording too.
+- Not shared: a stream with a quality limit, a stream sent as HLS with a viewer who gets MPEG-TS, the Guide page's
+  browser player, and protected channels in coax's apps.
 
 ### Tuner sharing
 

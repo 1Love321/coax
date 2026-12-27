@@ -13,7 +13,10 @@ import re
 import socketserver
 import tempfile
 import threading
+import types
+import time
 import unittest
+from unittest import mock
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -211,27 +214,28 @@ class EngineFilesTest(unittest.TestCase):
         # so an extended job is not extended again. Files written before the change are the same files.
         for name in ENGINES:
             with self.subTest(engine=name):
-                self.assertIn("og = jobs_load(os.path.dirname(JF), chid)", engine_source(name))
+                self.assertIn("og = dict(jobs_load(os.path.dirname(JF)), **(og or {}))", engine_source(name))
                 logged = []
                 ns = extract(name, {"jobs_load"}, dict(base_namespace(), log=logged.append))
                 with tempfile.TemporaryDirectory() as d:
-                    self.assertEqual(ns["jobs_load"](d, "7"), {})
+                    self.assertEqual(ns["jobs_load"](d), {})
                     self.assertEqual(logged, [], "no file yet is a first run, not a problem")
                     with open(os.path.join(d, "tsloop-jobs-7.json"), "w") as f:
                         json.dump({"j1": [3600, 100.0], "j2": [1800, 50.0], "bad": [1], "j4": [60, "x"]}, f)
-                    self.assertEqual(ns["jobs_load"](d, "7"), {"j1": [3600, 100.0], "j2": [1800, 50.0]})
+                    self.assertEqual(ns["jobs_load"](d), {"j1": [3600, 100.0], "j2": [1800, 50.0]})
                     with open(os.path.join(d, "hlsloop-jobs-7.json"), "w") as f:
                         json.dump({"j1": [3700, 200.0], "j2": [1700, 40.0], "j3": [900, 10.0]}, f)
-                    self.assertEqual(ns["jobs_load"](d, "7"),
+                    self.assertEqual(ns["jobs_load"](d),
                                      {"j1": [3600, 100.0], "j2": [1700, 40.0], "j3": [900, 10.0]})
                     with open(os.path.join(d, "tsloop-jobs-7.json"), "w") as f:
                         f.write("{broken")
-                    self.assertEqual(ns["jobs_load"](d, "7"), {"j1": [3700, 200.0], "j2": [1700, 40.0], "j3": [900, 10.0]})
+                    self.assertEqual(ns["jobs_load"](d), {"j1": [3700, 200.0], "j2": [1700, 40.0], "j3": [900, 10.0]})
                     self.assertEqual(len(logged), 1)
                     self.assertIn("tsloop", logged[0])
                     self.assertNotRegex(logged[0], r"extended by \d+s|offline placeholder|failed|stream error")
-                    self.assertEqual(ns["jobs_load"](d, "8"), {})
-                    self.assertEqual(len(logged), 1)
+                    with open(os.path.join(d, "hlsloop-jobs-8.json"), "w") as f:      # a shared stream of another channel
+                        json.dump({"j3": [600, 5.0]}, f)
+                    self.assertEqual(ns["jobs_load"](d)["j3"], [600, 5.0])
 
     def test_state_file_takes_session_suffix(self):
         for name in ENGINES:
@@ -491,9 +495,87 @@ class ViewerBufferMatchTest(unittest.TestCase):
         for name in ENGINES:
             with self.subTest(engine=name):
                 src = engine_source(name)
-                self.assertIn('hit = [i for i, (n, x) in enumerate(ent) if uid in x]', src)
+                self.assertIn('for i, (n, x) in enumerate(ent) if u in x}', src)
                 self.assertIn('"/output/m3u" not in str(v)', src)
         self.assertIn(uid, "http://192.168.1.50:7780/stream/%s.ts" % uid)
+
+
+class SharedViewersTest(unittest.TestCase):
+    """The engine's look at Channels DVR when viewers of another channel read its stream too (app/share.py)."""
+
+    def look(self, name, readers, with_two=True):
+        """What an engine extended, said and read, with these readers of channels 1 and 2 at each look. A second source of
+        Channels DVR never answers; without with_two the first does not have channel 2."""
+        now, puts, said, polls = time.time(), [], [], []
+        dvr = {"/settings": {"m3u.src.coax.url": "http://coax/output/m3u/main", "m3u.src.down.url": "http://coax/output/m3u/down"},
+               "/devices/M3U-coax/channels": [{"GuideName": "One", "GuideNumber": "1"}, {"GuideName": "Two", "GuideNumber": "2"}][:2 if with_two else 1],
+               "/dvr/jobs": [{"ID": "j2", "Name": "Show", "Channel": "2", "Time": now - 60, "Duration": 600}]}
+        playlist = "#EXTM3U\n#EXTINF:-1,One\nhttp://coax/stream/u-one.ts\n#EXTINF:-1,Two\nhttp://coax/stream/u-two.ts\n"
+        naps = []
+
+        class Answer:
+            def __init__(self, body):
+                self.body, self.text = body, body
+
+            def json(self):
+                return self.body
+
+            def raise_for_status(self):
+                pass
+
+        class Session:
+            def get(self, url, timeout=None):
+                if url.endswith("/down"):
+                    raise OSError("no answer")               # the channels found before it stay
+                if "/output/m3u" in url:
+                    return Answer(playlist if with_two else playlist.split("#EXTINF:-1,Two")[0])
+                path = url[len("http://dvr"):]
+                if path != "/dvr/activity":
+                    return Answer(dvr[path])
+                ours = readers[min(len(polls), len(readers) - 1)]
+                polls.append(ours)
+                tuner = lambda n: {"device_id": "M3U-coax", "channel": str(n)}    # noqa: E731
+                return Answer({"streams": [{"tuner": dict(tuner(n), readers=r)} for n, r in enumerate(ours, 1) if r],
+                               "recordings": [{"tuner": tuner(2), "state": "recording", "job_id": "j2"}] if ours[1] else []})
+
+            def put(self, url, json=None, timeout=None):
+                puts.append((url, json["Duration"]))
+                return Answer({})
+
+        def sleep(seconds):
+            naps.append(seconds)
+            if len(polls) > len(readers) or len(naps) > 50:
+                ns["run"] = False
+            real_sleep(0.05)
+        real_sleep = time.sleep
+        ns = dict(base_namespace(), run=True, mono=time.monotonic, cdvr="http://dvr", chid="987654", threading=threading,
+                  requests=types.SimpleNamespace(Session=Session), log=said.append, jobs_load=lambda d: {},
+                  iapi=lambda path: {"uuid": "u-one", "shared": ["u-two"] if polls else []},
+                  time=types.SimpleNamespace(time=time.time, sleep=sleep), ql=threading.Lock(), Qs=[30.0], wlead=4.0,
+                  rtgt=lambda: 56, tgt=10, PM=45, pk=1, vpk=1, xb=0.0, xo=0.0, lj=0.0, vlj=0.0, dep=60, CL=4.0, JB=5.0,
+                  RF=20.0, RES=20.0, STALL=5.0, RLOW=2.0, clcap=lambda: 40.0)
+        with mock.patch("os.makedirs", side_effect=OSError):
+            extract(name, {"watch"}, ns)["watch"]()
+        self.addCleanup(lambda p="/tmp/%s-jobs-987654.json" % name: os.path.exists(p) and os.remove(p))
+        return puts, said, polls
+
+    def test_the_other_channels_recording_is_extended_and_its_first_viewer_is_no_new_one(self):
+        for name in ENGINES:
+            with self.subTest(engine=name):
+                puts, said, _ = self.look(name, [(1, 0), (1, 1), (1, 1), (1, 2), (0, 1), (0, 2)])
+                self.assertTrue(puts, said)
+                self.assertEqual((puts[0][0], puts[0][1]), ("http://dvr/dvr/jobs/j2", 600 + 34 + 45))
+                heads = [line for line in said if "head start" in line]
+                self.assertEqual(len(heads), 2, said)            # each second device on channel 2, never its first
+                self.assertIn("2 viewers", heads[0])
+
+    def test_a_source_that_does_not_answer_leaves_the_channel_that_was_found_watched(self):
+        for name in ENGINES:
+            with self.subTest(engine=name):
+                readers = [(1, 0), (1, 0), (2, 0)]
+                _, said, polls = self.look(name, readers, with_two=False)
+                self.assertGreater(len(polls), len(readers), said)
+                self.assertTrue([line for line in said if "2 viewers" in line], said)
 
 
 class RetryAfterTest(unittest.TestCase):

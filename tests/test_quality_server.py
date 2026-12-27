@@ -42,9 +42,11 @@ class LimitedStreamTests(_MediaTokenCase):
         self.limit(home=HD, away=LOW)
         minted = "/stream/u1.ts?t=" + self.mint()
         self.assertIsNone(self.held("/stream/u1.ts"))                       # Channels DVR
+        self.assertFalse(self.hub.limited)                                  # it can share a stream
         self.assertIsNone(self.held("/live/a/b/9.ts"))                      # an IPTV app at home
         self.assertIsNone(self.held(minted[:-9]))                           # no valid token: any machine
         self.assertEqual(self.held("/stream/u1.ts", self.token), (720, 0))  # one of coax's apps
+        self.assertTrue(self.hub.limited)                                   # an engine of its own
         self.assertEqual(self.held(minted), (720, 0))
         self.store.update(lambda cfg: cfg.update(access={"require_signin_at_home": True}))
         self.assertIsNone(self.held("/stream/u1.ts"))
