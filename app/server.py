@@ -1753,8 +1753,12 @@ class Handler(BaseHTTPRequestHandler):
     def _need_channel(self, channel_id):
         """403 unless this request may play the channel with this uid (a config channel's id, a game channel's
         reserved one). Only that channel is looked at: a player asks this for every segment."""
-        if not self._filtered():
-            return
+        if self._filtered() and not self._may_play(channel_id):
+            self.close_connection = True   # a body may be left unread
+            raise ApiError(403, "This channel is not shared with you.")
+
+    def _may_play(self, channel_id):
+        """_need_channel's rule, for a filtered request."""
         cfg, output, uid = self.app.store.get(), lazy("app.guide.output"), int(channel_id)
         if uid > lazy("app.pvr").GAME_UID_BASE:   # any game channel: its lineups decide, as output.games does
             ok = any(accessmod.games_shared(self.account, self.profile, lu.get("id")) and output.carries_games(lu)
@@ -1763,9 +1767,7 @@ class Handler(BaseHTTPRequestHandler):
             ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(uid)), None)
             ok = ch is not None and accessmod.may_play(cfg, self.account, self.profile, uid) \
                 and not output.source_only(cfg, ch)
-        if not ok:
-            self.close_connection = True   # a body may be left unread
-            raise ApiError(403, "This channel is not shared with you.")
+        return ok
 
     def _need_stream(self, uuid):
         """_need_channel for a /stream/ address. An unknown uuid is left to the handler's own answer."""
@@ -3033,7 +3035,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _any_recording(self, rec_id):
         rec = self._recordings_call("read recording " + rec_id, self.app.recorders.store.get, rec_id)
-        if rec is None or self._cut_from_profile(rec):
+        if rec is None or self._hidden_recording(rec):
             raise not_found("no such recording")
         return rec
 
@@ -3041,6 +3043,16 @@ class Handler(BaseHTTPRequestHandler):
         """True when the open profile has the recording's channel cut. A cut on the user hides no recording."""
         cut = (self.profile or {}).get("cut") or []
         return str((rec.get("channel") or {}).get("uid")) in cut
+
+    def _hidden_recording(self, rec):
+        """True when this request may not know of the recording: cut from the open profile, or another user's of a
+        channel the account may not play (also once the channel is gone from config)."""
+        if self._cut_from_profile(rec):
+            return True
+        if not self._filtered() or rec.get("owner") == self._recorder_user:
+            return False
+        uid = (rec.get("channel") or {}).get("uid")
+        return uid is None or not self._may_play(uid)
 
     def _own_recording(self, rec_id):
         """The recording when the caller may delete it: their own, or any for an admin."""
@@ -3051,7 +3063,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_recordings(self):
         found = self._recordings_call("list the recordings", self.app.recorders.store.all)
-        return {"recordings": [self._recording(rec) for rec in found if not self._cut_from_profile(rec)]}
+        return {"recordings": [self._recording(rec) for rec in found if not self._hidden_recording(rec)]}
 
     def h_client_recordings_start(self):
         body = self._body_object(limit=4096)

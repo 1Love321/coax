@@ -822,7 +822,8 @@ paths:
       description: |
         Every signed-in user sees and plays every recording, whoever made it. Starting one needs the role `recorder`;
         deleting one needs that role and to be its owner or an admin. A channel cut from the open profile hides its
-        recordings. coax saves the encrypted video as the source sends it and never decrypts it.
+        recordings, and an account with lineup limits or cuts does not see (404) another user's recording of a channel it may
+        not play. coax saves the encrypted video as the source sends it and never decrypts it.
       responses:
         "200":
           description: The recordings.

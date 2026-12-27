@@ -1252,7 +1252,8 @@ Stream ids, URLs and credentials never reach the browser.
   provider that is switched off gets the same answer. A 4xx from the license relay is noted; two refusals (from two
   users, or more than `ONE_PLAY`, 120 s, apart) make `unlicensed_since`, and a later license clears it.
 - Owner: the user's id, the default user's for a request at home with no sign-in and no token. Recordings are household-wide:
-  viewer and up lists and plays all of them (a channel cut from the open profile stays hidden), starting and deleting need
+  viewer and up lists and plays all of them (`_hidden_recording`: a channel cut from the open profile stays hidden, and an
+  account's limits hide other users' recordings of channels it may not play, 404), starting and deleting need
   recorder, a delete is for the owner or an admin, and a manager or above also gets the owner's name.
 
 ## Web UI (app/web)

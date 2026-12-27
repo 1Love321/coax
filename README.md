@@ -2056,7 +2056,7 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
   keeps what it saved.
 - **Which channels:** only one whose source has a single copy that both FairPlay devices (Apple) and Widevine
   devices can play. Any other channel is refused, with the reason.
-- **Who:** every signed-in user sees and plays every recording; a manager or an admin also sees who made it. Starting
+- **Who:** every signed-in user sees and plays every recording of a channel they may watch, and their own; a manager or an admin also sees who made it. Starting
   one takes the Recorder role or higher, and only its owner or an admin can delete it. A recording runs from now until a
   set time, at most 12 hours ahead. At home, while *Require
   sign-in at home* is off, any app can record with no account, and can list, play and delete every recording,
@@ -2704,7 +2704,8 @@ limit does not get the source-only channels of event groups, and on the Guide pa
 providers' streams or your Channels DVR channels.
 
 A change counts from the next request. A stream that is playing may go on until the app asks coax for something
-again. Recordings someone made stay theirs to play.
+again. These limits apply to [recordings](#recordings-of-protected-channels) too: someone does not see another user's
+recording of a channel they may not watch. The recordings they made themselves stay theirs to play.
 
 **The default user** stands for people at home who do not sign in: an app that picks a profile without signing in, a
 TV linked at home without a sign-in, and an IPTV app at home with a login that is not an app password. You can rename

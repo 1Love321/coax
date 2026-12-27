@@ -104,6 +104,32 @@ class RoleTests(RecordingsCase):
         status = self.ask("GET", "/recordings/%s/widevine/master.m3u8" % rec_id, self.viewer)[0]
         self.assertEqual((status, self.position(rec_id, 5, self.viewer)), (404, 404))
 
+    def test_a_limited_account_gets_only_what_it_may_watch_and_its_own(self):
+        theirs, own = self.started(), self.started(self.rae)
+        self.poll(theirs)
+        self.poll(own)
+        base = "/client/v1/recordings/%s/" % theirs
+        auth = {"Authorization": "Bearer " + self.rae}
+        status, text, _ = self.request("GET", base + "widevine/master.m3u8", headers=auth)
+        self.assertEqual(status, 200)
+        track = next(line for line in text.decode().splitlines() if line.startswith("/") and "?t=" in line)
+        self.app.users.update("Rae", grants={"lineups": "all", "add": [], "cut": ["3"]})
+        self.assertEqual([row["id"] for row in self.list(self.rae)], [own])
+        self.assertEqual(self.ask("GET", base[len("/client/v1"):] + "widevine/master.m3u8", self.rae),
+                         (404, {"error": "no such recording"}))
+        self.assertEqual(self.position(theirs, 5, self.rae), 404)
+        self.assertEqual(self.request("POST", base + "widevine/license", {}, headers=auth)[0], 404)
+        self.assertEqual(self.delete(theirs, self.rae), 404)
+        with remote():
+            self.assertEqual(self.request("GET", track)[0], 404)   # an address made before the limit
+        self.assertEqual(self.request("GET", "/client/v1/recordings/%s/widevine/master.m3u8" % own, headers=auth)[0], 200)
+        self.assertEqual(self.position(own, 5, self.rae), 204)
+
+    def test_a_limited_account_lists_a_channel_it_may_play(self):
+        rec_id = self.started()
+        self.app.users.update("Sam", grants={"lineups": "all", "add": [], "cut": ["1"]})
+        self.assertEqual([row["id"] for row in self.list(self.viewer)], [rec_id])
+
     def test_a_manager_and_an_admin_see_the_owner(self):
         self.started()
         for token, owner in ((self.manager(), "Pat"), (self.admin, "Pat"), (self.pat, None), (self.viewer, None)):
