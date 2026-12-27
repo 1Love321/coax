@@ -1,0 +1,218 @@
+"""One path to each antenna tuner (app/providers/tuners.py), and what is built on it."""
+
+import copy
+import logging
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from app import backups, feedhealth, guide, xcapi
+from app.guide import browse, output
+from app.providers import catalog, net, tuners
+
+DVR_PID, DEV = "dvr-hdhr", "107AD491"
+DVR_URL = "http://dvr:8089/devices/107AD491/channels/11.1/stream.mpg"
+DIRECT, THROUGH = ("p5", "11.1"), (DVR_PID, DEV + "/11.1")
+
+
+def ref(pid, sid, **extra):
+    return dict({"provider": pid, "stream_id": sid}, **extra)
+
+
+def refs(streams):
+    return [(s["provider"], s["stream_id"]) for s in streams]
+
+
+def config(streams, dvr=True, transcode="off"):
+    return {"transcode": transcode, "server": {"base_url": "http://coax:7780"},
+            "channels_dvr": {"url": "http://dvr:8089", "enabled": dvr},
+            "providers": [{"id": "p5", "name": "Antenna", "type": "hdhomerun", "server": "http://192.168.1.50"},
+                          {"id": DVR_PID, "name": "Channels DVR tuners", "type": "dvrhdhr", "server": "http://dvr:8089"},
+                          {"id": "ip", "name": "IPTV", "type": "xtream", "server": "http://panel"}],
+            "channels": [{"id": 1, "uuid": "u1", "name": "WNBC", "number": "4", "enabled": True,
+                          "streams": [ref(*s) for s in streams]}],
+            "lineups": [{"id": "l1", "guide": "xmltv", "channels": [1]}]}
+
+
+class Catalogs(unittest.TestCase):
+    """The saved catalogs: the tuner's 2.1, 11.1 and 50.1, of which Channels DVR has 2.1 and 11.1."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for patch in (mock.patch.object(catalog, "DATA_DIR", tmp.name),
+                      mock.patch.object(net, "get", side_effect=AssertionError("no network"))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.tmp = tmp.name
+        self.save("p5", ["2.1", "11.1", "50.1"], device_id=DEV)
+        self.save(DVR_PID, [DEV + "/2.1", DEV + "/11.1"])
+
+    def save(self, pid, ids, **extra):
+        catalog.atomic_write_json(catalog.cache_path(pid), dict(
+            {"streams": [{"stream_id": i, "name": i} for i in ids]}, **extra))
+
+
+class RouteTests(Catalogs):
+    def test_the_pair_is_one_ref_through_channels_dvr(self):
+        cfg = config([DIRECT, THROUGH, ("ip", "7")])
+        before = copy.deepcopy(cfg)
+        self.assertEqual(refs(tuners.route(cfg, cfg["channels"][0]["streams"])), [THROUGH, ("ip", "7")])
+        self.assertEqual(cfg, before)
+
+    def test_the_direct_ref_alone_goes_through_channels_dvr(self):
+        self.assertEqual(tuners.route(config([]), [ref(*DIRECT, disabled=True)]), [ref(*THROUGH, disabled=True)])
+
+    def test_direct_when_channels_dvr_cannot_play_it(self):
+        off = config([DIRECT, THROUGH], dvr=False)
+        provider_off = config([DIRECT, THROUGH])
+        provider_off["providers"][1]["enabled"] = False
+        for cfg in (off, provider_off):
+            self.assertEqual(refs(tuners.route(cfg, cfg["channels"][0]["streams"])), [DIRECT])
+            self.assertEqual(refs(tuners.route(cfg, [ref(*THROUGH)])), [DIRECT])
+        self.save("p5", ["11.1"], device_id="OTHER")
+        self.assertEqual(refs(tuners.route(config([]), [ref(*DIRECT)])), [DIRECT])
+        self.save("p5", ["11.1", "50.1"], device_id=DEV)
+        self.assertEqual(refs(tuners.route(config([]), [ref("p5", "50.1")])), [("p5", "50.1")])   # not the DVR's
+
+    def test_a_tuner_switched_off_stays_off(self):
+        cfg = config([])
+        cfg["providers"][0]["enabled"] = False
+        self.assertEqual(refs(tuners.route(cfg, [ref(*DIRECT)])), [DIRECT])
+
+    def test_a_pair_is_disabled_only_when_the_ref_that_leads_is(self):
+        self.assertNotIn("disabled", tuners.route(config([]), [ref(*THROUGH), ref(*DIRECT, disabled=True)])[0])
+        self.assertTrue(tuners.route(config([]), [ref(*DIRECT, disabled=True), ref(*THROUGH)])[0]["disabled"])
+
+    def test_via_dvr_and_saved(self):
+        self.assertEqual(tuners.via_dvr(config([])), {"p5": (DVR_PID, DEV)})
+        self.assertEqual(tuners.via_dvr(config([], dvr=False)), {})
+        cfg = config([DIRECT])
+        self.assertEqual(tuners.saved(cfg, cfg["channels"][0], *THROUGH), DIRECT)
+
+    def test_unique_keeps_refs_as_given_one_per_path(self):
+        cfg = config([])
+        self.assertEqual(refs(tuners.unique(cfg, [ref(*DIRECT), ref(*THROUGH), ref("ip", "7")])), [DIRECT, ("ip", "7")])
+        self.assertEqual(refs(tuners.unique(cfg, [ref(*THROUGH)], {THROUGH})), [])
+
+    def test_an_antenna_channel_with_both_refs_still_gets_one_iptv_suggestion(self):
+        cfg = config([DIRECT, THROUGH])
+        have = [r["provider"] for r in tuners.route(cfg, cfg["channels"][0]["streams"])]
+        found = [dict(ref("ip", str(n)), name="WNBC", score=1.0, sure=True) for n in (7, 8)]
+        self.assertEqual(len(backups.fill_iptv(found, cfg["providers"], "WNBC", have)), 1)
+
+
+class PlaylistTests(Catalogs):
+    def game(self, cfg):
+        return dict(cfg["channels"][0], game_number=6000)
+
+    def test_channels_dvr_plays_its_own_tuner_whatever_transcode_says(self):
+        for transcode in ("off", "1080p60"):
+            for streams in ([DIRECT], [THROUGH], [DIRECT, ("ip", "7")]):
+                cfg = config(streams, transcode=transcode)
+                self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), DVR_URL)
+                self.assertEqual(output.direct_url(cfg, self.game(cfg)), DVR_URL)
+            self.assertIn("\n" + DVR_URL + "\n", output.m3u(config([DIRECT], transcode=transcode), "l1"))
+
+    def test_coax_address_with_channels_dvr_off_or_another_stream_first(self):
+        for cfg in (config([DIRECT], dvr=False), config([THROUGH], dvr=False), config([("ip", "7"), DIRECT]),
+                    config([("p5", "50.1")])):
+            self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
+
+    def test_other_outputs_keep_coax_and_numbers_do_not_move(self):
+        cfg = config([DIRECT])
+        cfg["lineups"][0]["number_lineup"] = "X"
+        self.assertNotIn("dvr:8089", output.m3u(cfg, "l1", livetv=True))
+        self.assertIn("/live/u/p/1.ts", xcapi.m3u_plus(cfg, "http://coax:7780", "u", "p"))
+        providers = {p["id"]: p for p in cfg["providers"]}
+        self.assertEqual(output._tuner_number(providers, cfg["channels"][0]), "11.1")
+        on = output.m3u(cfg, "l1")
+        cfg["channels_dvr"]["enabled"] = False
+        self.assertEqual(on.replace(DVR_URL, "http://coax:7780/stream/u1.ts"), output.m3u(cfg, "l1"))
+
+    def test_a_250_channel_playlist_stays_quick(self):
+        cfg = config([DIRECT])
+        cfg["channels"] = [dict(cfg["channels"][0], id=n, uuid="u%d" % n) for n in range(250)]
+        cfg["lineups"][0]["channels"] = list(range(250))
+        start = time.monotonic()
+        with mock.patch.object(catalog.json, "load", side_effect=catalog.json.load) as parsed:
+            self.assertEqual(output.m3u(cfg, "l1").count(DVR_URL), 250)
+        self.assertLessEqual(parsed.call_count, 2)
+        self.assertLess(time.monotonic() - start, 2)
+
+
+class GuidePlayerTests(Catalogs):
+    def test_the_guide_player_offers_the_antenna_once(self):
+        cfg = config([DIRECT, THROUGH])
+        row = mock.Mock(kind="coax", channel_id=1, dvr_copies=[])
+        feeds = browse._feeds(cfg, row, guide.Logins(cfg))
+        self.assertEqual([(f["provider"], f["stream_id"]) for f in feeds], [THROUGH])
+
+
+class Store:
+    def __init__(self, cfg):
+        self.cfg = cfg
+
+    def get(self):
+        return self.cfg
+
+    def update(self, mutate):
+        c = copy.deepcopy(self.cfg)
+        r = mutate(c)
+        self.cfg = c
+        return r
+
+
+class HealthTests(Catalogs):
+    """Health is recorded under the path in use; the order it changes is the saved refs'."""
+
+    def make(self, *streams, iptv_first=True):
+        store = Store(config(streams))
+        if iptv_first:    # else the antenna's provider outranks the IPTV one and stays main
+            store.cfg["providers"].reverse()
+        logging.getLogger("coax.health").disabled = True
+        self.addCleanup(setattr, logging.getLogger("coax.health"), "disabled", False)
+        return store, feedhealth.FeedHealth(store, self.tmp)
+
+    def order(self, store):
+        return refs(store.cfg["channels"][0]["streams"])
+
+    def test_a_blocked_antenna_saved_as_the_tuner_moves_down_and_undo_restores_it(self):
+        store, health = self.make(DIRECT, ("ip", "7"))
+        health.good(1, ("ip", "7"), 30, now=500)
+        health.problem(1, THROUGH, "placeholder", now=1000)
+        self.assertEqual(self.order(store), [("ip", "7"), DIRECT])
+        note = health.list()["items"][0]
+        self.assertEqual((note["kind"], note["stream_id"]), ("promoted", THROUGH[1]))
+        health.undo(note["id"])
+        self.assertEqual(self.order(store), [DIRECT, ("ip", "7")])
+
+    def test_an_antenna_ranked_first_where_it_is_saved_stays_main(self):
+        store, health = self.make(DIRECT, ("ip", "7"), iptv_first=False)
+        health.good(1, ("ip", "7"), 30, now=500)
+        health.problem(1, THROUGH, "placeholder", now=1000)
+        self.assertEqual(self.order(store), [DIRECT, ("ip", "7")])
+
+    def test_a_pair_is_one_stream_so_an_antenna_alone_is_never_blocked(self):
+        _store, health = self.make(DIRECT, THROUGH)
+        health.problem(1, THROUGH, "placeholder", now=1000)
+        self.assertFalse(health.is_blocked(1, THROUGH, now=1000))
+
+    def test_a_pair_moves_together(self):
+        store, health = self.make(DIRECT, THROUGH, ("ip", "7"))
+        health.good(1, ("ip", "7"), 30, now=500)
+        health.problem(1, THROUGH, "placeholder", now=1000)
+        self.assertEqual(self.order(store), [("ip", "7"), DIRECT, THROUGH])
+
+    def test_a_proven_backup_is_promoted_over_a_tuner_saved_direct(self):
+        store, health = self.make(DIRECT, ("ip", "7"))
+        health.problem(1, THROUGH, "dead", now=1000)
+        health.switched(1, THROUGH, ("ip", "7"), now=1030)
+        health.good(1, ("ip", "7"), 30, now=1100)
+        self.assertEqual(self.order(store), [("ip", "7"), DIRECT])
+        self.assertEqual(health.list()["items"][0]["kind"], "promoted")
+
+
+if __name__ == "__main__":
+    unittest.main()

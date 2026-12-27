@@ -146,15 +146,16 @@ def _streams(parts, config, fc_catalogs=None, candidates=None, lead=()):
     disabled on a config channel is left out (Dec 2026 review): match excludes disabled refs when it runs, but its
     answer is snapshotted here, so a stream disabled mid-hour stayed playable until the next match."""
     order = {str(p.get("id")): i for i, p in enumerate(config.get("providers") or [])}
-    off = {(str(s.get("provider")), str(s.get("stream_id")))
-           for ch in config.get("channels") or [] for s in ch.get("streams") or [] if s.get("disabled")}
-    from app.providers import catalog
+    from app.providers import catalog, tuners
+    key = tuners.keyer(config)    # a tuner channel saved twice is one stream
+    off = {key(s) for ch in config.get("channels") or [] for s in tuners.route(config, ch.get("streams"))
+           if s.get("disabled")}
     fc_catalogs = {} if fc_catalogs is None else fc_catalogs
     fc = {str(p["id"]) for p in config.get("providers") or [] if p.get("type") == "fastchannels"}
     seen, found = set(), []
     for g in parts:
         for s in g.get("sources") or []:
-            k = (str(s.get("provider")), str(s.get("stream_id")))
+            k = key(s)
             if s.get("stream_id") in (None, "") or k in seen or k in off or is_uhd(s):
                 continue
             seen.add(k)
@@ -165,7 +166,7 @@ def _streams(parts, config, fc_catalogs=None, candidates=None, lead=()):
         found.sort(key=lambda s: order.get(str(s.get("provider")), len(order)))
     refs, seen = [], set()
     for s in [*lead, *found]:
-        k = (str(s.get("provider")), str(s.get("stream_id")))
+        k = key(s)
         if k not in seen and k not in off:
             seen.add(k)
             refs.append({"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))})
@@ -259,6 +260,8 @@ def _plan(config, now, health, games):
     info = plugins.enrich(config, [g for members in units.values() for g, _ in members])   # local reads only, never a request
     fc_catalogs = {}
     airing = airs.channels(config, [g for members in units.values() for g, _ in members])
+    from app.providers import tuners as tuner_paths
+    via = tuner_paths.keyer(config)    # compared by the path in use: stored refs stay as saved
     on = {str(p.get("id")) for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     before = {a.get("game_key"): a for a in stored.values()}
     # a tuner number never comes to mean another event
@@ -294,11 +297,9 @@ def _plan(config, now, health, games):
         lead_refs = airs.first(config, list({c["id"]: c for g in parts for c in airing.get(g["key"], [])}.values()))
         if now >= parts[0]["start"]:    # a game that is on keeps its first stream (its playlist address can depend on it)
             # only while something still says it is this game: an event slot can be renamed to another one
-            still = {(str(s.get("provider")), str(s.get("stream_id")))
-                     for s in lead_refs + [s for g in parts for s in g.get("sources") or [] if not is_uhd(s)]}
+            still = {via(s) for s in lead_refs + [s for g in parts for s in g.get("sources") or [] if not is_uhd(s)]}
             kept = [s for s in ((before.get(game_key) or {}).get("streams") or [])[:1]
-                    if str(s.get("provider")) in on and (str(s.get("provider")) in tuners
-                                                         or (str(s.get("provider")), str(s.get("stream_id"))) in still)]
+                    if via(s)[0] in on and (via(s)[0] in tuners or via(s) in still)]
             lead_refs = kept + lead_refs
         streams = _streams(parts, config, fc_catalogs, candidates, lead_refs)
         channels[str(number)] = {

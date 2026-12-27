@@ -11,6 +11,7 @@ from unittest import mock
 from app import channels_dvr, guide
 from app import config as configmod
 from app.guide import dvrguide, index
+from app.providers import catalog
 from app.sports import airs, match
 
 NOW = 1797012000    # Fri Dec 11, 2026 18:00 UTC
@@ -56,6 +57,19 @@ class AirsTest(unittest.TestCase):
     def test_own_channels_whose_guide_lists_the_game_lowest_number_first(self):
         self.write("dvr", (self.coax + "1", TITLE, NOW + H), ("107AD491/2.1", TITLE, NOW + H))
         self.assertEqual(self.ids(), {"g1": ["2", "1"]})
+
+    def test_a_channel_saved_with_the_tuner_is_found_by_the_dvr_guide_key(self):
+        data = tempfile.TemporaryDirectory()
+        self.addCleanup(data.cleanup)
+        patch = mock.patch.object(catalog, "DATA_DIR", data.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        catalog.atomic_write_json(catalog.cache_path("p5"), {"device_id": "107AD491", "streams": [{"stream_id": "2.1"}]})
+        catalog.atomic_write_json(catalog.cache_path("dvr-hdhr"), {"streams": [{"stream_id": "107AD491/2.1"}]})
+        self.cfg = config(channel("2", "502", [("p5", "2.1")]))
+        self.cfg["providers"].append({"id": "p5", "type": "hdhomerun"})
+        self.write("dvr", ("107AD491/2.1", TITLE, NOW + H))
+        self.assertEqual(self.ids(), {"g1": ["2"]})
 
     def test_another_game_on_the_station_does_not_count(self):
         self.write("dvr", (self.coax + "1", "Chicago Bears at Green Bay Packers", NOW + H))

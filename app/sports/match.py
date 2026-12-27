@@ -296,8 +296,11 @@ def _when_agrees(row, start):
 
 
 def _disabled(config):
+    """The disabled streams by the path in use: a tuner channel saved twice is one stream (tuners.route)."""
+    from app.providers import tuners
     return {(str(ref.get("provider")), str(ref.get("stream_id")))
-            for ch in config.get("channels") or [] for ref in ch.get("streams") or [] if ref.get("disabled")}
+            for ch in config.get("channels") or [] for ref in tuners.route(config, ch.get("streams"))
+            if ref.get("disabled")}
 
 
 def _load(pid):
@@ -310,6 +313,8 @@ class _Streams:
 
     def __init__(self, config, catalogs, zone, now, stations=None):
         off = _disabled(config)
+        from app.providers import tuners
+        key = tuners.keyer(config)
         self.by_channel, self.by_group, self.rows, self.row_words, self.by_tvg = {}, {}, [], {}, {}
         self.tvgs = {}
         seen = None
@@ -327,7 +332,7 @@ class _Streams:
             kind = KINDS.get((prov.get("type") or "xtream").lower(), "iptv")
             for order, s in enumerate((data or {}).get("streams") or []):
                 sid = s.get("stream_id")
-                if sid in (None, "") or (str(pid), str(sid)) in off:
+                if sid in (None, "") or key({"provider": pid, "stream_id": sid}) in off:
                     continue
                 name = str(s.get("name") or "")
                 if NOT_LIVE.search(name):

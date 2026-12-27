@@ -1,8 +1,8 @@
 """HDHomeRun: an antenna tuner on the LAN, read from its own HTTP API (no Channels DVR in between).
 
 The user types the tuner's address (http://192.168.1.50); coax never discovers it. Its channels come from
-/lineup.json, and each plays as MPEG-TS from http://<tuner>:5004/auto/v<GuideNumber>. With transcoding off the
-M3U hands Channels DVR that address so the video never passes through coax (guide/output.py).
+/lineup.json, and each plays as MPEG-TS from http://<tuner>:5004/auto/v<GuideNumber>. A tuner Channels DVR also has
+is used through Channels DVR while that is on (tuners.py).
 """
 
 import logging
@@ -47,11 +47,13 @@ def fetch_catalog(provider):
         streams.append({"stream_id": number, "name": str(ch.get("GuideName") or number), "group": GROUP,
                         "logo": "", "num": number, "tvg_id": "", "url": stream_url(provider, number),
                         "format": "ts"})
-    return {"groups": [GROUP] if streams else [], "streams": streams, "tuners": _tuners(provider)}
+    tuners, device_id = _discover(provider)
+    return {"groups": [GROUP] if streams else [], "streams": streams, "tuners": tuners, "device_id": device_id}
 
 
-def _tuners(provider):
-    """How many tuners the device has (/discover.json TunerCount), 0 when it does not answer.
+def _discover(provider):
+    """(tuner count, device id) from /discover.json, (0, "") when it does not answer. Nothing else is read out of it:
+    it also holds the tuner's DeviceAuth.
 
     The hub holds at most that many sessions on the provider, so a QUATRO in two lineups (or
     beside Channels DVR's own tuner source) is never asked for a fifth tune it cannot give.
@@ -62,12 +64,12 @@ def _tuners(provider):
                                     stream=True, deadline=deadline), deadline, "HDHomeRun discover")
     except Exception as e:  # noqa: BLE001 - the count is a cap, not the catalog; unknown stays uncapped
         log.warning("HDHomeRun discover.json not read, tuner count unknown: %s", e)
-        return 0
+        return 0, ""
     try:
-        return max(0, int(data.get("TunerCount") or 0))
+        return max(0, int(data.get("TunerCount") or 0)), str(data.get("DeviceID") or "")
     except (AttributeError, TypeError, ValueError):
         log.warning("HDHomeRun discover.json is not what a tuner answers, tuner count unknown")
-        return 0
+        return 0, ""
 
 
 def test_connection(provider):

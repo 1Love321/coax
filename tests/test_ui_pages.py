@@ -355,12 +355,14 @@ console.log(JSON.stringify(toChannels));""" % line
         self.assertNotIn("Roku", card() + card(source_errors={}))
         self.assertRegex(source("providers.js"), r">\$\{esc\(source\)\}: \$\{esc\(error\)\}")
 
-    def test_transcode_off_warns_only_with_an_hdhomerun(self):
-        fn = re.search(r"^function hdhrWarn\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
-        show = lambda has, tc: "display:none" not in run("let hasHdhr = %s;" % has + fn + "console.log(JSON.stringify(hdhrWarn(%s)))" % json.dumps(tc))
-        self.assertTrue(show("true", "off"))
-        self.assertFalse(show("true", "1080p60"))
-        self.assertFalse(show("false", "off"))
+    def test_a_tuner_used_through_channels_dvr_says_so(self):
+        tuner = self.fc_provider(type="hdhomerun", name="Antenna", server="http://192.168.1.50")
+        self.assertIn("Used through Channels DVR", self.provider_card(dict(tuner, via_dvr=True)))
+        self.assertNotIn("Used through Channels DVR", self.provider_card(dict(tuner, via_dvr=False)))
+
+    def test_no_tuner_transcode_warning(self):
+        self.assertNotIn("hdhrWarn", source("settings.js"))
+        self.assertNotIn("data-hdhrwarn", source("settings.js"))
 
     def test_quality_limits_keep_one_saved_through_the_api(self):
         src = source("settings.js")
@@ -1087,7 +1089,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         fn = re.search(r"^function plural\(.*?^}\n", js, re.S | re.M).group(0) + fn
         stubs = ("const esc = (s) => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;');"
                  "const icon = () => '', can = () => " + ("true" if role == "admin" else "false") + ";"
-                 "const routes = { outputM3u: (l) => `/output/m3u/${l}.m3u`, outputXmltv: (l) => `/output/xmltv/${l}.xml`, hdhr: (l) => `/hdhr/${l}` };"
+                 "const routes = { outputM3u: (l) => `/output/m3u/${l}.m3u`, outputXmltv: (l) => `/output/xmltv/${l}.xml`, hdhr: (l) => `/hdhr/${l}`, livetvM3u: (l) => `/livetv/${l}.m3u` };"
                  "const fmtAgo = (iso) => 'AGO(' + iso + ')';")
         return run(stubs + fn + "console.log(JSON.stringify(%s))" % call)
 
@@ -1488,15 +1490,16 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertIn("Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV)", out)
         self.assertIn("http://h:7780/output/xmltv/l1.xml", out)
         self.assertIn("http://h:7780/output/xmltv/l2.xml", out)
-        self.assertIn("http://h:7780/output/m3u/l2.m3u", out)
+        self.assertIn("http://h:7780/livetv/l2.m3u", out)    # /output/m3u is for Channels DVR
+        self.assertNotIn("/output/m3u/", out)
 
     def test_other_players_offer_no_playlist_before_base_url(self):
         out = self.guide_fn("otherPlayersHtml", "otherPlayersHtml(%s, 'http://h:7780', false)" % json.dumps(self.GUIDE))
-        self.assertNotIn("/output/m3u/", out)
+        self.assertNotIn(".m3u", out)
         self.assertIn("http://h:7780/output/xmltv/l1.xml", out)
         self.assertIn('Set the Base URL in <a href="#/settings/general">General</a>', out)
         out = self.guide_fn("otherPlayersHtml", "otherPlayersHtml(%s, 'http://h:7780', true)" % json.dumps(self.GUIDE))
-        self.assertIn("http://h:7780/output/m3u/l1.m3u", out)
+        self.assertIn("http://h:7780/livetv/l1.m3u", out)
         self.assertNotIn("Set the Base URL", out)
         js = source("settings.js")
         self.assertIn("otherPlayersHtml(guideStatus, base, !!saved)", js)

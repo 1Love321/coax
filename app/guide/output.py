@@ -664,26 +664,15 @@ def m3u(config, lineup_id, part=None, livetv=False):
 
 
 def direct_url(config, ch):
-    """The tuner's own address when the channel's main stream is an HDHomeRun and transcoding is off, else "".
+    """Channels DVR's own address when the channel's first stream is a tuner it has, else "".
 
-    Channels DVR then plays the tuner directly and the video never passes through coax; the price is no failover
-    to the channel's backups (they play only with transcoding on, where coax proxies the tuner)."""
-    if (config.get("transcode") or "off") != "off" or is_game(ch):
-        return ""
-    providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
-    main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)
-    if main is None or providers[main["provider"]].get("type") != "hdhomerun":
-        return ""
-    if providers[main["provider"]].get("transcode_input") is True:
-        # Transcode on input: the tuner feed plays through coax's transcoder, never straight from the tuner.
-        return ""
-    from app.providers import hdhomerun
-    try:
-        return _no_surrogates(hdhomerun.stream_url(providers[main["provider"]], main["stream_id"]))
-    except Exception as exc:  # noqa: BLE001 - no address: coax's own stream URL instead
-        log.warning("no tuner address for channel %s on provider %s (%s); it plays through coax",
-                    ch.get("id"), main["provider"], exc)
-        return ""
+    Channels DVR then plays its tuner itself, whatever Transcode says, and the video never passes through coax; the
+    price is no failover to the channel's backups. Only /output/m3u, the playlist Channels DVR reads, uses it."""
+    from app.providers import tuners
+    on = {p["id"] for p in config.get("providers") or [] if p.get("enabled", True) is not False}
+    main = next((s for s in tuners.route(config, ch.get("streams"))
+                 if not s.get("disabled") and s.get("provider") in on), None)
+    return _no_surrogates(tuners.dvr_url(config, main)) if main else ""
 
 
 def _hls_main_url(config, ch):

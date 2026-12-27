@@ -27,6 +27,7 @@ from app.channels_dvr import DvrError
 # Imported before any test puts its stub catalog in sys.modules: schedule takes atomic_write_json from the real one.
 from app.guide import schedule
 from app.guide import output as real_output
+from app.providers import catalog as real_catalog, tuners  # noqa: F401 - loaded before make_stubs hides the package
 from app.guide.gracenote import explicit_callsign as _real_explicit_callsign
 
 STUB_NAMES = ("app.providers.catalog", "app.providers.scheduler", "app.guide.output", "app.guide.gracenote",
@@ -1869,6 +1870,62 @@ class DvrLazyInitTests(ApiTestCase):
         self.assertEqual(len(made), 1, "exactly one syncer must be constructed")
         self.assertTrue(all(s is made[0] for s in results))
         self.assertIs(self.app.dvr, made[0])
+
+
+class TunerPairRoutes(ApiTestCase):
+    """Status edits arrive with the path in use (Channels DVR) and go to the refs as saved."""
+
+    DIRECT, THROUGH, IPTV = ("p1", "11.1"), ("dvr-hdhr", "107AD491/11.1"), ("p3", "a")
+
+    def setUp(self):
+        super().setUp()
+        catalog = real_catalog
+        patch = unittest.mock.patch.object(catalog, "DATA_DIR", self.dir)
+        patch.start()
+        self.addCleanup(patch.stop)
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"device_id": "107AD491", "streams": [{"stream_id": "11.1"}]})
+        catalog.atomic_write_json(catalog.cache_path("dvr-hdhr"), {"streams": [{"stream_id": "107AD491/11.1"}]})
+
+        def mutate(cfg):
+            cfg["channels_dvr"].update(url="http://dvr:8089", enabled=True)
+            for pid, kind in (("p1", "hdhomerun"), ("dvr-hdhr", "dvrhdhr"), ("p3", "xtream")):
+                cfg["providers"].append(dict(configmod.default_provider(), id=pid, name=pid, type=kind,
+                                             server="http://h", lines=[{"id": "l1", "name": "1", "max_streams": 0,
+                                                                        "username": "u", "password": "p"}]))
+            for streams in ([self.DIRECT, self.IPTV], [self.DIRECT, self.THROUGH, self.IPTV]):
+                ch = configmod.new_channel(cfg, {"name": "WNBC"})
+                ch["streams"] = [{"provider": p, "stream_id": s} for p, s in streams]
+                cfg["channels"].append(ch)
+        self.store.update(mutate)
+        self.direct_only, self.both = [c["id"] for c in self.store.get()["channels"]]
+
+    def saved(self, cid):
+        ch = next(c for c in self.store.get()["channels"] if c["id"] == cid)
+        return [((r["provider"], r["stream_id"]), bool(r.get("disabled"))) for r in ch["streams"]]
+
+    def feed(self, cid, ref, disabled):
+        return self.request("POST", "/api/channels/%d/feed" % cid,
+                            {"provider": ref[0], "stream_id": ref[1], "disabled": disabled})
+
+    def test_disable_and_enable_reach_every_saved_ref_of_the_tuner(self):
+        for cid in (self.direct_only, self.both):
+            status, data, _ = self.feed(cid, self.THROUGH, True)
+            self.assertEqual(status, 200, data)
+            self.assertEqual([off for ref, off in self.saved(cid) if ref != self.IPTV], [True] * (len(self.saved(cid)) - 1))
+            status, data, _ = self.feed(cid, self.IPTV, True)
+            self.assertEqual(status, 400, data)   # the pair was the only other stream
+            status, data, _ = self.feed(cid, self.THROUGH, False)
+            self.assertEqual(status, 200, data)
+            self.assertFalse(any(off for _ref, off in self.saved(cid)))
+
+    def test_a_drag_moves_the_saved_refs_of_the_tuner_together(self):
+        for cid in (self.direct_only, self.both):
+            before = [ref for ref, _off in self.saved(cid)]
+            status, data, _ = self.request("POST", "/api/channels/%d/streams" % cid, {
+                "mode": "order", "streams": [{"provider": p, "stream_id": s} for p, s in (self.IPTV, self.THROUGH)]})
+            self.assertEqual(status, 200, data)
+            self.assertEqual([ref for ref, _off in self.saved(cid)], [self.IPTV] + before[:-1])
 
 
 class InEventGroupTests(unittest.TestCase):

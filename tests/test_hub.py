@@ -568,6 +568,57 @@ class HubTests(unittest.TestCase):
         self.assertEqual(h.status(), [])
         self.assertTrue(all(l["used"] == 0 for l in h.line_status()))
 
+class TunerPathTest(unittest.TestCase):
+    """A tuner saved both ways is one stream, played through Channels DVR."""
+
+    def test_the_pair_tunes_channels_dvr_and_the_failover_plan_holds_the_antenna_once(self):
+        from app.providers import catalog
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(catalog, "DATA_DIR", tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        catalog.atomic_write_json(catalog.cache_path("p5"),
+                                  {"device_id": "107AD491", "streams": [{"stream_id": "11.1"}]})
+        catalog.atomic_write_json(catalog.cache_path("dvr-hdhr"), {"streams": [{"stream_id": "107AD491/11.1"}]})
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        through = dict(provider("dvr-hdhr", 0, fmt="ts"), type="dvrhdhr")
+        cfg = config([tuner, through, provider("p1", 1, fmt="ts")],
+                     [channel(1, [("p5", "11.1"), ("dvr-hdhr", "107AD491/11.1"), ("p1", "a")])])
+        cfg["channels_dvr"] = {"url": "http://dvr:8089"}
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        self.assertEqual((s.provider_id, s.stream_id), ("dvr-hdhr", "107AD491/11.1"))
+        plan = h._failover_plan(1)[2]
+        self.assertEqual(sorted((p["id"], sid) for p, _l, sid, *_ in plan),
+                         [("dvr-hdhr", "107AD491/11.1"), ("p1", "a")])
+
+
+    def test_disabling_the_saved_tuner_ref_moves_a_session_playing_it_through_channels_dvr(self):
+        from app.providers import catalog
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(catalog, "DATA_DIR", tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        catalog.atomic_write_json(catalog.cache_path("p5"),
+                                  {"device_id": "107AD491", "streams": [{"stream_id": "11.1"}]})
+        catalog.atomic_write_json(catalog.cache_path("dvr-hdhr"), {"streams": [{"stream_id": "107AD491/11.1"}]})
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        through = dict(provider("dvr-hdhr", 0, fmt="ts"), type="dvrhdhr")
+        cfg = config([tuner, through, provider("p1", 1, fmt="ts")], [channel(1, [("p5", "11.1"), ("p1", "a")])])
+        cfg["channels_dvr"] = {"url": "http://dvr:8089"}
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        feeds = h._feeds_view(cfg, s)
+        self.assertEqual([(f["provider"], f["playing"]) for f in feeds], [("dvr-hdhr", True), ("p1", False)])
+        cfg["channels"][0]["streams"][0]["disabled"] = True
+        h.feed_disabled(1, "dvr-hdhr", "107AD491/11.1")
+        self.assertEqual((s.provider_id, s.stream_id if s.cur_key is None else s.cur_key[1]), ("p1", "a"))
+
+
 class PassthroughSwitchProbeTest(unittest.TestCase):
     """With transcoding off Switch probes the other stream's format first, and stays on the stream playing when
     the player would freeze on it (another codec, resolution, frame rate or audio format)."""

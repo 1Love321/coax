@@ -5,7 +5,7 @@ import logging
 
 from app import channels_dvr
 from app.guide import airings, dvrguide, output, xmltv
-from app.providers import catalog, is_enabled
+from app.providers import catalog, is_enabled, tuners
 
 from . import match
 
@@ -38,7 +38,8 @@ def _channels(config, games):
     for ch in own:
         cid = str(ch.get("id"))
         keys = ["%s/coax-%s" % (device, cid) for device in sources]
-        keys += [str(s.get("stream_id")) for s in ch.get("streams") or []    # a dvrhdhr stream id is its guide key
+        # a dvrhdhr stream id is its guide key; a tuner's own stream has it through its Channels DVR path
+        keys += [str(s.get("stream_id")) for s in [*(ch.get("streams") or []), *tuners.route(config, ch.get("streams"))]
                  if not s.get("disabled") and (providers.get(str(s.get("provider"))) or {}).get("type") == "dvrhdhr"]
         for key in keys:
             dvr_keys.setdefault(key, set()).add(cid)

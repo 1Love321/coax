@@ -126,6 +126,7 @@ export const routes = {
   log: (since, limit = 500) => `/api/log${qs({ since, limit })}`,
   // Output URLs (not JSON) shown on the Lineups page.
   outputM3u: (lineup) => `/output/m3u/${enc(lineup)}.m3u`,
+  livetvM3u: (lineup) => `/livetv/${enc(lineup)}.m3u`,
   outputXmltv: (lineup) => `/output/xmltv/${enc(lineup)}.xml`,
   hdhr: (lineup) => `/hdhr/${enc(lineup)}`,
 };

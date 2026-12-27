@@ -178,8 +178,11 @@ def refresh(provider, get_config=None):
         # ... but never another device's: the count is kept only while the address is the same
         same = (previous or {}).get("tuner_server") == provider.get("server")
         tuners = fresh.get("tuners") or ("tuners" in fresh and same and previous.get("tuners"))
+        device = fresh.get("device_id") or ("device_id" in fresh and same and previous.get("device_id"))
         if tuners:
             catalog["tuners"], catalog["tuner_server"] = tuners, provider.get("server")
+        if device:   # which Channels DVR tuner this is (tuners.py)
+            catalog["device_id"], catalog["tuner_server"] = device, provider.get("server")
         expires = fresh.get("expires")
         if "expires" not in fresh and (provider.get("type") or "xtream").lower() == "xtream":
             expires = xtream.expiry((previous or {}).get("expires"))   # the read failed this time: keep the last one

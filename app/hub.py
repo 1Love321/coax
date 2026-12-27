@@ -314,7 +314,8 @@ def _int(value, default=0):
 
 def channel_of(cfg, uuid=None, id=None):
     """The channel with this uuid or id: from config, else the live game channel (app/sports/channels.py; never in
-    config). Only a uuid or id config does not have reads the game channel file. None when neither has it."""
+    config). Only a uuid or id config does not have reads the game channel file. None when neither has it.
+    Its streams are on the path in use (tuners.route): a copy, never to be saved."""
     field, value = ("uuid", uuid) if uuid is not None else ("id", id)
     value = str(value)
     ch = next((c for c in cfg.get("channels") or [] if str(c.get(field)) == value), None)
@@ -324,7 +325,14 @@ def channel_of(cfg, uuid=None, id=None):
             ch = games.find(cfg, **{field: value})
         except Exception:  # noqa: BLE001 - an unreadable pool reads as no game channel
             log.exception("hub: could not read the game channels")
-    return ch
+    return _routed(cfg, ch)
+
+
+def _routed(cfg, ch):
+    if ch is None or not ch.get("streams"):
+        return ch
+    from app.providers import tuners
+    return dict(ch, streams=tuners.route(cfg, ch["streams"]))
 
 
 class Session:
@@ -2686,7 +2694,7 @@ class Hub:
         by_id = {str(c.get("id")): c for c in cfg.get("channels") or []}
         if str(channel_id) not in by_id:
             return None
-        channel = by_id[str(channel_id)]
+        channel = by_id[str(channel_id)] = _routed(cfg, by_id[str(channel_id)])
         if any((str(r.get("provider")), str(r.get("stream_id"))) == key
                for r in channel.get("streams") or [] if not r.get("disabled")):
             return None   # enabled again since the save that queued this: playback stays where it is
