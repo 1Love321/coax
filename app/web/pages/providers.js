@@ -162,11 +162,12 @@ function signalHtml(signal) {
   const number = (sid) => sid.split("/").pop();
   const rows = Object.entries(signal || {}).sort((a, b) => number(a[0]).localeCompare(number(b[0]), undefined, { numeric: true }));
   if (!rows.length) return "";
+  const tuners = new Set(rows.map(([sid]) => sid.split("/")[0]));   // two tuners can carry one number
   const line = ([sid, f]) => {
     const now = [f.strength != null ? `Strength ${f.strength}%` : "", f.quality != null ? `Quality ${f.quality}%` : ""].filter(Boolean).join(" · ");
     const week = [f.low != null ? `lowest ${f.low}%` : "", f.avg != null ? `average ${f.avg}%` : ""].filter(Boolean).join(", ");
     const past = [week ? `7-day quality: ${week}` : "", f.errors_pct > 0 ? `errors ${f.errors_pct}% of the time` : ""].filter(Boolean).join(" · ");
-    return `<li><span class="num sig-ch">${esc(number(sid))}</span><span class="sig-name ellip">${esc(f.name || "")}</span><span class="num sig-now">${esc(now)}</span><span class="faint num sig-past">${esc(past)}</span></li>`;
+    return `<li><span class="num sig-ch">${esc(number(sid))}${sid.includes("/") && tuners.size > 1 ? ` <span class="faint">${esc(sid.split("/")[0])}</span>` : ""}</span><span class="sig-name ellip">${esc(f.name || "")}</span><span class="num sig-now">${esc(now)}</span><span class="faint num sig-past">${esc(past)}</span></li>`;
   };
   return `<details class="events provider-signal"><summary><span>Antenna signal</span><span class="faint small">${fmtInt(rows.length)} channel${rows.length === 1 ? "" : "s"}</span></summary>
     <ol>${rows.map(line).join("")}</ol></details>`;

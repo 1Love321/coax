@@ -156,11 +156,12 @@ function groupPlays(left) {
 // Everyone watching: the rows on each channel's cards (once per channel, however many instances stream it), the
 // Channels DVR plays with a card of their own, and on demand plays.
 function countViewers(sessions, plays, dvr) {
-  const { mine, left } = joinPlays(sessions, dvr), seen = new Set();
-  return sessions.reduce((a, x, i) => {
-    if (seen.has(x.channel_id)) return a + mine[i].length;
-    seen.add(x.channel_id);
-    return a + viewerRows(x, mine[i]).length;
+  const { mine, left } = joinPlays(sessions, dvr), channels = new Map();
+  sessions.forEach((x, i) => channels.set(x.channel_id, [...(channels.get(x.channel_id) || []), i]));
+  return [...channels.values()].reduce((a, at) => {
+    // Every instance is judged by all the channel's plays; a play or a named watcher counts once between them.
+    const joined = at.flatMap((i) => mine[i]);
+    return a + new Set(at.flatMap((i) => viewerRows(sessions[i], joined).map(({ c, d }) => d || c.name || c))).size;
   }, left.length + plays.length);
 }
 function drawSessions(sessions, plays = [], direct = []) {
@@ -301,8 +302,8 @@ function viewerRows(x, plays) {
     return { c, d };
   });
   // Channels DVR's own connection says nothing once its plays name the people behind it.
-  // A tuner play is not behind those connections: it hides none of them.
-  const named = x.watchers?.length || !plays.some((d) => d.coax_id != null) ? rows : [];
+  // A tuner play is not behind those connections, nor is any play of a channel the DVR plays itself (direct_play).
+  const named = x.direct_play || x.watchers?.length || !plays.some((d) => d.coax_id != null) ? rows : [];
   return [...named, ...[...left].map((d) => ({ c: { name: d.client, device: d.device, platform: d.platform, ip: d.ip }, d }))];
 }
 function viewerHtml({ c, d }) {

@@ -28,6 +28,7 @@ from app.channels_dvr import DvrError
 from app.guide import schedule
 from app.guide import output as real_output
 from app.providers import catalog as real_catalog, tuners  # noqa: F401 - loaded before make_stubs hides the package
+from app import hdhr  # noqa: F401 - the same
 from app.guide.gracenote import explicit_callsign as _real_explicit_callsign
 
 STUB_NAMES = ("app.providers.catalog", "app.providers.scheduler", "app.guide.output", "app.guide.gracenote",
@@ -86,6 +87,7 @@ def make_stubs(data_dir):
     output.listed_channels = real_output.listed_channels
     output.games = real_output.games
     output.remember_tv_groups = real_output.remember_tv_groups
+    output.direct_url = real_output.direct_url
     output.m3u = lambda cfg, lineup, *a, **k: "#EXTM3U\n" + "".join(
         "#EXTINF:-1,%s\n%s/stream/%s.ts\n" % (c["name"], cfg["server"]["base_url"], c["uuid"])
         for c in cfg["channels"] if c["id"] in next(l for l in cfg["lineups"] if l["id"] == lineup)["channels"])
@@ -1102,6 +1104,26 @@ class StatusAndLog(ApiTestCase):
         play = st["vod_plays"][0]
         self.assertEqual(play["client_host"], "dns.google")
         self.assertEqual(play["client_location"]["city"], "Mountain View")
+
+    def test_status_keeps_an_apps_own_row_on_a_channel_the_dvr_plays_itself(self):
+        cfg = {"channels_dvr": {"url": "http://192.168.1.10:8089"}, "lineups": [{"id": "main"}],
+               "providers": [{"id": "d1", "type": "dvrhdhr", "server": "http://192.168.1.10:8089"}],
+               "channels": [{"id": 1, "enabled": True, "streams": [{"provider": "d1", "stream_id": "107AD491/11.1"}]},
+                            {"id": 2, "enabled": True, "streams": [{"provider": "p1", "stream_id": "5"}]}]}
+        real = self.app.store.get()
+        self.app.store.get = lambda: dict(real, **cfg)
+        session = lambda cid, ip: {"channel_id": cid, "channel": "One", "clients": [{"ip": ip}]}
+        self.hub.status = lambda: [session(1, "192.168.1.30"), session(2, "192.168.1.31"), session(1, "192.168.1.10")]
+        den = {"name": "Den", "ip": "192.168.1.40", "device": "", "platform": ""}
+        with unittest.mock.patch.object(servermod.viewers, "dvr_watchers", return_value={1: [den], 2: [den]}), \
+                unittest.mock.patch.object(servermod.viewers, "describe", return_value={}), \
+                unittest.mock.patch.object(servermod, "line_usage", return_value=[]):
+            status, st, _ = self.request("GET", "/api/status")
+        self.assertEqual(status, 200, st)
+        app, plain, dvr = st["sessions"]
+        self.assertEqual((app.get("direct_play"), app.get("watchers")), (True, None))
+        self.assertEqual((plain.get("direct_play"), plain["watchers"]), (None, [den]))   # not a tuner: as before
+        self.assertEqual((dvr.get("direct_play"), dvr["watchers"]), (None, [den]))       # the DVR is the client
 
     def test_status_lines_and_log(self):
         self.add_provider()

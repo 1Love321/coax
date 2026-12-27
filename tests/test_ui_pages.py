@@ -264,9 +264,23 @@ class UiPageTests(unittest.TestCase):
                       "console.log(JSON.stringify([j.left.length, viewerRows(s, j.mine[0]).map((r) => r.c.ip || r.c.name),"
                       " countViewers([s], [], d)]))" % (json.dumps(session), json.dumps(play)))
             self.assertEqual(got, [0, [session["clients"][0]["ip"], "Den"], 2], session)
-        # the plays may land on the first of two instances: the second still adds only its own rows
+        # two apps, two instances: the plays land on the first, and the second's app still counts
+        other = dict(app, clients=[{"ip": "192.168.1.32"}])
         got = run(self.antenna_fns() + "console.log(JSON.stringify(countViewers([%s, %s], [], [%s])))"
-                  % (json.dumps(app), json.dumps(app), json.dumps(play)))
+                  % (json.dumps(app), json.dumps(other), json.dumps(play)))
+        self.assertEqual(got, 3)
+
+    def test_an_app_beside_a_dvr_play_of_its_tuner_channel_counts_two(self):
+        play = {"key": "a", "kind": "live", "coax_id": 5, "client": "Den"}
+        app = {"channel_id": 5, "direct_play": True, "clients": [{"ip": "192.168.1.30"}]}
+        got = run(self.antenna_fns() + "const s = %s, d = [%s]; const j = joinPlays([s], d);"
+                  "console.log(JSON.stringify([j.left.length, viewerRows(s, j.mine[0]).map((r) => r.c.ip || r.c.name),"
+                  " countViewers([s], [], d)]))" % (json.dumps(app), json.dumps(play)))
+        self.assertEqual(got, [0, ["192.168.1.30", "Den"], 2])
+        # two instances of Channels DVR's own connection: the plays name both people, the connections add none
+        conn = {"channel_id": 5, "clients": [{"ip": "172.18.0.1"}]}
+        got = run(self.antenna_fns() + "console.log(JSON.stringify(countViewers([%s, %s], [], [%s, %s])))"
+                  % (json.dumps(conn), json.dumps(conn), json.dumps(play), json.dumps(dict(play, key="b", client="Loft"))))
         self.assertEqual(got, 2)
 
     def test_signal_badge(self):
@@ -325,6 +339,11 @@ class UiPageTests(unittest.TestCase):
         self.assertNotIn("errors 0% of", got[0])
         self.assertNotIn("undefined", got[0])
         self.assertEqual(got[1:], ["", ""])
+        self.assertNotIn(">D<", got[0])   # one tuner: the number is enough
+        two = run(stubs + fn + "console.log(JSON.stringify(signalHtml(%s)))"
+                  % json.dumps({"AAA/2.1": {"quality": 1}, "BBB/2.1": {"quality": 2}}))
+        for device in ("AAA", "BBB"):
+            self.assertIn("2.1 <span class=\"faint\">%s</span>" % device, two)
 
     def test_status_card_lists_only_the_playing_stream_until_opened(self):
         js = source("status.js")

@@ -156,6 +156,16 @@ class CatalogChanged(ApiError):
         super().__init__(409, "the provider's catalog was just refreshed: try again")
 
 
+def address_toward(ip):
+    """The local address a connection to ip would leave from; "" when there is none. A UDP connect sends nothing."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect((ip, 9))
+            return probe.getsockname()[0]
+    except OSError:
+        return ""
+
+
 def lazy(module_name):
     """Import a coax module on first use. Raises ApiError 503 when it is missing or broken."""
     try:
@@ -5800,22 +5810,32 @@ class Handler(BaseHTTPRequestHandler):
         if not direct:
             return plays
         cfg = self.app.store.get()
-        addresses = lazy("app.hdhr").dvr_addresses   # cached; base_url's host is looked up the same way
-        own = {"127.0.0.1"} | (addresses(cfg) or set()) | (
-            addresses({"channels_dvr": {"url": (cfg.get("server") or {}).get("base_url")}}) or set())
-        # In Docker the DVR sees a gateway address coax does not know as its own: a tuner channel coax plays through
-        # the DVR accounts for one connection.
-        # shortcut: with a second device on that channel, the one listed first is taken for coax's
+        tuner = lazy("app.hdhr")
+        dvr = {"127.0.0.1"} | (tuner.dvr_addresses(cfg) or set())
+        host = urllib.parse.urlsplit(((cfg.get("server") or {}).get("base_url") or "").strip()).hostname
+        coax = {address_toward(ip) for ip in dvr} | (tuner._addresses(host) if host else set())
         dvrs = {str(p.get("id")) for p in cfg.get("providers") or [] if p.get("type") == "dvrhdhr"}
         hub = self.app.hub
-        pulls = {sid for pid, sid in (hub.playing() if hub is not None else []) if str(pid) in dvrs}
-        drop = []
-        for p, m in sorted(direct, key=lambda pm: pm[1][3] not in own):
-            channel = "%s/%s" % (m[1], m[2])
-            if m[3] in own or channel in pulls:
-                drop.append(p)
-                pulls.discard(channel)
+        drop = [p for p, m in direct if m[3] in dvr or m[3] in coax]
+        # While coax plays a tuner channel through the DVR, exactly one of that channel's connections is its own:
+        # its own address, else Docker's gateway, else one shared with the DVR, else any, so the count stays right.
+        gateways = tuner._gateways()
+        for channel in {sid for pid, sid in (hub.playing() if hub is not None else []) if str(pid) in dvrs}:
+            rows = [(p, m[3]) for p, m in direct if "%s/%s" % (m[1], m[2]) == channel]
+            if rows:
+                pick = min(rows, key=lambda row: 0 if row[1] in coax - dvr else 1 if row[1] in gateways - coax - dvr
+                           else 2 if row[1] in coax else 4 if row[1] in dvr else 3)
+                if pick[1] not in dvr or pick[1] in coax:
+                    drop.append(pick[0])
         return [p for p in plays if p not in drop]
+
+    def _dvr_plays_itself(self, cfg, session):
+        """True for a session of a channel Channels DVR plays from its own tuner: its plays of that channel are not
+        behind this session, unless the DVR is the session's client."""
+        channel = next((c for c in cfg["channels"] if c["id"] == session.get("channel_id")), None)
+        if not channel or not lazy("app.guide.output").direct_url(cfg, channel):
+            return False
+        return not any(lazy("app.hdhr")._from_dvr(cfg, c.get("ip")) for c in session.get("clients") or [])
 
     def h_dvrmon_stop(self):
         """Stop a session's playback on its Channels app. The browser names the session; coax knows its address."""
@@ -8448,7 +8468,11 @@ class Handler(BaseHTTPRequestHandler):
         # The people behind Channels DVR's connection, from its activity (browser watches have no DVR in between).
         watching = viewers.dvr_watchers(cfg, [l["id"] for l in cfg["lineups"]]) if sessions else {}
         for s in sessions:
-            if s.get("kind") != "watch" and watching.get(s.get("channel_id")):
+            if s.get("kind") == "watch":
+                continue
+            if self._dvr_plays_itself(cfg, s):
+                s["direct_play"] = True
+            elif watching.get(s.get("channel_id")):
                 s["watchers"] = [dict(w, **viewers.describe(w["ip"])) for w in watching[s["channel_id"]]]
         direct = self.app.drm.plays()
         for p in plays + direct:
