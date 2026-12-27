@@ -1353,16 +1353,17 @@ class Hub:
         return None
 
     def _sweep_hls_idle(self, idle_for=None, on_full=None):
-        """Close the serving sessions nobody asked for in this long (on_full: only those on a full source of these providers).
-        Whether there were any."""
+        """Close the serving sessions nobody asked for in this long (on_full: (provider, stream ref) pairs, only those on
+        the full source of one of them). Whether there were any."""
+        from app.providers import fcsources
         now, idle_for = time.time(), idle_for or self.HLS_IDLE
-        providers = self._providers(self._config()) if on_full is not None else {}
         with self._lock:
+            left = self._sessions if on_full is None else [
+                s for provider, ref in on_full if self._source_full_locked(provider, ref)
+                for s in self._on_source_locked(provider, fcsources.of(provider, ref)[0])]
             idle = [s for s in self._sessions
-                    if not s.closed and getattr(s, "hls_last_seen", None) is not None
-                    and now - s.hls_last_seen > idle_for
-                    and (on_full is None or s.cur_key and s.cur_key[0] in on_full and self._source_full_locked(
-                        providers.get(s.cur_key[0]), {"stream_id": s.cur_key[1]}))]
+                    if s in left and not s.closed and getattr(s, "hls_last_seen", None) is not None
+                    and now - s.hls_last_seen > idle_for]
         for s in idle:
             try:
                 s.close()
@@ -1423,7 +1424,7 @@ class Hub:
         """Close what nobody watches any more on this stream's full source, else one browser watch, as a tune does.
         Whether there may be room now."""
         owner, pids = object(), {provider.get("id")}
-        self._sweep_hls_idle(self.HLS_LEFT, on_full=pids)
+        self._sweep_hls_idle(self.HLS_LEFT, on_full=[(provider, {"stream_id": stream_id})])
         with self._lock:
             if not self._source_full_locked(provider, {"stream_id": stream_id}, but):
                 return True
@@ -2320,7 +2321,7 @@ class Hub:
                 return viewer, False
         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
-        if session is None and full and self._sweep_hls_idle(self.HLS_LEFT, on_full=pids):
+        if session is None and full and self._sweep_hls_idle(self.HLS_LEFT, on_full=[(p, s) for s, p in cands]):
             session, full = self._open(channel_cfg, cands, client_ip, user_agent)   # a viewer going through channels leaves these
         if session is None:
             owner = object()   # this tune's own guard: another tune ending never lifts it
