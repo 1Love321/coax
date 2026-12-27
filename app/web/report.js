@@ -183,13 +183,13 @@ export async function openReport(saved) {
   $("#rpShotOn", m.el)?.addEventListener("change", (e) => { $("#rpShot", m.el).style.display = e.target.checked ? "block" : "none"; });
   $("#rpLogOn", m.el).addEventListener("change", (e) => { $("#rpLog", m.el).hidden = !e.target.checked; });
   $("[data-discard]", m.el)?.addEventListener("click", async () => {
-    try { await api.reportDelete(saved.id); m.close(); toast("Discarded", "The report is gone.", "ok"); }
+    try { await api.reportDelete(saved.id); m.close(); toast("Discarded", "The report is gone.", "ok"); window.dispatchEvent(new Event("coax-reports")); }
     catch (err) { toastError("Could not discard", err); }
   });
   // By hand: an opened link does not say that GitHub took the issue.
   $("[data-posted]", m.el)?.addEventListener("click", async () => {
     if (!await confirmDialog({ title: "Mark as posted?", message: "Only when the issue is on GitHub. coax then deletes the report.", confirm: "Mark as posted" })) return;
-    try { await api.reportPosted(saved.id); m.close(); toast("Marked as posted", "It no longer waits.", "ok"); }
+    try { await api.reportPosted(saved.id); m.close(); toast("Marked as posted", "It no longer waits.", "ok"); window.dispatchEvent(new Event("coax-reports")); }
     catch (err) { toastError("Could not mark it", err); }
   });
   $("[data-send]", m.el).addEventListener("click", () => {

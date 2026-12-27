@@ -585,6 +585,8 @@ class Feeder:
 
     def reset(self):
         """A new stream (failover, hand switch): its clock and tracks start over."""
+        if getattr(self, "quiet", 0) or getattr(self, "lost_said", False):   # a dropout cut short still counts
+            self.gap_time += self._silent()
         self.end = [None] * len(SLOTS)
         self.frac = [0.0] * len(SLOTS)  # fraction of a 90 kHz tick each input's silence is owed
         self.seen, self.ch = {}, {}
@@ -728,10 +730,14 @@ class Feeder:
         self.quiet = self.quiet_next = self.carried = 0
         self.lost, self.lost_why, self.lost_said = 0.0, {}, False
 
+    def _silent(self):
+        """Seconds of the dropout going on, 0 for none."""
+        return max(self.quiet, self.lost if self.lost_said else 0) / 90000.0 if self.quiet or self.lost_said else 0
+
     def health(self):
         """For the status line, once per line: the dropouts and silent seconds since the line before."""
         ongoing = bool(self.quiet or self.lost_said)
-        total = self.gap_time + (max(self.quiet, self.lost if self.lost_said else 0) / 90000.0 if ongoing else 0)
+        total = self.gap_time + self._silent()
         gaps, seconds = self.gaps - self.told[0] + self.told[2], total - self.told[1]
         self.told = (self.gaps, total, int(ongoing))
         return ", audio dropouts %d (%.0fs)" % (gaps, seconds)

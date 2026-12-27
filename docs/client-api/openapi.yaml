@@ -529,7 +529,7 @@ paths:
             schema:
               type: object
               properties:
-                what: {type: string, description: "What happened. The first 4000 characters are kept."}
+                what: {type: string, description: "What happened. The first 4000 characters are kept; more than 40000 is refused (400), as is over 1000 in app, app_version or device."}
                 log: {type: string, description: "The app's own log. The newest 1000000 characters are kept."}
       responses:
         "200":
