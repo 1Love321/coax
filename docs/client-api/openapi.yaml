@@ -46,7 +46,7 @@ info:
     ASCII JSON: `{"ad":"17983985102423444_1","left":42.345}`. `ad` names the ad. `left` is the seconds from this picture to
     the ad's end, absent while the end is not known. Ignore keys you do not know.
 
-    - Every keyframe in an ad has a mark. So does the first picture of a source segment, keyframe or not.
+    - Every keyframe in an ad has a mark, and from a bridge every other picture too.
     - Read it from the video after the demuxer: MPEG-TS packets split some marks, so a search of the raw bytes misses them.
     - Mute from the time a marked picture is shown, not from when it is read: the player reads ahead.
     - Unmute at the first keyframe without a mark. Ads in a row have marks with no gap between them, each with its own `ad`.
@@ -54,8 +54,8 @@ info:
       keyframe says otherwise, and when the stream ends.
     - No mark means nothing is known, never that there is no ad: a source may announce only a part of a break, or none.
 
-    MPEG-TS, HLS segments and the web player's fMP4 all have the marks. A converted picture has none, so neither does a stream
-    held to a quality (`max_height`, `max_kbps` or the server's own limit). Apple's AVPlayer does not give an app the SEI messages
+    MPEG-TS, HLS segments and the web player's fMP4 all have the marks. A converted picture has none, so neither does any
+    stream while the server transcodes, nor one held to a quality (`max_height`, `max_kbps` or the server's own limit). Apple's AVPlayer does not give an app the SEI messages
     of an HLS stream: such an app can read the same stream from `limit_url` without a query, which is MPEG-TS. An encrypted stream
     comes from the source itself and has no marks of the bridge; a DASH manifest keeps the source's own SCTE 35 `EventStream`.
 

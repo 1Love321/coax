@@ -796,10 +796,11 @@ class FfmpegArgsTest(unittest.TestCase):
                                   input=data, check=True, stdout=subprocess.PIPE).stdout
             return data.count(bytes.fromhex(ident.replace("-", "")) + b"MARK")
         self.assertEqual(marks(made), 4)
-        for name in ENGINES:
-            ns = extract(name, {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=7, re=re, up=urllib.parse, wcur="http://b/1.ts"))
+        # tsloop rewrites the headers of Charon's video.
+        for name, url in [(name, "http://b/1.ts") for name in ENGINES] + [("tsloop", "http://fc/play/charon/42.ts")]:
+            ns = extract(name, {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=7, re=re, up=urllib.parse, wcur=url))
             sent = subprocess.run(ns["ffcmd"](), input=made, check=True, stdout=subprocess.PIPE).stdout
-            self.assertEqual(marks(sent), marks(made), name)
+            self.assertEqual(marks(sent), marks(made), (name, url))
         info = dict(watch.probe(sent), audio_index=0, browser_hevc=False)
         for fmt in ("mp4", "ts"):
             shown = subprocess.run(watch.command(info, "cpu", fmt), input=sent, check=True, stdout=subprocess.PIPE).stdout
