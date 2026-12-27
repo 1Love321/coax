@@ -1514,15 +1514,21 @@ class Hub:
                 # (a busy answer or a probe not reached yet is not a failure) and the order holds; wait for it.
                 old = (str(stuck[0]), str(stuck[1]))
                 retune_refused = False
-                for provider, _l, sid, _r, reach, bad, playing in plan:
+                for provider, line, sid, _r, reach, bad, playing in plan:
                     pid = str(provider.get("id"))
                     if playing:
-                        if reach or provider.get("type") != "fastchannels":
+                        if provider.get("type") != "fastchannels":
                             continue
-                        # A refreshed bridge can serve the same channel in the other format.
+                        if reach:
+                            if line.get("id") == session.line_id or (provider.get("id"), line.get("id")) in session.extra_slots:
+                                continue
+                            # The stream itself moved to another line (a DRM bridge), so no backup is due.
+                            if session.had_video:
+                                return   # the engine goes there itself, on its reserve
+                        # A refreshed bridge can also serve the same channel in the other format.
                         if old != (pid, sid):
                             return   # a hand Switch landed after the plan was made
-                        why = "Stream %s changed format; restarted its engine" % sid
+                        why = "Stream %s has a new route; restarted its engine" % sid
                     elif bad:
                         continue
                     elif reach:
@@ -2323,6 +2329,11 @@ class Hub:
                     replacing = own if key == playing and not reach else None
                     line = next((l for l in lines if l.get("id") in held), None) or \
                         next((l for l in self._lines(provider, sid) if self._free_locked(provider, l, replacing)), None)
+                    if line is None and key == playing and reach and provider.get("type") == "fastchannels":
+                        # Moved to another line (a DRM bridge) while the provider's stream limit is full, with this very
+                        # session: only a new engine, which gives up its slot first, can take it there.
+                        line = next((l for l in self._lines(provider, sid) if self._free_locked(provider, l, own)), None)
+                        reach = line is None
                 if line is not None:
                     plan.append((provider, line, key[1], route, reach, self._is_bad(pid, key[1]), key == playing))
         return own, cfg, plan

@@ -1294,7 +1294,7 @@ class PlaceholderBlameTest(unittest.TestCase):
 
 
 class DrmBlameTest(unittest.TestCase):
-    def test_drm_blocks_the_stream_the_engine_names_and_marks_it_on_fastchannels(self):
+    def test_drm_blames_the_stream_the_engine_names(self):
         h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])]))
         seen, marked = [], []
 
@@ -1311,7 +1311,7 @@ class DrmBlameTest(unittest.TestCase):
             def rank(self, *a):
                 return (0, 0.0)
         h.health = Health()
-        h._mark_drm = lambda key, ch: marked.append(key)
+        h._mark_drm = lambda key, ch: marked.append(key)   # None: not FastChannels', so the caller blocks it
         s = h.open("uuid-1", "ip", "ua")
         h.backup_urls(1)
         ref_b = sorted(hubmod.url_refs("fake://p1/l1/b"))[0]
@@ -1756,6 +1756,53 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
                 self.assertTrue(wait_for(lambda: (s.line_id, s.fmt) == ("bridge", "ts")))
                 self.assertTrue(wait_for(lambda: engine.count() == 2))
             self.assertEqual(engine.calls[-1][:2], ("ts", url))
+
+    def moved_to_an_hls_bridge(self, backup=False, had_video=False, cap=0):
+        engine = EngineCommand()
+        self.cfg["providers"][0]["max_streams"] = cap
+        if backup:   # one only a new engine can play
+            self.cfg["channels"][2]["streams"].append({"provider": "p9", "stream_id": "x"})
+            self.fastchannels._bridged["p9"]["x"] = "http://second/x.ts"
+            self.fastchannels._bridged["p9"].owners["x"] = "bridge-2"
+            lines = self.cfg["providers"][0]["lines"]
+            lines.append(dict(lines[-1], id="bridge-2", server="http://second"))
+        h = hubmod.Hub(lambda: self.cfg, engine_command=engine, stream_url=lambda p, l, sid:
+                       self.fastchannels.bridged(p).get(sid) or "http://fc/plain/%s.m3u8" % sid)
+        s = h.open("uuid-3", "ip", "ua")
+        self.addCleanup(s.close)
+        reader = Reader(s)
+        reader.start()
+        self.addCleanup(reader.stop)
+        self.assertTrue(wait_for(lambda: s.proc is not None))
+        self.assertEqual((s.line_id, s.fmt), ("l1", "hls"))
+        s.had_video = had_video
+        routes = self.fastchannels._bridged["p9"]
+        self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(
+            {**routes, "a": "http://bridge.local:8765/fc/s/a/playlist.m3u8"}, {**routes.owners, "a": "bridge"})
+        with mock.patch.object(h, "_health") as health:
+            h._engine_stuck(s, charge=True)
+            self.assertTrue(wait_for(lambda: not s.auto_switching))
+        health.assert_not_called()                       # it did not fail: it moved
+        self.assertFalse(h._is_bad("p9", "a"))
+        self.assertEqual(s.cur_key, ("p9", "a"))
+        return h, s
+
+    def test_a_stream_moved_to_an_hls_bridge_is_not_left_for_a_backup(self):
+        _, s = self.moved_to_an_hls_bridge(backup=True)
+        self.assertEqual((s.line_id, s.fmt), ("bridge", "hls"))
+
+    def test_a_playing_engine_takes_the_hls_bridge_itself(self):
+        h, s = self.moved_to_an_hls_bridge(backup=True, had_video=True)
+        self.assertEqual(s.line_id, "l1")                # its engine and reserve are kept, and it is offered the bridge
+        self.assertEqual(h.backup_urls(3)[0], "http://bridge.local:8765/fc/s/a/playlist.m3u8")
+
+    def test_the_session_at_the_provider_limit_gives_its_own_slot_for_the_hls_bridge(self):
+        for had_video in (False, True):
+            with self.subTest(had_video=had_video):
+                self.fastchannels._bridged["p9"].pop("a", None)
+                h, s = self.moved_to_an_hls_bridge(cap=1, had_video=had_video)
+                self.assertEqual((s.line_id, h.busy_lines("p9")), ("bridge", {"bridge"}))
+                s.close()
 
     def test_an_engine_that_found_a_backup_is_left_on_it(self):
         from unittest import mock
