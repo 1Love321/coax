@@ -2666,7 +2666,8 @@ again. Recordings someone made stay theirs to play.
 **The default user** stands for people at home who do not sign in: an app that picks a profile without signing in, a
 TV linked at home without a sign-in, and an IPTV app at home with a login that is not an app password. You can rename
 it and set its role, lineups and profiles, but it has no password and cannot be blocked or deleted. On a fresh setup
-it is an Admin. Lower it to Viewer if devices at home should only watch. Changing its role signs its devices out.
+it is an Admin. Lower it to Viewer if devices at home should only watch. Changing its role keeps its devices
+signed in: a lower role holds from their next request.
 Browsers at home without a sign-in, Channels DVR and player addresses do not go by the default user: they stay open.
 A home device already on an account belongs to the account it first picked: one that had since switched to another
 account is on the first one, with the lower of the two accounts' rights. Check each user's devices.
@@ -3135,7 +3136,7 @@ data/
   users.json             accounts, roles, what each may watch and profiles (mode 0600, passwords and PINs as hashes)
   users.json.bak, devices.json.bak, sessions.json.bak
                          a copy of the account files, made before coax first rewrote them (mode 0600)
-  users-migrating.json   which account became which user, kept until recordings have their new owners
+  users-migrating.json   which account became which user, kept so recordings found later get their owners
   sessions.json          who is signed in with a browser (mode 0600; not in backups)
   devices.json           devices signed in to coax's own apps (mode 0600, keys as hashes only; not in backups)
   server.json            this server's id, how coax's own apps know it, and a secret key (mode 0600; not in backups)
