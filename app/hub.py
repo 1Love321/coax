@@ -2728,8 +2728,9 @@ class Hub:
         providers = self._providers(self._config())
         with self._lock:
             for s in self._engines_locked(channel_id, instance):
-                home = next((self._refs[r] for r in url_refs(s.url) if r in self._refs), None)
-                if home and (home[0], home[2]) != s.cur_key \
+                home = next((self._refs[r] for r in url_refs(s.url) if r in self._refs),
+                            (s.provider_id, None, s.stream_id))     # _remember forgets the oldest addresses
+                if (home[0], home[2]) != s.cur_key \
                         and self._source_full_locked(providers.get(home[0]), {"stream_id": home[2]}, s):
                     return True
         return False

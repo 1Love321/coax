@@ -133,6 +133,8 @@ class HubSourceTests(unittest.TestCase):
         self.assertFalse(h.home_full(1))        # one place left on Sling: it may go back
         self.assertEqual(self.tune(h, 3), "S3")
         self.assertTrue(h.home_full(1))
+        with mock.patch.dict(h._refs, clear=True):      # forgotten after thousands of addresses
+            self.assertTrue(h.home_full(1))
         self.assertEqual(h.backup_urls(1), ["fake://p9/l1/D1", "fake://p9/l1/F1"])
 
     def test_a_full_source_lets_a_viewer_join_the_stream_the_tune_would_get_to(self):
