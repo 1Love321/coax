@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.parse
 from unittest import mock
 
 from app import audit
@@ -16,7 +17,7 @@ from app.recordings import recorder, store
 from tests.test_auth_server import remote
 from tests.test_client_api import PASSWORD
 from tests.test_drm_relay import FAIRPLAY, FP, WIDEVINE, RelayCase
-from tests.test_recordings_recorder import CDN, TOKEN, ByHand, Source, Usage, reader_of
+from tests.test_recordings_recorder import CDN, TOKEN, ByHand, Clock, Source, Usage, reader_of
 
 UNKNOWN = "0" * 32
 BESIDE = {k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}
@@ -462,6 +463,95 @@ class StopTests(RecordingsCase):
         answer = self.stop(rec_id)[1]
         self.assertTrue(before <= self.stored(rec_id)["end"] <= time.time() < planned)
         self.assertEqual(answer["end"], int(self.stored(rec_id)["end"]))
+
+    def test_two_shows_back_to_back_from_start_to_delete(self):
+        clock = self.app.recorders.clock = Clock()
+        clock.now = time.time()
+
+        def slide(rec_id):
+            """4 s pass, the source has one segment more, one poll."""
+            clock.now += 4
+            self.source.first += 1
+            self.poll(rec_id)
+
+        def files(rec_id):
+            return [row["file"] for row in self.app.recorders.store.rows(rec_id, "v0")]
+
+        def masters():
+            return sum("master.m3u8" in url for url in self.source.requests)
+
+        def follow(address):
+            """A master, its video playlist and the last segment there, by the addresses alone."""
+            seen = []
+            for _ in range(3):
+                status, body, _headers = self.request("GET", address)
+                self.assertEqual(status, 200, (address, body))
+                seen.append(body)
+                if len(seen) < 3:
+                    lines = [line for line in body.decode().splitlines() if line.startswith("/") and "?t=" in line]
+                    address = next(line for line in lines if "/v0.m3u8" in line) if len(seen) == 1 else lines[-1]
+            return address, seen[2]
+
+        def played(answer):
+            """Both systems of a play answer: (master address, segment address) for each."""
+            out = []
+            for stream in answer["streams"]:
+                url = urllib.parse.urlsplit(stream["drm"]["manifest_url"])   # its origin is the Base URL
+                self.assertTrue(url.query.startswith("t="), url)
+                master = url.path + "?" + url.query
+                segment, body = follow(master)
+                name = segment.partition("?")[0].rpartition("/")[2]
+                self.assertEqual(body.decode(), name.replace("v0-", "v-"))   # the made-up segments name themselves
+                out.append((master, segment))
+            self.assertEqual([stream["drm"]["type"] for stream in answer["streams"]], ["fairplay", "widevine"])
+            return out
+
+        a = self.start(seconds=12)[1]["id"]
+        self.poll(a)
+        self.next_program()
+        asked = len(self.source.requests)
+        status, answer = self.start(self.rae, seconds=600)
+        self.assertEqual(status, 201, answer)
+        b = answer["id"]
+        self.assertNotEqual(a, b)
+        # B joins the running reader. The master so far: the start's own read, then the reader's.
+        self.assertEqual((len(self.source.requests), masters()), (asked, 2))
+
+        slide(b)
+        shared = files(b)[0]   # saved while both were recording
+        self.assertIn(shared, files(a))
+        for _ in range(3):
+            slide(b)
+        self.assertEqual({row["id"]: row["state"] for row in self.list()}, {a: "done", b: "recording"})
+        of_a, of_b = files(a), files(b)
+        slide(b)
+        self.assertEqual((files(a), len(files(b))), (of_a, len(of_b) + 1))
+
+        self.assertEqual(self.ask("POST", "/recordings/%s/stop" % b, self.pat)[0], 403)
+        status, answer = self.ask("POST", "/recordings/%s/stop" % b, self.rae)
+        self.assertEqual((status, answer["state"]), (200, "done"))
+        self.assertEqual(masters(), 2)
+
+        answers = {}
+        for rec_id in (a, b):
+            status, answer = self.ask("GET", "/recordings/%s/play" % rec_id, self.viewer)
+            self.assertEqual((status, answer["in_progress"], answer["position"]), (200, False, 0), answer)
+            self.assertGreater(answer["duration"], 0)
+            answers[rec_id] = answer
+        with remote():   # not at home, where a request with no header would do without the t=
+            addresses = {rec_id: played(answer) for rec_id, answer in answers.items()}
+            self.assertEqual(self.request("GET", addresses[a][0][0].partition("?")[0])[0], 401)
+
+        self.assertEqual(self.delete(a, self.rae), 403)
+        self.assertEqual(self.delete(a), 204)
+        self.assertEqual([row["id"] for row in self.list(self.viewer)], [b])
+        with remote():
+            for master, segment in addresses[b]:
+                self.assertEqual((self.request("GET", master)[0], self.request("GET", segment)[0]), (200, 200))
+                # The one A had too.
+                both = "%s?%s" % (segment.partition("?")[0].rpartition("/")[0] + "/" + shared, segment.partition("?")[2])
+                status, body, _headers = self.request("GET", both)
+                self.assertEqual((status, body.decode()), (200, shared.replace("v0-", "v-")))
 
     def test_stop_of_an_ended_recording_changes_nothing(self):
         rec_id = self.started()
