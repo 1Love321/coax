@@ -2831,9 +2831,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._need_channel(what)
             name = found[1] if found else ""
         me = (self.user, self.device, self.client_address[0])
-        before = self.app.playing.note(*me, (report["kind"], what), name, report)
+        failed = self.app.playing.note(*me, (report["kind"], what), name, report)
         self.app.drm.forget(*me)
-        if report["state"] == "error" and before != "error":
+        if failed:
             log.warning("[%s] the player gave up for %s: %s", self._log_name(name), self._log_viewer(),
                         ", ".join(report["quality"].get("ec") or ["no reason given"]))
         self._send_no_content()

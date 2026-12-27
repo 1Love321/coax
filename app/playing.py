@@ -56,7 +56,8 @@ class Plays:
         self._plays = {k: p for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now}
 
     def note(self, user, device, ip, target, name, report):
-        """Keep a report. Returns the state the play was in before it, None for a new one. An ended play stays, unlisted,
+        """Keep a report. True for the first one of the play that says it failed: an app tries a dead channel again and
+        again. An ended play stays, unlisted,
         until it runs out, so a report that arrives after its end does not bring it back."""
         who, now = device["id"] if device else ip, time.monotonic()
         key = (user, who, report["play"])
@@ -64,7 +65,7 @@ class Plays:
             self._drop_silent(now)
             old = self._plays.get(key)
             if old and old["state"] == "ended":
-                return "ended"
+                return False
             same = old if old and old["target"] == target else {}
             row = dict(report, user=user, device=device["name"] if device else "", client_ip=ip, target=target,
                        channel=name, seen=now, started=same.get("started", now), program=same.get("program"))
@@ -73,11 +74,12 @@ class Plays:
             # The start delay is sent once.
             if "msd" in same.get("quality", {}):
                 row["quality"] = dict({"msd": same["quality"]["msd"]}, **row["quality"])
+            row["failed"] = same.get("failed", False) or report["state"] == "error"
             self._plays[key] = row
             mine = sorted((k for k in self._plays if k[:2] == key[:2]), key=lambda k: self._plays[k]["seen"])
             for extra in mine[:-PER_VIEWER]:
                 del self._plays[extra]
-            return old and old["state"]
+            return row["failed"] and not same.get("failed")
 
     def needs_program(self, user, device, ip, play):
         """True when the program that is on is not known, or is over."""
@@ -101,7 +103,7 @@ class Plays:
             for key, p in self._plays.items():
                 if p["state"] == "ended":
                     continue
-                row = {k: v for k, v in p.items() if k not in ("seen", "started", "elapsed", "play", "program")}
+                row = {k: v for k, v in p.items() if k not in ("seen", "started", "elapsed", "play", "program", "failed")}
                 row.update(key="~".join(key), seconds=round(now - p["started"], 1), reported=round(now - p["seen"], 1))
                 if (p["program"] or {}).get("title"):
                     row["program"] = {k: p["program"][k] for k in ("title", "start", "end")}

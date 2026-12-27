@@ -69,8 +69,8 @@ class ReportTests(RelayCase):
 
     def test_an_error_is_logged_once_without_an_address(self):
         with self.assertLogs("coax.server", "WARNING") as logs:
-            for _ in range(2):
-                self.send(report("f", cmcd={"ec": ["-11800 https://host.example/live/u/p/1.m3u8?token=abc"]}))
+            for sta in "fsf":   # the app tries again
+                self.send(report(sta, cmcd={"ec": ["-11800 https://host.example/live/u/p/1.m3u8?token=abc"]}))
         line, = [r.getMessage() for r in logs.records]
         self.assertIn("the player gave up for 127.0.0.1 (Den TV, app): -11800", line)
         self.assertNotIn("abc", line)
