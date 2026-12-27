@@ -123,7 +123,7 @@ def recording(rec, store, user):
             "playable": playable(rec, store),
             # One refusal can be a hiccup of the source.
             "unlicensed_since": int(refused[0]["time"]) if len(refused) > 1 else None, "position": store.position(rec["id"], user),
-            "mine": rec["owner"] == user}
+            "mine": rec.get("owner") == user}
 
 
 def capabilities(cfg, catalogs, place, recordings):

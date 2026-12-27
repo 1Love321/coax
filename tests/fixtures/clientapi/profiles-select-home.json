@@ -1,6 +1,8 @@
 {
   "device_id": "8c41d7e2ab905f36",
-  "user": "Sam",
-  "role": "viewer",
-  "token": "made-up-token-shown-to-this-device-once"
+  "user": "default",
+  "role": "admin",
+  "token": "made-up-token-shown-to-this-device-once",
+  "profile": "default",
+  "profile_id": "p_5e8a2f71"
 }

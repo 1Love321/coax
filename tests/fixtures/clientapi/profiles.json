@@ -1,12 +1,16 @@
 [
   {
-    "name": "Keith",
-    "role": "admin",
-    "pin": true
-  },
-  {
+    "id": "p_77aa01ce",
     "name": "Sam",
     "role": "viewer",
-    "pin": false
+    "pin": false,
+    "owner": true
+  },
+  {
+    "id": "p_0c41d9be",
+    "name": "Kids",
+    "role": "viewer",
+    "pin": true,
+    "owner": false
   }
 ]

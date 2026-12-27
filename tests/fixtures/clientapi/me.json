@@ -7,5 +7,8 @@
     "kind": "app"
   },
   "home": false,
-  "email": "sam@example.com"
+  "profile_id": "p_77aa01ce",
+  "email": "sam@example.com",
+  "user_id": "u_3b1f09ac",
+  "profile": "Sam"
 }

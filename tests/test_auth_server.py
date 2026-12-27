@@ -13,6 +13,7 @@ from tests.test_server_api import ApiTestCase
 from app import audit
 from app import auth
 from app import config as configmod
+from app import main
 from app import server as servermod
 
 
@@ -94,7 +95,7 @@ class AuthServerTests(ApiTestCase):
             self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": None, "role": None, "local": False, "accounts": False})
             status, data, _, _ = self.login()
             self.assertEqual(status, 403)
-            self.assertIn("Settings", data["error"])
+            self.assertIn("Users page", data["error"])
         self.app.users.add("Keith", "s3cret-pass")
         with remote():
             status, data, _, cookie = self.login("keith")
@@ -155,8 +156,11 @@ class AuthServerTests(ApiTestCase):
 
     def test_user_routes(self):
         self.assertEqual(self.raw("POST", "/api/users", {"name": "Keith", "password": "s3cret-pass"})[0], 200)
-        self.assertEqual(self.raw("GET", "/api/users")[1], {
-            "users": ["Keith"], "apps": [], "accounts": [{"name": "Keith", "role": "admin", "app": False, "pin": False}]})
+        listed = self.raw("GET", "/api/users")[1]
+        self.assertEqual((listed["users"], listed["apps"]), (["Keith"], []))
+        self.assertEqual([(u["name"], u["role"], u["app"], u["pin"]) for u in listed["accounts"]],
+                         [("Keith", "admin", False, False)])
+        self.assertNotIn("scrypt", json.dumps(listed))
         status, data, _ = self.raw("POST", "/api/users", {"name": "keith", "password": "s3cret-pass"})
         self.assertEqual(status, 400)
         self.assertIn("already", data["error"])
@@ -185,9 +189,9 @@ class AuthServerTests(ApiTestCase):
         self.raw("PUT", "/api/providers/nope", {"name": "x"})
         self.assertEqual(self.entries("change", 2)[0]["status"], 404)
 
-    def test_users_never_in_config_or_backup(self):
+    def test_users_in_the_backup_but_never_in_config(self):
         self.app.users.add("Keith", "s3cret-pass")
-        self.app.devices.create("Keith", "Den TV", "tv", "viewer")
+        self.app.devices.create(self.app.users.id_of("Keith"), "Den TV", "tv", "viewer")
         self.assertNotIn("scrypt$", json.dumps(self.raw("GET", "/api/config")[1]))
         import io
         import tarfile
@@ -196,11 +200,43 @@ class AuthServerTests(ApiTestCase):
         with tarfile.open(fileobj=io.BytesIO(snapshots.read(self.store, info["name"]))) as tar:
             names = tar.getnames()
             text = b"".join(tar.extractfile(n).read() for n in names if tar.getmember(n).isfile())
-        self.assertNotIn("users.json", names)
+        self.assertIn("users.json", names)
         self.assertNotIn("devices.json", names)
+        self.assertNotIn("sessions.json", names)
         self.assertTrue(os.path.exists(os.path.join(self.store.data_dir, "server.json")))
         self.assertNotIn("server.json", names)
-        self.assertNotIn(b"scrypt$", text)
+
+    def test_restore_signs_out_users_who_are_gone(self):
+        self.app.users.add("Dana", "s3cret-pass")
+        name = self.raw("POST", "/api/backups")[1]["name"]
+        os.remove(self.app.users.path)
+        old = self.app.users.default()["id"]
+        _, device = self.app.devices.create(old, "Den TV", "tv", "viewer")
+        session = self.app.sessions.create(old)
+        store, threads, reown = self.app.recorders.store, [], main.reown_recordings
+        os.makedirs(store.root, exist_ok=True)
+        rec = store.create(old, {"uid": "c", "name": "C"}, "p", "s", 0, 1, "best")
+        with mock.patch("app.main.reown_recordings", lambda *a: threads.append(reown(*a))):
+            self.assertEqual(self.raw("POST", "/api/backups/%s/restore" % name)[0], 200)
+        threads[0].join(30)
+        self.assertEqual(store.get(rec["id"])["owner"], self.app.users.default()["id"])
+        self.assertEqual(self.app.users.list(), ["Dana"])
+        for devices, sessions in ((self.app.devices, self.app.sessions),
+                                  (auth.Devices(self.store.data_dir), auth.Sessions(self.store.data_dir))):
+            self.assertEqual(devices.lookup(device)["user"], self.app.users.default()["id"])   # a home device follows it
+            self.assertIsNone(sessions.user_for(session))
+
+    def test_restore_signs_out_ids_in_no_users_file(self):
+        self.app.users.add("Dana", "s3cret-pass")
+        name = self.raw("POST", "/api/backups")[1]["name"]
+        os.remove(self.app.users.path)   # "remove it to start over" leaves the old accounts' devices behind
+        _, device = self.app.devices.create("u_gone", "Den TV", "tv", "viewer")
+        session = self.app.sessions.create("u_gone")
+        self.assertEqual(self.raw("POST", "/api/backups/%s/restore" % name)[0], 200)
+        for devices, sessions in ((self.app.devices, self.app.sessions),
+                                  (auth.Devices(self.store.data_dir), auth.Sessions(self.store.data_dir))):
+            self.assertIsNone(devices.lookup(device))
+            self.assertIsNone(sessions.user_for(session))
 
     def test_audit_route(self):
         audit.record(self.store.data_dir, "login", "Keith", "203.0.113.9", "tunnel")
@@ -434,8 +470,8 @@ class SecondReviewTests(AuthServerTests):
         def slow_check(password, stored):   # the password changes while the old one is being checked
             ok = real(password, stored)
             if password == "s3cret-pass":
-                self.app.users.set_password("Keith", "brand-new-pass")
-                self.app.sessions.end_user("Keith")
+                self.app.users.update("Keith", password="brand-new-pass")
+                self.app.sessions.end_user(self.app.users.id_of("Keith"))
             return ok
         with remote(), mock.patch.object(auth, "verify_password", slow_check):
             status, _, _, cookie = self.login()
@@ -461,7 +497,7 @@ class SecondReviewTests(AuthServerTests):
         self.app.users.add("Sam", "other-pass", "viewer")
         self.store.update(lambda c: c["access"].update(require_signin_at_home=True))
         cookie = {"Cookie": self.login()[3]}
-        device = {"Authorization": "Bearer " + self.app.devices.create("Keith", "Den TV", "tv", "admin")[1]}
+        device = {"Authorization": "Bearer " + self.app.devices.create(self.app.users.id_of("Keith"), "Den TV", "tv", "admin")[1]}
         status, data, _ = self.raw("DELETE", "/api/users/Keith", headers=cookie)
         self.assertEqual((status, "only admin" in data["error"]), (400, True))   # Sam could not manage coax
         self.assertEqual(self.raw("GET", "/api/config", headers=device)[0], 200)

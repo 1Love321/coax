@@ -1,5 +1,6 @@
 """The Guide page's routes over HTTP, with the real modules on a scratch data folder."""
 
+import contextlib
 import copy
 import http.client
 import json
@@ -14,11 +15,13 @@ from unittest import mock
 
 import requests
 
+from app import auth
 from app import config as configmod
 from app import guide
 from app import server as servermod
 from app.guide import index
 from app.providers import catalog
+from tests.test_auth_server import remote
 
 HOUR = 3600
 XMLTV = {"mode": "xmltv", "station_id": "", "xmltv_id": "raccoon.us", "xmltv_provider": "p1"}
@@ -74,7 +77,7 @@ class GuideApiCase(unittest.TestCase):
         self.index("dvr", {"HDHR/7": "Cat Comedy Night"}, {"HDHR/7": {
             "device": "HDHR", "id": "7", "source": "Tuner", "number": "7", "name": "Comedy Central", "station": "111",
             "enabled": True}})
-        app = servermod.App(self.store, None, servermod.RingLogHandler(50))
+        self.app = app = servermod.App(self.store, None, servermod.RingLogHandler(50))
         self.httpd = servermod.make_server(app, "127.0.0.1", 0)
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
@@ -590,6 +593,133 @@ class WatchFeedsApiTest(GuideApiCase):
         self.assertIn("error", data)
         status, data = self.request("GET", "/api/guide/watch")
         self.assertEqual(status, 400)
+
+
+class SharedViewerTest(GuideApiCase):
+    """A signed-in viewer's web pages: lineup Main (Raccoon; Courtroom cut) is shared, lineup Second (Cats) is not."""
+
+    def setUp(self):
+        super().setUp()
+        self.ids = [self.channel("Raccoon News", "p1/1", number="1"), self.channel("Cat Courtroom", "p1/2", number="2"),
+                    self.channel("Cat Comedy", "p1/4", number="3")]
+        a, b, c = self.ids
+        self.change(lambda cfg: cfg.update(
+            server=dict(cfg["server"], base_url="http://coax:7780"),
+            lineups=[{"id": "main", "name": "Main", "channels": [a, b], "guide": "xmltv"},
+                     {"id": "second", "name": "Second", "channels": [c], "guide": "xmltv"}]))
+        users = self.app.users
+        users.add("Keith", "s3cret-pass")
+        users.add("Dana", "s3cret-pass", "viewer")
+        users.update("Dana", grants={"lineups": ["main"], "cut": [str(b)]})
+
+    def fetch(self, user, path, method="GET", **query):
+        """(status, body text) away from home with this user's cookie, or at home with none for None."""
+        headers = {}
+        if user:
+            headers["Cookie"] = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(user)))
+        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=10)
+        try:
+            with remote() if user else contextlib.nullcontext():
+                conn.request(method, path + ("?" + urllib.parse.urlencode(query) if query else ""), headers=headers)
+                response = conn.getresponse()
+                return response.status, response.read().decode("utf-8", "replace")
+        finally:
+            conn.close()
+
+    def seen(self, user, path, **query):
+        status, body = self.fetch(user, path, **query)
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def test_watch_is_refused_for_what_is_not_shared(self):
+        a, b, c = self.ids
+        played = self.fake_watches()
+        rows = ["c:%d" % b, "c:%d" % c, "s:p1/5", "d:HDHR/7"]   # cut, not granted, a raw stream, a DVR channel
+        for path, method in (("/api/watch", "GET"), ("/api/watch", "HEAD"), ("/api/watch.m3u", "GET"),
+                             ("/api/guide/watch", "GET")):
+            for row in rows:
+                status, body = self.fetch("Dana", path, method, row=row)
+                self.assertEqual(status, 403, (path, method, row))
+                if method == "GET":
+                    self.assertIn("This channel is not shared with you.", body)
+        self.assertEqual(played, [])   # nothing was started for any of them
+        self.assertEqual(self.fetch("Dana", "/api/watch", row="c:%d" % a), (200, "PICTURE"))
+        self.assertEqual([(t["provider"], t["stream_id"]) for t in played], [("p1", "1")])
+        for path, method in (("/api/watch", "HEAD"), ("/api/watch.m3u", "GET"), ("/api/guide/watch", "GET")):
+            self.assertEqual(self.fetch("Dana", path, method, row="c:%d" % a)[0], 200, (path, method))
+
+    def fake_watches(self):
+        """The list of targets /api/watch starts; each plays the bytes PICTURE."""
+        played = []
+
+        def play(wid, target, *args, **kwargs):
+            played.append(target)
+            watch = mock.Mock(reason="engine_ended")
+            watch.pipe.chunks.return_value = iter([b"PICTURE"])
+            watch.done.wait.return_value = True
+            return watch
+        patch = mock.patch.object(self.app.watches, "play", play)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return played
+
+    def test_a_manager_with_a_cut_keeps_the_raw_rows_but_not_the_cut_channel(self):
+        a, b, c = self.ids
+        self.app.users.add("Mia", "s3cret-pass", "manager")
+        self.app.users.update("Mia", grants={"lineups": "all", "cut": [str(b)]})
+        self.app.users.set_profile("Mia", self.app.users.profile("Mia", None)["id"], cut=[str(b)])
+        keys = [row["key"] for row in self.seen("Mia", "/api/guide/grid")["rows"]]
+        self.assertEqual(("c:%d" % b in keys, "c:%d" % c in keys, "d:HDHR/7" in keys), (False, True, True))
+        self.assertEqual(self.fetch("Mia", "/api/watch", row="s:p1/2")[0], 403)   # the cut channel's own stream
+
+    def test_guide_lists_leave_out_what_is_not_shared(self):
+        a, _b, _c = self.ids
+        grid = self.seen("Dana", "/api/guide/grid")
+        self.assertEqual([row["key"] for row in grid["rows"]], ["c:%d" % a])
+        self.assertEqual(self.seen("Dana", "/api/guide/grid", source="provider:p1", all_groups="1")["rows"], [])
+        for q in ("Cat", "Raccoon"):
+            text = json.dumps(self.seen("Dana", "/api/guide/airings", q=q))
+            self.assertNotIn("Courtroom", text)
+            self.assertNotIn("Cat Comedy", text)
+        self.assertEqual(self.fetch("Dana", "/api/guide/airing", row="d:HDHR/7", start=str(self.now - 600))[0], 404)
+        info = self.seen("Dana", "/api/guide")
+        self.assertEqual((info["dvr_sources"], info["groups"]), ([], []))
+        sources = self.seen("Dana", "/api/guide/sources")
+        self.assertEqual([lu["id"] for lu in sources["lineups"]], ["main"])
+        self.assertNotIn("Courtroom", json.dumps(self.seen("Dana", "/api/guide/plex")))
+        for path in ("/api/guide/add", "/api/guide/backup-targets"):
+            self.assertEqual(self.fetch("Dana", path, provider="p1", stream_id="5")[0], 403, path)
+
+    def test_livetv_leaves_out_what_is_not_shared(self):
+        a, b, c = self.ids
+        status, m3u = self.fetch("Dana", "/livetv/main.m3u")
+        self.assertEqual(status, 200, m3u)
+        self.assertEqual((m3u.count("#EXTINF"), 'tvg-id="coax-%d"' % a in m3u), (1, True))
+        status, xml = self.fetch("Dana", "/livetv/main.xml")
+        self.assertEqual(status, 200, xml)
+        self.assertEqual(('coax-%d"' % a in xml, 'coax-%d"' % b in xml), (True, False))
+        for path in ("/livetv/second.m3u", "/livetv/second.xml"):
+            self.assertEqual(self.fetch("Dana", path)[0], 404, path)
+
+    def test_a_damaged_guide_still_answers_a_shared_viewer(self):
+        a, b, _c = self.ids
+        fd, path = tempfile.mkstemp(suffix=".xml")
+        self.addCleanup(os.remove, path)
+        with os.fdopen(fd, "w") as handle:
+            handle.write('<tv><channel id="coax-%d"/><channel id="coax-%d"/><programme channel="coax-%d"' % (a, b, a))
+        with mock.patch("app.guide.livetv.ensure", lambda *args, **kwargs: path):
+            status, xml = self.fetch("Dana", "/livetv/main.xml")
+        self.assertEqual(status, 200, xml)
+        self.assertEqual(('coax-%d"' % a in xml, 'coax-%d"' % b in xml, xml.endswith("</tv>\n")),
+                         (True, False, True))
+
+    def test_an_admin_sees_what_home_sees(self):
+        for path, query in (("/api/guide", {}), ("/api/guide/grid", {"start": str(self.now)}),
+                            ("/api/guide/sources", {}), ("/api/guide/plex", {}), ("/livetv/main.m3u", {}),
+                            ("/livetv/main.xml", {}), ("/api/guide/add", {"provider": "p1", "stream_id": "5"})):
+            home = self.fetch(None, path, **query)
+            self.assertEqual(home[0], 200, (path, home))
+            self.assertEqual(self.fetch("Keith", path, **query), home, path)
 
 
 if __name__ == "__main__":

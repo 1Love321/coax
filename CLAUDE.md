@@ -713,8 +713,35 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - the FairPlay content ID header is never sent until `fastchannels.resolve` keeps the field;
   - a key group with both systems and a third key line keeps that line as sent, an https key address included;
   - an unreadable FastChannels state answers 410;
-  - the owner is the account name (accounts have no id); with sign-in at home off, a request at home without a device
-    token is an admin and can record, list, play and delete every recording.
+  - with sign-in at home off, a request at home without a device token is an admin and can record, list, play and
+    delete every recording.
+- Users, profiles and grants (the Users page), Dec 26: tested offline only: the suite, and the Users page rendered and clicked through in
+  headless Chromium at phone and desktop width against a server with scratch data. Not run:
+  - the installed Apple app and Kodi add-on against a profile picker that lists one user's profiles;
+  - the migration on the production server's real files;
+  - the Users page on a real phone and in the dark theme;
+  - unblock, PIN removal and app password revoke clicks in a browser;
+  - the Guide page rendered for a filtered viewer;
+  - a restore on a real server;
+  - a restore of an old-shape backup while a migration is pending;
+  - resume points kept under the default user's earlier id after a restore;
+  - pyflakes (not installed in the venv, never run on this work).
+  Known limits, accepted:
+  - the `/output` playlists and guides list every channel name to anyone who reads them, a filtered viewer included;
+  - deleting every account and then restoring a backup brings those accounts back, and the pre-restore backup does
+    not remove them again;
+  - at home without a sign-in grants are not a lock, and with Require sign-in at home off the link page at home
+    always puts a TV on the default user;
+  - a cut on an admin's own profile applies to them;
+  - a filtered viewer loses the Guide page's provider search;
+  - a switched device the migration moved back needs a re-link to regain its role;
+  - non-admins miss older recordings until their owners are moved.
+  - a restore that takes a lineup away drops its grants, and restoring the newer backup does not bring them back;
+  - lowering the default user to viewer lets a viewer TV on it change its profiles and PINs (its role then equals
+    the account's);
+  - a restore signs out the default user's browser sessions and the devices on its other profiles;
+  - the owner pass runs at every start, and a damaged `recording.json` logs an error each time;
+  - a tick taken back cancels even when another admin saved the same change meanwhile.
 - Antenna routing, signal and game order (Dec 26, 2026). Run on production Dec 27, one channel, from the server
   itself: 50 s through Channels DVR from coax's own playlist with a coax restart partway, no gap; and through coax,
   MPEG-2 to 1080p60 H.264, 42 s on the CPU (about three cores) with no gap, and 32 s on VAAPI (the log showed no
