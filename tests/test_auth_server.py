@@ -13,6 +13,7 @@ from tests.test_server_api import ApiTestCase
 from app import audit
 from app import auth
 from app import config as configmod
+from app import main
 from app import server as servermod
 
 
@@ -212,10 +213,26 @@ class AuthServerTests(ApiTestCase):
         old = self.app.users.default()["id"]
         _, device = self.app.devices.create(old, "Den TV", "tv", "viewer")
         session = self.app.sessions.create(old)
-        with mock.patch("app.main.reown_recordings") as reown:
+        store, threads, reown = self.app.recorders.store, [], main.reown_recordings
+        os.makedirs(store.root, exist_ok=True)
+        rec = store.create(old, {"uid": "c", "name": "C"}, "p", "s", 0, 1, "best")
+        with mock.patch("app.main.reown_recordings", lambda *a: threads.append(reown(*a))):
             self.assertEqual(self.raw("POST", "/api/backups/%s/restore" % name)[0], 200)
-        reown.assert_called_once_with(self.store.data_dir, self.app.recorders.store)
+        threads[0].join(30)
+        self.assertEqual(store.get(rec["id"])["owner"], self.app.users.default()["id"])
         self.assertEqual(self.app.users.list(), ["Dana"])
+        for devices, sessions in ((self.app.devices, self.app.sessions),
+                                  (auth.Devices(self.store.data_dir), auth.Sessions(self.store.data_dir))):
+            self.assertIsNone(devices.lookup(device))
+            self.assertIsNone(sessions.user_for(session))
+
+    def test_restore_signs_out_ids_in_no_users_file(self):
+        self.app.users.add("Dana", "s3cret-pass")
+        name = self.raw("POST", "/api/backups")[1]["name"]
+        os.remove(self.app.users.path)   # "remove it to start over" leaves the old accounts' devices behind
+        _, device = self.app.devices.create("u_gone", "Den TV", "tv", "viewer")
+        session = self.app.sessions.create("u_gone")
+        self.assertEqual(self.raw("POST", "/api/backups/%s/restore" % name)[0], 200)
         for devices, sessions in ((self.app.devices, self.app.sessions),
                                   (auth.Devices(self.store.data_dir), auth.Sessions(self.store.data_dir))):
             self.assertIsNone(devices.lookup(device))

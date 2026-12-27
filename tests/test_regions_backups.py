@@ -182,6 +182,10 @@ class UsersBackupTests(unittest.TestCase):
         mapping = {}
         auth.reown_pending(self.dir, mapping.update)
         self.assertEqual(mapping, {other: default})   # what the old default user recorded moves to the new one
+        auth.reown_later(self.dir, {"": "u_old"})
+        auth.reown_later(self.dir, {"u_old": "u_new"})
+        auth.reown_pending(self.dir, mapping.update)
+        self.assertEqual(mapping[""], "u_new")   # still pending from before: not left on an id that is gone
 
     def test_restore_of_an_old_shape_is_migrated(self):
         self.put("users.json", json.dumps([{"name": "Dana", "hash": auth.hash_password("s3cret-pass")}]))

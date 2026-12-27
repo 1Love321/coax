@@ -630,7 +630,8 @@ def reown_later(data_dir, mapping):
     """Adds old id: new id pairs to what reown_pending() still has to move."""
     marker = os.path.join(data_dir, "users-migrating.json")
     kept = _load(marker, {})
-    _save(marker, dict(kept, saved=True, reown=dict(kept.get("reown", {}), **mapping)))
+    pending = {k: mapping.get(v, v) for k, v in kept.get("reown", {}).items()}   # reown does one lookup, no chains
+    _save(marker, dict(kept, saved=True, reown=dict(pending, **mapping)))
 
 
 def reown_pending(data_dir, reown=None):

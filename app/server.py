@@ -8445,9 +8445,14 @@ class Handler(BaseHTTPRequestHandler):
                                                     writers=writers,
                                                     lock=getattr(self.app.health, "lock", None),
                                                     users=self.app.users)
-            for uid in before - {u["id"] for u in self.app.users.detail()}:
-                self._sign_out(uid)
             if "users.json" in result["files"]:
+                # Not only the users of a moment ago: a removed users.json leaves its devices and sessions behind.
+                with self.app.sessions.lock:
+                    held = {v.get("user") for v in self.app.sessions.items.values()}
+                with self.app.devices.lock:
+                    held |= {v.get(k) for v in self.app.devices.items.values() for k in ("user", "linked_by")}
+                for uid in (held | before) - {u["id"] for u in self.app.users.detail()} - {None, ""}:
+                    self._sign_out(uid)
                 lazy("app.main").reown_recordings(self.app.store.data_dir, self.app.recorders.store)
             self.app.forget_suggestions()
             self.app.relimit()
