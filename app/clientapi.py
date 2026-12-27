@@ -115,15 +115,19 @@ def playable(rec, store):
     return {system: saved and system in rec["systems"] for system in (hls.FAIRPLAY, hls.WIDEVINE)}
 
 
-def recording(rec, store, user):
-    """One recording as user sees it. store is app.recordings.store.Store; it can raise OSError."""
+def recording(rec, store, user, owner=None):
+    """One recording as user sees it, with the owner's name when one is given. store is app.recordings.store.Store; it can
+    raise OSError."""
     refused = rec["refused"]
-    return {"id": rec["id"], "channel": rec["channel"], "start": int(rec["start"]), "end": int(rec["end"]),
-            "state": rec["state"], "reason": rec["reason"], "systems": rec["systems"],
-            "playable": playable(rec, store),
-            # One refusal can be a hiccup of the source.
-            "unlicensed_since": int(refused[0]["time"]) if len(refused) > 1 else None, "position": store.position(rec["id"], user),
-            "mine": rec.get("owner") == user}
+    out = {"id": rec["id"], "channel": rec["channel"], "start": int(rec["start"]), "end": int(rec["end"]),
+           "state": rec["state"], "reason": rec["reason"], "systems": rec["systems"],
+           "playable": playable(rec, store),
+           # One refusal can be a hiccup of the source.
+           "unlicensed_since": int(refused[0]["time"]) if len(refused) > 1 else None, "position": store.position(rec["id"], user),
+           "mine": rec.get("owner") == user}
+    if owner is not None:
+        out["owner"] = owner
+    return out
 
 
 def capabilities(cfg, catalogs, place, recordings):

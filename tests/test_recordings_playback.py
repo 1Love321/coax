@@ -240,13 +240,13 @@ class WhoTests(PlaybackCase):
         paths = self.PATHS + ("files/" + self.file(),)
         return {p: self.call(p + query, token, KEY_REQUEST if p.endswith("license") else None)[0] for p in paths}
 
-    def test_its_owner_and_an_admin_only(self):
-        for token, want in ((self.pat, 200), (self.admin, 200), (self.rae, 403), (self.viewer, 403), ("nope", 401)):
+    def test_every_signed_in_user_plays(self):
+        for token, want in ((self.pat, 200), (self.admin, 200), (self.rae, 200), (self.viewer, 200), ("nope", 401)):
             self.assertEqual(set(self.ask_all(token).values()), {want}, self.ask_all(token))
         with remote():
             self.assertEqual(set(self.ask_all(None).values()), {401})
         self.app.devices._set(next(d["id"] for d in self.app.devices.list() if d["user"] == self.app.users.id_of("Pat")), cap="viewer")
-        self.assertEqual(set(self.ask_all(self.pat).values()), {403})   # the owner, on a device that may only watch
+        self.assertEqual(set(self.ask_all(self.pat).values()), {200})   # on a device that may only watch
 
     def test_an_unknown_one(self):
         self.app.recorders.stop(self.rec)

@@ -215,7 +215,8 @@ another server), all 0600 and never in backups. `auth.migrate` (`main.migrate_us
 when a user lacks an id or there is no default user) writes `users.json.bak`, `devices.json.bak` and
 `sessions.json.bak` once, and `users-migrating.json` (the ids and the name to id map), which stays for good:
 `main.reown_recordings` moves recording owners at every start (a share mounted later can still hold names), and
-non-admins miss older recordings until theirs are moved. A restore takes the backup's `users.json` only on a server
+until theirs are moved,
+non-admins cannot delete their older recordings. A restore takes the backup's `users.json` only on a server
 with no account (`snapshots._restore_users`), then migrates it, all or nothing.
 Also `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (static files the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
@@ -1056,7 +1057,7 @@ Stream ids, URLs and credentials never reach the browser.
   HDHomeRun root. It does nothing while there is no account, and cannot be turned on then; a
   `users.json` that cannot be read refuses instead (`Users.none_made`), and sign-ins, link starts and new accounts answer 503. *Open in VLC* plays
   `/api/watch`, so it stops working with it.
-- Roles (`auth.ROLES`): viewer, recorder (a viewer plus recordings of protected channels), manager, admin. The fourth column of
+- Roles (`auth.ROLES`): viewer, recorder (a viewer plus starting and deleting recordings of protected channels), manager, admin. The fourth column of
   `ROUTES` is the least role, `open`, or `machine` (any account; an Xtream Codes login is checked by its handler).
   `_check_role` runs before the handler, for HEAD too; a route without a role is refused with 500, and
   `tests/test_roles.py` fails. An account without a stored role is an admin (it is from before roles); an unknown role
@@ -1250,8 +1251,9 @@ Stream ids, URLs and credentials never reach the browser.
   of the recorded provider and stream id, listed or not. Gone from FastChannels is 410, and the message says so; a
   provider that is switched off gets the same answer. A 4xx from the license relay is noted; two refusals (from two
   users, or more than `ONE_PLAY`, 120 s, apart) make `unlicensed_since`, and a later license clears it.
-- Owner: the user's id, the default user's for a request at home with no sign-in and no token. Recorder role and above; an admin
-  plays, deletes and lists every recording.
+- Owner: the user's id, the default user's for a request at home with no sign-in and no token. Recordings are household-wide:
+  viewer and up lists and plays all of them (a channel cut from the open profile stays hidden), starting and deleting need
+  recorder, a delete is for the owner or an admin, and a manager or above also gets the owner's name.
 
 ## Web UI (app/web)
 

@@ -2056,8 +2056,9 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
   keeps what it saved.
 - **Which channels:** only one whose source has a single copy that both FairPlay devices (Apple) and Widevine
   devices can play. Any other channel is refused, with the reason.
-- **Who:** an account with the Recorder role or higher. A recording runs from now until a set time, at most 12
-  hours ahead, and belongs to the account that started it. An admin sees all of them. At home, while *Require
+- **Who:** every signed-in user sees and plays every recording; a manager or an admin also sees who made it. Starting
+  one takes the Recorder role or higher, and only its owner or an admin can delete it. A recording runs from now until a
+  set time, at most 12 hours ahead. At home, while *Require
   sign-in at home* is off, any app can record with no account, and can list, play and delete every recording,
   everyone's included. A device signed in as a user, the default user included, records as that user. With it
   on, an app has to sign in before it can record.
@@ -3086,7 +3087,7 @@ minutes. For IPv6 the whole /64 network counts as one address, so devices sharin
 | Role | What it can do |
 | --- | --- |
 | Viewer | The Guide and Watch |
-| Recorder | What a Viewer can, and [recordings of protected channels](#recordings-of-protected-channels) in coax's own apps |
+| Recorder | What a Viewer can, and start and delete [recordings of protected channels](#recordings-of-protected-channels) in coax's own apps |
 | Manager | Every page and most settings: channels, lineups, matching, guide sources, provider groups. Not deleting these, adding a provider or changing its address, changing the Base URL, the port or the Channels DVR address, seeing or changing provider logins, downloading, deleting or restoring backups, connecting Plex, Jellyfin or Emby, stopping recordings or doing maintenance in Channels DVR, downloading the log, Settings > VPN, Settings > Access, the Users page or the audit |
 | Admin | Everything |
 

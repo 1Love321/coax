@@ -820,8 +820,9 @@ paths:
     get:
       summary: The recordings of protected channels, the newest first.
       description: |
-        The role `recorder` sees its own and an admin sees everyone's. coax saves the encrypted video as the source sends
-        it and never decrypts it.
+        Every signed-in user sees and plays every recording, whoever made it. Starting one needs the role `recorder`;
+        deleting one needs that role and to be its owner or an admin. A channel cut from the open profile hides its
+        recordings. coax saves the encrypted video as the source sends it and never decrypts it.
       responses:
         "200":
           description: The recordings.
@@ -901,7 +902,7 @@ paths:
         "204": {description: Saved.}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/NotYours"}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoRecording"}
         "503": {$ref: "#/components/responses/RecordingsFolder"}
   /client/v1/recordings/{id}/{system}/master.m3u8:
@@ -926,7 +927,7 @@ paths:
           content:
             application/vnd.apple.mpegurl: {schema: {type: string}}
         "401": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/NotYours"}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NotPlayable"}
         "503": {$ref: "#/components/responses/RecordingsFolder"}
   /client/v1/recordings/{id}/{system}/{track}.m3u8:
@@ -944,7 +945,7 @@ paths:
           content:
             application/vnd.apple.mpegurl: {schema: {type: string}}
         "401": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/NotYours"}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NotPlayable"}
         "503": {$ref: "#/components/responses/RecordingsFolder"}
   /client/v1/recordings/{id}/files/{name}:
@@ -965,7 +966,7 @@ paths:
             audio/aac: {schema: {type: string, format: binary}}
         "206": {description: The part `Range` asks for.}
         "401": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/NotYours"}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoRecording"}
         "416": {description: The file is shorter than where `Range` starts.}
         "503": {$ref: "#/components/responses/RecordingsFolder"}
@@ -980,7 +981,7 @@ paths:
           content:
             application/octet-stream: {schema: {type: string, format: binary}}
         "401": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/NotYours"}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NotPlayable"}
         "410": {$ref: "#/components/responses/ChannelGone"}
         "424": {$ref: "#/components/responses/DrmStep"}
@@ -1003,7 +1004,7 @@ paths:
             application/octet-stream: {schema: {type: string, format: binary}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/NotYours"}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NotPlayable"}
         "410": {$ref: "#/components/responses/ChannelGone"}
         "413": {$ref: "#/components/responses/Error"}
@@ -1158,6 +1159,7 @@ components:
       type: object
       required: [id, channel, start, end, state, reason, systems, playable, unlicensed_since, position, mine]
       properties:
+        owner: {type: string, description: "The name of who recorded it. Only for a manager or an admin, and absent when that account is gone."}
         id: {type: string}
         channel:
           type: object

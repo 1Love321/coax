@@ -62,32 +62,69 @@ class RecordingsCase(RelayCase):
 
 
 class RoleTests(RecordingsCase):
-    def test_a_recorder_and_above_only(self):
+    def manager(self):
+        self.app.users.add("Mia", PASSWORD, "manager")
+        return self.login("Mia")[1]["token"]
+
+    def test_signed_in_only(self):
         rec_id = self.started()
         for method, path, body in (("GET", "/recordings", None),
                                    ("POST", "/recordings", {"channel": 3, "end": time.time() + 600}),
                                    ("DELETE", "/recordings/" + rec_id, None),
                                    ("PUT", "/recordings/%s/position" % rec_id, {"position": 5})):
-            self.assertEqual(self.ask(method, path, self.viewer, body)[0], 403, (method, path))
             with remote():
                 self.assertEqual(self.ask(method, path, None, body)[0], 401, (method, path))
-        self.assertEqual([row["position"] for row in self.list()], [0])
 
-    def test_whose_recordings(self):
+    def test_a_viewer_lists_and_plays_another_users_recording(self):
+        rec_id = self.started()
+        self.poll(rec_id)
+        self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
+        row, = self.list(self.viewer)
+        self.assertEqual((row["id"], row["mine"], "owner" in row), (rec_id, False, False))
+        auth = {"Authorization": "Bearer " + self.viewer}
+        base = "/client/v1/recordings/%s/" % rec_id
+        self.assertEqual(self.request("GET", base + "widevine/master.m3u8", headers=auth)[0], 200)
+        self.assertEqual(self.request("GET", base + "widevine/v0.m3u8", headers=auth)[0], 200)
+        self.assertEqual(self.position(rec_id, 5, self.viewer), 204)
+        self.assertEqual(self.request("POST", base + "widevine/license", {}, headers=auth)[0], 200)
+        self.assertEqual((self.list(self.viewer)[0]["position"], self.list()[0]["position"]), (5, 0))
+
+    def test_a_viewer_cannot_start(self):
+        self.assertEqual(self.start(self.viewer)[0], 403)
+
+    def test_a_cut_channel_stays_hidden_from_a_viewer(self):
+        rec_id = self.started()
+        self.poll(rec_id)
+        users = self.app.users
+        pid = users.add_profile("Sam", "Kids")
+        users.set_profile("Sam", pid, cut=["3"])
+        for device in self.app.devices.list(users.id_of("Sam")):
+            self.app.devices.set_profile(device["id"], pid)
+        self.assertEqual(self.list(self.viewer), [])
+        status = self.ask("GET", "/recordings/%s/widevine/master.m3u8" % rec_id, self.viewer)[0]
+        self.assertEqual((status, self.position(rec_id, 5, self.viewer)), (404, 404))
+
+    def test_a_manager_and_an_admin_see_the_owner(self):
+        self.started()
+        for token, owner in ((self.manager(), "Pat"), (self.admin, "Pat"), (self.pat, None), (self.viewer, None)):
+            self.assertEqual(self.list(token)[0].get("owner"), owner)
+
+    def test_only_the_owner_or_an_admin_deletes(self):
         mine, hers = self.started(), self.started(self.rae)
-        self.assertEqual([(row["id"], row["mine"]) for row in self.list()], [(mine, True)])
+        self.assertEqual({row["id"]: row["mine"] for row in self.list()}, {mine: True, hers: False})
         self.assertEqual({row["id"]: row["mine"] for row in self.list(self.admin)}, {mine: False, hers: False})
-        self.assertEqual((self.delete(mine, self.rae), self.position(mine, 5, self.rae)), (403, 403))
-        self.assertEqual(self.position(mine, 5, self.admin), 204)
-        self.assertEqual(self.delete(mine, self.admin), 204)
+        for token in (self.rae, self.manager(), self.viewer):
+            self.assertEqual(self.delete(mine, token), 403)
+        self.assertEqual(self.delete(mine), 204)
+        self.assertEqual(self.delete(hers, self.admin), 204)
         self.assertEqual(self.list(), [])
-        self.assertEqual([row["id"] for row in self.list(self.rae)], [hers])
 
     def test_an_admin_on_a_recorders_device(self):
         """The device's role counts, not the account's."""
         rec_id = self.started()
         self.app.devices._set(self.app.devices.list(self.app.users.id_of("Keith"))[0]["id"], cap="recorder")
-        self.assertEqual(self.list(self.admin), [])
+        row, = self.list(self.admin)
+        self.assertNotIn("owner", row)
         self.assertEqual(self.delete(rec_id, self.admin), 403)
 
     def test_at_home_without_a_sign_in(self):
@@ -100,15 +137,14 @@ class RoleTests(RecordingsCase):
         # The default user's, as at home without a token: so the same channel again is refused as already its own.
         self.assertEqual(self.ask("POST", "/recordings", home, {"channel": 3, "end": time.time() + 600}),
                          (409, {"error": "you are already recording this channel"}))
-        self.assertEqual(self.list(self.rae), [])
-
+        self.assertEqual([row["mine"] for row in self.list(self.rae)], [False])
 
     def test_an_account_named_local_is_not_the_home_without_a_sign_in(self):
         rec_id = self.ask("POST", "/recordings", None, {"channel": 3, "end": time.time() + 600})[1]["id"]
         self.app.users.add("local", PASSWORD, "recorder")
         local = self.login("local")[1]["token"]
-        self.assertEqual(self.list(local), [])
-        self.assertEqual((self.delete(rec_id, local), self.position(rec_id, 5, local)), (403, 403))
+        self.assertEqual([row["mine"] for row in self.list(local)], [False])
+        self.assertEqual(self.delete(rec_id, local), 403)
         self.assertEqual([(row["id"], row["mine"]) for row in self.list(self.admin)], [(rec_id, False)])
 
 
@@ -136,7 +172,7 @@ class CutTests(RecordingsCase):
             self.assertEqual(self.request("GET", track)[0], 404)
         self.assertIsNotNone(self.app.recorders.store.get(rec_id))
 
-    def test_a_ceiling_ends_an_address_made_before_it(self):
+    def test_an_address_still_plays_under_a_viewer_ceiling(self):
         rec_id = self.started()
         self.poll(rec_id)
         master = "/client/v1/recordings/%s/fairplay/master.m3u8" % rec_id
@@ -150,8 +186,8 @@ class CutTests(RecordingsCase):
         users.set_profile("Pat", pid, role="viewer")
         device, = self.app.devices.list(users.id_of("Pat"))
         self.app.devices.set_profile(device["id"], pid)
-        with remote():
-            self.assertEqual(self.request("GET", track)[0], 403)
+        with remote():   # a viewer plays
+            self.assertEqual(self.request("GET", track)[0], 200)
 
     def test_a_cut_on_the_user_does_not_hide_their_own(self):
         rec_id = self.started()
@@ -169,10 +205,9 @@ class StartTests(RecordingsCase):
         del recording["owner"]
         with open(path, "w") as handle:
             json.dump(recording, handle)
-        self.assertEqual(self.list(), [])
-        keith = self.ask("GET", "/recordings", self.admin)
-        self.assertEqual((keith[0], [(row["id"], row["mine"]) for row in keith[1]["recordings"]]),
-                         (200, [(rec_id, False)]))
+        for token in (self.pat, self.admin):
+            row, = self.list(token)
+            self.assertEqual((row["id"], row["mine"], "owner" in row), (rec_id, False, False))
         self.assertEqual(self.delete(rec_id), 403)
         self.assertEqual(self.start()[0], 201)   # no duplicate of a recording that is nobody's
 

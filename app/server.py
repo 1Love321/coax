@@ -899,7 +899,7 @@ def keep_text_logins(logins, body, stored):
 
 # The fields of an answer that are the name of a stream or channel, or a text that can have one in it.
 NAMES = ("name", "channel", "channel_name", "title", "show", "episode_title", "group", "text", "why",
-         "top_channel")
+         "top_channel", "owner")
 
 
 def hide_names(logins, value):
@@ -1465,16 +1465,16 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", DRM_WARP, "h_client_drm_warp_file", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/fairplay/certificate", "h_client_drm_certificate", "viewer"),
         ("POST", DRM_LICENSE, "h_client_drm_license", "viewer"),
-        ("GET", r"/client/v1/recordings", "h_client_recordings", "recorder"),
+        ("GET", r"/client/v1/recordings", "h_client_recordings", "viewer"),
         ("POST", r"/client/v1/recordings", "h_client_recordings_start", "recorder"),
         ("DELETE", r"/client/v1/recordings/([0-9a-f]{32})", "h_client_recordings_delete", "recorder"),
-        ("PUT", RECORDING_POSITION, "h_client_recordings_position", "recorder"),
+        ("PUT", RECORDING_POSITION, "h_client_recordings_position", "viewer"),
         ("GET", r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/master\.m3u8", "h_client_recordings_master",
-         "recorder"),
-        ("GET", RECORDING_TRACK, "h_client_recordings_track", "viewer"),   # a t=, else a recorder: _played_recording
+         "viewer"),
+        ("GET", RECORDING_TRACK, "h_client_recordings_track", "viewer"),   # a t= or a sign-in: _played_recording
         ("GET", RECORDING_FILE, "h_client_recordings_file", "viewer"),
-        ("GET", r"/client/v1/recordings/([0-9a-f]{32})/fairplay/certificate", "h_client_recordings_certificate", "recorder"),
-        ("POST", RECORDING_LICENSE, "h_client_recordings_license", "recorder"),
+        ("GET", r"/client/v1/recordings/([0-9a-f]{32})/fairplay/certificate", "h_client_recordings_certificate", "viewer"),
+        ("POST", RECORDING_LICENSE, "h_client_recordings_license", "viewer"),
         ("GET", r"/api/audit", "h_audit", "admin"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
@@ -3022,7 +3022,14 @@ class Handler(BaseHTTPRequestHandler):
     def _recording(self, rec):
         """One recording as this caller sees it."""
         return self._named(self._recordings_call("read recording " + rec["id"], clientapi.recording, rec,
-                                                 self.app.recorders.store, self._recorder_user))
+                                                 self.app.recorders.store, self._recorder_user, self._owner_of(rec)))
+
+    def _owner_of(self, rec):
+        """The name of who recorded it, for a manager or above, else None (also once the account is gone)."""
+        if not authmod.role_at_least(self.role, "manager"):
+            return None
+        account = self.app.users.get(rec.get("owner"))
+        return account and account["name"]
 
     def _any_recording(self, rec_id):
         rec = self._recordings_call("read recording " + rec_id, self.app.recorders.store.get, rec_id)
@@ -3031,12 +3038,12 @@ class Handler(BaseHTTPRequestHandler):
         return rec
 
     def _cut_from_profile(self, rec):
-        """True when the open profile has the recording's channel cut. A cut on the user does not hide their recordings."""
+        """True when the open profile has the recording's channel cut. A cut on the user hides no recording."""
         cut = (self.profile or {}).get("cut") or []
         return str((rec.get("channel") or {}).get("uid")) in cut
 
     def _own_recording(self, rec_id):
-        """The recording when the caller may play and change it: their own, or any for an admin."""
+        """The recording when the caller may delete it: their own, or any for an admin."""
         rec = self._any_recording(rec_id)
         if rec.get("owner") != self._recorder_user and not self.is_admin:
             raise ApiError(403, "this is another user's recording")
@@ -3044,9 +3051,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_recordings(self):
         found = self._recordings_call("list the recordings", self.app.recorders.store.all)
-        mine = None if self.is_admin else self._recorder_user
-        return {"recordings": [self._recording(rec) for rec in found
-                               if (self.is_admin or rec.get("owner") == mine) and not self._cut_from_profile(rec)]}
+        return {"recordings": [self._recording(rec) for rec in found if not self._cut_from_profile(rec)]}
 
     def h_client_recordings_start(self):
         body = self._body_object(limit=4096)
@@ -3082,21 +3087,19 @@ class Handler(BaseHTTPRequestHandler):
         position = self._body_object(limit=4096).get("position")
         if type(position) not in (int, float) or not 0 <= position <= sys.float_info.max:   # NaN and Infinity are JSON here
             raise bad_request("position must be a number of seconds, 0 or more")
-        self._own_recording(rec_id)
+        self._any_recording(rec_id)
         self._recordings_call("save the position in recording " + rec_id, self.app.recorders.store.set_position, rec_id,
                               self._recorder_user, position)
         self._send_no_content()
 
     def _played_recording(self, rec_id):
         """The recording a track or file is asked of. A t= was made for it (_media_device) by a caller who may play it;
-        without one the caller has to be one."""
+        without one the route's role has checked the caller."""
         if self.media_token:
             # The address outlives a ceiling set since it was made (self.role is "viewer" for any media address).
-            if not authmod.role_at_least(self.profile["role"] or self.account["role"], "recorder"):
+            if not authmod.role_at_least(self.profile["role"] or self.account["role"], "viewer"):
                 raise ApiError(403, "your account cannot do this")
-            return self._any_recording(rec_id)
-        self._check_role("a recording's track or file", "recorder")
-        return self._own_recording(rec_id)
+        return self._any_recording(rec_id)
 
     def _needs_system(self, rec, system):
         if not self._recordings_call("read recording " + rec["id"], clientapi.playable, rec, self.app.recorders.store)[system]:
@@ -3116,7 +3119,7 @@ class Handler(BaseHTTPRequestHandler):
         return (provider, entry) if entry else (None, None)
 
     def h_client_recordings_master(self, rec_id, system):
-        rec = self._own_recording(rec_id)
+        rec = self._any_recording(rec_id)
         self._needs_system(rec, system)
         token = self.device and clientapi.mint(   # at home without a device none is needed
             self.app.identity["key"], self.device["id"], rec_id, rec["end"] - rec["start"] + clientapi.MEDIA_FOR,
@@ -3162,7 +3165,7 @@ class Handler(BaseHTTPRequestHandler):
     def _recording_source(self, rec_id, system, step):
         """(its name in the log, provider, entry) that a certificate or key for the recording comes from."""
         name = "recording " + rec_id
-        rec = self._own_recording(rec_id)
+        rec = self._any_recording(rec_id)
         self._needs_system(rec, system)
         provider, entry = self._recording_entry(rec)
         if not entry:
