@@ -671,7 +671,7 @@ def _rewrite(obj, users, marker, home_admin):
                 atomic_write(path + ".bak", handle.read())
 
     if not any(u.get("default") for u in users):
-        new = obj._new_default(users, "admin")
+        new = obj._new_default(users, "admin" if home_admin else "viewer")   # one already there keeps its role
         del new["id"], new["profiles"][0]["id"]   # given below, from the kept map on a rerun
         users.append(new)
     kept = _load(marker, {})
@@ -690,9 +690,9 @@ def _rewrite(obj, users, marker, home_admin):
             ptaken.add(profile["id"])
         ids[key], pids[key] = user["id"], obj._find_profile(user, None)["id"]
         if user["default"]:
-            user["role"] = "admin" if home_admin else "viewer"
             default = user["id"]
     owner_profile = {u["id"]: pids[u["name"].casefold()] for u in users}
+    own = {u["id"]: {p["id"] for p in u["profiles"]} for u in users}
     roles = {u["id"]: obj._role(u) for u in users}
     # Accounts only: the kept map can name one since removed, and a leftover "default" is not the default user.
     names = {u["name"].casefold(): u["id"] for u in users if not u["default"]}
@@ -717,9 +717,13 @@ def _rewrite(obj, users, marker, home_admin):
             on = user_id(item.get("user"))
             if not on:
                 continue
+            profile = item.get("profile")   # one is stored after an earlier, cut-short run
             if on != uid:   # switched to another account: back to who signed it in, with no more rights than it had
                 item.update(cap=lower_role(item.get("cap"), roles[on]), pin=None, top=None)
-            item.update(user=uid, linked_by=uid, profile=owner_profile[uid])
+                profile = None
+            if profile is not None and profile not in own[uid]:
+                continue   # a profile since deleted: the main one could give it more than it had
+            item.update(user=uid, linked_by=uid, profile=profile or owner_profile[uid])
             moved[token] = item
         _save(paths[1], moved)
     sessions = _load(paths[2], None)

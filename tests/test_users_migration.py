@@ -161,6 +161,44 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self.read("sessions.json")["s1"]["user"], dana["id"])
         self.assertFalse(os.path.exists(os.path.join(self.dir, "users-migrating.json")))
 
+    def cut_at_the_marker(self):
+        save = auth._save
+
+        def fail(path, data):
+            if path.endswith("users-migrating.json") and data.get("saved"):
+                raise OSError("disk")
+            save(path, data)
+
+        with mock.patch.object(auth, "_save", fail), self.assertRaises(OSError):
+            auth.migrate(self.dir, True)
+
+    def test_a_rerun_keeps_each_device_on_its_profile(self):
+        for cut in (self.cut_short, self.cut_at_the_marker):
+            with self.subTest(cut=cut.__name__):
+                for name, value in (("users.json", OLD_USERS), ("devices.json", OLD_DEVICES)):
+                    self.write(name, value)
+                for name in ("users-migrating.json",):
+                    if os.path.exists(os.path.join(self.dir, name)):
+                        os.remove(os.path.join(self.dir, name))
+                cut()
+                users = auth.Users(self.dir)   # the server went on serving
+                pid = users.add_profile("Dana", "Kids")
+                devices = self.read("devices.json")
+                devices["k1"].update(profile=pid, cap="admin")
+                devices["gone"] = dict(devices["k1"], id="ee", profile="p_gone")
+                self.write("devices.json", devices)
+                self.assertTrue(auth.migrate(self.dir, True))
+                devices = self.read("devices.json")
+                self.assertEqual(devices["k1"]["profile"], pid)
+                self.assertNotIn("gone", devices)
+
+    def test_a_rerun_leaves_the_default_users_role(self):
+        self.cut_at_the_marker()
+        users = auth.Users(self.dir)
+        users.set_role(users.default()["id"], "viewer")
+        self.assertTrue(auth.migrate(self.dir, True))
+        self.assertEqual(users.default()["role"], "viewer")
+
     def test_backups_are_written_once(self):
         auth.migrate(self.dir, True)
         auth.migrate(self.dir, True)
