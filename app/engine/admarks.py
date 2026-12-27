@@ -1,0 +1,332 @@
+"""Finds the ads a channel announces, and marks their pictures so that a player can mute them or leave.
+
+Announced are ads in the HLS playlist (EXT-X-CUE-OUT and its kin, EXT-X-DATERANGE with SCTE35-OUT) and in the SCTE 35
+track of MPEG-TS. The mark is an H.264 SEI message (user data unregistered) with the UUID below and {"ad": id, "left":
+seconds to the ad's end, absent while that is not known} on every keyframe in an ad; a keyframe without one is in no ad.
+The DRM bridge (fastchannels-wv-bridge, "Ad marks" in its README) writes the same one: it is a contract with the players.
+A mark sits on its picture, so no clock is needed, and players that do not know it ignore it. A transcode loses it.
+"""
+import base64
+import json
+import re
+from datetime import datetime
+
+import aslots
+
+UUID = bytes.fromhex("d2c1a7e65b3f4c8e9a71c63d85f4b92e")
+MOST = 360.0        # seconds an ad without a stated end lasts at most: its end may never be announced
+TICKS, WRAP = 90000, 1 << 33
+# SCTE 35 segmentation types that start a break or an ad: break, provider and distributor ad, placement opportunity, ad
+# block. Each one's end is the next number. Programs and overlays are not among them: the show goes on under those.
+STARTS = (0x22, 0x30, 0x32, 0x34, 0x36, 0x44, 0x46)
+KEY = re.compile(rb"\x00\x00\x01[\x05\x25\x45\x65\x07\x27\x47\x67]")      # an IDR slice or the parameters before one
+AUD = re.compile(rb"\x00{0,2}\x00\x00\x01[\x09\x29\x49\x69].", re.S)       # stays the first of its picture
+
+
+def _since(a, b):
+    """Seconds from b to a, two 33-bit clock readings."""
+    return ((a - b + WRAP // 2) % WRAP - WRAP // 2) / TICKS
+
+
+def splice(s):
+    """What a SCTE 35 section says of ads: (starts, clock reading or None for now, seconds or None, id, kind), or None."""
+    try:
+        if s[0] != 0xFC or s[4] & 0x80:       # another table, or encrypted
+            return None
+        adjust = (s[4] & 1) << 32 | int.from_bytes(s[5:9], "big")
+
+        def time(p):
+            if not s[p] & 0x80:
+                return None, p + 1
+            return (((s[p] & 1) << 32 | int.from_bytes(s[p + 1:p + 5], "big")) + adjust) % WRAP, p + 5
+        if s[13] == 5:                        # splice_insert
+            if s[18] & 0x80:                  # cancelled
+                return None
+            flags, p, at = s[19], 20, None
+            if not flags & 0x40:              # by component: from now on, near enough
+                if not flags & 0x10:
+                    return None
+                p += 1 + s[20]
+            elif not flags & 0x10:
+                at, p = time(p)
+            length = ((s[p] & 1) << 32 | int.from_bytes(s[p + 1:p + 5], "big")) / TICKS if flags & 0x20 else None
+            return bool(flags & 0x80), at, length or None, str(int.from_bytes(s[14:18], "big")), "insert"
+        if s[13] != 6:                        # time_signal: its descriptors say what it is
+            return None
+        at, p = time(14)
+        end = p + 2 + int.from_bytes(s[p:p + 2], "big")
+        p, found = p + 2, None
+        while p < end:
+            tag, d = s[p], s[p + 2:p + 2 + s[p + 1]]
+            p += 2 + s[p + 1]
+            if tag != 2 or d[:4] != b"CUEI" or d[8] & 0x80:
+                continue
+            q, length = 10 if d[9] & 0x80 else 11 + 6 * d[10], None
+            if d[9] & 0x40:
+                length, q = int.from_bytes(d[q:q + 5], "big") / TICKS, q + 5
+            kind, ident = d[q + 2 + d[q + 1]], str(int.from_bytes(d[4:8], "big"))
+            if kind in STARTS:                # one message can end an ad and start the next: the start counts
+                return True, at, length or None, ident, kind
+            if kind - 1 in STARTS:
+                found = False, at, None, ident, kind - 1
+        return found
+    except IndexError:
+        return None
+
+
+def _date(text):
+    return datetime.fromisoformat(text.strip().strip('"').replace("Z", "+00:00")).timestamp()
+
+
+def _number(text):
+    try:
+        return max(float(text), 0.0) or None
+    except (TypeError, ValueError):
+        return None
+
+
+class Marks:
+    """The ads of one stream. playlist() for each HLS playlist read, put() for each piece of video, in their order."""
+
+    def __init__(self):
+        self.of = {}            # segment number: its ads as (seconds after its start, seconds to the ad's end or None, id)
+        self.last = None        # the newest segment number read
+        self.open = None        # the ad cue tags opened: [id, seconds left or None, seconds so far]
+        self.ads = []           # of the SCTE 35 track: [start, end or None, id, kind], clock readings
+        self.pmt = self.video = self.cues = None      # PIDs
+        self.parts = {}
+        self.now = None
+
+    # --- the playlist ---
+
+    def playlist(self, lines, segs):
+        """lines: the playlist. segs: its segments (dicts with n and d), in its order."""
+        if self.last is not None and segs and segs[-1]["n"] < self.last - 50:
+            self.__init__()     # the provider numbers anew
+        tags, date, ranges, at = [], None, {}, iter(segs)
+        rows = []
+        for x in lines:
+            if x.startswith("#EXT-X-DATERANGE:"):
+                a = dict(re.findall(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)', x[17:]))
+                try:
+                    r = ranges.setdefault(a.get("ID", ""), {})
+                    if "START-DATE" in a:
+                        r["start"] = _date(a["START-DATE"])
+                    r["out"] = r.get("out") or "SCTE35-OUT" in a
+                    r["length"] = _number(a.get("DURATION")) or _number(a.get("PLANNED-DURATION")) or r.get("length")
+                except ValueError:
+                    pass
+            elif x.startswith("#EXT-X-PROGRAM-DATE-TIME:"):
+                try:
+                    date = _date(x[25:])
+                except ValueError:
+                    pass
+            elif x.startswith("#"):
+                tags.append(x)
+            elif x:
+                q = next(at, None)
+                if q is None:
+                    break
+                rows.append((q, tags, date))
+                tags, date = [], None if date is None else date + q["d"]
+        outs = [(r["start"], r["length"], i.strip('"')) for i, r in ranges.items() if r.get("out") and "start" in r]
+        for q, tags, date in rows:
+            n = q["n"]
+            if self.last is None or n > self.last:
+                self.of[n] = self._cues(tags, q["d"])
+                self.last = n
+            # Read each time: the end of an ad can come after its first segments.
+            if date is not None and n in self.of:
+                self.of[n] = [a for a in self.of[n] if a[3:]] + [
+                    (start - date, None if length is None else start - date + length, i) for start, length, i in outs
+                    if start < date + q["d"] and date < start + (length or MOST)]
+        first = segs[0]["n"] if segs else 0
+        self.of = {n: a for n, a in self.of.items() if n >= first}
+
+    def _cues(self, tags, length):
+        """The ad that cue tags put this segment in. The last item tells it from a date range."""
+        for x in tags:
+            name, _, value = x.partition(":")
+            if name in ("#EXT-X-CUE-OUT", "#EXT-X-CUE-OUT-CONT"):
+                if name[-4:] == "CONT":
+                    if self.open:
+                        continue
+                    so_far, whole = re.search(r"(?i)elapsedtime=([\d.]+)", value), re.search(r"(?i)(?<!\w)duration=([\d.]+)", value)
+                    short = re.match(r"([\d.]+)/([\d.]+)", value)
+                    so_far, whole = (short[1], short[2]) if short else (so_far and so_far[1], whole and whole[1])
+                    whole = _number(whole)
+                    left = whole and whole - (_number(so_far) or 0.0)
+                else:
+                    found = re.match(r"(?i)\s*(?:.*?duration=)?\"?([\d.]+)", value)
+                    left = _number(found[1]) if found else None
+                self._start(left)
+            elif name == "#EXT-X-CUE-IN":
+                self.open = None
+            elif name in ("#EXT-OATCLS-SCTE35", "#EXT-X-SCTE35", "#EXT-X-SPLICEPOINT-SCTE35"):
+                cue = re.search(r'CUE="([^"]+)"', value)
+                try:
+                    said = splice(base64.b64decode(cue[1] if cue else value.split(",")[0]))
+                except ValueError:
+                    continue
+                if said and said[0]:
+                    self._start(said[2])
+                elif said:
+                    self.open = None
+        if not self.open:
+            return []
+        ident, left, so_far = self.open
+        self.open = [ident, None if left is None else left - length, so_far + length]
+        if (left is not None and left - length < 0.3) or so_far + length > MOST:
+            self.open = None
+        return [(0.0, left, ident, "cue")]
+
+    def _start(self, left):
+        if left is not None and left <= 0:
+            return
+        if self.open and left is None:        # a second tag for the same break, which says less
+            return
+        self.open = [self.open[0] if self.open else "cue-%d" % ((self.last or 0) + 1), left, 0.0]
+
+    # --- the video ---
+
+    def put(self, data, n=None):
+        """The piece of MPEG-TS (whole packets) with its marks: of segment n, or the next one of an endless stream."""
+        given = self.of.get(n) or []
+        if data[:1] != b"G" or len(data) % 188:
+            return data
+        # shortcut: H.264 in MPEG-TS only. fMP4 and HEVC stay unmarked, when a channel in them announces its ads.
+        out, done, first = [], 0, None
+        for i in range(0, len(data), 188):
+            pid = (data[i + 1] & 31) << 8 | data[i + 2]
+            if pid == self.video:
+                if not data[i + 1] & 0x40:
+                    continue
+                p = data[i:i + 188]
+                at = self._pts(p)
+                if at is None:
+                    continue
+                new = first is None and n is not None
+                first = at if first is None else first
+                self.now = at
+                if not given and not self.ads:
+                    continue
+                o = 5 + p[4] if p[3] & 0x20 else 4
+                key = bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or bool(KEY.search(p, o + 9 + p[o + 8]))
+                ad = self._ad(at, _since(at, first), given) if key or new else None
+                if ad and not self._is_marked(data, i):
+                    out += (data[done:i], _marked(p, o, key, *ad))
+                    done = i + 188
+            elif pid in (0, self.pmt, self.cues):
+                self._table(pid, data[i:i + 188])
+        return b"".join(out) + data[done:] if out else data
+
+    def _is_marked(self, data, i):
+        """Whether the picture that begins at packet i has a mark, of the bridge: it can lie across packets."""
+        es = b""
+        for k in range(i, min(i + 188 * 64, len(data)), 188):
+            if (data[k + 1] & 31) << 8 | data[k + 2] == self.video:
+                if k > i and data[k + 1] & 0x40:
+                    break
+                es += data[k + (5 + data[k + 4] if data[k + 3] & 0x20 else 4):k + 188]
+        return UUID in es
+
+    def _ad(self, at, since, given):
+        """(id, seconds left or None) of the ad a picture is in: the one that goes on longest."""
+        found = [(a[2], None if a[1] is None else a[1] - since) for a in given if a[0] <= since + 0.1]
+        for start, end, ident, _ in self.ads:
+            if _since(at, start) >= -0.1 and (end is not None or _since(at, start) < MOST):
+                found.append((ident, None if end is None else _since(end, at)))
+        self.ads = [a for a in self.ads if (_since(at, a[0]) < MOST if a[1] is None else _since(at, a[1]) < 60)]
+        found = [f for f in found if f[1] is None or f[1] > 0.1]
+        return max(found, key=lambda f: f[1] or 0.0, default=None)
+
+    @staticmethod
+    def _pts(p):
+        o = 5 + p[4] if p[3] & 0x20 else 4
+        if p[3] & 0xC0 or not p[3] & 0x10 or o + 14 > 188 or p[o:o + 3] != b"\0\0\1" or not p[o + 7] & 0x80 or o + 9 + p[o + 8] > 188:
+            return None
+        b = p[o + 9:o + 14]
+        return (b[0] >> 1 & 7) << 30 | b[1] << 22 | b[2] >> 1 << 15 | b[3] << 7 | b[4] >> 1
+
+    def _table(self, pid, p):
+        o = 5 + p[4] if p[3] & 0x20 else 4
+        if not p[3] & 0x10 or o >= 188:
+            return
+        if p[1] & 0x40:
+            self.parts[pid] = p[o + 1 + p[o]:]
+        elif pid in self.parts:
+            self.parts[pid] += p[o:]
+        s = self.parts.get(pid, b"")
+        size = 3 + ((s[1] & 15) << 8 | s[2]) if len(s) > 2 else 0
+        if size < 12 or len(s) < size:
+            return
+        s = self.parts.pop(pid)[:size]
+        if aslots._crc(s):
+            return
+        if pid == 0:
+            self.pmt = next(((s[k + 2] & 31) << 8 | s[k + 3] for k in range(8, size - 7, 4) if s[k] or s[k + 1]), None)
+        elif pid == self.pmt and s[0] == 2:
+            self.video = self.cues = None
+            k = 12 + ((s[10] & 15) << 8 | s[11])
+            while k + 5 <= size - 4:
+                es = (s[k + 1] & 31) << 8 | s[k + 2]
+                if s[k] == 0x1B:
+                    self.video = self.video or es
+                elif s[k] == 0x86:
+                    self.cues = self.cues or es
+                k += 5 + ((s[k + 3] & 15) << 8 | s[k + 4])
+        elif pid == self.cues:
+            self._splice(splice(s))
+
+    def _splice(self, said):
+        if not said:
+            return
+        starts, at, length, ident, kind = said
+        at = self.now if at is None else at
+        if at is None:
+            return
+        end = None if length is None else round(at + length * TICKS) % WRAP
+        if starts:
+            old = next((a for a in self.ads if a[2] == ident and a[3] == kind and abs(_since(at, a[0])) < MOST), None)
+            if old:
+                old[1] = end if end is not None else old[1]     # each message is sent several times
+            else:
+                self.ads.append([at, end, ident, kind])
+        else:
+            for a in self.ads:
+                if a[3] == kind and _since(at, a[0]) >= 0 and (a[1] is None or _since(a[1], at) > 0):
+                    a[1] = at
+
+
+def _marked(p, o, key, ident, left):
+    """The packet p, which begins a picture, as 17 packets with the mark in it: 16 more, so that the counter of the packets
+    after it (4 bits) still fits."""
+    body = {"ad": str(ident)[:64]}
+    if left is not None:
+        body["left"] = round(left, 3)
+    text = UUID + json.dumps(body, separators=(",", ":")).encode()
+    sei = b"\0\0\0\1\x06\x05" + bytes([len(text)]) + text + b"\x80"      # no zeros in it, so nothing to escape
+    es = o + 9 + p[o + 8]
+    aud = AUD.match(p, es)
+    # shortcut: ahead of the picture's parameters and of any buffering period message, which decoders take; before the
+    # slice when one does not.
+    cut = aud.end() if aud else es
+    pes = bytearray(p[o:cut] + sei + p[cut:])
+    size = pes[4] << 8 | pes[5]
+    if size:
+        size += len(sei)
+        pes[4:6] = (size if size < 65536 else 0).to_bytes(2, "big")
+    field = bytearray(p[5:o]) or bytearray(1)       # of the first packet: its clock stays there
+    if key:
+        field[0] |= 0x40                            # the parameters may be a packet further on now
+    room = 183 - len(field)
+    head = min(room, len(pes) - 16)
+    count, out = p[3] & 15, bytearray()
+    field += b"\xff" * (room - head)
+    out += bytes([0x47, p[1], p[2], 0x30 | count, len(field)]) + field + pes[:head]
+    rest = pes[head:]
+    for k in range(16):
+        part = rest[len(rest) * k // 16:len(rest) * (k + 1) // 16]
+        fill = 183 - len(part)
+        out += bytes([0x47, p[1] & 0xBF, p[2], 0x30 | (count + k + 1) & 15, fill]) + b"\0" + b"\xff" * (fill - 1) + part
+    return bytes(out)

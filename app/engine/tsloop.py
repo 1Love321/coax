@@ -86,6 +86,7 @@ TC_HEIGHT, TC_FPS, TC_VBITRATE = TCP.get(str(TRANSCODE).lower().strip(), (0, 0, 
 TRANSCODE = TC_HEIGHT > 0
 TC_BUFSIZE, TC_ABITRATE = TC_VBITRATE, ""   # a quality limit sets both (qset)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import admarks  # noqa: E402
 import aslots  # noqa: E402
 import gpu  # noqa: E402
 import quality  # noqa: E402
@@ -1011,6 +1012,18 @@ if os.environ.get("COAX_OUT_END"):
 
 FMTU = [None]
 ADAPT = None if TRANSCODE else os.environ.get("COAX_ADAPT")   # the preset for a stream in a format players cannot decode
+MARKS = [None, None]    # the stream whose ads are read, and its admarks.Marks
+
+def admark(d):
+    """These packets with the pictures of announced ads marked for coax's players."""
+    if MARKS[0] != cur:
+        MARKS[:] = [cur, admarks.Marks()]
+    try:
+        return MARKS[1].put(bytes(d))
+    except Exception as x:
+        log("could not mark the ads in this stream (%s)" % x)
+        return d
+
 LOOK = [None, None]     # the stream looked at, and its unusual.Look until that knows
 
 def adapt(d):
@@ -1659,6 +1672,8 @@ def conn(r):
         rem = d[k:]
         if (ADAPT or NO_AV1) and LOOK != [cur, None]:
             adapt(d[:k])     # before any of it is prepared for the output
+        d = admark(d[:k])
+        k = len(d)
         pk = [bytearray(d[i:i + 188]) for i in range(0, k, 188)]
         if mode is None:
             pre += pk

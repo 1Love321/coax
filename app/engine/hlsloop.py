@@ -87,6 +87,7 @@ TRANSCODE = TC_HEIGHT > 0
 TC_BUFSIZE, TC_ABITRATE = TC_VBITRATE, ""   # a quality limit sets both (qset)
 TC_LEAD = 4.0
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import admarks  # noqa: E402
 import aslots  # noqa: E402
 import gpu  # noqa: E402
 import quality  # noqa: E402
@@ -1889,6 +1890,27 @@ def tpos(ix, x, dur):
 
 FMTU = [None]
 ADAPT = None if TRANSCODE else os.environ.get("COAX_ADAPT")   # the preset for a stream in a format players cannot decode
+MARKS = [None, None]    # the stream whose ads are read, and its admarks.Marks
+
+def ads():
+    if MARKS[0] != cur:
+        MARKS[:] = [cur, admarks.Marks()]
+    return MARKS[1]
+
+def adplaylist(L, segs):
+    try:
+        ads().playlist(L, segs)
+    except Exception as x:
+        log("could not read the ad tags of this playlist (%s)" % x)
+
+def admark(d, n):
+    """The segment with the pictures of announced ads marked for coax's players."""
+    try:
+        return ads().put(bytes(d), n)
+    except Exception as x:
+        log("could not mark the ads of segment %d (%s)" % (n, x))
+        return d
+
 LOOK = [None, None]     # the stream looked at, and its unusual.Look until that knows
 
 def adapt(d):
@@ -2238,6 +2260,7 @@ while not gone():
             if rseen:
                 last = max([q["n"] for q in segs if q["p"] in rseen], default=None)
         rseen = None
+        adplaylist(L, segs)
         if not any(x.startswith("#EXT-X-DISCONTINUITY-SEQUENCE:") for x in L):
             store_brk[1] = None
         store_up[0] = tuple((q["n"], q["d"] or tgt) for q in segs)
@@ -2358,6 +2381,7 @@ while not gone():
                     store_init_put(i_content)
                 enq(["init", i_content, 0])
                 cmap = q["m"]
+            d = admark(d, n)
             p0 = pts0(d)
             if PSK is not None and 3 < abs(PSK) < WR - 60:
                 nsk += 1

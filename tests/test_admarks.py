@@ -1,0 +1,207 @@
+"""The marks on a channel's announced ads (app/engine/admarks.py)."""
+import base64
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ENGINE = Path(__file__).resolve().parent.parent / "app" / "engine"
+sys.path.insert(0, str(ENGINE))
+try:
+    import admarks
+    import aslots
+finally:
+    sys.path.remove(str(ENGINE))
+
+VIDEO, CUES, PMT = 0x100, 0x101, 0x1000
+
+
+def packet(pid, payload, start=True, count=0, rai=False):
+    fill = 184 - len(payload)
+    field = b""
+    if fill or rai:
+        field = bytes([fill - 1]) + (bytes([0x40 if rai else 0]) + b"\xff" * (fill - 2) if fill > 1 else b"")
+    return bytes([0x47, (0x40 if start else 0) | pid >> 8, pid & 255, (0x30 if field else 0x10) | count]) + field + payload
+
+
+def section(body):
+    return body + aslots._crc(body).to_bytes(4, "big")
+
+
+def tables(video=0x1B):
+    pat = section(bytes([0, 0xB0, 13, 0, 1, 0xC1, 0, 0, 0, 1, 0xE0 | PMT >> 8, PMT & 255]))
+    es = bytes([video, 0xE0 | VIDEO >> 8, VIDEO & 255, 0xF0, 0, 0x86, 0xE0 | CUES >> 8, CUES & 255, 0xF0, 0])
+    pmt = section(bytes([2, 0xB0, 13 + len(es), 0, 1, 0xC1, 0, 0, 0xE0 | VIDEO >> 8, VIDEO & 255, 0xF0, 0]) + es)
+    return packet(0, b"\0" + pat) + packet(PMT, b"\0" + pmt)
+
+
+def picture(seconds, key=True):
+    t = round(seconds * 90000) % (1 << 33)
+    stamp = bytes([0x21 | t >> 29 & 14, t >> 22 & 255, 1 | t >> 14 & 254, t >> 7 & 255, 1 | t << 1 & 254])
+    es = b"\0\0\0\1\x09\xf0" + (b"\0\0\0\1\x67abc" if key else b"") + b"\0\0\1" + (b"\x65" if key else b"\x41") + b"slice"
+    return packet(VIDEO, b"\0\0\1\xe0\0\0\x80\x80\5" + stamp + es, rai=key)
+
+
+def splice_insert(at, length=None, out=True, ident=7):
+    body = ident.to_bytes(4, "big") + bytes([0x7F, (0x80 if out else 0) | 0x40 | (0x20 if length else 0) | 0x0F])
+    body += (0xFE << 32 | round(at * 90000)).to_bytes(5, "big") if at is not None else b"\x7f"
+    if length:
+        body += (0xFE << 32 | round(length * 90000)).to_bytes(5, "big")
+    body += b"\0\1\0\0"
+    head = bytes([0, 0, 0, 0, 0, 0, 0, 0xFF, 0xF0 | len(body) >> 8, len(body) & 255, 5])
+    whole = head + body + b"\0\0"
+    return section(bytes([0xFC, 0x30, len(whole) + 4]) + whole)
+
+
+def cue(*args, **more):
+    return packet(CUES, b"\0" + splice_insert(*args, **more))
+
+
+def marks(data):
+    """The mark of each picture, None where there is none."""
+    out = []
+    for i in range(0, len(data), 188):
+        p = data[i:i + 188]
+        if (p[1] & 31) << 8 | p[2] != VIDEO:
+            continue
+        payload = p[5 + p[4]:] if p[3] & 0x20 else p[4:]
+        if p[1] & 0x40:
+            out.append(b"")
+        out[-1] += payload
+    found = [re.search(re.escape(admarks.UUID) + rb"(\{.*?\})\x80", x) for x in out]
+    return [f and json.loads(f[1]) for f in found]
+
+
+class ScteTests(unittest.TestCase):
+    def left(self, m):
+        return [x and x.get("left") for x in m]
+
+    def test_the_ads_of_the_cue_track_are_marked_until_they_end(self):
+        m = admarks.Marks()
+        data = tables() + picture(100) + cue(104, 30) + b"".join(picture(t) for t in (102, 104, 120, 133, 134, 136))
+        self.assertEqual(self.left(marks(m.put(data))), [None, None, 30.0, 14.0, 1.0, None, None])
+
+    def test_a_break_without_a_length_ends_with_its_message(self):
+        m = admarks.Marks()
+        got = marks(m.put(tables() + cue(104) + picture(105) + cue(110, out=False) + picture(106) + picture(111)))
+        self.assertEqual(got, [{"ad": "7"}, {"ad": "7", "left": 4.0}, None])
+
+    def test_a_break_that_never_ends_is_let_go(self):
+        m = admarks.Marks()
+        got = marks(m.put(tables() + cue(104) + picture(105) + picture(104 + admarks.MOST + 1)))
+        self.assertEqual(got, [{"ad": "7"}, None])
+
+    def test_the_clock_can_wrap_in_a_break(self):
+        top = (1 << 33) / 90000
+        got = marks(admarks.Marks().put(tables() + cue(top - 10, 30) + picture(top - 5) + picture(5)))
+        self.assertEqual([round(x) for x in self.left(got)], [25, 15])
+
+    def test_a_long_break_with_a_known_end_is_marked_to_it(self):
+        m = admarks.Marks()
+        got = marks(m.put(tables() + cue(100, 900) + picture(101) + picture(950) + picture(1001)))
+        self.assertEqual(self.left(got), [899.0, 50.0, None])
+
+    def test_only_keyframes_and_the_first_picture_of_a_segment_are_marked(self):
+        data = tables() + cue(100, 30) + picture(101, False) + picture(102, False) + picture(103)
+        self.assertEqual([bool(x) for x in marks(admarks.Marks().put(data, 5))], [True, False, True])
+        self.assertEqual([bool(x) for x in marks(admarks.Marks().put(data))], [False, False, True])
+
+    def test_what_is_marked_or_not_h264_stays_as_it_is(self):
+        for data in (tables(0x24) + cue(100, 30) + picture(101), b"\0\0\0\x18styp" + bytes(20)):
+            self.assertEqual(admarks.Marks().put(data), data)
+        once = admarks.Marks().put(tables() + cue(100, 30) + picture(101))
+        self.assertEqual(admarks.Marks().put(once), once)
+
+    def test_the_counter_of_the_packets_after_a_mark_still_fits(self):
+        p = bytearray(picture(101))
+        p[3] = p[3] & 0xF0 | 14
+        out = admarks.Marks().put(tables() + cue(100, 30) + bytes(p))[3 * 188:]
+        self.assertEqual([out[i + 3] & 15 for i in range(0, len(out), 188)], [(14 + k) % 16 for k in range(17)])
+        self.assertTrue(all(out[i] == 0x47 for i in range(0, len(out), 188)))
+
+    def test_real_messages(self):
+        # DirecTV's A&E: a splice_insert. The second is cut short.
+        said = admarks.splice(base64.b64decode("/DAzAAAAAAAAAP/wFAWMim5Uf+//iO2Lrf4Ae6DOAAEAAAAOAQxDVUVJUN84MDcqMTHe7v/A"))
+        self.assertEqual((said[0], round(said[2], 1), said[4]), (True, 90.0, "insert"))
+        self.assertIsNone(admarks.splice(base64.b64decode("/DAzAAAAAAAAAP/wFAWM")))
+        self.assertIsNone(admarks.splice(b""))
+
+
+class PlaylistTests(unittest.TestCase):
+    def read(self, text, m=None, first=0, each=6.0):
+        lines = text.split("\n")
+        segs = [{"n": first + k, "d": each} for k in range(sum(1 for x in lines if x and x[0] != "#"))]
+        m = m or admarks.Marks()
+        m.playlist(lines, segs)
+        return m, {n: [a[1] for a in ads] for n, ads in m.of.items()}
+
+    def test_cue_tags(self):
+        for tag, left in (("#EXT-X-CUE-OUT:12.0", 12.0), ("#EXT-X-CUE-OUT:DURATION=12", 12.0), ("#EXT-X-CUE-OUT", None)):
+            _, got = self.read("a\n%s\nb\nc\n#EXT-X-CUE-IN\nd" % tag)
+            self.assertEqual(got, {0: [], 1: [left], 2: [left and left - 6], 3: []}, tag)
+
+    def test_joined_in_the_middle_of_a_break(self):
+        for tag in ("#EXT-X-CUE-OUT-CONT:18/30", "#EXT-X-CUE-OUT-CONT:ElapsedTime=18,Duration=30,SCTE35=/DA=",
+                    "#EXT-X-CUE-OUT-CONT:SCTE35=/DA=,Duration=30,ElapsedTime=18"):
+            self.assertEqual(self.read("%s\na\nb\nc" % tag)[1], {0: [12.0], 1: [6.0], 2: []}, tag)
+
+    def test_a_break_goes_on_after_its_tag_has_left_the_playlist(self):
+        m, _ = self.read("#EXT-X-CUE-OUT:30\na\nb")
+        self.assertEqual(self.read("b\nc\nd", m, 1)[1], {1: [24.0], 2: [18.0], 3: [12.0]})
+
+    def test_a_date_range_starts_inside_a_segment_and_can_be_cut_short_later(self):
+        # The shape Fox's channels send.
+        out = '#EXT-X-DATERANGE:ID="1-22",START-DATE="2026-12-27T19:12:03.500Z",PLANNED-DURATION=20,SCTE35-OUT=0xFC30'
+        text = "#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00.000Z\n" + out + "\na\nb\nc\nd\ne"
+        m, _ = self.read(text)
+        self.assertEqual([[round(a[0], 1) for a in m.of[n]] for n in range(5)], [[3.5], [-2.5], [-8.5], [-14.5], []])
+        self.assertAlmostEqual(m.of[1][0][1], 17.5)
+        ended = out.replace("PLANNED-DURATION=20", 'DURATION=8').replace("OUT=", "IN=")
+        self.read(text.replace(out, out + "\n" + ended), m)
+        self.assertEqual([len(m.of[n]) for n in range(5)], [1, 1, 0, 0, 0])
+
+    def test_a_date_range_that_is_no_break_marks_nothing(self):
+        text = ('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n#EXT-X-DATERANGE:ID="x",START-DATE="2026-12-27T19:12:00Z",'
+                "DURATION=60,SCTE35-CMD=0xFC30\na")
+        self.assertEqual(self.read(text)[1], {0: []})
+
+    def test_the_marks_say_how_much_is_left_at_each_picture(self):
+        m, _ = self.read("a\n#EXT-X-CUE-OUT:10\nb\nc\nd")
+        got = [marks(m.put(tables() + picture(100 + 6 * n) + picture(103 + 6 * n), n)) for n in range(4)]
+        self.assertEqual([[x and x["left"] for x in g] for g in got], [[None, None], [10.0, 7.0], [4.0, 1.0], [None, None]])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+class RealVideoTests(unittest.TestCase):
+    def run_ff(self, *args):
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-v", "warning", "-y", *args], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stderr
+
+    def test_marked_video_plays_as_before_and_keeps_its_marks_through_a_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            clean, marked, copied = (str(Path(d) / n) for n in ("a.ts", "b.ts", "c.ts"))
+            self.run_ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=6", "-f", "lavfi", "-i", "sine=duration=6",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", clean)
+            m = admarks.Marks()
+            m.playlist(["#EXT-X-CUE-OUT:4", "x"], [{"n": 1, "d": 6.0}])
+            data = m.put(Path(clean).read_bytes(), 1)
+            self.assertEqual(data.count(admarks.UUID), 4)
+            Path(marked).write_bytes(data)
+            self.assertEqual(self.run_ff("-i", marked, "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-copyts", copied), "")
+            self.assertEqual(Path(copied).read_bytes().count(b'{"ad":"cue-1"'), 4)
+            sums = []
+            for name in (clean, marked, copied):
+                out = name + ".md5"
+                self.assertEqual(self.run_ff("-xerror", "-err_detect", "explode", "-i", name, "-f", "framemd5", out), "")
+                sums.append(re.sub(r"#.*\n", "", Path(out).read_text()))
+            self.assertEqual(sums[0], sums[1])
+            self.assertEqual(sums[1].count("\n"), sums[2].count("\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()
