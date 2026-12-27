@@ -241,6 +241,14 @@ class Trouble(Base):
         self.poll()
         self.assertEqual(self.told, [])
 
+    def test_both_paths_to_one_tuner_channel_make_one_reading(self):
+        self.playing = [("p5", "2.1"), ("dvr", DEV + "/2.1")]
+        self.streams = [stream("2.1", recent=25)]
+        self.answers["status.json"] = [dict(STATUS[0], SymbolQualityPercent=40)]
+        self.poll()
+        self.assertEqual([r["recent_err"] for r in self.signals.recent(DEV, "2.1")], [25])
+        self.assertEqual(self.told, [])     # one bad moment is not two
+
     def test_an_error_in_the_hub_does_not_end_the_pass(self):
         def fail(*a):
             raise RuntimeError("hub")
@@ -256,6 +264,7 @@ class Trouble(Base):
         tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun", server="http://tuner")
         cfg = config([tuner, provider("p1", 1, fmt="ts")], [channel(1, [("p5", "2.1"), ("p1", "a")])])
         h, eng = make(cfg)
+        h._probe_stream = lambda *a: {"video": "H.264 \u00b7 1280x720"}
         self.cfg = cfg
         signals = h.signals = tunersignal.Signals(lambda: cfg, self.activity, self.get, lambda: self.now,
                                                   playing=h.playing, path=self.path, trouble=h.signal_trouble)

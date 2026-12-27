@@ -196,11 +196,13 @@ class Signals:
             self._recent = {k: v for k, v in self._recent.items() if k in keys}
             self._seen = {k: v for k, v in self._seen.items() if k in keys}
         self._read_dvr({k for (pid, _), k in of.items() if providers[pid]["type"] == "dvrhdhr"}, now)
+        # One reading per tuner channel per pass, the DVR's first (it has recent_err): two would count one moment twice.
         for pid in {pid for pid, _ in of if providers[pid]["type"] == "hdhomerun"}:
             answer = self._ask(("status", pid), lambda: self.get(hdhomerun.base(providers[pid]) + "/status.json"))
             found = parse_status(answer, now)
             for (p, _), key in of.items():
-                if p == pid and key[1] in found:
+                rows = self._recent.get(key)
+                if p == pid and key[1] in found and not (rows and rows[-1]["at"] == now):
                     self._add(key, found[key[1]])
         self._read_lineups(providers, now)
         for playing, key in of.items():

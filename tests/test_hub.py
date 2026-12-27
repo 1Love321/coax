@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from app import hub as hubmod
+from app import streamprobe
 from tests.fixtures.hub.support import EngineCommand, Reader, channel, config, fake_stream_url, provider
 
 
@@ -1345,7 +1346,243 @@ class SignalSwitchTest(unittest.TestCase):
         health.is_blocked.return_value = False
         health.rank.return_value = (0, 0.0)
         h.signals = mock.Mock(of=lambda *a: None)
+        h._probe_stream = lambda fmt, url, route: self.VIDEO
         return h, eng, health
+
+    VIDEO = {"video": "H.264 \u00b7 1280x720 \u00b7 30 fps"}
+
+    def apart(self, probe=None):
+        """The antenna and two backups on providers of one line each; `probe` answers for a backup's URL."""
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        cfg = config([tuner, provider("p1", 1, fmt="ts"), provider("p2", 1, fmt="ts")],
+                     [channel(1, [("p5", "11.1"), ("p1", "a"), ("p2", "b")]), channel(2, [("p1", "c")])])
+        h, eng, health = self.make()
+        h._get_config = lambda: cfg
+        if probe:
+            h._probe_stream = lambda fmt, url, route: probe(url)
+        return h, eng, health
+
+    @staticmethod
+    def dead(url):
+        raise OSError("HTTP 500")
+
+    def used(self, h):
+        return sorted((l["provider_id"], l["used"]) for l in h.line_status() if l["used"])
+
+    def over(self, s):
+        self.assertTrue(wait_for(lambda: not s.auto_switching))
+
+    def test_a_dead_backup_is_skipped_for_the_next(self):
+        probed = []
+
+        def probe(url):
+            probed.append((url, self.used(h), eng.count()))
+            return self.VIDEO if url.endswith("/b") else {"video": "MPEG-2"}   # tables only: no picture
+        h, eng, health = self.apart(probe)
+        s = self.play(h)
+        self.judged(h, s)
+        self.assertTrue(wait_for(lambda: health.switched.called))
+        self.over(s)
+        # Each was read on a line held for it while the antenna kept playing.
+        self.assertEqual(probed, [("fake://p1/l1/a", [("p1", 1), ("p5", 1)], 1),
+                                  ("fake://p2/l1/b", [("p2", 1), ("p5", 1)], 1)])
+        self.assertEqual((s.cur_key, self.used(h)), (("p2", "b"), [("p2", 1)]))
+        self.assertTrue(h._is_bad("p1", "a"))
+        self.assertEqual([c.args[1] for c in health.problem.call_args_list], [("p5", "11.1")])
+        s.close()
+        self.assertEqual(self.used(h), [])
+
+    def test_with_every_backup_dead_the_viewer_stays_on_the_antenna(self):
+        h, eng, health = self.apart(self.dead)
+        s = self.play(h)
+        self.assertTrue(self.judged(h, s))
+        self.over(s)
+        self.untouched(h, eng, health, s)
+        self.assertEqual(self.used(h), [("p5", 1)])
+        self.assertTrue(h._is_bad("p1", "a") and h._is_bad("p2", "b"))
+        h._bad.clear()
+        self.assertFalse(self.judged(h, s))                      # not again for 60 s
+        s.signal_wait -= 61
+        self.assertTrue(self.judged(h, s))
+        self.over(s)
+
+    def test_a_line_in_use_is_never_read(self):
+        probed = []
+        h, eng, health = self.apart(lambda url: probed.append(url) or self.VIDEO)
+        other = h.open("uuid-2", "ip", "ua")                      # holds p1's only line
+        self.addCleanup(other.close)
+        h._mark_bad_locked(("p2", "b"))
+        s = self.play(h)
+        self.judged(h, s)
+        self.over(s)
+        self.assertEqual((probed, s.cur_key), ([], ("p5", "11.1")))
+        self.assertFalse(h._is_bad("p1", "a"))
+
+    def test_leaving_or_switching_by_hand_during_the_check_cancels_it(self):
+        for what in ("leave", "switch", "keep"):
+            entered, release = threading.Event(), threading.Event()
+
+            def probe(url):
+                entered.set()
+                release.wait(5)
+                raise OSError("cut off")
+            h, eng, health = self.apart(probe)
+            s = self.play(h)
+            self.judged(h, s)
+            self.assertTrue(entered.wait(5))
+            if what == "leave":
+                s.close()
+            else:
+                h.switch(1, 0, *(("p2", "b") if what == "switch" else ("p5", "11.1")))
+            release.set()
+            self.over(s)
+            self.assertEqual(s.cur_key, ("p2", "b") if what == "switch" else ("p5", "11.1"), what)
+            self.assertEqual(self.used(h), {"leave": [], "switch": [("p2", 1)], "keep": [("p5", 1)]}[what], what)
+            self.assertFalse(h._is_bad("p1", "a"), what)
+            health.problem.assert_not_called()
+            health.switched.assert_not_called()
+            s.close()
+
+    def test_two_sessions_with_a_dead_backup_stay(self):
+        h, eng, health = self.make(lines=2)
+        h._probe_stream = lambda *a: self.dead(None)
+        one, two = self.play(h), self.play(h)
+        h.signal_trouble("p5", "11.1")
+        self.over(one)
+        self.over(two)
+        self.assertEqual((one.cur_key, two.cur_key, eng.count()), (("p5", "11.1"), ("p5", "11.1"), 2))
+        self.assertEqual(self.used(h), [("p5", 2)])
+        health.problem.assert_not_called()
+
+    def test_a_stream_chosen_by_hand_is_not_left_for_its_signal(self):
+        h, eng, health = self.make()
+        s = self.play(h)
+        h.switch(1, 0, "p5", "11.1")
+        self.assertTrue(wait_for(lambda: eng.count() == 2 and s.video_proc is s.proc))
+        self.assertFalse(self.judged(h, s))
+        other = self.play(h)                                       # tuned again: judged as usual
+        self.assertTrue(self.judged(h, other))
+        self.over(other)
+        other.close()
+        s._watch("[tsloop] no new video; switching to stream 2 of 2")   # this one played another stream since
+        s.locking = False
+        self.assertTrue(self.judged(h, s))
+        self.over(s)
+
+    def test_a_dead_engine_during_the_check_is_still_acted_on(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def probe(url):
+            entered.set()
+            release.wait(5)
+            raise OSError("down")
+        h, eng, health = self.apart(probe)
+        s = self.play(h)
+        self.judged(h, s)
+        self.assertTrue(entered.wait(5))
+        seen = []
+        stuck = h._engine_stuck
+
+        def spy(session, charge=False, bad_key=None):
+            seen.append((charge, bad_key))
+            return stuck(session, charge, bad_key)
+        h._engine_stuck = spy
+        h._engine_stuck(s, True)
+        release.set()
+        self.assertTrue(wait_for(lambda: len(seen) == 2))
+        self.assertEqual(seen, [(True, None), (True, None)])
+        self.over(s)
+
+    def test_a_failed_over_stream_is_judged_after_30_s_of_video(self):
+        h, eng, health = self.make()
+        s = self.play(h)
+        s._watch("[tsloop] no new video; switching to stream 2 of 2")
+        time.sleep(1.5)
+        self.assertTrue(s.locking)
+        h.signals.reset_mock()
+        s.locking -= 31
+        self.assertTrue(wait_for(lambda: s.locking is False))
+        h.signals.restart_of.assert_called_once_with("p5", "11.1")
+
+    def test_a_stuck_call_is_not_replayed_onto_a_stream_chosen_meanwhile(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def probe(url):
+            entered.set()
+            release.wait(5)
+            raise OSError("down")
+        h, eng, health = self.apart(probe)
+        s = self.play(h)
+        self.judged(h, s)
+        self.assertTrue(entered.wait(5))
+        h._engine_stuck(s, True)
+        h.switch(1, 0, "p2", "b")
+        release.set()
+        self.over(s)
+        time.sleep(0.3)                 # a replay would run on its own thread
+        self.assertEqual(s.cur_key, ("p2", "b"))
+        health.problem.assert_not_called()
+        health.switched.assert_not_called()
+        self.assertFalse(h._is_bad("p2", "b"))
+
+    def test_a_stuck_call_ends_the_check_before_the_next_backup(self):
+        probed = []
+
+        def probe(url):
+            probed.append(url)
+            h._engine_stuck(s, True)
+            raise OSError("down")
+        h, eng, health = self.apart(probe)
+        s = self.play(h)
+        self.judged(h, s)
+        self.assertTrue(wait_for(lambda: s.signal_wait > 0))
+        self.over(s)
+        self.assertEqual(probed, ["fake://p1/l1/a"])
+
+    def test_a_backup_that_answers_but_cannot_be_described_is_not_marked_bad(self):
+        def unreadable(url):
+            raise streamprobe.Unreadable("its sample had no video or audio")   # fMP4 or encrypted HLS
+        h, eng, health = self.apart(unreadable)
+        s = self.play(h)
+        self.judged(h, s)
+        self.over(s)
+        self.untouched(h, eng, health, s)
+        self.assertFalse(h._is_bad("p1", "a") or h._is_bad("p2", "b"))
+        self.assertEqual(self.used(h), [("p5", 1)])
+
+    def test_the_probe_tells_unreadable_data_from_no_answer(self):
+        from app.engine import fmtprobe
+        for data, unreadable in ((b"not video", True), (b"", False)):
+            with mock.patch.object(streamprobe, "_get", lambda *a: (data, "u")), \
+                    mock.patch.object(fmtprobe, "describe", lambda *a: {}):
+                with self.assertRaises(streamprobe.ProbeError) as caught:
+                    streamprobe.describe("ts", "http://x/1")
+            self.assertEqual(isinstance(caught.exception, streamprobe.Unreadable), unreadable)
+
+    def test_the_line_read_is_the_line_taken_and_no_slot_is_left(self):
+        tuner = dict(provider("p5", 1, 1, fmt="ts"), type="hdhomerun")
+        cfg = config([tuner, provider("p1", 1, fmt="ts")],
+                     [channel(1, [("p1", "a"), ("p5", "11.1"), ("p5", "22.1")])])
+        h, eng, health = self.make()
+        h._get_config = lambda: cfg
+        probed = []
+        h._probe_stream = lambda fmt, url, route: probed.append(url) or self.VIDEO
+        h._mark_bad_locked(("p5", "11.1"))
+        h._mark_bad_locked(("p5", "22.1"))
+        s = self.play(h)                                          # tunes p1
+        h._bad.clear()
+        h.backup_urls(1)
+        ref = sorted(hubmod.url_refs("fake://p5/l1/11.1"))[0]
+        s._watch("[tsloop] no new video; switching to stream 2 of 3 [ref %s]" % ref)
+        self.assertEqual(s.extra_slots, [("p5", "l1")])
+        s.locking = False
+        h._mark_bad_locked(("p1", "a"))
+        self.assertTrue(h.signal_bad(s, ("p5", "11.1")))
+        self.over(s)
+        self.assertEqual((probed, s.cur_key, s.line_id), (["fake://p5/l2/22.1"], ("p5", "22.1"), "l2"))
+        self.assertEqual(self.used(h), [("p5", 1)])
+        s.close()
+        self.assertEqual(self.used(h), [])
 
     def play(self, h):
         s = h.open("uuid-1", "ip", "ua")

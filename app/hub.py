@@ -58,6 +58,8 @@ BACKOFF_MAX = 15.0
 STOP_TIMEOUT = 3.0
 STARTUP_GRACE = 15.0      # keepalive within this long of an engine start is startup, not a correction
 STALL_TIMEOUT = 25.0       # no bytes at all from an engine that already sent video: frozen
+LOCKED_AFTER = 30.0        # s of video after a failover: a stream never described is judged from here
+SIGNAL_RETRY = 60.0        # s before signal errors are acted on again after no backup sent video
 DEAD_TIMEOUT = 90.0        # bytes but no real video for this long: retune
 LOST_VIDEO = 10.0          # a session that ends after this long without video from its stuck engine lost the stream
 FC_REASON_EVERY = 60.0     # FastChannels' log is asked about one stream at most this often
@@ -389,7 +391,10 @@ class Session:
         self.client_gone = None     # set by the server: callable, True once the DVR closed the connection
         self.had_video = False      # real video has reached the DVR at least once
         self.video_proc = None      # the engine whose video did last
-        self.locking = False        # the engine failed over and has not described the new stream's video yet
+        self.locking = False        # when the engine failed over, until the new stream's video is described or has lasted
+        self.hand_picked = False    # the stream playing was chosen with Switch: not left for signal errors
+        self.signal_wait = 0.0      # monotonic time until which signal errors are not acted on again
+        self.stuck_again = None     # (charge, stream, engine) of a stuck-engine call that arrived during a signal check
         self.no_video = 0.0         # seconds the engine has sent none; not the time the DVR takes to read
         self.tc_preset = _tc_preset(hub._config(), provider)   # the preset this session's engine transcodes with (None = passthrough)
         self.transcoded = False     # whether the newest engine transcodes; tc_preset can already be the next one's
@@ -605,7 +610,7 @@ class Session:
                     self.event(kind, _redact(self.hub._label(line, text)), level)
                 if kind == "failover":
                     self.input_fmt = {}
-                    self.locking = True
+                    self.locking, self.hand_picked = time.monotonic(), False
                     try:
                         self.stream_no = int(m.group(1))
                     except (IndexError, ValueError, TypeError):
@@ -786,6 +791,9 @@ class Session:
                         if self.video_proc is not proc:
                             self._readings_start_over()   # what the tuner said while locking on does not count
                             self.video_proc = proc
+                        if self.locking and now - self.locking >= LOCKED_AFTER:
+                            self._readings_start_over()
+                            self.locking = False
                         self.dead_retunes = 0
                     self.bytes_out += len(chunk)
                     self._pos = (self._pos + len(chunk)) % 188
@@ -1571,37 +1579,45 @@ class Hub:
         # Until this engine has sent this stream's video the tuner may still be locking on. Not input_fmt: its probe
         # can fail for a whole tune.
         if proc is None or session.video_proc is not proc or session.fresh or session.locking \
-                or (str(session.cur_key[0]), str(session.cur_key[1])) != key:
+                or (str(session.cur_key[0]), str(session.cur_key[1])) != key \
+                or session.hand_picked or time.monotonic() < session.signal_wait:
             return False
-        return self._engine_stuck(session, True, signal=key)
+        return self._engine_stuck(session, True, bad_key=key)
 
-    def _engine_stuck(self, session, charge=False, signal=None):
+    def _engine_stuck(self, session, charge=False, bad_key=None):
         """The engine's failover found no stream it can play itself. With transcoding on (the passthrough plan holds
         only the playing stream), switch to the next usable stream in the channel's order that needs a new engine,
         the way Switch does: old line held until the old engine is dead, the output timeline continued, no backoff.
         Off the log thread: stopping the engine can take seconds while it still writes to that log. charge: the switch
         counts in Smart Standby as a takeover of a dead stream (no failed line from the engine charged it already).
-        signal: the stream with signal errors (signal_bad): leave it for the first usable other one, whether or not the
-        engine could play that itself. Returns False if a switch is already under way."""
+        bad_key: the stream with signal errors (signal_bad): leave it for the first usable other one, whether or not the
+        engine could play that itself, and only once the other one has sent video. Returns False if a switch is already
+        under way."""
         with self._lock:
             # One background switch per session at a time.
             if session.closed or getattr(session, "auto_switching", False):
+                if bad_key is None:
+                    session.stuck_again = (charge, session.cur_key, session.proc)     # logged once per stall: a signal check must not swallow it
                 return False
             session.auto_switching = True
+            session.stuck_again = None
 
         def run():
+            moved = ""
             try:
                 # A signal is judged per session, also on a channel with two of them.
-                own, _cfg, plan = self._failover_plan(session.channel_id, *([session] if signal else []))
+                own, cfg, plan = self._failover_plan(session.channel_id, *([session] if bad_key else []))
                 if own is not session:
                     return
                 # The first usable stream in the channel's order: if the engine can play it, the engine still has it
                 # (a busy answer or a probe not reached yet is not a failure) and the order holds; wait for it.
-                old = signal or (str(session.cur_key[0]), str(session.cur_key[1]))
+                old = bad_key or (str(session.cur_key[0]), str(session.cur_key[1]))
                 retune_refused = False
                 for provider, _l, sid, _r, reach, bad, playing in plan:
                     pid = str(provider.get("id"))
-                    if signal:
+                    if bad_key and session.stuck_again:
+                        break       # the antenna is dead by now: that does not wait for more backups to be read
+                    if bad_key:
                         # The plan keeps blocked streams when all are blocked: a signal switch never takes one.
                         if playing or bad or self._blocked(session.channel_id, ({"stream_id": sid}, provider)):
                             continue
@@ -1620,9 +1636,29 @@ class Hub:
                     else:
                         reason = "changed format" if retune_refused else "failed"
                         why = "Stream %s %s; switched to stream %s with a new engine" % (old[1], reason, sid)
+                    held, moved = None, ""
                     try:
+                        if bad_key:
+                            # The antenna keeps playing while the backup proves it sends video.
+                            if self._check_cancelled(session, bad_key):
+                                return
+                            sends, held = self._check_backup(session, cfg, provider, sid)
+                            if self._check_cancelled(session, bad_key):
+                                return
+                            if sends is None:
+                                continue        # no line can be read without a second connection on it
+                            if not sends:
+                                marked = self._path((pid, sid))
+                                with self._lock:
+                                    self._mark_bad_locked(marked)
+                                continue
+                            if pid == str(session.provider_id) and any(
+                                    l.get("id") == session.line_id and l.get("enabled", True)
+                                    and self._line_serves(provider, l, sid) for l in provider.get("lines") or []):
+                                self._unhold(session, held)     # switch() stays on its own line
+                                held = None
                         moved = self.switch(session.channel_id, session.instance, pid, sid, why,
-                                            session=session, expect_cur=old)
+                                            session=session, expect_cur=old, held=held, keep_picked=bool(bad_key))
                     except NoAddress:
                         # No address now: tried last for a while, so the next stream in the order (the engine's
                         # own, if it is of its format) is not hidden behind it.
@@ -1646,6 +1682,9 @@ class Hub:
                             with self._lock:
                                 self._mark_bad_locked(marked)
                         continue
+                    finally:
+                        if held and not moved:
+                            self._unhold(session, held)
                     if not moved:
                         return   # a hand Switch landed meanwhile and owns the session now: charge nothing
                     if playing:
@@ -1668,9 +1707,55 @@ class Hub:
             except Exception:  # noqa: BLE001 - a background thread never takes coax down
                 log.exception("[%s] switching to a backup that needs a new engine failed", session.name)
             finally:
-                session.auto_switching = False
+                if bad_key:
+                    session.signal_wait = 0.0 if moved else time.monotonic() + SIGNAL_RETRY
+                with self._lock:
+                    session.auto_switching = False
+                    again, session.stuck_again = session.stuck_again, None
+                # Only for what the call was about: never a stream or engine the session got since.
+                if bad_key and again and not moved and again[1:] == (session.cur_key, session.proc):
+                    self._engine_stuck(session, again[0])
         threading.Thread(target=run, daemon=True, name="coax-xswitch-%s" % session.channel_id).start()
         return True
+
+    @staticmethod
+    def _check_cancelled(session, expect_cur):
+        """The viewer left, chose a stream, or the session moved by itself during a signal check."""
+        return session.closed or session.hand_picked or (str(session.cur_key[0]), str(session.cur_key[1])) != expect_cur
+
+    def _check_backup(self, session, cfg, provider, stream_id):
+        """(it sends video, the line held for it) of a backup, read on a line no connection is on. It sends video is
+        None if that cannot be told (no such line, then none is held, or data the probe cannot describe). The caller gives the held line to switch() or back (_unhold)."""
+        with self._lock:
+            # "No limit" (0) is no proof that a line in use takes a second connection, as for a hand Switch.
+            line = next((l for l in self._lines(provider, stream_id) if self._free_locked(provider, l)
+                         and (_int(l.get("max_streams")) > 1
+                              or not self._slots.get((provider.get("id"), l.get("id"))))), None)
+            if line is None:
+                return None, None
+            route = self._backup_route_locked(session, provider, cfg)
+            held = (provider.get("id"), line.get("id"))
+            self._hold_locked(session, held)
+        try:
+            from app import streamprobe
+            from app.providers import stream_format
+            channel = channel_of(cfg, id=session.channel_id) or {}
+            ref = next((r for r in channel.get("streams") or [] if str(r.get("stream_id")) == stream_id
+                        and str(r.get("provider")) == str(provider.get("id"))), {"stream_id": stream_id})
+            fmt = stream_format(provider, ref) or provider.get("format") or "hls"
+            url = self._stream_url(provider, line, stream_id)
+            found = (self._probe_stream or streamprobe.describe)(fmt, url, route) if url else {}
+            # A frame size is read from the pictures themselves; a codec name alone can come from the program table.
+            sends = bool(re.search(r"\d+x\d+", str((found or {}).get("video") or "")))
+        except Exception as exc:  # noqa: BLE001 - a backup that cannot be read is not one to move to
+            log.info("[%s] stream %s showed no video: %s", session.name, stream_id, _redact(str(exc) or type(exc).__name__))
+            # It answered with data the probe cannot describe (fMP4 or encrypted HLS): not used, and not marked dead.
+            sends = None if isinstance(exc, streamprobe.Unreadable) else False
+        return sends, held
+
+    def _unhold(self, session, key):
+        with self._lock:
+            self._drop_locked(session, key)
 
     @staticmethod
     def _stream_name(provider_id, stream_id):
@@ -2555,9 +2640,10 @@ class Hub:
         return s.name
 
     def switch(self, channel_id, instance, provider_id, stream_id, why=None, *, session=None, expect_disabled=None,
-               expect_cur=None):
+               expect_cur=None, held=None, keep_picked=False):
         """Move a playing session to another stream of its channel now (the Switch button).
-        session: move only this session (a new DVR connection can take a closed one's instance number)."""
+        session: move only this session (a new DVR connection can take a closed one's instance number).
+        held: a line the caller already holds for the session on that provider. keep_picked: do not leave a hand-picked stream."""
         provider_id, stream_id = str(provider_id), str(stream_id)
         cfg = self._config()
         ch = channel_of(cfg, id=channel_id)
@@ -2600,7 +2686,8 @@ class Hub:
                     else:
                         # A line this session already holds for a backup on that provider is free for it to use.
                         line = next((l for l in self._lines(provider, stream_id)
-                                     if (provider_id, l.get("id")) in s.extra_slots), None)
+                                     if ((provider_id, l.get("id")) == held if held
+                                         else (provider_id, l.get("id")) in s.extra_slots)), None)
                         reuse = line is not None
                         if line is None:
                             line = next((l for l in self._lines(provider, stream_id)
@@ -2729,6 +2816,10 @@ class Hub:
                 if not same and not reuse:
                     self._drop_locked(s, new_key)
                 return ""
+            if keep_picked and s.hand_picked:
+                if not same and not reuse:
+                    self._drop_locked(s, new_key)
+                return ""
             if expect_disabled is not None:
                 # Revalidated under the lock on a fresh read: a re-enable that committed after
                 # feed_disabled's own check keeps playback where it is (return "" = no move).
@@ -2781,11 +2872,13 @@ class Hub:
                 # A hand switch within the session's own provider, possibly after a failover onto another one: the
                 # new engine leaves by its own provider's route again.
                 self._back_home_locked(s)
-            s.drop_after_kill.extend(k for k in s.extra_slots if not (reuse and k == new_key))
+            # A backup line taken over keeps its one hold; a line the caller held brings its own.
+            s.drop_after_kill.extend(k for k in s.extra_slots if not (reuse and k == new_key and not held))
             s.extra_slots = []
             s.fmt, s.url, s.stream_id = fmt, url, stream_id
             s.cur_key, s.stream_no, s.input_fmt = (provider_id, stream_id), i + 1, {}
             s.fresh = True
+            s.hand_picked = why is None     # only the Switch button gives no reason
             s.switch_msg = msg
             proc = s.proc
         self._remember(url, provider_id, line.get("id"), stream_id)

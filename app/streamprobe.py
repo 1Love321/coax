@@ -24,6 +24,10 @@ class ProbeError(Exception):
     """The stream's format could not be read (no answer, HTTP error, no video or audio in the sample)."""
 
 
+class Unreadable(ProbeError):
+    """The source answered with data, but the sample cannot be described."""
+
+
 def _ffmpeg():
     return shutil.which("ffmpeg") or "/usr/local/bin/ffmpeg"
 
@@ -153,9 +157,9 @@ def describe(fmt, url, socks=""):
     try:
         out = fmtprobe.describe(_ffmpeg(), data, dur or 0.0)
     except Exception as exc:  # noqa: BLE001 - a sample ffprobe cannot read is the probe's answer
-        raise ProbeError("its sample could not be read (%s)" % _short(exc)) from None
+        raise Unreadable("its sample could not be read (%s)" % _short(exc)) from None
     if not out.get("video") and not out.get("audio"):
-        raise ProbeError("its sample had no video or audio")
+        raise Unreadable("its sample had no video or audio")
     return out
 
 
