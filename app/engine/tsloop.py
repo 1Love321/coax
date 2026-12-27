@@ -89,6 +89,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aslots  # noqa: E402
 import gpu  # noqa: E402
 import quality  # noqa: E402
+import unusual  # noqa: E402
 try:
     import requests
 except ImportError:
@@ -995,6 +996,18 @@ if os.environ.get("COAX_OUT_END"):
     qend = float(os.environ["COAX_OUT_END"])   # the hub showed its message meanwhile: go on from the message's end
 
 FMTU = [None]
+ADAPT = None if TRANSCODE else os.environ.get("COAX_ADAPT")   # the preset for a stream in a format players cannot decode
+LOOK = [unusual.Look()]
+
+def adapt(d):
+    """Before a stream's first bytes are passed on."""
+    if ADAPT and LOOK[0]:
+        what = LOOK[0].see(d)
+        if what:
+            killall()
+            unusual.restart(what, ADAPT, log)
+        if what is not None:
+            LOOK[0] = None
 
 def fmtnote(u, d, dur):
     # Describe the first segment of each stream played, for the Status card's "From provider" line.
@@ -1418,6 +1431,8 @@ def conn(r):
 
     def emit(pk):
         global last, qend, got, prim, stalled, ph, gap, dlv, lv
+        if ADAPT and LOOK[0]:
+            adapt(b"".join(bytes(p) for p in pk))
         nonlocal media, gate, kt, jump, beh, pv, rest
         out = bytearray()
         adv = 0.0

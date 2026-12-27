@@ -90,6 +90,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aslots  # noqa: E402
 import gpu  # noqa: E402
 import quality  # noqa: E402
+import unusual  # noqa: E402
 try:
     import requests
 except ImportError:
@@ -1855,6 +1856,18 @@ def tpos(ix, x, dur):
     return min(ix[lo][1], dur) if ix[lo][0] <= x else 0.0
 
 FMTU = [None]
+ADAPT = None if TRANSCODE else os.environ.get("COAX_ADAPT")   # the preset for a stream in a format players cannot decode
+LOOK = [unusual.Look()]
+
+def adapt(d):
+    """Before a stream's first bytes are passed on."""
+    if ADAPT and LOOK[0]:
+        what = LOOK[0].see(d)
+        if what:
+            killall()
+            unusual.restart(what, ADAPT, log)
+        if what is not None:
+            LOOK[0] = None
 
 def fmtnote(u, d, dur):
     # Describe the first segment of each stream played, for the Status card's "From provider" line.
@@ -2332,6 +2345,7 @@ while not gone():
                 bad.discard(n)
                 seen.append(q["p"])
                 continue
+            adapt(d)
             store_fetched(q, cur)
             store_hold(n, q["d"] or tgt, d, cur, q["x"])   # before it is queued: the writer serves it from the store
             enq(["seg", d, q["d"] or tgt, n, p0, o])

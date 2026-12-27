@@ -2755,6 +2755,11 @@ behind live.
 (`1080p60`) with the global setting off, so they keep failover and one output format. It does nothing while the
 global setting is on, and antenna tuners do not have it, because they are always converted.
 
+**Unusual formats** are converted even with the setting off, because many players cannot decode them: DTS or LATM sound with
+no ordinary track beside it, and VC-1, VVC, AV1 or VP9 video. coax reads the format before it sends anything, so the player gets
+one format from the start (`1080p60`). H.264, HEVC and ordinary sound pass through untouched. Lineups served as HLS are not
+converted.
+
 coax uses the first encoder that works: Intel or AMD graphics through VAAPI, then NVIDIA NVENC, then the CPU.
 The image build fails if its `ffmpeg` lacks `h264_vaapi` or `h264_nvenc`, so both are always present.
 

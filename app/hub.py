@@ -529,6 +529,9 @@ class Session:
             env["COAX_TRANSCODE"] = self.tc_preset
         else:
             env.pop("COAX_TRANSCODE", None)
+        env.pop("COAX_ADAPT", None)
+        if not self.tc_preset and not self.had_video and getattr(self, "hls_last_seen", None) is None:
+            env["COAX_ADAPT"] = "1080p60"   # should the stream turn out to be in a format players cannot decode
         if self.limit:
             env["COAX_LIMIT"] = quality.text(*self.limit)
         else:
@@ -631,6 +634,8 @@ class Session:
         m = re.search(r"transcoding with (.+)$", line)
         if m:
             self.encoder = m.group(1).strip()
+        if line.endswith("which many players cannot decode; starting again with transcoding"):
+            self.tc_preset, self.transcoded = "1080p60", True      # the engine did it itself, before its first video
         m = re.search(r"\] quality: (.+)$", line)
         if m:
             self.quality = m.group(1)
