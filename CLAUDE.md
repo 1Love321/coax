@@ -683,7 +683,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   resuming at the position the other saved. Safari's picture was not looked at (its frame counter read 20 to 45
   frames a play while the position moved in real time). Found there: one request at a time took about 0.8 s a
   segment, so segments were saved at 86% of real time and the recording ended 127 s late; tracks are now saved four
-  at a time (`WORKERS`), tested offline only, not yet run on production. Not run:
+  at a time (`WORKERS`). With that, a second 10 minutes of the same channel ended 10 s after its end time with no
+  gaps; its start, with the check of all ten tracks, took 4.3 s; its tracks hold 600 to 610 s each, and it was not
+  played. Not run:
   - a play on the iPhone XR or an Apple TV (the Apple app has no recordings screen), or in any coax app;
   - resuming from the phone on another device;
   - playing it again a day and a week later. The week-old play is the gate for a release: nobody has played a
