@@ -190,8 +190,13 @@ export async function openReport(saved) {
     const log = $("#rpLogOn", m.el).checked ? $("#rpLog", m.el).value : "";
     const withShot = !!$("#rpShotOn", m.el)?.checked;
     const title = $("#rpTitle", m.el).value.trim() || "Problem report";
+    const url = issueUrl(title, $("#rpWhat", m.el).value.trim(), info, log, withShot);
+    if (url.length > URL_MAX) {   // the log's lines give way; the user's own words are theirs to shorten
+      toast("Too long for GitHub", "Shorten what happened or the title, and paste the rest into the issue.", "warn");
+      return;
+    }
     // First, while this is still the click: a later window.open is blocked as a popup.
-    window.open(issueUrl(title, $("#rpWhat", m.el).value.trim(), info, log, withShot), "_blank", "noopener");
+    window.open(url, "_blank", "noopener");
     const files = [];
     if (withShot) files.push(["coax-screenshot.png", shot]);
     if (log) files.push(["coax-log.txt", URL.createObjectURL(new Blob([log], { type: "text/plain" }))]);
