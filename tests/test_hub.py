@@ -1415,7 +1415,7 @@ class DrmBlameTest(unittest.TestCase):
         h._mark_drm = lambda *a: marked.append(a) or True
         s._watch("[hlsloop stream] stream is DRM-protected (SAMPLE-AES), which coax cannot decrypt [ref %s]"
                  % next(r for r, hit in h._refs.items() if hit[2] == "a"))
-        self.assertEqual((calls, marked), ([("problem", 1, ("p1", "a"), "drm")], []))
+        self.assertEqual((calls, marked), ([("problem", 1, ("p1", "a"), "bridge_drm")], []))
         s.close()
 
     def test_drm_a_bridge_plays_is_not_blocked(self):
@@ -1426,7 +1426,7 @@ class DrmBlameTest(unittest.TestCase):
         cfg = h._config()
         cfg["providers"][0]["type"] = "fastchannels"
         h._config = lambda: cfg
-        for answer, blocked in ((True, []), (None, []), (False, [("problem", 1, ("p1", "a"), "drm")]),
+        for answer, blocked in ((True, [("lift_drm", "p1", {"a"})]), (None, []), (False, [("problem", 1, ("p1", "a"), "drm")]),
                                 (OSError("disk full"), [("problem", 1, ("p1", "a"), "drm")])):
             calls = []
             h._health = lambda *a: calls.append(a)

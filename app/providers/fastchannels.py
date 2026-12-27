@@ -281,8 +281,9 @@ def publish_routes(pid, changes, commit_catalog=None):
         # Found DRM since the refresh read the marks: at the bridge already (mark_drm), and it stays there.
         for sid in drm_marks(state) & set(changes.get("bridge_spare", ())):
             play, owner = changes["bridge_spare"][sid]
-            changes = {"bridged": {**changes["bridged"], sid: play}, "bridge_lines": {**changes["bridge_lines"], sid: owner},
-                       "bridge_spare": {i: s for i, s in changes["bridge_spare"].items() if i != sid}}
+            changes = dict(changes, bridged={**changes["bridged"], sid: play},
+                           bridge_lines={**changes["bridge_lines"], sid: owner},
+                           bridge_spare={i: s for i, s in changes["bridge_spare"].items() if i != sid})
         changed = any(state[key] != value for key, value in changes.items())
         if changed:
             # A tune must keep reading the committed routes while the two files are replaced.

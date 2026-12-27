@@ -588,8 +588,9 @@ class Session:
                         break
                     key = (hit[0], hit[2])
                     from app.providers import fastchannels
-                    # What a bridge itself sends is no channel to move to one.
-                    if not fastchannels.is_bridge(hit[1]) and self.hub._mark_drm(key, self):
+                    if fastchannels.is_bridge(hit[1]):
+                        kind = "bridge_drm"   # what a bridge itself sends is no channel to move to one
+                    elif self.hub._mark_drm(key, self):
                         break   # it blocks the stream itself, unless a DRM bridge plays it
                 self.hub._health("problem", self.channel_id, key, kind)
                 break
@@ -1504,6 +1505,7 @@ class Hub:
                 self._health("problem", session.channel_id, key, "drm")
             elif at_bridge:
                 session.event("drm", "Stream %s plays through the DRM bridge from now on" % key[1], "ok")
+                self._health("lift_drm", key[0], {key[1]})   # another channel may have it blocked
             if at_bridge and session.stuck_on == session.cur_key == key:
                 self._engine_stuck(session)   # stuck already for another reason: the engine will not say so again
         session.drm_mark = threading.Thread(target=mark, name="drm-mark", daemon=True)

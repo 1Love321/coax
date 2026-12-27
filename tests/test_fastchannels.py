@@ -716,8 +716,10 @@ class CatalogTests(unittest.TestCase):
             self.serve_pages()
             self.assertEqual(catalog.refresh(self.provider).get("new_bridged"), new)
         # A refresh that read the marks before this one was set keeps the route: published after it, or its rows read before.
-        fastchannels.publish_routes("p9", {"bridged": {}, "bridge_lines": {}, "bridge_spare": {sid: [url, "bridge"]}})
+        fastchannels.publish_routes("p9", {"bridged": {}, "bridge_lines": {}, "bridge_spare": {sid: [url, "bridge"]},
+                                           "plain_guide": True})
         self.assertEqual(fastchannels.bridged(self.provider), {sid: url})
+        self.assertIs(fastchannels.load_state("p9")["plain_guide"], True)     # what else the refresh found is kept
         self.assertEqual(fastchannels.load_state("p9")["bridge_spare"], {})
         self.serve_pages()
         with patch.object(fastchannels, "list_channels", return_value=[

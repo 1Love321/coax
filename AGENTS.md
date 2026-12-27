@@ -511,7 +511,7 @@ Keeps each channel's saved stream order stable and good, acting only on real tro
   FastChannels the hub first calls `fastchannels.mark_drm` off the log thread: a stream a DRM bridge lists though FC does
   not flag it (`bridge_spare` in the state) moves to that bridge and is not blocked. The mark lasts a week, and `_forgive`
   (Unblock or Undo of a live block) clears it unless the stream is at a bridge; a refresh that first finds a bridge route
-  (`new_bridged`) ends the stream's `drm` block (`lift_drm`); `list_channels` reports it as FC's own DRM flag;
+  (`new_bridged`) ends the stream's `drm` block (`lift_drm`), and so does the mark's own move; DRM a bridge itself sends blocks as `bridge_drm`, which neither ends; `list_channels` reports it as FC's own DRM flag;
   `handoff` leaves out streams found DRM in the last `DRM_REST` (10 min) on every path (`not_drm`, `drms`); `frozen`/`novideo` (the hub's own restarts) are recorded
   for ranking only and never block on their own (since 1.0.4-1); `dead` (a stream failed and another took over,
   confirmed by `switched()`) blocks on the 3rd within 6 hours. Absorbed problems (stalls, keepalive) are never

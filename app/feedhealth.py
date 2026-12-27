@@ -41,7 +41,7 @@ log = logging.getLogger("coax.health")
 HOUR = 3600
 DAY = 24 * HOUR
 WEEK = 7 * DAY
-INSTANT = {"desync", "placeholder", "drm"}
+INSTANT = {"desync", "placeholder", "drm", "bridge_drm"}
 REPEATED = {"frozen", "novideo"}
 REPEAT_COUNT = 3
 REPEAT_WINDOW = HOUR
@@ -56,6 +56,7 @@ MAX_NOTES = 200
 TEXT = {"desync": "its audio was out of sync with the video",
         "placeholder": "the provider showed an offline screen instead of the channel",
         "drm": "it is DRM-protected and no DRM bridge plays it",
+        "bridge_drm": "the DRM bridge sends it still DRM-protected",
         "dead": "it stopped working 3 times in 6 hours while another stream was working",
         "frozen": "it froze 3 times in an hour", "novideo": "it sent no video 3 times in an hour"}
 
@@ -200,8 +201,8 @@ class FeedHealth:
             return True
 
     def lift_drm(self, provider_id, sids, now=None):
-        """A DRM bridge plays these streams from now on: end the blocks they got for their DRM, and no others. A block
-        for what a bridge itself sent stays, as its stream was at a bridge already."""
+        """A DRM bridge plays these streams from now on: end the blocks they got because none did, and no others
+        (one for what a bridge itself sends is "bridge_drm")."""
         now = now or time.time()
         with self.lock:
             lifted = False
@@ -383,7 +384,7 @@ class FeedHealth:
                            {"order": [list(k) for k in keys], "after": [list(k) for k in order], "block": None}, now)
         deferred.append(promote_write)
 
-    RANK_W = {"desync": 100.0, "drm": 100.0, "placeholder": 20.0, "dead": 10.0, "novideo": 8.0, "frozen": 5.0,
+    RANK_W = {"desync": 100.0, "drm": 100.0, "bridge_drm": 100.0, "placeholder": 20.0, "dead": 10.0, "novideo": 8.0, "frozen": 5.0,
               "avsplit": 1.0, "stall": 0.5, "keepalive": 0.5}
 
     def rank(self, ch, key, now=None):
