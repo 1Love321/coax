@@ -353,9 +353,21 @@ class ScreenHubTests(unittest.TestCase):
         self.assertEqual(FakeScreen.made, [])
 
     def test_no_ffmpeg_keeps_the_stream(self):
-        with mock.patch.object(screen, "Screen", side_effect=OSError("no ffmpeg")):
-            s = self.play([("p1", "a")])
+        s = self.play([("p1", "a")])
+        due, at = s._screen_due, []
+
+        def half_a_packet_out():
+            if not due():
+                return False
+            s._pos = 100
+            return True
+
+        def fails(*_a):
+            at.append(s._pos)
+            raise OSError("no ffmpeg")
+        with mock.patch.object(screen, "Screen", fails), mock.patch.object(s, "_screen_due", half_a_packet_out):
             self.assertTrue(wait_for(lambda: s.screen_failed, 10))
+        self.assertEqual(at, [100])      # not filled up yet: the engine still has the rest of it
         open(self.d + "/back", "w").close()
         self.assertTrue(wait_for(lambda: pes(99.0) in self.got, 10))
 

@@ -869,10 +869,10 @@ class Session:
                     now = time.monotonic()
                     self.no_video = now - (last_video or started)
                     if shown is None and fd not in ready and self._screen_due():
-                        if self._pos:   # finish the packet the engine left half-written
-                            yield self._sent(b"\xff" * (188 - self._pos))
                         self._screen_on()
                         shown = self.screen
+                        if shown is not None and self._pos:   # finish the packet the engine left half-written
+                            yield self._sent(b"\xff" * (188 - self._pos))
                     elif shown is not None and shown.fd in ready:
                         data = self._screen_read()
                         if data:
@@ -945,9 +945,9 @@ class Session:
                     due = self._screen_due() and not _has_video(chunk, self._pos)    # video may have waited in the pipe
                     yield self._sent(chunk)
                     if due:
-                        if self._pos:
-                            yield self._sent(b"\xff" * (188 - self._pos))
                         self._screen_on()
+                        if self.screen is not None and self._pos:
+                            yield self._sent(b"\xff" * (188 - self._pos))
                     if now - (last_video or started) >= DEAD_TIMEOUT:
                         why = "dead"
                         break
