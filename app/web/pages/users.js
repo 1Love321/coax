@@ -328,10 +328,10 @@ export function invitesHtml(rows, accounts, mailReady = false) {
     const name = i.name_hint || "No name";
     const by = accounts.find((u) => u.id === i.made_by)?.name ?? "someone removed";
     const ends = new Date(i.expires * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-    return `<div class="line-row dv-row"><div style="min-width:0;overflow-wrap:anywhere"><div>${esc(name)}</div>
+    return `<div class="line-row dv-row us-device"><div style="min-width:0;overflow-wrap:anywhere"><div>${esc(name)}</div>
       <div class="faint small">${esc(USER_ROLES.find(([id]) => id === i.role)?.[1] || i.role)} · made by ${esc(by)} · ends ${esc(ends)}</div></div>
-      ${mailReady && i.email ? `<button type="button" class="btn btn-sm" data-act="mail" data-invite="${esc(i.id)}" data-f="im-${esc(i.id)}" aria-label="Email the invite for ${esc(name)}">Email it</button>` : ""}
-      <button type="button" class="btn btn-sm btn-danger" data-act="revoke" data-invite="${esc(i.id)}" data-f="iv-${esc(i.id)}" aria-label="Revoke the invite for ${esc(name)}">Revoke</button></div>`;
+      <div class="row" style="gap:8px">${mailReady && i.email ? `<button type="button" class="btn btn-sm" data-act="mail" data-invite="${esc(i.id)}" data-f="im-${esc(i.id)}" aria-label="Email the invite for ${esc(name)}">Email it</button>` : ""}
+      <button type="button" class="btn btn-sm btn-danger" data-act="revoke" data-invite="${esc(i.id)}" data-f="iv-${esc(i.id)}" aria-label="Revoke the invite for ${esc(name)}">Revoke</button></div></div>`;
   }).join("")}</div>`;
 }
 
