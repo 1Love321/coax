@@ -58,7 +58,7 @@ def _at_fastchannels(provider, address):
 
 def public(url):
     """Whether an address a source gave is one on the public internet."""
-    from app.plexserver.server import _local_host
+    from app.netguard import _local_host
     return url.isascii() and url.lower().startswith(("http://", "https://")) and not _local_host(url)
 
 
@@ -104,7 +104,7 @@ def _listed(segments):
 def _stands_alone(provider, body):
     """True for a DASH manifest that means the same served from coax: every address in it is complete, on the public
     internet and not FastChannels'."""
-    from app.plexserver.server import _local_host
+    from app.netguard import _local_host
     from app.providers import fastchannels
     try:
         root = ET.fromstring(body)

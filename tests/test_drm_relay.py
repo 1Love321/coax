@@ -5,6 +5,7 @@ import json
 import socket
 import tempfile
 import time
+import types
 from unittest import mock
 from urllib.parse import urljoin
 
@@ -13,6 +14,7 @@ from app import auth
 from app import drmrelay
 from app import egress
 from app import renditions
+from app import viewers
 from app.providers import fastchannels
 from app.providers import net
 from tests.test_auth_server import remote
@@ -527,7 +529,7 @@ seg7.m4s
 
 
 class WarpTests(RelayCase):
-    """The second FairPlay entry of an app away from home: the encrypted stream read through the WARP endpoint."""
+    """The WARP entry of a FairPlay channel: the encrypted stream read through the WARP endpoint."""
     PROXIES = {"http": "socks5h://coax-warp:1080", "https": "socks5h://coax-warp:1080"}
 
     def setUp(self):
@@ -615,6 +617,66 @@ class WarpTests(RelayCase):
         self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records], [
             "fairplay %s failed for 127.0.0.1: the channel has no such stream, or no longer the one this play started with" % step
             for step in ("stream", "manifest through WARP")])
+
+    def test_it_comes_first_for_a_viewer_in_another_country(self):
+        direct_first = ["3/fairplay/manifest", "3/fairplay/warp/manifest"]
+        warp_first = direct_first[::-1]
+        with mock.patch.object(viewers, "describe", return_value={"location": {"country": "PE"}}) as describe:
+            self.assertEqual(self.streams(), direct_first)   # WARP's own country is not measured yet
+            describe.assert_not_called()                     # so the viewer's address is not looked up
+            self.mutate(lambda cfg: cfg["egress"].update(checks={"w": {"location": "US"}}))
+            self.assertEqual(self.streams(), warp_first)
+            for known in ({"location": {"country": "US"}}, {"location": None}, {}):
+                describe.return_value = known
+                self.assertEqual(self.streams(), direct_first, known)
+            describe.return_value = {"location": {"country": "PE"}}
+            describe.reset_mock()
+            with mock.patch.object(auth, "is_local_ip", return_value=True):
+                self.assertEqual(self.streams(), direct_first)
+            describe.assert_not_called()
+            self.warp(False)
+            self.assertEqual(self.streams(), direct_first[:1])
+
+    def test_the_tunnel_says_the_country(self):
+        self.mutate(lambda cfg: cfg["egress"].update(checks={"w": {"exit": {"country": "US"}}}))
+        rows = lambda country: [s["drm"]["manifest_url"].rpartition("/fairplay/")[2]   # noqa: E731
+                                for r in self.ask("GET", "/lineups/main/channels", self.token, **{"CF-IPCountry": country})[1]
+                                if r["uid"] == 3 for s in r["streams"] if "drm" in s]
+        with mock.patch.object(viewers, "describe", return_value={}) as describe:
+            self.assertEqual(rows("PE"), ["manifest", "warp/manifest"])   # not the tunnel: anybody can send the header
+            describe.reset_mock()
+            address = types.SimpleNamespace(status=lambda: {"state": "connected", "url": "https://coax.example.com"})
+            with mock.patch.object(self.httpd, "tunnel", True), mock.patch.object(self.app, "tunnel", address):
+                self.assertEqual(rows("PE"), ["warp/manifest", "manifest"])
+                self.assertEqual(rows("US"), ["manifest", "warp/manifest"])
+                describe.assert_not_called()
+                self.assertEqual(rows("XX"), ["manifest", "warp/manifest"])
+                describe.assert_called_once()
+                describe.return_value = {"location": {"country": "PE"}}
+                self.assertEqual(rows("XX"), ["warp/manifest", "manifest"])
+                describe.return_value = {}
+                self.assertEqual(rows("T1"), ["manifest", "warp/manifest"])   # Tor is no country
+
+    def test_first_moves_only_the_warp_entry(self):
+        self.mutate(lambda cfg: cfg["egress"].update(checks={"w": {"location": "US"}}))
+        def streams(country):
+            with mock.patch.object(viewers, "describe", return_value={"location": {"country": country}}):
+                rows = self.ask("GET", "/lineups/main/channels", self.token)[1]
+            return next(r["streams"] for r in rows if r["uid"] == 3)
+        home, abroad = streams("US"), streams("PE")
+        at = next(i for i, s in enumerate(home) if "drm" in s)
+        home[at], home[at + 1] = home[at + 1], home[at]
+        self.assertEqual(abroad, home)
+        self.assertEqual(abroad[at]["drm"]["license_url"], abroad[at + 1]["drm"]["license_url"])
+
+    def test_the_country_is_of_the_endpoint_in_use(self):
+        ends = [{"id": i, "kind": "warp", "socks": i + ":1080", "enabled": True} for i in ("a", "b")]
+        settings = {"enabled": True, "endpoints": ends, "checks": {"a": {"location": "US"}, "b": {"location": "NL"}}}
+        self.assertEqual(egress.warp_country(settings), "US")
+        ends[0]["cooldown_until"] = time.time() + 60
+        self.assertEqual((egress.warp_country(settings), egress.warp_socks(settings)), ("NL", "b:1080"))
+        self.assertIsNone(egress.warp_country(dict(settings, enabled=False)))
+        self.assertIsNone(egress.warp_country(None))
 
     def test_the_warp_manifest_counts_as_the_start_of_a_play(self):
         # A play that asked for keys first, or before the channel's order changed, is not held to that stream.
