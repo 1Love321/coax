@@ -35,24 +35,33 @@ export function userHead(u, lineups, signinHome) {
 
 // ---------- Unsaved edits of an open row: only what was touched ----------
 const same = (a, b) => (Array.isArray(a) && Array.isArray(b) ? JSON.stringify([...a].sort()) === JSON.stringify([...b].sort()) : a === b);
-const grantsOf = (u, d = {}) => ({ lineups: d.lineups ?? u.grants.lineups, add: d.add ?? u.grants.add, cut: d.cut ?? u.grants.cut });
+// Channels are kept and sent as what was ticked and unticked, never as whole lists: those would undo another admin's.
+const applied = (list, add = [], remove = []) => [...list, ...add.filter((id) => !list.includes(id))].filter((id) => !remove.includes(id));
+const pending = (list, add = [], remove = []) => [add.filter((id) => !list.includes(id)), remove.filter((id) => list.includes(id))];
+const grantsOf = (u, d = {}) => ({ lineups: d.lineups ?? u.grants.lineups,
+  add: applied(u.grants.add, d.add_add, d.add_remove), cut: applied(u.grants.cut, d.cut_add, d.cut_remove) });
 
 // A profile's unsaved edits, without a ceiling that the account's role (as edited) is no longer above: the server
 // refuses it, and the picker no longer offers it.
 function profileEdits(u, d, p) {
   const out = { ...d.profiles?.[p.id] };
   if (out.role && USER_ROLES.findIndex(([id]) => id === out.role) >= USER_ROLES.findIndex(([id]) => id === (d.role ?? u.role))) delete out.role;
+  if (out.cut_add || out.cut_remove) out.cut = applied(p.cut, out.cut_add, out.cut_remove);
   return out;
 }
 
 export function changes(u, d = {}) {
   const user = {}, profiles = {};
   for (const k of ["name", "role"]) if (d[k] !== undefined && d[k] !== u[k]) user[k] = d[k];
-  const grants = grantsOf(u, d);
-  if (["lineups", "add", "cut"].some((k) => !same(grants[k], u.grants[k]))) user.grants = grants;
+  const grants = {};
+  for (const k of ["cut", "add"]) [grants[`${k}_add`], grants[`${k}_remove`]] = pending(u.grants[k], d[`${k}_add`], d[`${k}_remove`]);
+  if (d.lineups !== undefined && !same(d.lineups, u.grants.lineups)) grants.lineups = d.lineups;
+  if (grants.lineups !== undefined || Object.values(grants).some((v) => v.length)) user.grants = grants;
   for (const p of u.profiles) {
     const touched = profileEdits(u, d, p), out = {};
-    for (const k of ["name", "role", "cut"]) if (touched[k] !== undefined && !same(touched[k], p[k])) out[k] = touched[k];
+    for (const k of ["name", "role"]) if (touched[k] !== undefined && touched[k] !== p[k]) out[k] = touched[k];
+    const [add, remove] = pending(p.cut, touched.cut_add, touched.cut_remove);
+    if (add.length || remove.length) Object.assign(out, { cut_add: add, cut_remove: remove });
     if (Object.keys(out).length) profiles[p.id] = out;
   }
   return { user, profiles };
@@ -185,6 +194,13 @@ export function grouped(offer, lineups, channels) {
 // The new list: what is ticked, plus earlier choices the picker does not show (a removed channel's id is kept).
 export const picked = (before, shown, ticked) => [...before.filter((id) => !shown.has(id)), ...ticked];
 
+// What the picker changed (before: the list it opened with), over the draft's earlier changes.
+function noteTicks(d, key, before, after) {
+  const on = after.filter((id) => !before.includes(id)), off = before.filter((id) => !after.includes(id));
+  d[`${key}_add`] = [...new Set([...(d[`${key}_add`] || []), ...on])].filter((id) => !off.includes(id));
+  d[`${key}_remove`] = [...new Set([...(d[`${key}_remove`] || []), ...off])].filter((id) => !on.includes(id));
+}
+
 async function pickChannels(u, mode, pid) {
   try {
     [lineups, channels] = await Promise.all([api.listLineups(), api.listChannels()]);
@@ -216,8 +232,8 @@ async function pickChannels(u, mode, pid) {
   });
   m.el.querySelector("[data-ok]").onclick = () => {
     const list = picked(before, shown, ticked);
-    if (mode === "pcut") profileDraft(u.id, pid).cut = list;
-    else draft(u.id)[mode] = list;
+    if (mode === "pcut") noteTicks(profileDraft(u.id, pid), "cut", before, list);
+    else noteTicks(draft(u.id), mode, before, list);
     m.close();
     paintRow(u.id);
   };
@@ -382,7 +398,7 @@ async function save(u, btn) {
     await busy(btn, async () => {
       if (Object.keys(user).length) {   // first: a new role changes what a profile may be
         await api.saveUser(u.id, user);
-        for (const k of ["name", "role", "lineups", "add", "cut"]) delete d[k];
+        for (const k of ["name", "role", "lineups", "cut_add", "cut_remove", "add_add", "add_remove"]) delete d[k];
       }
       for (const [pid, fields] of Object.entries(profiles)) {
         await api.saveProfile(u.id, pid, fields);

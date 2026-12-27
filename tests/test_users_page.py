@@ -52,6 +52,8 @@ globalThis.setInterval = (fn) => { tick = fn; return 1; };
 globalThis.clearInterval = () => {};
 """
 
+NO_CHANGE = {"cut_add": [], "cut_remove": [], "add_add": [], "add_remove": []}
+
 # The channel picker, without a DOM: its change listener and Done button.
 PICKER = r"""await mount(page);
 const listeners = {}, parts = {}, el = { addEventListener(t, fn) { listeners[t] = fn; }, querySelector: (s) => (parts[s] ||= {}) };
@@ -123,8 +125,35 @@ return page.querySelector("#uList").children.map((c) => [c.dataset.id, c.querySe
 page.onchange({ target: target("u_2", { lineup: "main" }, { checked: true }) });
 await page.onclick({ target: target("u_2", { act: "save", f: "save" }) }); await settle();
 return sent;""")
-        self.assertEqual(got, [["PUT", "/api/users/u_2",
-                                {"grants": {"lineups": ["friends", "main"], "add": [], "cut": ["1", "2"]}}]])
+        self.assertEqual(got, [["PUT", "/api/users/u_2", {"grants": dict(NO_CHANGE, lineups=["friends", "main"])}]])
+
+    def test_a_save_sends_what_was_ticked_and_unticked_not_the_lists(self):
+        got = self.run_js(PICKER + """await openRow("u_2");
+await pick("u_2", "cut");
+SERVER.accounts[2].grants.cut = ["1", "2", "4"]; await tick(); await settle();   // another admin cuts 4
+tick_("1", false); tick_("3", true); done();
+await pick("u_2", "cut"); tick_("3", false); tick_("2", false); done();   // a second go, over the unsaved one
+await pick("u_2", "add"); tick_("4", true); done();
+SERVER.accounts[2].grants.cut = ["1", "2", "4", "5"]; await tick(); await settle();
+const shown = sec("u_2", "access");
+await page.onclick({ target: target("u_2", { act: "save", f: "save" }) }); await settle();
+return [shown, sent];""")
+        shown, sent = got
+        self.assertIn("Cut channels (2)", shown)   # 4 and 5, theirs
+        self.assertEqual(sent, [["PUT", "/api/users/u_2", {"grants": dict(NO_CHANGE, cut_remove=["1", "2"], add_add=["4"])}]])
+
+    def test_a_profile_cut_is_sent_as_what_changed(self):
+        dana = dict(DANA, profiles=DANA["profiles"] + [{"id": "pk", "name": "Kid", "owner": False, "pin": False,
+                                                         "role": None, "cut": ["3"]}])
+        got = self.run_js(PICKER + """await openRow("u_2");
+const t = target("u_2", { pick: "pcut" }), near = t.closest;
+t.closest = (s) => (s === "[data-p]" ? { dataset: { p: "pk" } } : near(s));
+await page.onclick({ target: t }); await settle();
+SERVER.accounts[1].profiles[1].cut = ["3", "4"];   // another admin
+tick_("3", false); done();
+await page.onclick({ target: target("u_2", { act: "save", f: "save" }) }); await settle();
+return sent;""", accounts=(HOME, dana))
+        self.assertEqual(got, [["PUT", "/api/users/u_2/profiles/pk", {"cut_add": [], "cut_remove": ["3"]}]])
 
     def test_a_poll_does_not_close_an_open_row_or_drop_an_unsaved_edit(self):
         got = self.run_js("""await mount(page); await openRow("u_2");
@@ -148,7 +177,7 @@ return [row("u_2").querySelector(".us-body").hidden, kept, sec("u_2", "account")
     def test_save_sends_only_changed_fields(self):
         dana = dict(DANA, profiles=DANA["profiles"] + [{"id": "pk", "name": "Kid", "owner": False, "pin": False,
                                                          "role": None, "cut": []}])
-        got = self.run_js("""return [changes(%s, { name: "Dana", role: "viewer", cut: ["2", "1"] }),
+        got = self.run_js("""return [changes(%s, { name: "Dana", role: "viewer", cut_add: ["2"], cut_remove: ["9"] }),
   changes(%s, { role: "manager", profiles: { pk: { role: "viewer", name: "Kid" } } })];""" % (json.dumps(dana), json.dumps(dana)))
         self.assertEqual(got[0], {"user": {}, "profiles": {}})
         self.assertEqual(got[1], {"user": {"role": "manager"}, "profiles": {"pk": {"role": "viewer"}}})
