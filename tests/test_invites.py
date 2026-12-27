@@ -32,6 +32,15 @@ class InvitesTest(unittest.TestCase):
         self.assertNotIn(code, self.read())
         self.assertEqual(os.stat(os.path.join(self.dir, "invites.json")).st_mode & 0o777, 0o600)
 
+    def test_a_file_that_is_not_a_dict_holds_no_invites(self):
+        with open(self.inv.path, "w") as handle:
+            handle.write('[{"id": "x"}]')
+        self.assertEqual((self.inv.list(), self.inv.look("nope")), ([], None))
+        self.inv.drop_lineup("l1")
+        self.assertEqual(self.inv.drop_maker("u_1"), 0)
+        _, code = self.inv.make("u_1")
+        self.assertIsNotNone(self.inv.look(code))
+
     def test_it_ends_after_seven_days(self):
         _, code = self.inv.make("u_1", now=1000)
         self.assertIsNotNone(self.inv.look(code, now=1000 + 7 * 86400 - 1))

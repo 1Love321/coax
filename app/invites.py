@@ -61,6 +61,8 @@ class Invites:
         """{key: row} without the expired ones, and whether any was dropped. Call under the lock."""
         now = time.time() if now is None else now
         held = auth._load(self.path, {})
+        if not isinstance(held, dict):
+            held = {}   # as an unreadable file
         rows = {k: v for k, v in held.items() if now < v["expires"]}
         return rows, len(rows) != len(held)
 
