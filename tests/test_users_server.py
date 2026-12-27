@@ -560,6 +560,42 @@ class DeltaTests(ApiTestCase):
         self.assertEqual(self.users.profile("Dana", pid)["cut"], ["2", "3"])
 
 
+class StaleLineupGrantTests(ApiTestCase):
+    """Lineup ids are used again, so a grant never outlives its lineup, whatever removed or makes it."""
+    def setUp(self):
+        super().setUp()
+        self.users = self.app.users
+        self.users.add("Keith", PASSWORD)
+        self.users.add("Dana", PASSWORD, "viewer")
+
+    def grant(self, *lineups):
+        self.users.update("Dana", grants={"lineups": list(lineups)})
+
+    def granted(self):
+        return self.users.get("Dana")["grants"]["lineups"]
+
+    def test_a_new_lineup_is_nobodys(self):
+        self.grant("other", "main")   # left by something that removed the lineup without saying so
+        self.assertEqual(self.request("POST", "/api/lineups", {"name": "Other"})[0], 200)
+        self.assertEqual(self.granted(), ["main"])
+
+    def test_a_config_save_that_removes_a_lineup_takes_its_grants(self):
+        self.assertEqual(self.request("POST", "/api/lineups", {"name": "Other"})[0], 200)
+        self.grant("other", "main")
+        lineups = [lu for lu in self.store.get()["lineups"] if lu["id"] != "other"]
+        self.assertEqual(self.request("PUT", "/api/config", {"lineups": lineups})[0], 200)
+        self.assertEqual(self.granted(), ["main"])
+
+    def test_a_restore_takes_the_grants_of_lineups_it_does_not_have(self):
+        self.users.default()
+        self.grant("gone", "main")   # as a backup's users.json can hold
+        backup = self.request("POST", "/api/backups")[1]
+        os.remove(self.users.path)
+        status, answer, _ = self.request("POST", "/api/backups/%s/restore" % backup["name"])
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(self.granted(), ["main"])
+
+
 class NoIdTests(ApiTestCase):
     """users.json from before ids, the migration not run (main.migrate_users logs a failure and serves anyway)."""
     ask = UsersServerTests.ask

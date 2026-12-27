@@ -294,6 +294,7 @@ class App:
         self.catalogs = CatalogCache(store.data_dir)
         self.started = time.time()
         self.users = authmod.Users(store.data_dir)        # sign-in accounts (users.json, outside config)
+        store.listeners.append(self._lineup_grants)
         self.sessions = authmod.Sessions(store.data_dir)
         self.devices = authmod.Devices(store.data_dir)
         self.identity = clientapi.identity(store.data_dir)   # {"id", "key"}: only the id is ever sent
@@ -361,6 +362,12 @@ class App:
         job = self._read_json(self.automatch_path, "auto-match result")
         if job.get("state") == "done" and isinstance(job.get("id"), str) and all(k in job for k in JOB_KEYS):
             self.automatch_job = job   # the last finished Auto-match, so a restart before it is reviewed loses nothing
+
+    def _lineup_grants(self, old, new):
+        """Config listener: a lineup made or gone (a save, a restore) leaves every user's grants, since its id is used
+        again and a new lineup must not be theirs."""
+        for lineup_id in {lu["id"] for lu in old.get("lineups") or []} ^ {lu["id"] for lu in new.get("lineups") or []}:
+            self.users.drop_lineup(lineup_id)
 
     @property
     def plex_account(self):
@@ -8460,6 +8467,11 @@ class Handler(BaseHTTPRequestHandler):
                                                     lock=getattr(self.app.health, "lock", None),
                                                     users=self.app.users)
             if "users.json" in result["files"]:
+                # The backup's users came after the listener ran: they can grant lineups this config does not have.
+                known = {lu["id"] for lu in self.app.store.get()["lineups"]}
+                for lineup_id in {i for u in self.app.users.detail() if u["grants"]["lineups"] != "all"
+                                  for i in u["grants"]["lineups"]} - known:
+                    self.app.users.drop_lineup(lineup_id)
                 # Not only the users of a moment ago: a removed users.json leaves its devices and sessions behind.
                 with self.app.sessions.lock:
                     held = {v.get("user") for v in self.app.sessions.items.values()}
