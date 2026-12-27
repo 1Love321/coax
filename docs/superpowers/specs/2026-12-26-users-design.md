@@ -91,7 +91,9 @@ A list, as today. Each user:
 - `role`: the existing ladder (viewer, recorder, manager, admin), unchanged. Recording is granted by the
   `recorder` role; there is no second recording switch (call).
 - `grants.lineups`: `"all"` or a list of lineup ids. `add`: channel ids granted outside those lineups. `cut`:
-  channel ids removed. Unknown ids are ignored and kept. A user's grants bind viewers and recorders, and every
+  channel ids removed. Unknown ids are ignored and kept,
+  but for a lineup id that does not exist: its id goes to the next lineup, so it is dropped at the save and
+  whenever a lineup is made or removed. A user's grants bind viewers and recorders, and every
   profile below manager; a manager or admin on the main profile has every channel (call). A profile's `cut` binds
   everyone.
 - `"all"` with nothing cut (by the user or the profile) means no filter at all: everything today's code lists and plays, game channels and

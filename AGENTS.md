@@ -1212,7 +1212,8 @@ Stream ids, URLs and credentials never reach the browser.
   `_allowed` or `_shared`.
 - **Users web API** (admin unless noted): `GET /api/users` answers `{users, apps, accounts}`, `accounts` being each
   user with grants, profiles, device count and last use, never a hash. `POST /api/users`; `PUT /api/users/<id>` saves
-  any of `name`, `role`, `grants`, `blocked`, `password` (role, password and block sign the user out). `grants` also takes
+  any of `name`, `role`, `grants`, `blocked`, `password` (role, password and block sign the user out, though not the default
+  user's home devices on a new role). `grants` also takes
   `cut_add`, `cut_remove`, `add_add` and `add_remove`, and a profile `cut_add` and `cut_remove` (channel ids), applied
   to what is stored; with one of them a `grants` key left out stays, without any `lineups` is required and `add` and
   `cut` left out are emptied;
