@@ -26,6 +26,9 @@ CERTIFICATE_FOR = 3600
 FRAMING = ("host", "content-length", "transfer-encoding", "connection")   # the request's own, never a stored one
 SOURCE_FOR = 24 * 3600   # how long after its last question a play still has the stream it started with
 PLAY_FOR = 120   # a play has no end coax can see: it leaves Status this long after its last manifest or license
+# ... and counts toward its source's stream limit this long, unless its device plays something else before: players ask
+# for their key once, at the start. Longer than a game, so a play still on is not forgotten.
+HELD_FOR = 4 * 3600
 
 
 # The playlist tags passed on by warp_playlist. Any other can name an address (a date range, a preload hint, a steering
@@ -231,7 +234,7 @@ class Relay:
         self._lock = threading.Lock()
         self._certificates = {}   # (provider id, server, source) -> (until, bytes)
         self._cookies = {}        # where a WARP play's stream is from -> [last used, its cookie jar]
-        self._plays = {}          # (user, device id or address) -> the play
+        self._plays = {}          # viewer() -> the play
         self._sources = {}        # (user, device id or address, channel, system) -> (until, the stream it started with)
         self._failures = {}       # a line about a failure -> until when it is not logged again
 
@@ -303,23 +306,44 @@ class Relay:
             return jar[1]
 
     def _drop_ended(self, now):
-        self._plays = {k: p for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now}
+        self._plays = {k: p for k, p in self._plays.items() if p["seen"] + HELD_FOR > now}
 
-    def note(self, user, device, ip, uid, channel, system):
-        """A device got a manifest or a key. It plays one channel at a time, so another channel takes its row."""
-        key, now = (user, device["id"] if device else ip), time.monotonic()
+    @staticmethod
+    def viewer(user, device, ip):
+        """Whose play it is: the device, whichever profile it is on, or without one the user at this address."""
+        return (device["id"],) if device else (user, ip)
+
+    def ended(self, user, device, ip, play=None):
+        """The device plays something else now, or this play (from note) did not start: a later one stays."""
+        key = self.viewer(user, device, ip)
+        with self._lock:
+            if play is None or self._plays.get(key) is play:
+                self._plays.pop(key, None)
+
+    def held(self):
+        """[(key, channel, provider id, stream id)] of the plays that count toward their source's limit (Hub.outside)."""
+        with self._lock:
+            self._drop_ended(time.monotonic())
+            return [(k, p["channel"], *p["source"]) for k, p in self._plays.items() if p["source"]]
+
+    def note(self, user, device, ip, uid, channel, system, source=None):
+        """A device starts a play of source (provider id, stream id), or got a manifest or a key. It plays one channel at
+        a time, so another channel takes its row."""
+        key, now = self.viewer(user, device, ip), time.monotonic()
         with self._lock:
             self._drop_ended(now)
             play = self._plays.get(key)
-            if play is None or play["uid"] != uid:
+            if play is None or play["uid"] != uid or play["seen"] + PLAY_FOR <= now:
                 play = self._plays[key] = {"uid": uid, "started": now}
             play.update(user=user, device=device["name"] if device else "", client_ip=ip, channel=channel,
-                        system=system, seen=now)
+                        system=system, source=source, seen=now)
+            return play
 
     def plays(self):
         """The rows of the Status page."""
         now = time.monotonic()
         with self._lock:
             self._drop_ended(now)
-            return [{"key": "~".join(k), "seconds": round(now - p["started"], 1),
-                     **{f: v for f, v in p.items() if f not in ("started", "seen")}} for k, p in self._plays.items()]
+            return [{"key": "%s~%s" % (p["user"], k[-1]), "seconds": round(now - p["started"], 1),
+                     **{f: v for f, v in p.items() if f not in ("started", "seen", "source")}}
+                    for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now]

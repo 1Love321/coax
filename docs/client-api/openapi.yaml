@@ -641,6 +641,11 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
+        "409":
+          description: The channel's service is at its stream limit (Providers > Limits), and so is any other it could start on. Try the channel's next stream.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
         "424": {$ref: "#/components/responses/DrmStep"}
   /client/v1/drm/{uid}/{system}/manifest.mpd:
     get:
@@ -686,6 +691,11 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
+        "409":
+          description: The channel's service is at its stream limit (Providers > Limits), and so is any other it could start on. Try the channel's next stream.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
         "424": {$ref: "#/components/responses/DrmStep"}
   /client/v1/drm/{uid}/fairplay/warp/{name}:
     get:
@@ -788,8 +798,8 @@ paths:
         "409":
           description: |
             It cannot be recorded, and the message says why in words for the user. The channel has no copy that plays with
-            both key systems, its source did not answer, this user records it already, the recordings folder is not there, or
-            the end passed while the source was read.
+            both key systems, its source did not answer, this user records it already, the recordings folder is not there, the
+            channel's service is at its stream limit, or the end passed while the source was read.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}

@@ -9,8 +9,10 @@ import time
 from unittest import mock
 
 from app import audit
+from app import hub as hubmod
 from app import main
 from app import server as servermod
+from app.providers import catalog, fastchannels
 from app.recordings import recorder, store
 from tests.test_auth_server import remote
 from tests.test_client_api import PASSWORD
@@ -157,6 +159,36 @@ class StartTests(RecordingsCase):
         """A stream switched off in front of it is not the channel's main one."""
         self.mutate(lambda cfg: cfg["channels"][-1]["streams"].insert(0, {"provider": "p1", "stream_id": "4", "disabled": True}))
         self.assertEqual(self.app.recorders.store.get(self.started())["stream"], "9")
+
+    def test_a_recording_counts_toward_its_source_and_a_full_one_is_refused(self):
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(sources={"sling": {"limit": 1}}))
+        hub = hubmod.Hub(self.store.get)
+        hub.outside = lambda: self.app.drm.held() + self.app.recorders.active()
+        with mock.patch.object(catalog, "find_stream", side_effect=lambda pid, sid: {"stream_id": sid, "group": "Sling Freestream"}), \
+                mock.patch.object(self.app, "hub", hub):
+            rec_id = self.started()
+            provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+            self.assertEqual(hub.on_source(provider, "sling"), ["FC One (recording)"])
+            self.assertEqual(self.start(self.rae), (409, {"error": recorder.SOURCE_FULL}))
+            self.assertEqual(self.delete(rec_id), 204)
+            self.assertEqual(self.start(self.rae)[0], 201)
+
+    def test_a_recording_takes_the_next_service_while_the_first_is_full(self):
+        """Also past a stream the relay cannot play and one that not every device could play."""
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(sources={"sling": {"limit": 1}}))
+        with fastchannels.state_lock("fc1"):
+            state = fastchannels.load_state("fc1")
+            fastchannels.save_state("fc1", dict(state, resolved=dict(state["resolved"], **{"10": state["resolved"]["9"], "11": dict(state["resolved"]["9"], one_system=True)})))
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].extend(
+            [{"provider": "p1", "stream_id": "4"}, {"provider": "fc1", "stream_id": "11"}, {"provider": "fc1", "stream_id": "10"}]))
+        hub, groups = hubmod.Hub(self.store.get), {"9": "Sling Freestream", "10": "Fubo TV", "11": "Peacock"}
+        real = recorder.shared_copy
+        hub.outside = lambda: self.app.drm.held() + self.app.recorders.active()
+        with mock.patch.object(catalog, "find_stream", side_effect=lambda pid, sid: pid == "fc1" and {"stream_id": sid, "group": groups[sid]} or None), \
+                mock.patch.object(recorder, "shared_copy", lambda p, entry, *a: None if entry.get("one_system") else real(p, entry, *a)), \
+                mock.patch.object(self.app, "hub", hub):
+            self.assertEqual([self.app.recorders.store.get(self.started(who))["stream"] for who in (self.pat, self.rae)], ["9", "10"])
+            self.assertEqual(self.start(), (409, {"error": recorder.DUPLICATE}))     # not a second one from the next service
 
     def test_a_source_that_does_not_answer(self):
         self.fake.set(FP + ".m3u8", (503, {}, b""))

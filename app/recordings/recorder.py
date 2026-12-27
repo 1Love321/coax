@@ -38,6 +38,7 @@ DUPLICATE = "you are already recording this channel"
 UNREADABLE = "this channel's stream is in a form coax cannot record yet"
 UNANSWERED = "this channel's stream did not answer, try again"
 FULL = "the recordings disk is full"
+SOURCE_FULL = "this channel's service is at its stream limit"
 LATE = "the end time passed while the stream was read, try again"
 
 _SEQUENCE = re.compile(r"^#EXT-X-MEDIA-SEQUENCE:\s*(\d+)", re.MULTILINE)
@@ -448,8 +449,8 @@ class Recorders:
             return PRIVATE, b"" if binary else "", url
         return self._fetch(url, provider, binary)
 
-    def start(self, owner, channel, provider, entry, stream_id, end):
-        """The new recording, or Refused."""
+    def start(self, owner, channel, provider, entry, stream_id, end, claim=lambda take: take() is None):
+        """The new recording, or Refused. claim(take): take() when the source has room for one more stream, else False."""
         wanted = (owner, provider["id"], str(stream_id))
         if not self.store.usable():
             raise Refused(NO_FOLDER)
@@ -460,7 +461,8 @@ class Recorders:
                     rec["state"] == "recording" and (rec["owner"], rec["provider"], rec["stream"]) == wanted
                     for rec in self.store.all()):
                 raise Refused(DUPLICATE)
-            self._starting.add(wanted)
+            if not claim(lambda: self._starting.add(wanted)):
+                raise Refused(SOURCE_FULL)
         try:
             try:
                 copy = shared_copy(provider, entry, self.fetch, self.relay)
@@ -486,6 +488,14 @@ class Recorders:
                 self._starting.discard(wanted)
         log.info("recording %s (%s) started", rec["id"], channel["name"])
         return rec
+
+    def active(self):
+        """[(key, channel name, provider id, stream id)] of what is read from a source now (Hub.outside). Without the
+        lock: start() and _finish() hold it while they wait for the disk. The starting ones are read first: one that
+        goes on to run meanwhile is counted twice for a moment, never missed."""
+        starting = list(self._starting)
+        return [(("recording", r.id), r.name, r.provider_id, r.stream) for r in list(self._running.values())] \
+            + [(("recording", *wanted), "starting", *wanted[1:]) for wanted in starting]
 
     def stop(self, rec_id):
         """Ends a recording before its end, keeping what is saved. Nothing to do for one that is over or unknown."""

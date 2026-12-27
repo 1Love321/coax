@@ -217,7 +217,20 @@ their last-seen time on the next start).
    provider's DRM bridge plays uses only its assigned line). Each playlist has a stable line ID
    (`bridge`, `bridge-2`, etc.) and a separate tune limit. Plain channels use the default line.
    `Hub._lines(provider, stream_id)` and `fastchannels.line_serves` enforce this at tune, Switch and
-   `_move_line`. A failover onto or off a bridge, including between bridges, holds the destination slot once reported.
+   `_move_line`. A FastChannels source (its group) also has a limit of its own, bridge lines included
+   (`providers/fcsources.py`: known sources, sign-in kind, `LIMITS` 2 direct and 4 TVE, the provider's `sources` and `source_order` from
+   Providers > Limits). `Hub._source_full_locked` counts sessions by the stream playing (`cur_key`) and is checked in
+   `_open`, `_failover_plan`, `switch`, `feed_disabled` and `open_watch`; two failovers at the same moment can pass a
+   limit by one. `Hub.home_full` keeps an engine from adding the stream it was tuned on back by itself (`only` in
+   `/internal/channels/<id>/streams`). `fcsources.in_order` lets Sling, DirecTV and Fubo trade places before the stable sorts, never on a game
+   channel, and `fcsources.refused` drops Sling's one-device channels. What plays without a session counts through
+   `Hub.outside`, set by `server.App`: `Relay.held()` (an app's protected play, from its manifest request until the
+   device plays something else or `HELD_FOR`, 4 h: players ask for a key once, so there is no later sign of life; lost on
+   a restart) and `Recorders.active()`. A protected play starts on the first stream whose source is not full and whose
+   key fields are those the channel list gave, else 409; a recording takes the main stream, or the next while it is full.
+   Both take their place with `Hub.claim` (check and take at once) and may stop a browser watch for it (`Hub.make_room`); a
+   play belongs to the device, whatever its profile (`Relay.viewer`). `output.main_ref` is the main stream in this order.
+   A failover onto or off a bridge, including between bridges, holds the destination slot once reported.
    The hub starts playback and returns a `Session`
    (`Hub.open()` returns just that). With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
    "We've reached our stream limit", paced, then the stream ends); an unknown or disabled channel gets 503.
@@ -732,6 +745,7 @@ group is tagged and selected; no catalog, or a renamed group, means an ordinary 
 saved tags; `?dry_run=1` returns `switch_to_xmltv`, the count losing a station) sets guide mode xmltv and drops
 the station (`one_guide`); `channel_fields_from_stream(event=True)` starts new channels as xmltv. Auto-match skips event
 channels (the channels list marks them `event`, the UI shows "XMLTV · event" and does not count them as unmatched).
+`GET`/`PUT /api/providers/<id>/sources` is the Limits page (`{changes: {source: {kind, limit} or null}, order}`, merged).
 `GET .../groups` adds `suggested` (`{kind: slots, zone, why}` or `{kind: teams, league, why}`) to an untagged group
 whose stream names look like one (`events.suggest_group`: `SUGGEST_MIN` streams, `SUGGEST_SHARE` of the names slots,
 under `SUGGEST_LINEAR` 24/7, two names saying an event or "no event"; teams need the league in the group's name and

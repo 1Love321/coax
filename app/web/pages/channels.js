@@ -4,7 +4,7 @@
 import { api, ApiError } from "../api.js";
 import { newDraft, keepOnServer } from "../autosave.js";
 import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, refocus, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
-import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, confidenceHtml, fmtInt, fmtAgo, can } from "../ui.js";
+import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, signInBadge, confidenceHtml, fmtInt, fmtAgo, can } from "../ui.js";
 import { loadProviders, loadLineups, loadConfig, invalidate, normalizeGroups, normalizePage, providerName, pct, HIGH, LOW } from "../state.js";
 import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst, gridRowHtml, isPlayable, liveBackups, effectiveFirst, providerRank } from "./lineupview.js";
 
@@ -1565,6 +1565,7 @@ function playFirstRefusal(s) {
   if (s.provider_off) return ["That stream will not play first while its provider is off; showing the latest.", "Provider switched off"];
   if (s.missing) return ["That stream is no longer in its provider's list and will not play first; showing the latest.", "Stream no longer listed"];
   if (s.fc_state) return ["That stream is blocked by FastChannels and will not play first; showing the latest.", "FastChannels blocked"];
+  if (s.never) return ["Sling plays that channel on one device at a time, so coax never plays it from Sling; showing the latest.", "Never played"];
   return ["That stream changed since the panel opened; showing the latest. Please try the edit again.", "Streams changed elsewhere"];
 }
 
@@ -2928,7 +2929,7 @@ async function loadCatalog() {
   renderCatalogList();
 }
 // FastChannels says why a channel it lists cannot play right now ("inactive", "DRM, no bridge"...); other providers send none.
-const fcPill = (s) => (s && s.fc_state ? `<span class="badge badge-warn" style="max-width:100%;min-width:0;align-self:flex-start" title="FastChannels: ${esc(s.fc_state)}">${icon("alert", 'style="width:11px;height:11px"')}<span class="ellip">${esc(s.fc_state)}</span></span>` : "");
+const fcPill = (s) => (s && s.fc_state ? `<span class="badge badge-warn" style="max-width:100%;min-width:0;align-self:flex-start" title="FastChannels: ${esc(s.fc_state)}">${icon("alert", 'style="width:11px;height:11px"')}<span class="ellip">${esc(s.fc_state)}</span></span>` : "") + (s && (s.sign_in || s.never) ? signInBadge(s.sign_in, s.never) : "");
 function renderCatalogList() {
   const list = $("#catList", root), foot = $("#catFoot", root), tot = $("#catTotal", root);
   if (!list) return;

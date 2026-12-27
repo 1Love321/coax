@@ -15,6 +15,7 @@ import time
 
 from app import guide
 from app.guide import xmltv
+from app.providers import fcsources
 
 log = logging.getLogger("coax.pvr")
 
@@ -50,11 +51,14 @@ def lineups(cfg):
 
 
 def _refs(cfg, ch):
-    """(refs, providers): the channel's non-disabled refs on enabled providers, in order, and those providers by id."""
+    """(refs, providers): the channel's non-disabled refs on enabled providers, in the order the hub plays them, and those
+    providers by id. Without a stream coax never plays (fcsources.refused)."""
     providers = {p["id"]: p for p in (cfg or {}).get("providers") or []
                  if isinstance(p, dict) and p.get("enabled", True) is not False}
-    return [ref for ref in ch.get("streams") or []
-            if isinstance(ref, dict) and not ref.get("disabled") and ref.get("provider") in providers], providers
+    refs = [(ref, providers[ref["provider"]]) for ref in ch.get("streams") or []
+            if isinstance(ref, dict) and not ref.get("disabled") and ref.get("provider") in providers
+            and not fcsources.refused(providers[ref["provider"]], ref)]
+    return [ref for ref, _provider in (refs if ch.get("game") is not None else fcsources.in_order(refs))], providers
 
 
 def _catalog_stream(catalog_lookup, provider_id, stream_id):
@@ -190,7 +194,10 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
         out += [(place, {"kind": kind, "is_realtime": True, "drm": way}) for way in ways]
     clear = next((i for i, ref in enumerate(refs) if not _drm_only(providers[ref["provider"]], ref, catalog_lookup, fc_states)),
                  None)
-    if not refs or clear is not None:   # added last: the sort keeps it behind the DRM entries of its own place
+    # Without a stream coax could play, but not when it has only ones coax never plays (_refs).
+    none = not refs and not any(isinstance(ref, dict) and not ref.get("disabled") and ref.get("provider") in providers
+                                for ref in ch.get("streams") or [])
+    if none or clear is not None:   # added last: the sort keeps it behind the DRM entries of its own place
         kind, ext = ("hls", "m3u8") if hls_served is not None and hls_served(ch.get("id")) else ("ts", "ts")
         address = "%s/stream/%s." % (base, ch.get("uuid") or "")
         out.append((clear or 0, {"kind": kind, "url": address + ext, "limit_url": address + "ts", "is_realtime": True}))

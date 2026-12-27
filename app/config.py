@@ -172,6 +172,9 @@ def default_provider():
         "event_groups": {},
         # groups whose channels are left out of outputs unless the lineup's TV lineup (number_lineup) carries them
         "tv_only_groups": [],
+        # FastChannels only (app/providers/fcsources.py): source -> {"kind": "direct"|"tve"|"", "limit": streams at once,
+        # 0 for no limit}, only what was changed, and the order of the sources that trade places
+        "sources": {}, "source_order": [],
         "vod": {"movies": [], "series": [], "all": {"movies": [], "series": []},
                                                     "picks": {"movies": [], "series": []},
                                                     "plex_all": {"movies": [], "series": []},
@@ -694,6 +697,13 @@ def validate(cfg):
         _require(isinstance(groups, list) and all(isinstance(g, str) for g in groups),
                  label + ": groups must be a list of names")
         _require(isinstance(provider.get("event_groups", {}), dict), label + ": event_groups must be an object")
+        sources = provider.get("sources", {})
+        _require(isinstance(sources, dict), label + ": sources must be an object")
+        for name, saved in sources.items():
+            _require(isinstance(saved, dict) and saved.get("kind", "") in ("", "direct", "tve"),
+                     "%s: source %s: kind must be direct, tve or empty" % (label, name))
+            _int_in(saved.get("limit", 0), 0, 100, "%s: source %s: stream limit" % (label, name))
+        _require(isinstance(provider.get("source_order", []), list), label + ": source_order must be a list")
         vod = provider.get("vod", {"movies": [], "series": []})
         _require(isinstance(vod, dict) and all(isinstance(vod.get(k, []), list) and all(isinstance(g, str) for g in vod.get(k, []))
                                                for k in ("movies", "series")),

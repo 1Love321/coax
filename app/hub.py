@@ -1029,6 +1029,9 @@ class Hub:
         self._lock = threading.Lock()   # guards _slots and _sessions (ah4c tunerLock)
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
+        # [(key, name, provider id, stream id)] playing without a session: protected channels in the apps and recordings
+        # of them. Set by server.App; called under _lock, so it never waits for the hub or a disk.
+        self.outside = lambda: []
         self.port = None                # the port coax listens on; main may set it (else config)
         self.history_dir = None         # default: <data dir>/cache/history
         self._refs = {}                 # engine log ref -> (provider_id, line_id, stream_id)
@@ -1121,6 +1124,7 @@ class Hub:
     # TS sessions never carry the attribute and are never swept here. Which instance serves is
     # whichever the tune lands on — per-instance stores/state keep every instance servable.
     HLS_IDLE = 30.0
+    HLS_LEFT = 15.0     # idle this long, a serving session gives its place to a tune that finds none
 
     def _ensure_started(self, session):
         """Spawn the engine now if it has not started (HLS serving has no iter_bytes reader to
@@ -1253,6 +1257,8 @@ class Hub:
     def _hls_tune(self, uuid, client_ip, user_agent):
         """Tune a serving session (hls_session, under the channel's gate)."""
         session, full = self.tune(uuid, client_ip, user_agent)
+        if session is None and full and self._sweep_hls_idle(self.HLS_LEFT, on_full=True):
+            session, full = self.tune(uuid, client_ip, user_agent)   # a viewer going through channels leaves these behind
         if session is not None and not self._hls_servable(session):
             # The tune's first free line plays a TS stream (the HLS main blocked or bad): its
             # engine writes no store. Hand the slot back and say unavailable (not "full": a
@@ -1316,17 +1322,23 @@ class Hub:
                     return s
         return None
 
-    def _sweep_hls_idle(self):
-        now = time.time()
+    def _sweep_hls_idle(self, idle_for=None, on_full=False):
+        """Close the serving sessions nobody asked for in this long (on_full: only those on a full FastChannels source).
+        Whether there were any."""
+        now, idle_for = time.time(), idle_for or self.HLS_IDLE
+        providers = self._providers(self._config()) if on_full else {}
         with self._lock:
             idle = [s for s in self._sessions
                     if not s.closed and getattr(s, "hls_last_seen", None) is not None
-                    and now - s.hls_last_seen > self.HLS_IDLE]
+                    and now - s.hls_last_seen > idle_for
+                    and (not on_full or s.cur_key and self._source_full_locked(providers.get(s.cur_key[0]),
+                                                                               {"stream_id": s.cur_key[1]}))]
         for s in idle:
             try:
                 s.close()
             except Exception:  # noqa: BLE001
                 pass
+        return bool(idle)
 
     @staticmethod
     def _providers(cfg):
@@ -1337,12 +1349,68 @@ class Hub:
     @staticmethod
     def _candidates(channel_cfg, providers):
         """(stream ref, provider) for each stream the channel can play, in its order."""
+        from app.providers import fcsources
         for stream in channel_cfg.get("streams") or []:
             if stream.get("disabled"):
                 continue   # disabled by hand: never played, never a backup
             provider = providers.get(stream.get("provider"))
-            if provider is not None and stream.get("stream_id") not in (None, ""):
+            if provider is not None and stream.get("stream_id") not in (None, "") \
+                    and not fcsources.refused(provider, stream):
                 yield stream, provider
+
+    @staticmethod
+    def _in_order(channel_cfg, cands):
+        """The candidates before they are ranked: Sling, DirecTV and Fubo in that order (a game channel keeps its own)."""
+        from app.providers import fcsources
+        return list(cands) if channel_cfg.get("game") is not None else fcsources.in_order(cands)
+
+    def _source_full_locked(self, provider, stream, but=None):
+        """The limit of this stream's source (Providers > Limits) when that many streams play from it, without the
+        session (or the key of an app's play) `but`; 0 while it takes another. Counted by what each session plays now,
+        on any line, and what plays without one (outside).
+        shortcut: two engines failing over by themselves at the same moment can pass it by one; hold a slot per source
+        if a service ever refuses that."""
+        from app.providers import fcsources
+        name, _kind, limit = fcsources.of(provider, stream)
+        return limit if limit and len(self._on_source_locked(provider, name, but)
+                                      + self._outside_on(provider, name, but)) >= limit else 0
+
+    def _outside_on(self, provider, name, but=None):
+        from app.providers import fcsources
+        return [row for row in self.outside() if row[0] != but and row[2] == provider.get("id")
+                and fcsources.of(provider, {"stream_id": row[3]})[0] == name]
+
+    def claim(self, provider, stream_id, take, but=None):
+        """For what plays without a session (outside): take() when the stream's source has room, else False. At once, so
+        no tune gets the same place."""
+        with self._lock:
+            if self._source_full_locked(provider, {"stream_id": stream_id}, but):
+                return False
+            take()
+            return True
+
+    def make_room(self, provider, stream_id, name, but=None):
+        """Stop one browser watch on this stream's full source, as a tune does. Whether one stopped."""
+        owner, pids = object(), {provider.get("id")}
+        with self._lock:
+            if not self._source_full_locked(provider, {"stream_id": stream_id}, but):
+                return True
+        stopped = self._evict_watch(pids, name, owner, lines=self._usable_lines([(provider, stream_id)], but))
+        self._done_evicting(pids, owner)
+        return stopped
+
+    def _on_source_locked(self, provider, name, but=None):
+        from app.providers import fcsources
+        pid = str(provider.get("id"))
+        return [s for s in self._sessions if s is not but and s.cur_key and str(s.cur_key[0]) == pid
+                and fcsources.of(provider, {"stream_id": s.cur_key[1]})[0] == name]
+
+    def on_source(self, provider, name):
+        """The channels playing from a FastChannels source now, for the Limits page."""
+        with self._lock:
+            return [s.name for s in self._on_source_locked(provider, name)] \
+                + ["%s (%s)" % (row[1], row[0][0] if row[0][0] == "recording" else "coax app")
+                   for row in self._outside_on(provider, name)]
 
     def _provider_cap(self, provider):
         """The provider-wide tune cap: max_streams, and for an HDHomeRun also its tuner count
@@ -1966,7 +2034,7 @@ class Hub:
                 if new is not None:
                     break
                 # Only a watch on another line: one sharing this line frees nothing the move can use.
-                usable = self._usable_lines([(provider, sid_)])
+                usable = self._usable_lines([(provider, sid_)], replacing=session)
                 if attempt or not self._evict_watch(pids, session.name, owner, skip=old, lines=usable):
                     return False
                 evicted = True
@@ -2057,7 +2125,7 @@ class Hub:
         if channel_cfg.get("game") is not None:
             # Stored game refs have no names and may predate a catalog change or a new quality rule.
             streams = ((s, p) for s, p in streams if not _is_uhd(p.get("id"), s))
-        cands = sorted(streams,
+        cands = sorted(self._in_order(channel_cfg, streams),
                        key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
                                        _stream_rank(channel_cfg, sp[1])))
@@ -2089,6 +2157,12 @@ class Hub:
                 continue
             for line in self._lines(provider, stream.get("stream_id")):
                 with self._lock:
+                    limit = self._source_full_locked(provider, stream)
+                    if limit:
+                        log.info("[%s] stream %s is skipped: its service has all %d of its streams playing",
+                                 channel_cfg.get("name"), stream.get("stream_id"), limit)
+                        busy = True
+                        break
                     if not self._free_locked(provider, line):
                         busy = True
                         continue
@@ -2154,6 +2228,15 @@ class Hub:
 
     # -- browser watch (Guide page) ----------------------------------------------------------------------------------
 
+    def refusal(self, provider_id, stream_id):
+        """Why no line would help this stream: "never" (fcsources.refused), "full" (its source) or ""."""
+        from app.providers import fcsources
+        provider = self._providers(self._config()).get(provider_id)
+        if fcsources.refused(provider, {"stream_id": stream_id}):
+            return "never"
+        with self._lock:
+            return "full" if self._source_full_locked(provider, {"stream_id": stream_id}) else ""
+
     def open_watch(self, provider_id, stream_id, name, client_ip, user_agent):
         """Take a free line of this provider for a browser watch of one stream. None when the provider is unknown or
         switched off, or no line is free: a watch never takes a line from anything."""
@@ -2162,12 +2245,14 @@ class Hub:
         if provider is None or not provider.get("enabled", True):
             return None
         stream = {"provider": provider_id, "stream_id": str(stream_id)}
+        if self.refusal(provider_id, stream_id):
+            return None
         egress_settings = cfg.get("egress") or {}
         for line in self._lines(provider, stream_id):
             with self._lock:
                 if self._evicting_locked(provider_id):
                     return None   # a tune is freeing a line of this provider: it is not for a watch
-                if not self._free_locked(provider, line):
+                if not self._free_locked(provider, line) or self._source_full_locked(provider, stream):
                     continue
                 self._watches += 1
                 watch = WatchSession(self, "w%d" % self._watches, name, provider, line, stream, None,
@@ -2198,11 +2283,17 @@ class Hub:
 
     def _usable_lines(self, pairs, replacing=None):
         """{(provider id, line id)} where a freed slot helps these (provider, stream id) pairs: the lines each stream
-        can use, and every line of a provider whose total limit (max_streams) is what is full."""
+        can use, and every line of a provider whose total limit (max_streams) is what is full. For a stream whose
+        subscription source is full, the watches on that source themselves: another stream on its line frees nothing."""
+        from app.providers import fcsources
         keys = set()
         with self._lock:
             for provider, stream_id in pairs:
                 pid = provider.get("id")
+                if self._source_full_locked(provider, {"stream_id": stream_id}, replacing):
+                    name = fcsources.of(provider, {"stream_id": stream_id})[0]
+                    keys |= {s for s in self._on_source_locked(provider, name) if isinstance(s, WatchSession)}
+                    continue
                 keys |= {(pid, l.get("id")) for l in self._lines(provider, stream_id)}
                 if self._provider_full_locked(provider, replacing):
                     keys |= {k for k in self._slots if k[0] == pid}
@@ -2213,12 +2304,13 @@ class Hub:
         released (WatchSession.stop kills, then releases). A watch already stopping (closed, its engine still dying)
         is waited for first: its line frees by itself, and no playing watch is stopped for nothing. A watch another tune
         is already stopping or waiting for is that tune's line, so it is skipped. A watch on the line `skip`
-        ((provider id, line id)) is left alone, and with `lines` (a set of such keys) only a watch on one of those is
-        stopped: a bridged stream plays on its bridge line only, so a watch on another line frees nothing for it."""
+        ((provider id, line id)) is left alone, and with `lines` (a set of such keys, or of watches) only a watch on one
+        of those, or one of them, is stopped: a bridged stream plays on its bridge line only, so a watch on another line
+        frees nothing for it."""
         with self._lock:
             watches = [s for key, holders in self._slots.items() if key[0] in provider_ids and key != skip
-                       and (lines is None or key in lines)
-                       for s in holders if isinstance(s, WatchSession) and not s.claimed]
+                       for s in holders if isinstance(s, WatchSession) and not s.claimed
+                       and (lines is None or key in lines or s in lines)]
             watch = next((s for s in watches if s.closed), None) or next(iter(watches), None)
             if watch is None:
                 return False
@@ -2437,6 +2529,18 @@ class Hub:
         return (len(mine) == 1 and mine[0].had_video and not mine[0].tc_preset
                 and str(self._config().get("transcode") or "off") == "off")
 
+    def home_full(self, channel_id):
+        """Whether an engine of this channel left the stream it was tuned on and that stream's source is full since:
+        both engines add that stream to their backups by themselves unless told not to."""
+        providers = self._providers(self._config())
+        with self._lock:
+            for s in self._sessions:
+                home = next((self._refs[r] for r in url_refs(s.url) if r in self._refs), None)
+                if str(s.channel_id) == str(channel_id) and home and (home[0], home[2]) != s.cur_key \
+                        and self._source_full_locked(providers.get(home[0]), {"stream_id": home[2]}, s):
+                    return True
+        return False
+
     def _failover_plan(self, channel_id, session=None):
         """(session, config, plan): every usable stream of the channel in failover order for its one session, as
         (provider, line, stream id, route, reach, bad, playing). `reach`: the session's engine can play it itself
@@ -2486,9 +2590,10 @@ class Hub:
                 # then stays on its own stream.
                 return None, cfg, []
             own = mine[0]
-            cands = sorted(snap, key=lambda sp: (self._blocked(channel_id, sp),
-                                                 self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
-                                                 _stream_rank(channel_cfg, sp[1])))
+            cands = sorted(self._in_order(channel_cfg, snap),
+                           key=lambda sp: (self._blocked(channel_id, sp),
+                                           self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
+                                           _stream_rank(channel_cfg, sp[1])))
             if any(not self._blocked(channel_id, sp) for sp in cands):
                 cands = [sp for sp in cands if not self._blocked(channel_id, sp)]
             playing = (str(own.cur_key[0]), str(own.cur_key[1]))
@@ -2530,6 +2635,8 @@ class Hub:
                 if real:
                     provider, stream = providers[real[0]], dict(stream, provider=real[0], stream_id=real[1])
                 elif not provider.get("enabled", True):
+                    continue
+                if on != playing and self._source_full_locked(provider, stream, own):
                     continue
                 pid = provider.get("id")
                 route = self._backup_route_locked(own, provider, cfg)
@@ -2594,6 +2701,7 @@ class Hub:
 
     def _feeds_view(self, cfg, s):
         """Every stream of the session's channel for the card: which plays, which is disabled or blocked."""
+        from app.providers import fcsources
         try:
             ch = channel_of(cfg, id=s.channel_id) or {}
             providers = self._providers(cfg)
@@ -2620,6 +2728,7 @@ class Hub:
                         blk = None
                 out.append({"provider": pid, "provider_name": p.get("name") or pid, "stream_id": sid,
                             "name": info.get("name", ""), "group": info.get("group", ""),
+                            **fcsources.marks(p, ref),
                             "disabled": bool(ref.get("disabled")), "playing": (pid, sid) == cur, "blocked": bool(blk),
                             "blocked_until": blk["until"] if blk else None, "block_why": blk["why"] if blk else ""})
             return out
@@ -2660,6 +2769,9 @@ class Hub:
         provider = self._providers(cfg).get(provider_id)
         if provider is None or not provider.get("enabled", True):
             raise ValueError("that stream's provider is not enabled")
+        from app.providers import fcsources
+        if fcsources.refused(provider, refs[i]):
+            raise ValueError("Sling plays this channel on one device at a time, so coax never uses it from Sling")
         owner = object()
         evicted = False
         s = None        # the session found at the first attempt
@@ -2688,7 +2800,10 @@ class Hub:
                     same = (not held and provider_id == str(s.provider_id) and own_line is not None
                             and self._line_serves(provider, own_line, stream_id))
                     reuse = False
-                    if held:
+                    crowded = now_on != (provider_id, stream_id) and self._source_full_locked(provider, refs[i], s)
+                    if crowded:
+                        line = None
+                    elif held:
                         line = next((l for l in self._lines(provider, stream_id) if (provider_id, l.get("id")) == held), None)
                         if line is None:
                             raise ValueError("the line that was read is not enabled")
@@ -2710,7 +2825,9 @@ class Hub:
                 # A browser watch on that provider gives its line up, then the switch looks again.
                 usable = self._usable_lines([(provider, stream_id)], replacing=s)
                 if attempt or not self._evict_watch({provider_id}, s.name, owner, lines=usable):
-                    raise ValueError("no free line on that stream's provider")
+                    # "no free line" is read by _engine_stuck: a full service is no fault of the stream.
+                    raise ValueError("no free line: that service has all %d of its streams playing" % crowded
+                                     if crowded else "no free line on that stream's provider")
                 evicted = True
         finally:
             if evicted:
@@ -2819,6 +2936,12 @@ class Hub:
                 if not same and not reuse:
                     self._drop_locked(s, new_key)
                 raise LookupError("this channel is not playing")
+            # Again: a tune may have taken the source's last place since the line was picked.
+            crowded = tuple(map(str, s.cur_key or ())) != (provider_id, stream_id) and self._source_full_locked(provider, refs[i], s)
+            if crowded:
+                if not same and not reuse:
+                    self._drop_locked(s, new_key)
+                raise ValueError("no free line: that service has all %d of its streams playing" % crowded)
             if expect_cur is not None and (not s.cur_key
                                            or (str(s.cur_key[0]), str(s.cur_key[1]))
                                            != (str(expect_cur[0]), str(expect_cur[1]))):
@@ -2943,7 +3066,10 @@ class Hub:
                 target = cur   # tuned to it but already on another stream: restart there so it cannot come back
             else:
                 antenna = [k for k in owned(ch) if _no_antenna(s, providers.get(k[0]))]    # refused by switch()
-                target = self._best_own(ch, providers, [key] + antenna) or self._best_own(ch, providers, (key,))
+                with self._lock:
+                    full = [(str(p.get("id")), str(st.get("stream_id"))) for st, p in self._candidates(ch, providers)
+                            if self._source_full_locked(p, st, s)]
+                target = self._best_own(ch, providers, [key] + antenna + full) or self._best_own(ch, providers, (key,))
                 if target is None:
                     continue
             try:
@@ -2960,7 +3086,7 @@ class Hub:
     def _best_own(self, ch, providers, skip=()):
         """The channel's own stream a tune would pick, as (provider id, stream id), never one in skip; None if none.
         Unblocked before blocked, then not recently failed, then provider type, then saved order."""
-        ranked = sorted(self._candidates(ch, providers),     # own streams only: Switch takes no other
+        ranked = sorted(self._in_order(ch, self._candidates(ch, providers)),     # own streams only: Switch takes no other
                         key=lambda sp: (self._blocked(ch.get("id"), sp),
                                         self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
                                         _stream_rank(ch, sp[1])))

@@ -36,6 +36,7 @@ from app import auth as authmod
 from app import clientapi
 from app import config as configmod
 from app import drmrelay
+from app.providers import fcsources
 from app import renditions
 from app import viewers
 from app.recordings import hls, recorder
@@ -319,6 +320,8 @@ class App:
         self.dvr = None             # app.channels_dvr.Syncer, set by main (created on demand otherwise)
         self.drm = drmrelay.Relay()
         self.recorders = recorder.Recorders(Store(store.get()["recorder"]["root"]), self.drm, store.get)
+        if hub is not None:
+            hub.outside = lambda: self.drm.held() + self.recorders.active()
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
         self.jellyfin_live = None   # app.livetv.LiveSyncer for Jellyfin live TV, set by main
@@ -792,10 +795,9 @@ def hide_logins(provider):
 
 
 def main_provider(cfg, ch):
-    """The provider of the channel's main stream, by output._hls_main_url's rule, or None."""
-    providers = {p["id"]: p for p in cfg.get("providers") or [] if p.get("enabled", True) is not False}
-    return next((providers[s["provider"]] for s in ch.get("streams") or []
-                 if not s.get("disabled") and s.get("provider") in providers), None)
+    """The provider of the channel's main stream (output.main_ref), or None."""
+    from app.guide import output
+    return output.main_ref(cfg, ch)[1]
 
 
 HIDDEN_GROUP = re.compile(r" \(hidden [0-9a-f]{12}\)$")
@@ -1493,6 +1495,8 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/providers/([A-Za-z0-9_-]+)/refresh", "h_provider_refresh", "manager"),
         ("GET", r"/api/providers/([A-Za-z0-9_-]+)/groups", "h_provider_groups", "manager"),
         ("PUT", r"/api/providers/([A-Za-z0-9_-]+)/groups", "h_provider_groups_save", "manager"),
+        ("GET", r"/api/providers/([A-Za-z0-9_-]+)/sources", "h_provider_sources", "manager"),
+        ("PUT", r"/api/providers/([A-Za-z0-9_-]+)/sources", "h_provider_sources_save", "manager"),
         ("GET", r"/api/catalog/streams", "h_catalog_streams", "manager"),
         ("GET", r"/api/lineupview", "h_lineup_view", "manager"),
         ("GET", r"/api/channels", "h_channels_list", "manager"),
@@ -2507,17 +2511,34 @@ class Handler(BaseHTTPRequestHandler):
 
     def _drm_source(self, uid, system, step, starts=False, repeats=False):
         """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404. A play stays
-        with the stream it started with, whatever the first one is by now: another one has other keys."""
+        with the stream it started with, whatever the first one is by now: another one has other keys. It starts on the
+        first whose source is not full, of those that go with the key fields the channel list gave the app; else 409."""
         pvr, cfg = lazy("app.pvr"), self.app.store.get()
         found = pvr.listed_channel(cfg, int(uid), lazy("app.guide.output"))
         if found is None:
             raise not_found("unknown channel %s" % uid)
         sources = [row for row in pvr.drm_sources(cfg, found[0]) if row[2] == system]
         play = (self.user, self.device["id"] if self.device else self.client_address[0], int(uid), system)
+        if starts and sources:
+            def fields(row):
+                # Not req_data: a FairPlay player sends its raw key request to coax's own address (54 of 54 channels on
+                # several services differ in it, and in nothing else).
+                return [pvr.relay_drm(*row[3:])[system][1].get(key) for key in pvr._RELAY_KEYS
+                        if not (system == "fairplay" and key == "req_data")]
+            me = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+
+            def take(row):
+                self._drm_stream = row[1]
+                return self._claim(row, lambda: self._drm_play(uid, found[1], system), me) and [row]
+            sources = self._first_free([row for row in sources if fields(row) == fields(sources[0])], take, found[1], me)
+            if not sources:
+                self._drm_failed(found[1], system, step, recorder.SOURCE_FULL)
+                raise ApiError(409, recorder.SOURCE_FULL)
         source = self.app.drm.source(play, [row[1] for row in sources], starts)
         if source is None:
             self._drm_failed(found[1], system, step, "the channel has no such stream, or no longer the one this play started with", repeats)
             raise not_found("this channel is not available with %s" % system)
+        self._drm_stream = source   # what _drm_play counts
         provider, entry = next(row[3:] for row in sources if row[1] == source)
         return found[1], provider, entry, drmrelay.addresses(provider, entry, system)
 
@@ -2529,7 +2550,35 @@ class Handler(BaseHTTPRequestHandler):
         return addresses
 
     def _drm_play(self, uid, channel, system):
-        self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
+        self._drm_noted = self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system,
+                                            self._drm_stream)
+
+    @contextlib.contextmanager
+    def _drm_starting(self):
+        """The play has its place on the source since _drm_source, and gives it back when it does not start."""
+        try:
+            yield
+        except BaseException:
+            self._drm_ended(self._drm_noted)
+            raise
+
+    def _drm_ended(self, play=None):
+        self.app.drm.ended(self.user, self.device, self.client_address[0], play)
+
+    def _claim(self, row, take, but=None):
+        """Hub.claim for a row of pvr.drm_sources."""
+        if self.app.hub is None:
+            take()
+            return True
+        return self.app.hub.claim(row[3], row[1][1], take, but)
+
+    def _first_free(self, rows, take, name, but=None):
+        """What take(row) gives for the first of the rows it gets a place for, or None. A browser watch gives its place up
+        before all are refused."""
+        got = next(filter(None, map(take, rows)), None)
+        if got is None and self.app.hub is not None:
+            got = next(filter(None, (self.app.hub.make_room(row[3], row[1][1], name, but) and take(row) for row in rows)), None)
+        return got
 
     def _log_text(self, text):
         """A channel's, a device's or a player's own name on one line, without a URL or a login."""
@@ -2575,8 +2624,9 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("as can only be json")
         step = "manifest update" if own else "manifest"
         channel, provider, _entry, found = self._drm_source(uid, system, step, starts=not own, repeats=own)
-        with self._drm_step(channel, system, step, repeats=own):
-            url = self.app.drm.manifest(provider, found)
+        with contextlib.nullcontext() if own else self._drm_starting():
+            with self._drm_step(channel, system, step, repeats=own):
+                url = self.app.drm.manifest(provider, found)
         self._drm_play(uid, channel, system)
         if isinstance(url, bytes):
             if own:
@@ -2611,11 +2661,12 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("as can only be json")
         step = "manifest through WARP"
         channel, provider, _entry, found = self._drm_source(uid, "fairplay", step, starts=True)
-        if self._warp() is None:
-            self._drm_failed(channel, "fairplay", step, "no WARP endpoint can be used")
-            raise not_found("no WARP endpoint can be used")
-        with self._drm_step(channel, "fairplay", step):
-            url = self.app.drm.manifest(provider, found)
+        with self._drm_starting():
+            if self._warp() is None:
+                self._drm_failed(channel, "fairplay", step, "no WARP endpoint can be used")
+                raise not_found("no WARP endpoint can be used")
+            with self._drm_step(channel, "fairplay", step):
+                url = self.app.drm.manifest(provider, found)
         token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
         name = self.app.renditions.name("drm/" + uid, url, (provider["id"], url), "m3u8")
         url = "%s/client/v1/drm/%s/fairplay/warp/%s%s" % (self._xc_base(), uid, name, "?t=" + token if token else "")
@@ -2750,16 +2801,26 @@ class Handler(BaseHTTPRequestHandler):
         if found is None:
             raise not_found("unknown channel %s" % uid)
         channel, name = found
-        main = next((row for row in pvr.drm_sources(cfg, channel) if row[0] == 0), None)   # the main stream only
-        if main is None:
+        rows = pvr.drm_sources(cfg, channel)
+        if not rows or rows[0][0]:   # the main stream only, or the next the relay plays while its source is full
             raise ApiError(409, recorder.NO_COPY)
-        _place, (_provider_id, stream_id), _system, *source = main
-        try:
-            rec = self._recordings_call("start a recording", self.app.recorders.start, self._recorder_user,
-                                        {"uid": uid, "name": name}, *source, stream_id, end)
-        except recorder.Refused as exc:
-            raise ApiError(409, str(exc))
-        self._send_json(201, self._recording(rec))
+        mains = list({row[0]: row for row in reversed(rows)}.values())[::-1]   # the first way of each stream
+
+        def start(row):
+            """The recording, or None when the next stream is to be tried."""
+            _place, (_provider_id, stream_id), _system, *source = row
+            try:
+                return self._recordings_call("start a recording", self.app.recorders.start, self._recorder_user,
+                                             {"uid": uid, "name": name}, *source, stream_id, end,
+                                             lambda take: self._claim(row, take))
+            except recorder.Refused as exc:
+                if str(exc) == recorder.SOURCE_FULL or str(exc) == recorder.NO_COPY and row is not mains[0]:
+                    return None
+                raise ApiError(409, str(exc))
+        got = self._first_free(mains, start, name)
+        if not got:
+            raise ApiError(409, recorder.SOURCE_FULL)
+        self._send_json(201, self._recording(got))
 
     def h_client_recordings_delete(self, rec_id):
         self._own_recording(rec_id)
@@ -2803,6 +2864,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_recordings_master(self, rec_id, system):
         rec = self._own_recording(rec_id)
+        self._drm_ended()   # as in h_stream
         self._needs_system(rec, system)
         token = self.device and clientapi.mint(   # at home without a device none is needed
             self.app.identity["key"], self.device["id"], rec_id, rec["end"] - rec["start"] + clientapi.MEDIA_FOR,
@@ -3143,6 +3205,7 @@ class Handler(BaseHTTPRequestHandler):
         if hub is None:
             raise ApiError(503, "stream hub is not running")
         viewer = self._viewer()      # a bad limit takes no line
+        self._drm_ended()   # the device's protected play is over: its place can be this tune's
         # One attempt says both: the session, or why there is none (every line taken is the stream limit).
         session, full = hub.tune(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
         if session is None:
@@ -3209,6 +3272,7 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         if hub is None:
             raise ApiError(503, "stream hub is not running")
+        self._drm_ended()   # as in h_stream
         session, full = hub.hls_session(uuid, self.client_address[0],
                                         self.headers.get("User-Agent", ""))
         if session is None:
@@ -3227,8 +3291,7 @@ class Handler(BaseHTTPRequestHandler):
         plays a backup."""
         from app.guide import output as _output
         cfg, key = self.app.store.get(), getattr(session, "cur_key", None)
-        main = next((s for s in ch.get("streams") or [] if not s.get("disabled")
-                     and s.get("provider") == (main_provider(cfg, ch) or {}).get("id")), None)
+        main = _output.main_ref(cfg, ch)[0]
         if main and key and (str(key[0]), str(key[1])) == (str(main.get("provider")), str(main.get("stream_id"))) \
                 and _output._hls_main_url(cfg, ch):
             for _ in range(12):     # at a tune the engine has not read it yet
@@ -3239,6 +3302,8 @@ class Handler(BaseHTTPRequestHandler):
                 if state and "mst" not in state:
                     break
                 time.sleep(0.25)
+        elif main and self.app.hub.refusal(main.get("provider"), main.get("stream_id")) == "full":
+            return [], 0    # its service is full, which is why another one plays: not one more request to it
         return self._upstream_media_lines(ch), 0
 
     def _upstream_media_lines(self, ch):
@@ -3638,7 +3703,8 @@ class Handler(BaseHTTPRequestHandler):
         if pairs is None:
             pairs = [(u, None) for u in fallback_stream_urls(cfg, channel)]
         out = []
-        only = hub is not None and hasattr(hub, "passthrough_locked") and hub.passthrough_locked(channel_id)
+        only = hub is not None and hasattr(hub, "passthrough_locked") and (
+            hub.passthrough_locked(channel_id) or hub.home_full(channel_id))
         for u, route in pairs:
             if not u:
                 continue
@@ -3648,7 +3714,7 @@ class Handler(BaseHTTPRequestHandler):
             if route is not None:
                 row["socks"] = route              # "" is direct, a real route the engine must honour
             out.append(row)
-        return out
+        return out or ([{"only": True}] if only else [])
 
     def h_internal_channel(self, channel_id):
         channel = find_playable(self.app.store.get(), int(channel_id))
@@ -4194,6 +4260,9 @@ class Handler(BaseHTTPRequestHandler):
                 if found:
                     g["suggested"] = found
         for g in groups:
+            sign_in = fcsources.settings(provider, g["name"])[1]
+            if sign_in:
+                g["sign_in"] = sign_in
             g["name"] = label(g["name"])
         return {"provider": provider_id, "fetched_at": entry["catalog"].get("fetched_at"), "groups": groups}
 
@@ -4271,6 +4340,52 @@ class Handler(BaseHTTPRequestHandler):
         out["switched_to_xmltv"] = switched
         return out
 
+    def h_provider_sources(self, provider_id):
+        """The FastChannels sources for the Limits page: how each signs in, its limit and what plays from it now."""
+        provider = find_provider(self.app.store.get(), provider_id)
+        if provider.get("type") != "fastchannels":
+            raise bad_request("only a FastChannels provider has sources")
+        entry = self.app.catalogs.get(provider_id)
+        counts = entry["group_counts"] if entry else {}
+        names = list(dict.fromkeys(list(provider["groups"]) + list(counts)))
+        hub, saved, rows = self.app.hub, provider.get("sources") or {}, []
+        for name in names:
+            key, kind, limit = fcsources.settings(provider, name)
+            if key and not any(row["key"] == key for row in rows):
+                rows.append({"key": key, "name": name, "kind": kind, "limit": limit, "changed": key in saved,
+                             "channels": counts.get(name, 0), "selected": name in provider["groups"],
+                             "playing": hub.on_source(provider, key) if hub is not None else []})
+        return {"provider": provider_id, "sources": rows, "order": fcsources.fill_order(provider)}
+
+    def h_provider_sources_save(self, provider_id):
+        """{"changes": {source: {"kind", "limit"} or null for the defaults}, "order": [source]}: merged into what is saved."""
+        body = self._body_object()
+        changes, order = body.get("changes", {}), body.get("order")
+        if not isinstance(changes, dict) or not all(
+                name.strip() and (saved is None or isinstance(saved, dict) and saved and not set(saved) - {"kind", "limit"})
+                for name, saved in changes.items()):
+            raise bad_request("changes must map a source to its kind and limit, or to null")
+        if order is not None and (not isinstance(order, list) or not all(isinstance(name, str) for name in order)
+                                  or sorted(order) != sorted(fcsources.FILL)):
+            raise bad_request("order must list each of: " + ", ".join(fcsources.FILL))
+
+        def mutate(cfg):
+            provider = find_provider(cfg, provider_id)
+            if provider.get("type") != "fastchannels":
+                raise bad_request("only a FastChannels provider has sources")
+            sources = dict(provider.get("sources") or {})
+            for name, saved in changes.items():
+                name = fcsources.key(name)
+                if saved is None:
+                    sources.pop(name, None)
+                else:
+                    sources[name] = {**sources.get(name, {}), **saved}
+            provider["sources"] = sources
+            if order is not None:
+                provider["source_order"] = order
+        self.app.store.update(mutate)
+        return self.h_provider_sources(provider_id)
+
     # ------------------------------------------------------------ catalog
     def h_catalog_streams(self):
         cfg = self.app.store.get()
@@ -4320,14 +4435,15 @@ class Handler(BaseHTTPRequestHandler):
             "provider": pid, "stream_id": str(s.get("stream_id")), "name": s.get("name", ""),
             "group": s.get("group", ""), "logo": s.get("logo", ""), "tvg_id": s.get("tvg_id", ""),
             "channels": used.get((pid, str(s.get("stream_id"))), []),
-            "fc_state": s.get("fc_state") or "",
+            "fc_state": s.get("fc_state") or "", **fcsources.marks(find_provider(cfg, pid), s),
         } for pid, s in page]
         return {"total": len(matches), "offset": offset, "limit": limit, "items": items}
 
     # ------------------------------------------------------------ channels
     def _channel_view(self, channel, cfg, lineup_map):
         view = copy.deepcopy(channel)
-        on = {str(p["id"]): p.get("enabled", True) is not False for p in cfg.get("providers") or []}
+        providers = {str(p["id"]): p for p in cfg.get("providers") or []}
+        on = {pid: p.get("enabled", True) is not False for pid, p in providers.items()}
         for ref in view["streams"]:
             ref["provider_off"] = on.get(str(ref["provider"]), True) is False
             entry = None
@@ -4340,6 +4456,8 @@ class Handler(BaseHTTPRequestHandler):
             ref["name"] = stream.get("name", "") if stream else ""
             ref["group"] = stream.get("group", "") if stream else ""
             ref["fc_state"] = (stream.get("fc_state") or "") if stream else ""
+            if stream:
+                ref.update(fcsources.marks(providers.get(str(ref["provider"])), stream))
             if stream and stream.get("fc_missed") and not (ref["fc_state"] or ref["provider_off"] or ref.get("disabled")
                                                            or channel.get("enabled") is False):
                 ref["fc_missed"] = stream["fc_missed"]
@@ -6304,6 +6422,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _watch_stream(self, wid, target, name, fmt, ctype, seq, starting):
         watchmod = lazy("app.watch")
+        self._drm_ended()   # as in h_stream
         try:
             watch = self.app.watches.play(wid, target, name, fmt,
                                           self.client_address[0], self.headers.get("User-Agent", ""), seq=seq,
@@ -6930,7 +7049,8 @@ class Handler(BaseHTTPRequestHandler):
         catalogs = self._picked_catalogs(cfg)
         by_id = {p["id"]: p for p in cfg["providers"]}
         for pid, cat in catalogs.items():    # never an event slot, never a stream FastChannels says cannot play
-            cat["streams"] = [s for s in cat["streams"] if not in_event_group(by_id[pid], s) and not s.get("fc_state")]
+            cat["streams"] = [s for s in cat["streams"] if not in_event_group(by_id[pid], s) and not s.get("fc_state")
+                              and not fcsources.refused(by_id[pid], s)]
         first = [p["id"] for p in cfg["providers"] if p.get("type") == "fastchannels"]
         used = {(r["provider"], r["stream_id"]) for c in cfg["channels"] for r in c["streams"]}
         # Streams of the TV lineup's own country only ("USA-CA04487-X"); a stream with no country mark counts.

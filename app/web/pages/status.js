@@ -1,6 +1,6 @@
 // Status: live sessions with sparklines, line usage, refresh results, network, and the log tail. Polls every 3 s.
 import { api } from "../api.js";
-import { $, $$, esc, flag, icon, logo, brandIcon, emptyState, fmtBytes, fmtRate, fmtDuration, fmtAgo, fmtInt, toast, toastError, confirmDialog } from "../ui.js";
+import { $, $$, esc, flag, icon, signInBadge, logo, brandIcon, emptyState, fmtBytes, fmtRate, fmtDuration, fmtAgo, fmtInt, toast, toastError, confirmDialog } from "../ui.js";
 import { refreshNetwork, placeName } from "../app.js";
 
 const POLL_MS = 3000;
@@ -337,10 +337,11 @@ function feedsHtml(x) {
     ${x.game ? `<span class="drag-handle" aria-hidden="true"></span>` : `<button type="button" class="drag-handle" data-feed-drag aria-label="Move ${esc(s.name || "stream " + s.stream_id)}, Alt plus arrow keys" title="Drag to change the order">${icon("grip")}</button>`}
     <span class="ord num">${i + 1}</span>
     <span class="f-main" data-pop="${esc(s.name || "Stream " + s.stream_id)}" data-pop-sub="${esc(`${s.provider_name}${s.group ? " · " + s.group : ""} · stream ${s.stream_id}`)}"><span class="ellip f-name">${esc(s.name || "Stream " + s.stream_id)}</span><span class="faint small ellip">${esc(s.provider_name)}${s.group ? ` · ${esc(s.group)}` : ""} · <span class="num">${esc(s.stream_id)}</span></span></span>
+    ${s.sign_in || s.never ? signInBadge(s.sign_in, s.never) : ""}
     ${s.playing ? `<span class="badge badge-ok"><span class="dot pulse"></span>Playing now</span>` : ""}
     ${s.disabled ? `<span class="badge badge-bad" title="Disabled by you: never played or used as a backup">Disabled</span>` : ""}
     ${s.blocked && !s.disabled ? `<button type="button" class="badge badge-blocked" data-unblock ${at(s)} data-pop="Blocked for ${esc(timeLeft(s.blocked_until))}" data-pop-sub="${esc((s.block_why ? `Smart Standby blocked it because ${s.block_why}. ` : "") + "Click to unblock it now.")}" data-pop-always>Blocked · ${esc(timeLeft(s.blocked_until))}</button>` : ""}
-    <button class="btn btn-sm" data-feed-switch ${at(s)} ${s.playing || s.disabled ? "disabled" : ""}>Switch</button>
+    <button class="btn btn-sm" data-feed-switch ${at(s)} ${s.playing || s.disabled || s.never ? "disabled" : ""}>Switch</button>
     ${x.game ? "" : `<label class="f-off" title="A disabled stream is never played or used as a backup"><input type="checkbox" data-feed-off ${at(s)} ${s.disabled ? "checked" : ""}> Disable</label>`}
   </div>`).join("")}</div>`;
 }

@@ -75,6 +75,9 @@ class StubWatchHub:
         self.one_line = False       # the provider has one line: no open while any session of it holds it
         self.release_delay = 0.0    # a stopped session releases its line this much later (engine still dying)
 
+    def refusal(self, provider_id, stream_id):
+        return ""
+
     def open_watch(self, provider_id, stream_id, name, client_ip, user_agent):
         with self.lock:
             if self.refuse:
@@ -424,6 +427,14 @@ class WatchApiTest(ApiTestCase):
         second.close()
         conn1.close()
         conn2.close()
+
+    def test_a_refusal_says_why_no_line_would_help(self):
+        self.hub.refuse = True
+        for why, answer in (("never", (409, "never")), ("full", (503, "no_line"))):
+            with unittest.mock.patch.object(self.hub, "refusal", return_value=why):
+                status, body, _ = self.request("GET", "/api/watch?row=s:p1:9&wid=refusal-0001")
+            self.assertEqual((status, body["reason"]), answer)
+            self.assertIn("Sling" if why == "never" else "stream limit", body["error"])
 
     def test_a_busy_line_without_a_stopping_watch_answers_at_once(self):
         self.hub.one_line = True
