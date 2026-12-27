@@ -713,14 +713,19 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - an unreadable FastChannels state answers 410;
   - the owner is the account name (accounts have no id); with sign-in at home off, a request at home without a device
     token is an admin and can record, list, play and delete every recording.
-- Antenna routing, signal and game order (Dec 26, 2026): tested offline only. Not run:
-  - with a real tuner playing through coax, or against real signal trouble;
-  - a coax restart while Channels DVR plays its own tuner address (a one-channel test source played and recorded
-    60 s of it on Dec 26, signal figures included, without coax in the path; coax's own playlist was not used);
+- Antenna routing, signal and game order (Dec 26, 2026). Run on production Dec 27, one channel, from the server
+  itself: 50 s through Channels DVR from coax's own playlist with a coax restart partway, no gap; and through coax,
+  MPEG-2 to 1080p60 H.264, 42 s on the CPU (about three cores) with no gap, and 32 s on VAAPI (the log showed no
+  problem; the output was not checked). Not run:
+  - against real signal trouble, or on a real TV or phone;
+  - several antenna channels transcoding at once;
   - whether `signal.count` keeps rising with no lock (if not, a
     total loss gives no switch through the DVR; the frozen-engine path still applies), and its answer when all tuners
     are busy;
-  - the GPU paths, and a player across the switch.
+  - NVENC, and a player across the switch.
+- The GPU recheck (`app/engine/gpu.py`, Dec 27, 2026) was tested with a faked check only, not with a GPU that really
+  disappears. On the production server the GPU device belonged to root only until Dec 27, so everything transcoded
+  there before that ran on the CPU.
 - Antenna known limits:
   - a tuner stream that answers an HTTP error before video is never charged to Smart Standby, a channel that always
     fails that way included;

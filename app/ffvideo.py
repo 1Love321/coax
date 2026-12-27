@@ -1,50 +1,11 @@
-"""The ffmpeg video arguments for browser playback (app/watch.py): GPU detection, the ways to try and their filters."""
+"""The ffmpeg video arguments for browser playback (app/watch.py): the ways to try and their filters."""
 
-import os
-import subprocess
-import time
+from app.engine.gpu import RENDER_NODE
 
 SEGMENT = 4                 # seconds per segment
 
 
-HW_CACHE = "/tmp/hlsloop-hw.txt"   # the live engines' GPU detection, shared
-
-
-RENDER_NODE = "/dev/dri/renderD128"
-
-
 MODERN_VIDEO = {"h264", "avc1", "hevc", "h265"}
-
-
-def detect_hw(ff):
-    """"vaapi", "nvenc" or "cpu": the live engines' answer when they have one (cached an hour), else the same test."""
-    try:
-        if time.time() - os.path.getmtime(HW_CACHE) < 3600:
-            with open(HW_CACHE) as handle:
-                value = handle.read().strip()
-            if value in ("vaapi", "nvenc", "cpu"):
-                return value
-    except OSError:
-        pass
-    test = ["-f", "lavfi", "-i", "color=s=320x240:d=0.3", "-frames:v", "5", "-f", "null", "-"]
-    value = "cpu"
-    try:
-        if os.path.exists(RENDER_NODE) and subprocess.run(
-                [ff, "-hide_banner", "-loglevel", "error", "-vaapi_device", RENDER_NODE] + test[:4]
-                + ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi"] + test[4:],
-                capture_output=True, timeout=15).returncode == 0:
-            value = "vaapi"
-        elif subprocess.run([ff, "-hide_banner", "-loglevel", "error"] + test[:4] + ["-c:v", "h264_nvenc"] + test[4:],
-                            capture_output=True, timeout=15).returncode == 0:
-            value = "nvenc"
-    except (OSError, subprocess.SubprocessError):
-        pass
-    try:
-        with open(HW_CACHE, "w") as handle:
-            handle.write(value)
-    except OSError:
-        pass
-    return value
 
 
 def attempts(the_plan, hw):

@@ -100,6 +100,7 @@ app/
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
+    gpu.py           which encoder: VAAPI, NVENC or the CPU, and when to check again
     quality.py       quality limits: the steps under a limit, and Viewer, which picks one from the writes to the viewer
     fmtprobe.py      reads the provider's format (codecs, resolution, frame rate, bitrates) for the Status card
   guide/
@@ -388,7 +389,9 @@ threads). `hlsloop.py` is the recommended path.
   both engines). **Passthrough** (that is its name; do not rename it to "remux") is `-c copy -copyts`, no GPU.
   Transcoding: whole chain on the GPU (VAAPI `-hwaccel vaapi`, `deinterlace_vaapi`,
   `scale_vaapi`, `h264_vaapi`; NVIDIA CUDA decode, `bwdif_cuda`, `scale_cuda`, `h264_nvenc`), falling back to CPU
-  decode (`GPUDEC`) if GPU decode fails. Audio goes through `aslots.Feeder` (in `put()`): it rewrites the PMT so
+  decode (`GPUDEC`) if GPU decode fails. `gpu.py` finds the GPU, for both engines and `watch.py`: checked again every
+  15 minutes (when a stream starts) if there ever was one, else only when coax starts (`startup()` in `main`).
+  Audio goes through `aslots.Feeder` (in `put()`): it rewrites the PMT so
   the provider's audio tracks are replaced by fixed inputs, one per exact decoded format (`aslots.SLOTS`:
   AC-3 2.0/5.1/1.0/5.0, E-AC-3 2.0/5.1, AAC LC 2.0 48/44.1 kHz, 5.1, mono, HE-AAC 48/44.1, HE-AAC v2, MPEG audio
   2.0/mono, LATM, DTS 5.1; PIDs 0x1FC0+), cuts the chosen track into frames (`aframes.frame`) and sends each to
