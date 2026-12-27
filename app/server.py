@@ -1639,7 +1639,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/report", "h_report", "manager"),
         ("GET", r"/api/reports", "h_reports", "manager"),
         ("GET", r"/api/reports/([0-9a-f]{32})", "h_reports_get", "manager"),
-        ("DELETE", r"/api/reports/([0-9a-f]{32})", "h_reports_delete", "manager"),
+        ("DELETE", r"/api/reports/([0-9a-f]{32})", "h_reports_delete", "admin"),
     ]
     COMPILED = [(m, re.compile("^" + p + "$"), n, role[0] if role else None) for m, p, n, *role in ROUTES]
 

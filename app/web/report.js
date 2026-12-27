@@ -2,7 +2,7 @@
 // service, then a new GitHub issue. GitHub takes no file in a link, so the files are saved for the user to drag in.
 // Nothing is sent anywhere by coax itself. Clipboard and screen capture need https, which a LAN coax lacks.
 import { api } from "./api.js";
-import { $, esc, openModal, toast, toastError } from "./ui.js";
+import { $, can, esc, openModal, toast, toastError } from "./ui.js";
 
 const REPO = "https://github.com/keithah/coax/issues/new";
 const URL_MAX = 7000;   // GitHub refuses links past about 8,000 characters
@@ -178,7 +178,7 @@ export async function openReport(saved) {
     <label class="row" style="gap:8px;margin:8px 0"><input type="checkbox" class="check" id="rpLogOn" checked> Include log (cleaned; read it below and delete anything you like)</label>
     <textarea class="input mono small" id="rpLog" rows="10" wrap="off" style="width:100%">${esc(info.log)}</textarea>
     <p class="small" id="rpSaved" role="status"></p>`,
-    foot: `${saved ? `<button class="btn" data-discard>Discard report</button>` : ""}<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-send>Open GitHub issue</button>` });
+    foot: `${saved && can("admin") ? `<button class="btn" data-discard>Discard report</button>` : ""}<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-send>Open GitHub issue</button>` });
 
   $("#rpShotOn", m.el)?.addEventListener("change", (e) => { $("#rpShot", m.el).style.display = e.target.checked ? "block" : "none"; });
   $("#rpLogOn", m.el).addEventListener("change", (e) => { $("#rpLog", m.el).hidden = !e.target.checked; });
