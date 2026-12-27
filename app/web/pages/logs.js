@@ -60,7 +60,7 @@ function showView(which) {
 }
 
 const EVENT = { login: "Signed in", login_failed: "Failed sign-in", logout: "Signed out", change: "Change", watch: "Watch",
-  device_added: "Device added", device_revoked: "Device revoked", link_started: "Link started", link_approved: "Link approved", link_failed: "Wrong link code" };
+  device_added: "Device added", device_revoked: "Device revoked", link_started: "Link started", link_approved: "Link approved", link_failed: "Wrong link code", invite_accepted: "Invite accepted" };
 export function auditRow(r) {
   const from = r.host ? `${r.host} (${r.ip})` : r.ip;
   const what = r.event === "change" ? `${r.method} ${r.path} · ${r.status ?? "?"}`

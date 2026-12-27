@@ -1,6 +1,7 @@
 """The admin routes for invite links, and invites that end with their maker."""
 import json
 import os
+import threading
 import unittest
 from unittest import mock
 
@@ -12,7 +13,9 @@ PASSWORD = "s3cret-pass"
 BASE = "http://10.0.0.2:7780"
 
 
-class InvitesServerTests(ApiTestCase):
+class InviteCase(ApiTestCase):
+    """Two admins and a Base URL."""
+
     def setUp(self):
         super().setUp()
         self.users = self.app.users
@@ -32,6 +35,8 @@ class InvitesServerTests(ApiTestCase):
         self.assertEqual(status, 200, answer)
         return answer
 
+
+class InvitesServerTests(InviteCase):
     def test_an_admin_makes_lists_and_revokes_one(self):
         answer = self.invite()
         prefix = BASE + "/invite.html?code="
@@ -136,6 +141,111 @@ class InvitesServerTests(ApiTestCase):
         self.assertEqual(row["grants"]["lineups"], ["l1", "main"])   # an unknown id is dropped
         self.assertEqual(self.ask("DELETE", "/api/lineups/l1")[0], 200)
         self.assertEqual(self.app.invites.list()[0]["grants"]["lineups"], ["main"])
+
+
+class AcceptTests(InviteCase):
+    def code(self, **fields):
+        return self.invite(**fields)["link"].partition("?code=")[2]
+
+    def away(self, path, body):
+        with remote():
+            return self.request("POST", path, body)
+
+    def look(self, code):
+        return self.away("/api/invite/look", {"code": code})[:2]
+
+    def accept(self, code, name="Mia", password="a-long-pass"):
+        return self.away("/api/invite/accept", {"code": code, "name": name, "password": password})
+
+    ENDED = (404, {"error": "This invite has ended or was already used."})
+
+    def test_accepting_makes_an_ordinary_account_and_signs_in(self):
+        self.store.update(lambda cfg: cfg.update(lineups=[dict(cfg["lineups"][0], id="l1", name="One")]
+                                                 + cfg["lineups"]))
+        code = self.code(role="recorder", grants={"lineups": ["l1"]}, email="mia@example.com")
+        self.assertEqual(self.look(code), (200, {"name_hint": "Bo", "verify": False, "email_hint": ""}))
+        status, data, response = self.accept(code)
+        self.assertEqual((status, data), (200, {"next": "/welcome.html"}))
+        cookie = response.getheader("Set-Cookie")
+        self.assertIn(auth.COOKIE + "=", cookie)
+        self.assertIn("HttpOnly", cookie)
+        token = cookie.partition("=")[2].partition(";")[0]
+        mia = self.users.get("Mia")
+        self.assertEqual(self.app.sessions.user_for(token), self.users.id_of("Mia"))
+        self.assertEqual((mia["role"], mia["grants"]["lineups"], mia["email"]), ("recorder", ["l1"], "mia@example.com"))
+        self.assertEqual(self.users.login("Mia", "a-long-pass", lambda name: name), ("Mia", "Mia"))
+        self.assertEqual(self.look(code), self.ENDED)
+        self.assertEqual(self.accept(code, "Nia")[:2], self.ENDED)
+        with open(os.path.join(self.store.data_dir, "audit.jsonl")) as handle:
+            audit = handle.read()
+        self.assertIn("invite_accepted", audit)
+        self.assertNotIn(code, audit)
+        self.assertNotIn("a-long-pass", audit)
+        self.assertNotIn('"path": "/api/invite/', audit)
+
+    def test_a_taken_name_or_a_short_password_keeps_the_invite(self):
+        code = self.code()
+        for name, password, words in (("Keith", "a-long-pass", "already an account"), ("Mia", "short", "8 characters"),
+                                      ("", "a-long-pass", "1 to 64")):
+            status, data, response = self.accept(code, name, password)
+            self.assertEqual(status, 400, data)
+            self.assertIn(words, data["error"])
+            self.assertIsNone(response.getheader("Set-Cookie"))
+        self.assertIsNone(self.users.get("Mia"))
+        self.assertEqual(self.accept(code)[0], 200)
+
+    def test_a_wrong_code_counts_as_a_failed_sign_in(self):
+        code = self.code()
+        for _ in range(auth.FAIL_LIMIT + 1):   # a good one gives its try back
+            self.assertEqual(self.look(code)[0], 200)
+        for n in range(auth.FAIL_LIMIT):
+            call = self.look("wrong") if n % 2 else self.accept("wrong")[:2]
+            self.assertEqual(call, self.ENDED, n)
+        self.assertEqual(self.look("wrong")[0], 429)
+        self.assertEqual(self.accept(code)[0], 429)
+
+    def test_an_invite_of_a_demoted_admin_is_refused(self):
+        self.users.add("Max", PASSWORD)
+        for path in ("/api/invite/look", "/api/invite/accept"):
+            self.users.set_role("Max", "admin")
+            code = self.code(user="Max")
+            self.users.set_role("Max", "manager")   # not by the route, which would end the invite itself
+            status, data = self.away(path, {"code": code, "name": "Mia", "password": "a-long-pass"})[:2]
+            self.assertEqual((status, data), self.ENDED, path)
+            self.assertEqual(self.app.invites.list(), [])
+        self.assertIsNone(self.users.get("Mia"))
+
+    def test_the_default_users_invite_needs_an_admin_account_still(self):
+        status, answer, _ = self.request("POST", "/api/invites", {"grants": {"lineups": "all"}})
+        self.assertEqual(status, 200, answer)
+        self.users.delete("Ann")
+        self.users.delete("Keith")
+        code = answer["link"].partition("?code=")[2]
+        self.assertEqual(self.accept(code)[:2], self.ENDED)
+        self.assertEqual(self.app.invites.list(), [])
+        self.assertIsNone(self.users.get("Mia"))
+
+    def test_the_page_is_open_away_from_home_and_sends_no_referrer(self):
+        with remote():
+            for path in ("/invite.html?code=abc", "/invite.js"):
+                status, _, response = self.request("GET", path)
+                self.assertEqual(status, 200, path)
+            self.assertEqual(self.request("GET", "/invite.html")[2].getheader("Referrer-Policy"), "no-referrer")
+            self.assertIsNone(self.request("GET", "/login.html")[2].getheader("Referrer-Policy"))
+
+    def test_two_accepts_at_once_make_one_account(self):
+        code = self.code()
+        got = []
+        with remote():   # one patch around the threads: it is not safe to enter from each
+            threads = [threading.Thread(target=lambda n=n: got.append(self.request(
+                "POST", "/api/invite/accept", {"code": code, "name": "Mia%d" % n, "password": "a-long-pass"})[0]))
+                for n in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(sorted(got), [200, 404, 404, 404])
+        self.assertEqual(len([u for u in self.users.detail() if u["name"].startswith("Mia")]), 1)
 
 
 if __name__ == "__main__":

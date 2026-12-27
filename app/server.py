@@ -75,7 +75,8 @@ TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here mus
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
 # static files the owner put into the data folder's tv folder (_serve_page).
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
-              "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/")
+              "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/",
+              "/invite.html", "/invite.js", "/api/invite/look", "/api/invite/accept")
 # "/tv/" is in both: normpath drops the slash, so the folder's own address never begins with its prefix.
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/", "/tv/")
 # What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
@@ -97,7 +98,9 @@ DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= 
 DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/fairplay/warp/(" + renditions.NAME + ")"   # the same t=
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
-               "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve")
+               "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve",
+               "/api/invite/look", "/api/invite/accept")
+INVITE_ENDED = "This invite has ended or was already used."
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 MIME_TYPES = {
@@ -373,8 +376,8 @@ class App:
         """Config listener: a lineup made or gone (a save, a restore) leaves every user's grants, since its id is used
         again and a new lineup must not be theirs."""
         for lineup_id in {lu["id"] for lu in old.get("lineups") or []} ^ {lu["id"] for lu in new.get("lineups") or []}:
+            self.invites.drop_lineup(lineup_id)   # first: an accept in between must not copy it onto a new user
             self.users.drop_lineup(lineup_id)
-            self.invites.drop_lineup(lineup_id)
 
     @property
     def plex_account(self):
@@ -1424,6 +1427,8 @@ class Handler(BaseHTTPRequestHandler):
     ROUTES = [
         ("GET", r"/healthz", "h_healthz", "open"),
         ("POST", r"/api/auth/login", "h_auth_login", "open"),
+        ("POST", r"/api/invite/look", "h_invite_look", "open"),
+        ("POST", r"/api/invite/accept", "h_invite_accept", "open"),
         ("POST", r"/api/auth/logout", "h_auth_logout", "open"),
         ("GET", r"/api/auth/me", "h_auth_me", "open"),
         ("GET", r"/api/users", "h_users_list", "admin"),
@@ -2223,6 +2228,8 @@ class Handler(BaseHTTPRequestHandler):
                    "X-Content-Type-Options": "nosniff"}
         if ext == ".html":   # no other site may show a page of coax in a frame and have it clicked
             headers.update({"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"})
+        if own and relative == "invite.html":   # its address holds the invite's code
+            headers["Referrer-Policy"] = "no-referrer"
         if self.headers.get("If-None-Match") == etag:
             self.send_response(304)
             for key, value in headers.items():
@@ -2247,13 +2254,18 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ plain routes
     # -- sign-in, accounts, audit
-    def _login_body(self):
-        """The body of a password sign-in, counted as a failed one until _login gives it back."""
+    def _counted_body(self):
+        """The body of an open request that tries a secret, counted as a failed sign-in until the caller gives it
+        back."""
         # Counted before the body is read: an unauthenticated client trickling a near-16MB body
         # must hit the limit (and a small body cap) before any thread time is spent on it.
         if not self.app.fails.attempt(self.client_address[0]):   # checked and counted at once, before the slow check
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
-        body = self._body_object(limit=64 * 1024)
+        return self._body_object(limit=64 * 1024)
+
+    def _login_body(self):
+        """The body of a password sign-in, counted as a failed one until _login gives it back."""
+        body = self._counted_body()
         self._need_accounts()
         return body
 
@@ -2282,9 +2294,46 @@ class Handler(BaseHTTPRequestHandler):
     def h_auth_login(self):
         name, token = self._login(self._login_body(),
                                   lambda name: self.app.sessions.create(self.app.users.id_of(name)))
-        cookie = self._session_cookie(token)
-        body = json.dumps({"user": name}).encode("utf-8")
-        self._send_bytes(200, body, "application/json; charset=utf-8", {"Cache-Control": "no-store", "Set-Cookie": cookie})
+        self._send_signed_in({"user": name}, token)
+
+    def _send_signed_in(self, data, token):
+        self._send_bytes(200, json.dumps(data).encode("utf-8"), "application/json; charset=utf-8",
+                         {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
+
+    # -- accepting an invite
+    def h_invite_look(self):
+        code = self._counted_body().get("code")
+        self._need_accounts_file()   # unreadable accounts must not cost the invite its maker
+        row = self.app.invites.look(code)
+        if row is not None and not self._invite_open(row):
+            self.app.invites.revoke(row["id"])
+            row = None
+        if row is None:
+            raise not_found(INVITE_ENDED)
+        self.app.fails.refund(self.client_address[0])
+        return {"name_hint": row["name_hint"], "verify": False, "email_hint": ""}
+
+    def h_invite_accept(self):
+        body = self._counted_body()
+        self._need_accounts_file()
+
+        def use(row):   # under the invite's lock; no ValueError once the account is made, or the link works twice
+            if not self._invite_open(row):
+                return None
+            name = self.app.users.add(body.get("name"), body.get("password"), row["role"],
+                                      grants=row["grants"], email=row["email"])
+            return name, row["role"]
+        try:
+            made = self.app.invites.take(body.get("code"), use)
+        except ValueError as exc:
+            self.app.fails.refund(self.client_address[0])   # the code was good
+            raise bad_request(str(exc))
+        if made is None:
+            raise not_found(INVITE_ENDED)
+        self.app.fails.refund(self.client_address[0])
+        self.user, role = made
+        self._audit("invite_accepted", role=role)
+        self._send_signed_in({"next": "/welcome.html"}, self.app.sessions.create(self.app.users.id_of(self.user)))
 
     def h_auth_logout(self):
         token = self._cookie(authmod.COOKIE)
@@ -2446,7 +2495,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_invites_add(self):
         body = self._body_object()
         self._need_accounts_file()
-        if not any(u["role"] == "admin" and not u["default"] for u in self.app.users.detail()):
+        if not self._has_admin():
             raise bad_request("Make an admin account first.")
         base, home_only = self._invite_base()
         if not base:   # before the invite: its link is shown this once
@@ -2476,6 +2525,12 @@ class Handler(BaseHTTPRequestHandler):
         """Whether whoever made this invite may still invite: the default user, or an admin who is not blocked."""
         maker = self.app.users.get(row["made_by"])
         return bool(maker and (maker["default"] or (maker["role"] == "admin" and not maker["blocked"])))
+
+    def _has_admin(self):
+        return any(u["role"] == "admin" and not u["default"] for u in self.app.users.detail())
+
+    def _invite_open(self, row):
+        return self._has_admin() and self._invite_maker_ok(row)
 
     def h_devices_list(self):
         """Every device for an admin, else the caller's. ?user= asks for one user's, with each profile's name."""
