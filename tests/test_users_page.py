@@ -177,6 +177,14 @@ return [foot.includes('data-act="save"'), sent];""" % (mode, mode, channel, json
                                                       theirs), accounts=(HOME, dana))
                 self.assertEqual(got, [False, []])
 
+    def test_a_role_save_claims_a_sign_out_only_when_there_is_one(self):
+        got = self.run_js("""await mount(page); const said = []; toast = (title, text) => said.push(text);
+for (const id of ["u_0", "u_2"]) { await openRow(id);
+  page.onchange({ target: target(id, { d: "role" }, { value: "recorder" }) });
+  await page.onclick({ target: target(id, { act: "save", f: "save" }) }); await settle(); }
+return said;""")
+        self.assertEqual(got, ["", "Dana is signed out everywhere."])
+
     def test_a_poll_does_not_close_an_open_row_or_drop_an_unsaved_edit(self):
         got = self.run_js("""await mount(page); await openRow("u_2");
 const before = sec("u_2", "account");

@@ -425,7 +425,7 @@ async function save(u, btn) {
     });
     clearSaved(drafts[u.id], sent, own);   // what needed no request too: it would go stale
     for (const pid in sent.profiles) settleProfile(pid);
-    toast("Saved", "role" in user ? `${user.name || u.name} is signed out everywhere.` : "", "ok");
+    toast("Saved", "role" in user && !u.default ? `${user.name || u.name} is signed out everywhere.` : "", "ok");
   } catch (e) { toastError("Could not save", e); }
   invalidate("lineups");
   load();
