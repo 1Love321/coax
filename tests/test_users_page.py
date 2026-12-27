@@ -63,7 +63,7 @@ openModal = ({ title, body }) => { const listeners = {}, parts = {};
   modals.push(m); return m; };
 confirmDialog = async () => true;
 await mount(page); await settle();
-const hit = (m, dataset) => { const t = { dataset };
+const hit = (m, dataset) => { const t = { dataset, classList: { add() {}, remove() {} } };
   t.closest = (s) => (Object.keys(dataset).some((k) => s.includes(`[data-${k}`)) ? t : null);
   return m.listeners.click({ target: t }); };
 const change = (m, sel, more) => m.listeners.change({ target: { dataset: {}, ...more, matches: (s) => s === sel } });
@@ -76,6 +76,8 @@ const list = () => page.querySelector("#uInvites");
 WAITING = {"id": "0123456789ab", "name_hint": "", "email": "", "role": "recorder", "grants": {}, "made_by": "u_1",
            "created": 1800000000, "expires": 1800604800}
 LINK = "https://tv.example.com/invite.html?code=" + "x" * 43
+MAIL = {"host": "mail.example.com", "sender": "coax@example.com", "tested": "abc", "verify_invites": False}
+MAILABLE = dict(WAITING, name_hint="Bo", email="bo@example.com")
 
 PICKER = r"""await mount(page);
 const listeners = {}, parts = {}, el = { addEventListener(t, fn) { listeners[t] = fn; }, querySelector: (s) => (parts[s] ||= {}) };
@@ -88,7 +90,7 @@ const done = () => parts["[data-ok]"].onclick();
 
 @unittest.skipUnless(NODE, "node is not installed")
 class UsersPageTests(unittest.TestCase):
-    def run_js(self, body, accounts=(HOME, KEITH, DANA), signin=False, invites=(), home_only=False):
+    def run_js(self, body, accounts=(HOME, KEITH, DANA), signin=False, invites=(), home_only=False, mail=None):
         # A fake fetch behind the real api.js, so what is sent is what the server would get.
         script = FAKE + r"""
 const SERVER = %s, sent = [];
@@ -99,7 +101,8 @@ globalThis.fetch = async (url, opt = {}) => {
   if (method !== "GET") sent.push([method, path, opt.body ? JSON.parse(opt.body) : null]);
   if (path.startsWith("/api/invites")) {
     let status = 200, got = { invites: SERVER.invites };
-    if (method === "POST" && SERVER.refuse) { status = 409; got = { error: SERVER.refuse }; }
+    if (path.endsWith("/email")) { if (SERVER.refuse) { status = 400; got = { error: SERVER.refuse }; } }
+    else if (method === "POST" && SERVER.refuse) { status = 409; got = { error: SERVER.refuse }; }
     else if (method === "POST") { const invite = { ...JSON.parse(opt.body), id: "ffffffffffff", made_by: "u_1", expires: 1800604800 };
       SERVER.invites = [...SERVER.invites, invite]; got = { invite, link: SERVER.link, home_only: SERVER.home_only, invites: SERVER.invites }; }
     else if (method === "DELETE") { SERVER.invites = SERVER.invites.filter((i) => !path.endsWith(i.id)); got = { invites: SERVER.invites }; }
@@ -107,7 +110,7 @@ globalThis.fetch = async (url, opt = {}) => {
   }
   const body = path === "/api/users" ? { accounts: SERVER.accounts, users: SERVER.accounts.filter((u) => !u.default).map((u) => u.name) }
     : path === "/api/lineups" ? { lineups: SERVER.lineups } : path === "/api/channels" ? { channels: SERVER.channels }
-    : path === "/api/config" ? { access: { require_signin_at_home: SERVER.signin } }
+    : path === "/api/config" ? { access: { require_signin_at_home: SERVER.signin }, mail: SERVER.mail || undefined }
     : path.startsWith("/api/devices") ? { devices: SERVER.devices } : {};
   return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 };
@@ -128,7 +131,7 @@ const target = (id, dataset, more = {}) => {
 const openRow = async (id) => { await page.onclick({ target: target(id, { open: "" }) }); await settle(); };
 (async () => { const out = await (async () => { %s })(); console.log(JSON.stringify(out)); process.exit(0); })();
 """ % (json.dumps({"accounts": list(accounts), "lineups": LINEUPS, "channels": CHANNELS, "signin": signin, "devices": [],
-                   "invites": list(invites), "home_only": home_only, "link": LINK}),
+                   "invites": list(invites), "home_only": home_only, "link": LINK, "mail": mail}),
        plain(read("ui.js")).replace("const toastError", "let toastError"), plain(read("api.js")), plain(read("pages", "users.js")), body)
         out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
         if out.returncode:
@@ -244,6 +247,52 @@ const find = m.el.querySelector; m.el.querySelector = (s) => (s === "[data-acces
 modals.at(-1).parts["[data-ok]"].onclick();
 return sent.length;""")
         self.assertEqual(got, 1)
+
+    def test_email_it_replaces_the_shown_link(self):
+        shown, after, sent = self.run_js(INVITE + """const m = await openInvite(); fill(m, "Bo", "bo@example.com", "viewer"); await create(m);
+const body = m.el.querySelector(".modal-body"), shown = body.innerHTML; sent.length = 0;
+await hit(m, { mail: "" }); await settle(); await create(m);
+return [shown, body.innerHTML, sent];""", mail=MAIL)
+        self.assertIn("data-mail", shown)
+        self.assertIn("x" * 43, shown)
+        self.assertEqual(sent, [["POST", "/api/invites/ffffffffffff/email", {}]])
+        self.assertIn("Mailed to bo@example.com", after)
+        for gone in ("x" * 43, "data-copy", "data-mail", "Copy it now"):
+            self.assertNotIn(gone, after)
+
+    def test_email_it_needs_mail_that_is_ready_and_an_address(self):
+        for mail, email in ((None, "bo@example.com"), (dict(MAIL, tested=""), "bo@example.com"), (MAIL, "")):
+            shown, rows = self.run_js(INVITE + """const m = await openInvite(); fill(m, "Bo", %s, "viewer"); await create(m);
+return [m.el.querySelector(".modal-body").innerHTML, list().innerHTML];""" % json.dumps(email), mail=mail)
+            self.assertIn("invLink", shown)
+            self.assertNotIn("data-mail", shown, (mail, email))
+            self.assertNotIn('data-act="mail"', rows, (mail, email))
+
+    def test_a_failed_email_it_keeps_the_link_and_says_why(self):
+        said, body = self.run_js(INVITE + """const m = await openInvite(); fill(m, "Bo", "bo@example.com", "viewer"); await create(m);
+SERVER.refuse = "Could not connect to the mail server.";
+await hit(m, { mail: "" }); await settle();
+return [m.parts["[data-err]"].textContent, m.el.querySelector(".modal-body").innerHTML];""", mail=MAIL)
+        self.assertEqual(said, "Could not connect to the mail server.")
+        self.assertIn("x" * 43, body)
+
+    def test_email_it_on_a_waiting_row(self):
+        rows, asked, sent = self.run_js(INVITE + """let asked; confirmDialog = async (o) => { asked = o.message; return true; };
+await mount(page); await settle(); const rows = list().innerHTML;
+await page.onclick({ target: target(null, { act: "mail", invite: "0123456789ab" }) }); await settle();
+return [rows, asked, sent];""", invites=[MAILABLE], mail=MAIL)
+        self.assertIn('data-act="mail"', rows)
+        self.assertIn("bo@example.com", asked)
+        self.assertIn("stops working", asked)
+        self.assertEqual(sent, [["POST", "/api/invites/0123456789ab/email", {}]])
+
+    def test_the_email_is_required_while_verification_is_on(self):
+        for verify, label in ((True, ">Email</label>"), (False, ">Email (optional)</label>")):
+            body, said, sent = self.run_js(INVITE + """const m = await openInvite(); fill(m, "Bo", "", "viewer"); await create(m);
+return [m.body, m.parts["[data-err]"]?.textContent || "", sent];""", mail=dict(MAIL, verify_invites=verify))
+            self.assertIn(label, body)
+            self.assertEqual(said, "Add their email address: email verification is on." if verify else "")
+            self.assertEqual(len(sent), 0 if verify else 1)
 
     def test_lists_the_default_user_first(self):
         got = self.run_js("""await mount(page);

@@ -76,7 +76,8 @@ TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here mus
 # static files the owner put into the data folder's tv folder (_serve_page).
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
               "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/",
-              "/invite.html", "/invite.js", "/api/invite/look", "/api/invite/accept")
+              "/invite.html", "/invite.js", "/api/invite/look", "/api/invite/code",
+              "/api/invite/accept")
 # "/tv/" is in both: normpath drops the slash, so the folder's own address never begins with its prefix.
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/", "/tv/")
 # What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
@@ -99,7 +100,7 @@ DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/fairplay/warp/(" + renditions.NAME + "
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
                "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve",
-               "/api/invite/look", "/api/invite/accept")
+               "/api/invite/look", "/api/invite/code", "/api/invite/accept")
 INVITE_ENDED = "This invite has ended or was already used."
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -1429,6 +1430,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/healthz", "h_healthz", "open"),
         ("POST", r"/api/auth/login", "h_auth_login", "open"),
         ("POST", r"/api/invite/look", "h_invite_look", "open"),
+        ("POST", r"/api/invite/code", "h_invite_code", "open"),
         ("POST", r"/api/invite/accept", "h_invite_accept", "open"),
         ("POST", r"/api/auth/logout", "h_auth_logout", "open"),
         ("GET", r"/api/auth/me", "h_auth_me", "open"),
@@ -1447,6 +1449,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/invites", "h_invites_list", "admin"),
         ("POST", r"/api/invites", "h_invites_add", "admin"),
         ("DELETE", r"/api/invites/([0-9a-f]{12})", "h_invites_revoke", "admin"),
+        ("POST", r"/api/invites/([0-9a-f]{12})/email", "h_invites_email", "admin"),
         ("GET", r"/api/devices", "h_devices_list", "viewer"),
         ("PUT", r"/api/devices/([A-Za-z0-9]+)", "h_devices_rename", "viewer"),
         ("DELETE", r"/api/devices/([A-Za-z0-9]+)", "h_devices_revoke", "viewer"),   # its own; an admin any
@@ -2319,7 +2322,8 @@ class Handler(BaseHTTPRequestHandler):
                          {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
 
     # -- accepting an invite
-    def h_invite_look(self):
+    def _counted_invite(self):
+        """The open invite of the body's code, its counted try given back; else a 404 that stays counted."""
         code = self._counted_body().get("code")
         self._need_accounts_file()   # unreadable accounts must not cost the invite its maker
         row = self.app.invites.look(code)
@@ -2329,20 +2333,53 @@ class Handler(BaseHTTPRequestHandler):
         if row is None:
             raise not_found(INVITE_ENDED)
         self.app.fails.refund(self.client_address[0])
-        return {"name_hint": row["name_hint"], "verify": False, "email_hint": ""}
+        return row
+
+    def _needs_code(self, row):
+        """Whether or not mail works right now: broken mail refuses the accept, it does not skip the check."""
+        return bool(row["email"] and self.app.store.get()["mail"]["verify_invites"])
+
+    def h_invite_look(self):
+        row = self._counted_invite()
+        verify = self._needs_code(row)
+        hint = row["email"][0] + "***@" + row["email"].rpartition("@")[2] if verify else ""
+        return {"name_hint": row["name_hint"], "verify": verify, "email_hint": hint}
+
+    def h_invite_code(self):
+        row = self._counted_invite()
+        if not self._needs_code(row):
+            raise bad_request("This invite needs no code.")
+        mail = lazy("app.mail")
+        block = dict(self.app.store.get()["mail"])
+        if not mail.ready(block):
+            raise bad_request("Email is not working on this server. Ask the person who invited you.")
+        code = self._users_call(self.app.invites.email_code, row["id"])
+        try:
+            mail.send(block, row["email"], "Your coax code",
+                      "Your code to accept the coax invite is %s. It works for 10 minutes." % code)
+        except mail.MailError as exc:
+            log.warning("invite code mail: %s", exc)
+            raise bad_request(str(exc))
+        return {}
 
     def h_invite_accept(self):
         body = self._counted_body()
         self._need_accounts_file()
 
+        verify = self.app.store.get()["mail"]["verify_invites"]   # read before the invite's lock is taken
+
         def use(row):   # under the invite's lock; no ValueError once the account is made, or the link works twice
             if not self._invite_open(row):
                 return None
+            if verify and row["email"] and not self.app.invites.check_email_code(row["id"], body.get("email_code")):
+                raise invitesmod.WrongCode
             name = self.app.users.add(body.get("name"), body.get("password"), row["role"],
                                       grants=row["grants"], email=row["email"])
             return name, row["role"]
         try:
             made = self.app.invites.take(body.get("code"), use)
+        except invitesmod.WrongCode:
+            raise ApiError(403, "That code is wrong.")   # stays counted with the failed sign-ins
         except ValueError as exc:
             self.app.fails.refund(self.client_address[0])   # the code was good
             raise bad_request(str(exc))
@@ -2515,6 +2552,8 @@ class Handler(BaseHTTPRequestHandler):
         self._need_accounts_file()
         if not self._has_admin():
             raise bad_request("Make an admin account first.")
+        if self.app.store.get()["mail"]["verify_invites"] and not str(body.get("email") or "").strip():
+            raise bad_request("Add their email address: email verification is on.")
         base, home_only = self._invite_base()
         if not base:   # before the invite: its link is shown this once
             raise ApiError(409, "Set the Base URL in coax Settings first")
@@ -2530,6 +2569,33 @@ class Handler(BaseHTTPRequestHandler):
     def h_invites_revoke(self, invite_id):
         if not self.app.invites.revoke(invite_id):
             raise not_found("There is no such invite.")
+        return self.h_invites_list()
+
+    def h_invites_email(self, invite_id):
+        """Mails the invite's link. A new one: the old code is not stored, and it works until the mail has gone."""
+        row = next((r for r in self.app.invites.list() if r["id"] == invite_id), None)
+        if row is None:
+            raise not_found("There is no such invite.")
+        if not row["email"]:
+            raise bad_request("That invite has no email address.")
+        mail = lazy("app.mail")
+        block = dict(self.app.store.get()["mail"])
+        if not mail.ready(block):
+            raise bad_request("Set up mail in Settings > Access and send a test first.")
+        base = self._invite_base()[0]
+        if not base:
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+
+        def send(invite, code):
+            mail.send(block, invite["email"], "Your coax invite",
+                      "Open this link to make your coax account: %s/invite.html?code=%s" % (base, code))
+        try:
+            self.app.invites.recode(invite_id, send)
+        except mail.MailError as exc:
+            log.warning("invite mail: %s", exc)
+            raise bad_request(str(exc))
+        except ValueError as exc:   # used or revoked while the mail went out
+            raise not_found(str(exc))
         return self.h_invites_list()
 
     def _invite_base(self):

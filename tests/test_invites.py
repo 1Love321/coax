@@ -4,6 +4,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from app.invites import Invites
 
@@ -139,6 +140,52 @@ class InvitesTest(unittest.TestCase):
         self.assertEqual(self.inv.drop_maker("u_1"), 1)
         self.assertIsNone(self.inv.look(a))
         self.assertIsNotNone(self.inv.look(b))
+
+
+class EmailCodeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.inv = Invites(tmp.name)
+
+    def wrong(self, code):
+        return "%06d" % ((int(code) + 1) % 1000000)
+
+    def test_a_code_is_six_digits_and_good_for_ten_minutes(self):
+        code = self.inv.email_code("a", now=1000)
+        self.assertRegex(code, r"^[0-9]{6}$")
+        self.assertTrue(self.inv.check_email_code("a", code, now=1599))
+        self.assertTrue(self.inv.check_email_code("a", code, now=1599))   # a taken name asks again
+        self.assertFalse(self.inv.check_email_code("a", code, now=1600))
+        self.assertFalse(self.inv.check_email_code("b", code, now=1000))
+
+    def test_a_new_code_replaces_the_last(self):
+        first = self.inv.email_code("a", now=1000)
+        with mock.patch("secrets.randbelow", return_value=(int(first) + 1) % 1000000):
+            second = self.inv.email_code("a", now=1001)
+        self.assertFalse(self.inv.check_email_code("a", first, now=1003))
+        self.assertTrue(self.inv.check_email_code("a", second, now=1003))
+
+    def test_five_wrong_tries_end_it(self):
+        code = self.inv.email_code("a", now=1000)
+        for _ in range(5):
+            self.assertFalse(self.inv.check_email_code("a", self.wrong(code), now=1000))
+        self.assertFalse(self.inv.check_email_code("a", code, now=1000))
+
+    def test_what_is_not_a_code_is_wrong_not_an_error(self):
+        code = self.inv.email_code("a", now=1000)
+        for bad in (None, 5, "\u00e9", "\ud800"):
+            self.assertFalse(self.inv.check_email_code("a", bad, now=1000), repr(bad))
+        self.assertTrue(self.inv.check_email_code("a", code, now=1000))
+
+    def test_three_codes_an_hour(self):
+        for at in (1000, 1001, 1002):
+            code = self.inv.email_code("a", now=at)
+        with self.assertRaisesRegex(ValueError, "Too many codes were sent. Try again in an hour."):
+            self.inv.email_code("a", now=1003)
+        self.assertTrue(self.inv.check_email_code("a", code, now=1003))   # the refusal costs nothing
+        self.inv.email_code("b", now=1003)
+        self.inv.email_code("a", now=1000 + 3600)
 
 
 if __name__ == "__main__":

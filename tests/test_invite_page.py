@@ -8,7 +8,7 @@ from tests.test_lineupview_page import NODE, plain, read
 # The page's elements are those invite.html names, each made when first asked for.
 FAKE = r"""
 const els = {}, sent = [];
-const el = (id) => (els[id] ||= { id, hidden: id === "inviteForm" || id === "inviteError", value: "", textContent: "",
+const el = (id) => (els[id] ||= { id, hidden: ["inviteForm", "inviteError", "inviteVerify", "inviteSent"].includes(id), value: "", textContent: "",
   disabled: false, listeners: {}, addEventListener(t, fn) { this.listeners[t] = fn; }, focus() {}, select() {} });
 globalThis.document = { getElementById: el };
 let replaced, went;
@@ -29,8 +29,9 @@ LOOK = [200, {"name_hint": "Bo", "verify": False, "email_hint": ""}]
 
 @unittest.skipUnless(NODE, "node is not installed")
 class InvitePageTests(unittest.TestCase):
-    def run_js(self, body, look=LOOK, accept=(200, {"next": "/welcome.html"}), search="?code=abc123", state=None):
-        answers = {"/api/invite/look": look, "/api/invite/accept": accept}
+    def run_js(self, body, look=LOOK, accept=(200, {"next": "/welcome.html"}), search="?code=abc123", state=None,
+               send=(200, {})):
+        answers = {"/api/invite/look": look, "/api/invite/accept": accept, "/api/invite/code": send}
         script = "const ANSWERS = %s, SEARCH = %s, STATE = %s;\n%s\n%s\n(async () => { await settle(); %s })();" % (
             json.dumps(answers), json.dumps(search), json.dumps(state), FAKE, plain(read("invite.js")), body)
         out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
@@ -71,6 +72,29 @@ console.log(JSON.stringify({ name, first, replaced, sent, went }));""")
         got = self.run_js("await submit(); console.log(JSON.stringify(seen()));", accept=[404, {"error": "Ended."}])
         self.assertEqual(got, {"form": False, "error": "Ended."})
 
+
+    VERIFY = [200, {"name_hint": "Bo", "verify": True, "email_hint": "m***@example.com"}]
+    CLICK = 'await el("inviteSend").listeners.click(); await settle();'
+
+    def test_verification_shows_the_masked_address_and_sends_the_code_with_accept(self):
+        got = self.run_js("""const first = [!el("inviteVerify").hidden, el("inviteSend").textContent, !el("inviteSent").hidden];
+%s const after = [!el("inviteSent").hidden, el("inviteSend").disabled];
+el("invitePass").value = "a-long-pass"; el("inviteCode").value = " 123456 "; await submit();
+console.log(JSON.stringify({ first, after, sent: sent.slice(1), went }));""" % self.CLICK, look=self.VERIFY)
+        self.assertEqual(got, {"first": [True, "Send code to m***@example.com", False], "after": [True, False],
+                               "went": "/welcome.html", "sent": [
+                                   ["/api/invite/code", "POST", {"code": "abc123"}],
+                                   ["/api/invite/accept", "POST", {"code": "abc123", "name": "Bo",
+                                                                   "password": "a-long-pass", "email_code": "123456"}]]})
+
+    def test_a_code_that_cannot_be_sent_shows_why(self):
+        got = self.run_js(self.CLICK + """
+console.log(JSON.stringify([seen(), el("inviteSent").hidden, el("inviteSend").disabled]));""",
+                          look=self.VERIFY, send=[400, {"error": "Email is not working."}])
+        self.assertEqual(got, [{"form": True, "error": "Email is not working."}, True, False])
+
+    def test_without_verification_there_is_no_code_field(self):
+        self.assertEqual(self.run_js('console.log(JSON.stringify(el("inviteVerify").hidden));'), True)
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@
 Not in backups: a restore must not bring back a revoked link.
 """
 import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -13,6 +14,13 @@ from app import auth
 
 INVITE_DAYS = 7
 MAX_INVITES = 50
+CODE_SECONDS = 600   # a mailed six-digit code
+CODE_TRIES = 5
+CODE_SENDS = 3   # in an hour, per invite
+
+
+class WrongCode(ValueError):
+    """The mailed code is not right. A ValueError, so take() keeps the invite."""
 
 
 def _key(code):
@@ -23,6 +31,32 @@ class Invites:
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "invites.json")
         self.lock = threading.Lock()
+        self.codes = {}   # invite id -> the mailed code; only in memory
+        self.codes_lock = threading.Lock()   # its own: check_email_code runs inside take(), which holds lock
+
+    def email_code(self, invite_id, now=None):
+        """A new six-digit code, replacing the last. It counts toward the hour whether or not the mail goes."""
+        now = time.time() if now is None else now
+        with self.codes_lock:
+            held = self.codes.get(invite_id)
+            sent = [t for t in (held["sent"] if held else []) if now - t < 3600]
+            if len(sent) >= CODE_SENDS:
+                raise ValueError("Too many codes were sent. Try again in an hour.")
+            code = "%06d" % secrets.randbelow(10 ** 6)
+            self.codes[invite_id] = {"code": code, "until": now + CODE_SECONDS, "wrong": 0, "sent": sent + [now]}
+        return code
+
+    def check_email_code(self, invite_id, code, now=None):
+        """Only wrong tries count: a right code stays good when the name or password is then refused."""
+        now = time.time() if now is None else now
+        with self.codes_lock:
+            held = self.codes.get(invite_id)
+            if not held or now >= held["until"] or held["wrong"] >= CODE_TRIES:
+                return False
+            if isinstance(code, str) and hmac.compare_digest(code.encode("utf-8", "replace"), held["code"].encode()):
+                return True
+            held["wrong"] += 1
+        return False
 
     def _rows(self, now):
         """{key: row} without the expired ones, and whether any was dropped. Call under the lock."""

@@ -210,6 +210,7 @@ export const api = {
   invites: () => get("/api/invites"),
   addInvite: (fields) => post("/api/invites", fields),
   deleteInvite: (id) => del(`/api/invites/${encodeURIComponent(id)}`),
+  emailInvite: (id) => post(`/api/invites/${encodeURIComponent(id)}/email`, {}, { timeout: 90000 }),   // as testMail
   audit: (limit = 500) => get(`/api/audit?limit=${limit}`),
   tunnel: () => get("/api/tunnel"),
   saveTunnel: (body) => put("/api/tunnel", body),

@@ -1,11 +1,13 @@
 """The admin routes for invite links, and invites that end with their maker."""
 import json
+import logging
 import os
+import re
 import threading
 import unittest
 from unittest import mock
 
-from app import auth
+from app import auth, mail
 from tests.test_auth_server import remote
 from tests.test_server_api import ApiTestCase
 
@@ -246,6 +248,150 @@ class AcceptTests(InviteCase):
                 thread.join()
         self.assertEqual(sorted(got), [200, 404, 404, 404])
         self.assertEqual(len([u for u in self.users.detail() if u["name"].startswith("Mia")]), 1)
+
+
+class VerifyTests(InviteCase):
+    """Email verification and mailing the link. mail.send is a recording fake: nothing leaves the machine."""
+
+    WRONG = (403, {"error": "That code is wrong."})
+    BROKEN = (400, {"error": "Email is not working on this server. Ask the person who invited you."})
+
+    def setUp(self):
+        super().setUp()
+        self.sent, self.fail = [], None
+
+        def send(cfg, to, subject, body, timeout=15):
+            if self.fail:
+                raise mail.MailError(self.fail)
+            self.sent.append((to, subject, body))
+        patcher = mock.patch.object(mail, "send", send)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.set_mail()
+
+    def set_mail(self, verify=True, tested=True):
+        block = {"host": "mail.example.com", "port": 587, "user": "", "password": "", "sender": "coax@example.com"}
+        self.store.update(lambda cfg: cfg["mail"].update(block, verify_invites=verify,
+                                                         tested=mail.digest(block) if tested else ""))
+
+    def away(self, path, body):
+        with remote():
+            return self.request("POST", path, body)[:2]
+
+    def made(self, email="mia@example.com"):
+        answer = self.invite(email=email)
+        return answer["invite"]["id"], answer["link"].partition("?code=")[2]
+
+    def accept(self, code, name="Mia", **more):
+        return self.away("/api/invite/accept", dict({"code": code, "name": name, "password": "a-long-pass"}, **more))
+
+    def mailed_code(self, code):
+        self.assertEqual(self.away("/api/invite/code", {"code": code}), (200, {}))
+        return re.search(r"[0-9]{6}", self.sent[-1][2]).group()
+
+    def logged(self):
+        with open(os.path.join(self.store.data_dir, "audit.jsonl")) as handle:
+            return handle.read()
+
+    def test_a_new_invite_needs_an_address_while_verification_is_on(self):
+        for email in ("", "  ", None):
+            status, answer = self.ask("POST", "/api/invites", {"email": email, "grants": {"lineups": "all"}})
+            self.assertEqual((status, answer), (400, {"error": "Add their email address: email verification is on."}))
+        self.assertEqual(self.app.invites.list(), [])
+
+    def test_accepting_takes_the_mailed_code(self):
+        with self.assertLogs(level="DEBUG") as logs:
+            logging.getLogger().debug("start")
+            _, code = self.made()
+            self.assertEqual(self.away("/api/invite/look", {"code": code}),
+                             (200, {"name_hint": "Bo", "verify": True, "email_hint": "m***@example.com"}))
+            digits = self.mailed_code(code)
+            self.assertEqual(self.sent[-1][:2], ("mia@example.com", "Your coax code"))
+            wrong = "%06d" % ((int(digits) + 1) % 1000000)
+            for more in ({}, {"email_code": wrong}, {"email_code": 5}, {"email_code": "\u00e9"}):
+                self.assertEqual(self.accept(code, **more), self.WRONG, more)
+            status, answer = self.accept(code, "Keith", email_code=digits)   # a taken name keeps the code good
+            self.assertEqual(status, 400, answer)
+            self.assertIsNone(self.users.get("Mia"))
+            self.assertEqual(self.accept(code, email_code=digits), (200, {"next": "/welcome.html"}))
+        for secret in (digits, code, "mia@example.com"):
+            self.assertNotIn(secret, self.logged())
+            self.assertNotIn(secret, "\n".join(logs.output))
+        self.assertNotIn('"path": "/api/invite/', self.logged())
+
+    def test_a_wrong_email_code_counts_as_a_failed_sign_in(self):
+        _, code = self.made()
+        for _ in range(auth.FAIL_LIMIT):
+            self.assertEqual(self.accept(code, email_code="x"), self.WRONG)
+        self.assertEqual(self.accept(code, email_code="x")[0], 429)
+
+    def test_an_invite_without_an_address_needs_no_code(self):
+        self.set_mail(verify=False)
+        _, code = self.made(email="")
+        self.set_mail()
+        self.assertEqual(self.away("/api/invite/look", {"code": code})[1]["verify"], False)
+        self.assertEqual(self.away("/api/invite/code", {"code": code})[0], 400)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.accept(code)[0], 200)
+
+    def test_verification_off_asks_for_nothing(self):
+        self.set_mail(verify=False)
+        _, code = self.made()
+        self.assertEqual(self.away("/api/invite/code", {"code": code})[0], 400)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.accept(code)[0], 200)
+
+    def test_mail_that_stops_working_fails_closed(self):
+        _, code = self.made()
+        self.set_mail(tested=False)
+        self.assertEqual(self.away("/api/invite/look", {"code": code})[1]["verify"], True)
+        self.assertEqual(self.away("/api/invite/code", {"code": code}), self.BROKEN)
+        self.assertEqual(self.accept(code), self.WRONG)
+        self.assertEqual(self.sent, [])
+        self.set_mail()   # the refusals cost none of the three sends
+        for _ in range(3):
+            self.mailed_code(code)
+
+    def test_a_failed_send_says_why_and_counts_toward_three(self):
+        _, code = self.made()
+        self.fail = "Could not connect to the mail server."
+        for _ in range(3):
+            self.assertEqual(self.away("/api/invite/code", {"code": code}), (400, {"error": self.fail}))
+        self.assertEqual(self.away("/api/invite/code", {"code": code}),
+                         (400, {"error": "Too many codes were sent. Try again in an hour."}))
+
+    def test_no_code_for_an_ended_invite(self):
+        self.assertEqual(self.away("/api/invite/code", {"code": "nope"}),
+                         (404, {"error": "This invite has ended or was already used."}))
+        self.assertEqual(self.sent, [])
+
+    def test_mailing_the_link_replaces_it(self):
+        invite_id, old = self.made()
+        status, answer = self.ask("POST", "/api/invites/%s/email" % invite_id, {})
+        self.assertEqual((status, list(answer), [r["id"] for r in answer["invites"]]), (200, ["invites"], [invite_id]))
+        (to, subject, body), = self.sent
+        self.assertEqual((to, subject), ("mia@example.com", "Your coax invite"))
+        new = re.search(re.escape(BASE) + r"/invite\.html\?code=(\S+)", body).group(1)
+        self.assertEqual(self.away("/api/invite/look", {"code": old})[0], 404)
+        self.assertEqual(self.away("/api/invite/look", {"code": new})[0], 200)
+        self.assertNotIn(new, self.logged())
+
+    def test_a_failed_send_keeps_the_old_link(self):
+        invite_id, old = self.made()
+        self.fail = "Could not connect to the mail server."
+        self.assertEqual(self.ask("POST", "/api/invites/%s/email" % invite_id, {}), (400, {"error": self.fail}))
+        self.assertEqual(self.away("/api/invite/look", {"code": old})[0], 200)
+
+    def test_what_cannot_be_mailed(self):
+        path = "/api/invites/%s/email"
+        self.assertEqual(self.ask("POST", path % "0123456789ab", {})[0], 404)
+        self.set_mail(verify=False)
+        bare, _ = self.made(email="")
+        self.assertEqual(self.ask("POST", path % bare, {}), (400, {"error": "That invite has no email address."}))
+        invite_id, _ = self.made()
+        self.set_mail(tested=False)
+        self.assertEqual(self.ask("POST", path % invite_id, {})[0], 400)
+        self.assertEqual(self.sent, [])
 
 
 if __name__ == "__main__":

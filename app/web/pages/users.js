@@ -11,6 +11,7 @@ const NO_MAIN_PIN = "The main profile has no PIN, so anyone on this account can 
 
 let root, timer, loadGen = 0;
 let data = { accounts: [], users: [] }, lineups = [], channels = [], signinHome = false;
+let mail = { ready: false, verify: false };   // from the settings an admin reads
 let open = new Set(), drafts = {}, devices = {}, deviceGen = {}, inviteGen = 0, inviteModal;
 
 // ---------- What a row says ----------
@@ -321,7 +322,7 @@ async function load() {
 }
 
 // ---------- Waiting invites ----------
-export function invitesHtml(rows, accounts) {
+export function invitesHtml(rows, accounts, mailReady = false) {
   if (!rows.length) return "";
   return `<div class="card card-pad stack" style="gap:10px;margin-top:16px"><h3>Waiting invites</h3>${rows.map((i) => {
     const name = i.name_hint || "No name";
@@ -329,6 +330,7 @@ export function invitesHtml(rows, accounts) {
     const ends = new Date(i.expires * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
     return `<div class="line-row dv-row"><div style="min-width:0;overflow-wrap:anywhere"><div>${esc(name)}</div>
       <div class="faint small">${esc(USER_ROLES.find(([id]) => id === i.role)?.[1] || i.role)} · made by ${esc(by)} · ends ${esc(ends)}</div></div>
+      ${mailReady && i.email ? `<button type="button" class="btn btn-sm" data-act="mail" data-invite="${esc(i.id)}" data-f="im-${esc(i.id)}" aria-label="Email the invite for ${esc(name)}">Email it</button>` : ""}
       <button type="button" class="btn btn-sm btn-danger" data-act="revoke" data-invite="${esc(i.id)}" data-f="iv-${esc(i.id)}" aria-label="Revoke the invite for ${esc(name)}">Revoke</button></div>`;
   }).join("")}</div>`;
 }
@@ -336,7 +338,7 @@ export function invitesHtml(rows, accounts) {
 // Also drops a poll still on its way, which would draw the list as it was.
 function paintInvites(rows) {
   inviteGen++;
-  swap(root.querySelector("#uInvites"), invitesHtml(rows, data.accounts));
+  swap(root.querySelector("#uInvites"), invitesHtml(rows, data.accounts, mail.ready));
 }
 
 async function loadInvites() {
@@ -352,9 +354,23 @@ async function revokeInvite(id) {
   catch (e) { toastError("Could not revoke the invite", e); loadInvites(); }
 }
 
+// A mailed invite has a new link, so whatever was copied before no longer works.
+async function mailInvite(id, btn) {
+  let email;
+  try { email = (await api.invites()).invites.find((i) => i.id === id)?.email; }
+  catch (e) { return toastError("Could not email the invite", e); }
+  if (!email) return loadInvites();   // used or revoked meanwhile
+  if (!await confirmDialog({ title: "Email this invite?", message: `A new link is mailed to ${email}, and the earlier one stops working.`, confirm: "Email it" })) return;
+  try {
+    paintInvites((await busy(btn, () => api.emailInvite(id))).invites);
+    toast("Invite mailed", `The earlier link for ${email} no longer works.`, "ok");
+  } catch (e) { toastError("Could not email the invite", e); loadInvites(); }
+}
+
 export async function mount(el) {
   root = el;
   data = { accounts: [], users: [] }; open = new Set(); drafts = {}; devices = {};
+  mail = { ready: false, verify: false };
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Access</div><h1>Users</h1>
       <p class="sub">Everyone who signs in, and what each one sees. <b>Viewer</b> and <b>Recorder</b>: the Guide and Watch. <b>Manager</b>: everything except deleting, provider logins, restoring a backup, connecting other servers and users. <b>Admin</b>: everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div>
     <div class="page-actions">${can("admin") ? `<button type="button" class="btn" data-act="invite">${icon("link")}Invite</button>` : ""}<button type="button" class="btn btn-primary" data-act="add">${icon("plus")}Add user</button></div></div>
@@ -366,6 +382,8 @@ export async function mount(el) {
   try {
     const [l, c, cfg] = await Promise.all([api.listLineups(), api.listChannels(), loadConfig(true)]);
     lineups = l; channels = c; signinHome = cfg?.access?.require_signin_at_home === true;
+    const m = cfg?.mail;   // tested is cleared by any change and by a failed test, so this is the server's "ready"
+    mail = { ready: !!(m?.host && m.sender && m.tested), verify: m?.verify_invites === true };
   } catch (e) { toastError("Could not load the lineups", e); }
   if (!el.isConnected) return;
   await load();
@@ -478,6 +496,7 @@ async function onClick(e) {
   if (act === "add") return addUser(t);
   if (act === "invite") return inviteDialog();
   if (act === "revoke") return revokeInvite(t.dataset.invite);
+  if (act === "mail") return mailInvite(t.dataset.invite, t);
   if (!u) return;
   if (t.dataset.open != null) {
     if (open.has(uid)) open.delete(uid);
@@ -528,7 +547,7 @@ function inviteDialog() {
     title: "Invite someone",
     body: `<div class="stack" style="gap:14px">
       <div class="field"><label for="invName">Name</label><input class="input" id="invName" data-enter autocomplete="off" maxlength="64"></div>
-      <div class="field"><label for="invEmail">Email (optional)</label><input class="input" id="invEmail" data-enter type="email" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+      <div class="field"><label for="invEmail">${mail.verify ? "Email" : "Email (optional)"}</label><input class="input" id="invEmail" data-enter type="email" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
       <div class="field"><label for="invRole">Role</label><select class="input" id="invRole">${USER_ROLES.map(([id, name]) => `<option value="${id}">${name}</option>`).join("")}</select></div>
       <div class="us-sec" data-access>${accessHtml(u, {}, lineups, signinHome)}</div>
       <p class="login-error" data-err role="alert" hidden></p></div>`,
@@ -539,35 +558,49 @@ function inviteDialog() {
     const el = at("[data-access]");   // gone once the link is shown
     if (el) swap(el, accessHtml(u, drafts.invite, lineups, signinHome));
   };
-  let link = "", sending = false, reading = 0;
+  let link = "", sending = false, reading = 0, made;
+  const say = (text) => { at("[data-err]").textContent = text; at("[data-err]").hidden = false; };
+  const mailIt = async (btn) => {
+    at("[data-err]").hidden = true;
+    try {
+      paintInvites((await busy(btn, () => api.emailInvite(made.id))).invites);
+      at(".modal-body").innerHTML = `<div class="stack" style="gap:12px">
+        <p class="small">Mailed to ${esc(made.email)}. The mail has a new link: the one shown before no longer works.</p>
+        ${made.home_only ? homeOnly() : ""}</div>`;
+    } catch (e) { say(e.message); }
+  };
+  const homeOnly = () => warn(esc("This link only works on your home network. Connect a tunnel in Settings > Access to invite someone away from home."));
   const create = async () => {
     if (sending || link) return;   // Enter again must not make a second invite
     at("[data-err]").hidden = true;
     if (reading) {   // unticked, but still All lineups until the list arrives
-      at("[data-err]").textContent = "The lineups are still loading. Try Create again.";
-      at("[data-err]").hidden = false;
-      return;
+      return say("The lineups are still loading. Try Create again.");
     }
+    if (mail.verify && !at("#invEmail").value.trim()) return say("Add their email address: email verification is on.");
     sending = true;
     try {
       const got = await busy(at("[data-save]"), () => api.addInvite({ name_hint: at("#invName").value.trim(),
         email: at("#invEmail").value.trim(), role: u.role, grants: grantsOf(u, drafts.invite) }));
       link = got.link;
+      made = { id: got.invite.id, email: got.invite.email, home_only: got.home_only };
       paintInvites(got.invites);
       at(".modal-body").innerHTML = `<div class="stack" style="gap:12px">
         <div class="field"><label for="invLink">Invite link</label><input class="input" id="invLink" readonly value="${esc(link)}"></div>
-        <div class="row row-wrap" style="gap:8px"><button type="button" class="btn" data-copy>${icon("copy")}Copy</button>${navigator.share ? `<button type="button" class="btn" data-share>Share</button>` : ""}</div>
-        ${got.home_only ? warn(esc("This link only works on your home network. Connect a tunnel in Settings > Access to invite someone away from home.")) : ""}
-        <p class="small"><strong>Copy it now:</strong> coax does not show it again.</p></div>`;
+        <div class="row row-wrap" style="gap:8px"><button type="button" class="btn" data-copy>${icon("copy")}Copy</button>${navigator.share ? `<button type="button" class="btn" data-share>Share</button>` : ""}${mail.ready && made.email ? `<button type="button" class="btn" data-mail>Email it</button>` : ""}</div>
+        ${got.home_only ? homeOnly() : ""}
+        <p class="small"><strong>Copy it now:</strong> coax does not show it again.</p>
+        <p class="login-error" data-err role="alert" hidden></p></div>`;
       at("[data-save]").remove();
       at(".modal-foot [data-close]").textContent = "Done";
-    } catch (e) { at("[data-err]").textContent = e.message; at("[data-err]").hidden = false; }
+    } catch (e) { say(e.message); }
     sending = false;
   };
   m.el.addEventListener("click", (e) => {
     const pick = e.target.closest("[data-pick]");
     if (pick) return pickChannels(u, pick.dataset.pick, undefined, paint);
     if (e.target.closest("[data-save]")) return create();
+    const send = e.target.closest("[data-mail]");
+    if (send) return mailIt(send);
     if (e.target.closest("[data-copy]")) return copyText(link);
     if (e.target.closest("[data-share]")) return navigator.share({ url: link }).catch(() => {});   // closing the share sheet rejects
   });
