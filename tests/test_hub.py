@@ -876,6 +876,14 @@ class PassthroughSwitchProbeTest(unittest.TestCase):
         self.assertEqual(s.cur_key, ("p1", "a"))
         self.assertEqual(calls, [], "probed its own stream")
 
+    def test_transcode_turned_on_meanwhile_leaves_the_backups_behind_the_antenna_to_the_engine(self):
+        cfg = config([provider("p1", 1), provider("p2", 1), provider("p3", 1)],
+                     [channel(1, [("p1", "a"), ("p2", "b"), ("p3", "c")])], transcode="off")
+        h, _, s = self._open(cfg, lambda *a: dict(self.SAME))
+        cfg["providers"][1]["type"] = "hdhomerun"      # after the tune, which would take the antenna first
+        cfg["transcode"] = "1080p60"
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p3/l1/c"])
+
     def test_disabling_the_playing_stream_passes_over_the_antenna(self):
         cfg = config([provider("p1", 1, 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b"), ("p1", "c")])],
                      transcode="off")

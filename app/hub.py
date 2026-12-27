@@ -2378,7 +2378,7 @@ class Hub:
                 continue   # same channel ID, but a refreshed bridge now requires another engine
             if playing or (reach and not cut):
                 hand.append((provider, line, stream_id, route))
-            elif not reach and not bad:
+            elif not reach and not bad and not _no_antenna(own, provider):     # which the hub never switches to
                 cut = True
         out = []
         for provider, line, stream_id, route in hand:
