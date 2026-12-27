@@ -61,7 +61,7 @@ const els = {};
 const el = (id) => (els[id] ||= { id, hidden: true, value: "", textContent: "", innerHTML: "", on: {}, focus() {},
   replaceChildren(...all) { this.options = all.map((o) => o.value); },
   addEventListener(name, fn) { this.on[name] = fn; }, setAttribute() {} });
-el("linkForm").elements = { code: el("linkCode"), who: el("linkWho"), role: el("linkRole"), pin: el("linkPin") };
+el("linkForm").elements = { code: el("linkCode"), role: el("linkRole") };
 const document = { getElementById: el }, Option = class { constructor(label, value) { this.value = value; } };
 const fetch = async (url, sent) => { asked.push([url, !!sent.method]); return { ok: true, status: 200, json: async () => (url.endsWith("/profiles") ? %s : %s) }; };
 %s
@@ -74,16 +74,14 @@ setTimeout(() => {
   console.log(JSON.stringify({ asked, shown, then: els.linkQrText?.textContent, more }));
 }, 20);""" % (json.dumps(address), json.dumps(list(profiles)), json.dumps(me), re.sub(r"^import .*$", "", source("../link.js"), flags=re.M), then))
 
-    def test_at_home_without_a_sign_in_the_visitor_picks_the_account_and_the_role(self):
-        look = "more.push([els.linkWho.value, els.linkRole.value, els.linkRole.options, els.linkBtn.disabled]);"
+    def test_at_home_without_a_sign_in_the_visitor_picks_only_the_role(self):
+        look = "more.push([els.linkRole.value, els.linkRole.options, els.linkBtn.disabled]);"
         got = self.page("http://192.168.1.50:7780/link.html?code=k7m2xq", {"user": "local", "role": "admin", "local": True},
-                        [{"name": "Keith", "role": "admin", "pin": False}, {"name": "Sam", "role": "recorder", "pin": True}],
-                        look + "els.linkWho.value = 'Sam'; els.linkWho.on.change();" + look
-                        + "els.linkRole.value = 'viewer'; els.linkRole.on.change();" + look)
-        self.assertEqual(got["more"], [["", "", [""], True], ["Sam", "", ["", "viewer", "recorder"], True],
-                                       ["Sam", "viewer", ["", "viewer", "recorder"], False]])
+                        [{"name": "default", "role": "recorder", "pin": True, "owner": True}],
+                        look + "els.linkRole.value = 'viewer'; els.linkRole.on.change();" + look)
+        self.assertEqual(got["more"], [["", ["", "viewer", "recorder"], True], ["viewer", ["", "viewer", "recorder"], False]])
         got = self.page("https://coax.example.com/link.html", {"user": "Sam", "role": "recorder", "local": False}, (), look)
-        self.assertEqual(got["more"], [["", "recorder", ["viewer", "recorder"], False]])   # signed in: as before
+        self.assertEqual(got["more"], [["recorder", ["viewer", "recorder"], False]])   # signed in: as before
 
     def test_the_code_in_the_address_is_filled_in_and_never_sent_by_itself(self):
         got = self.page("http://192.168.1.50:7780/link.html?code=k7m2xq", {"user": "Sam", "role": "viewer"})

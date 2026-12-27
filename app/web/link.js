@@ -1,12 +1,12 @@
-// The page a TV's code is typed into. Signed in, the TV gets that account. At home without a sign-in there is no
-// account, so the page asks for one and for the role, and picks neither itself. A QR code opens it with ?code= filled in. Plain fetch, like login.js.
+// The page a TV's code is typed into. Signed in, the TV gets that account. At home without a sign-in it gets the
+// default user, and the page asks for the role without picking one. A QR code opens it with ?code= filled in. Plain fetch, like login.js.
 import { qrcode } from "./vendor/qrcode.mjs";
 
 const ROLES = [["viewer", "Viewer"], ["recorder", "Recorder"], ["manager", "Manager"], ["admin", "Admin"]];
 const $ = (id) => document.getElementById(id);
 const form = $("linkForm");
 const SIGN_IN = "/login.html?next=" + encodeURIComponent(location.pathname + location.search);
-let accounts = [];   // [{name, role, pin}] to choose from; one without a choice when signed in
+let most = null;     // the highest role the TV can be given
 let local = false;   // at home without a sign-in
 
 function show(id, message) {
@@ -24,17 +24,13 @@ async function ask(url, body) {
   return data;
 }
 
-const chosen = () => (local ? accounts.find((a) => a.name === form.elements.who.value) : accounts[0]);
-const ready = () => { $("linkBtn").disabled = !chosen() || !form.elements.role.value; };
+const ready = () => { $("linkBtn").disabled = !most || !form.elements.role.value; };
 
 function draw() {
-  const account = chosen();
-  const top = ROLES.findIndex(([id]) => id === account?.role);
+  const top = ROLES.findIndex(([id]) => id === most);
   const roles = ROLES.slice(0, top + 1).map(([id, label]) => new Option(label, id));
   form.elements.role.replaceChildren(...(local ? [new Option("Choose", "")] : []), ...roles);
-  form.elements.role.value = local ? "" : account.role;
-  form.elements.pin.value = "";
-  $("linkPinField").hidden = !account?.pin;
+  form.elements.role.value = local ? "" : most;
   ready();
 }
 
@@ -56,13 +52,12 @@ async function start() {
     const me = await ask("/api/auth/me");
     if (!me.user) { location.replace(SIGN_IN); return; }
     local = me.local;
-    accounts = local ? await ask("/client/v1/profiles") : [{ name: me.user, role: me.role, pin: false }];
-    if (!accounts.length) {
+    if (local && me.accounts === false) {
       show("linkNote", "No accounts yet. Add one in Settings > Access, then link the TV here.");
       return;
     }
-    form.elements.who.replaceChildren(new Option("Choose", ""), ...accounts.map((a) => new Option(a.name, a.name)));
-    $("linkWhoField").hidden = !local;
+    // Without a sign-in the profiles are the default user's, and its main one has its role.
+    most = local ? (await ask("/client/v1/profiles")).find((p) => p.owner).role : me.role;
     draw();
     if (filled) show("linkNote", "Link this TV only if its screen shows this code. It works for 10 minutes.");
     else form.elements.code.focus();
@@ -70,7 +65,6 @@ async function start() {
 }
 
 form.elements.code.addEventListener("input", drawQr);
-form.elements.who.addEventListener("change", draw);
 form.elements.role.addEventListener("change", ready);
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -78,12 +72,10 @@ form.addEventListener("submit", async (e) => {
   show("linkDone", "");
   $("linkBtn").disabled = true;
   try {
-    const account = chosen();
-    const body = { user_code: form.elements.code.value, name: account.name, role: form.elements.role.value };
-    if (account.pin) body.pin = form.elements.pin.value;
+    const body = { user_code: form.elements.code.value, role: form.elements.role.value };
     const done = await ask("/client/v1/link/approve", body);
     show("linkDone", `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
-    form.elements.code.value = form.elements.pin.value = "";
+    form.elements.code.value = "";
     drawQr();
   } catch (err) {
     show("linkError", err.message);

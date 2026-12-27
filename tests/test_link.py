@@ -50,7 +50,7 @@ class LinksTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.links.poll(got["device_code"], mock.Mock(side_effect=OSError))
             self.assertEqual(self.links.poll(got["device_code"], lambda *args: args),
-                             ("Sam", "Den TV", "tv", "viewer", "Sam", None, None))
+                             ("Sam", "Den TV", "tv", "viewer", "Sam", None, None, None))
 
 
 class LinkApiTests(ClientApiCase):
@@ -68,7 +68,9 @@ class LinkApiTests(ClientApiCase):
         return self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})
 
     def approve(self, code, user=None, token=None, **body):
-        headers = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(user)))} if user else {}
+        # A cookie counts only away from home, which the forwarded-for header makes this one request.
+        headers = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(user))),
+                   "X-Forwarded-For": "203.0.113.9"} if user else {}
         return self.ask("POST", "/link/approve", token, dict(body, user_code=code), **headers)
 
     def linked(self, user="Sam", **body):
@@ -113,15 +115,15 @@ class LinkApiTests(ClientApiCase):
             self.assertEqual(self.poll(link)[1]["user"], "Sam")
 
     def test_a_tv_ends_with_the_account_whose_device_approved_it(self):
-        """The approving phone was signed in by Pat and is on Sam's profile. So are the TVs it links, and theirs."""
+        """A stored phone that Pat's sign-in had switched to Sam. The TVs it links end with Pat too, and theirs."""
         for method, path, body in (("PUT", "/api/users/Pat", {"password": "another-pass"}),
                                    ("PUT", "/api/users/Pat/role", {"role": "viewer"}), ("DELETE", "/api/users/Pat", None)):
             if not self.app.users.find_name("Pat"):
                 self.app.users.add("Pat", PASSWORD)
             self.app.users.set_role("Pat", "admin")
             self.app.link_starts = auth.FailLimit()
-            phone = self.app.devices.create(self.app.users.id_of("Pat"), "Phone", "app", "admin")[1]
-            self.assertEqual(self.ask("POST", "/profiles/select", phone, {"name": "Sam"})[0], 200)
+            phone = self.app.devices.create(self.app.users.id_of("Sam"), "Phone", "app", "admin",
+                                            linked_by=self.app.users.id_of("Pat"))[1]
             token, tokens = phone, []
             for _ in range(2):
                 link = self.linked(token=token)
@@ -130,7 +132,7 @@ class LinkApiTests(ClientApiCase):
                 token = got["token"]
                 tokens.append(token)
             waiting = self.linked(token=phone)   # approved, not collected yet
-            own = self.poll(self.linked(None, name="Sam"))[1]["token"]
+            own = self.poll(self.linked("Sam"))[1]["token"]
             seen = json.dumps([self.ask("GET", "/me", token), self.app.devices.list(self.app.users.id_of("Sam"))])
             for secret in ("Pat", self.app.users.id_of("Pat")):   # linked_by holds the id
                 self.assertNotIn(secret, seen)
@@ -168,7 +170,7 @@ class LinkApiTests(ClientApiCase):
                 self.assertEqual(app.devices.list(), [], (step[1], type(step[0]).__name__, signed_in))
 
     def test_two_polls_at_once_get_one_token(self):
-        link, answers = self.linked(name="Sam", user=None), []
+        link, answers = self.linked(None), []
         def poll():
             try:
                 answers.append(self.poll(link))
@@ -289,31 +291,32 @@ class LinkApiTests(ClientApiCase):
                 self.assertIn("token", self.poll(other)[1])
         self.assertEqual({d["user"] for d in self.app.devices.list()}, {self.app.users.id_of("Sam")})
 
-    def test_at_home_without_a_sign_in_an_account_is_named(self):
+    def test_at_home_without_a_sign_in_the_default_user_gets_the_tv(self):
         self.app.users.set_pin("Keith", "246824")
         link = self.start()[1]
-        for want, args in ((400, {}), (404, {"name": "nobody"}), (404, {"name": "local"}), (403, {"name": "Sam", "role": "admin"}),
-                           (403, {"name": "Keith"}), (403, {"name": "Keith", "pin": "1111"})):
-            self.assertEqual(self.approve(link["user_code"], **args)[0], want, args)
-        self.assertEqual(self.approve(link["user_code"], name="keith", pin="246824")[1]["user"], "Keith")
-        with remote():   # a device of the account, not of "local"
-            self.assertEqual(self.ask("GET", "/me", self.poll(link)[1]["token"])[1]["user"], "Keith")
+        status, answer = self.approve(link["user_code"], name="Keith")   # a name is ignored, so no PIN of theirs
+        self.assertEqual((status, answer["user"], answer["role"]), (200, "default", "admin"))
+        with remote():
+            self.assertEqual(self.ask("GET", "/me", self.poll(link)[1]["token"])[1]["user"], "default")
         row = next(r for r in self.events() if r["event"] == "link_approved")
-        self.assertEqual((row["user"], row["account"]), ("local", "Keith"))
+        self.assertEqual((row["user"], row["account"]), ("local", "default"))
 
     def test_at_home_without_a_sign_in_a_link_gives_what_a_profile_pick_gives(self):
         """The default user is a viewer: so is a device made at home without a sign-in."""
-        self.app.users.set_role(self.app.users.default()["id"], "viewer")
+        default = self.app.users.default()["id"]
+        self.app.users.set_role(default, "viewer")
         me = lambda got: self.ask("GET", "/me", got["token"])[1]["role"]   # noqa: E731
         link = self.start()[1]
-        self.assertEqual(self.approve(link["user_code"], name="Keith", role="admin")[0], 403)
-        self.assertEqual(self.approve(link["user_code"], name="Keith")[1]["role"], "viewer")
+        self.assertEqual(self.approve(link["user_code"], role="admin")[0], 403)
+        self.assertEqual(self.approve(link["user_code"])[1]["role"], "viewer")
         got = self.poll(link)[1]
         self.assertEqual((got["role"], me(got)), ("viewer", "viewer"))
-        self.app.users.set_pin("Keith", "246824")
-        got = self.poll(self.linked(None, name="Keith", pin="246824"))[1]
-        self.assertEqual((got["role"], me(got)), ("admin", "admin"))
-        self.app.users.set_pin("Keith", "999999")
+        self.app.users.set_role(default, "admin")
+        self.assertEqual(me(got), "viewer")   # its cap stays
+        self.app.users.set_pin(default, "246824")
+        self.assertEqual(self.ask("POST", "/profiles/select", got["token"], {"name": "default", "pin": "246824"})[0], 200)
+        self.assertEqual(me(got), "admin")
+        self.app.users.set_pin(default, "999999")
         self.assertEqual(me(got), "viewer")
 
     def test_signed_in_a_name_changes_nothing(self):

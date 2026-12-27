@@ -96,8 +96,11 @@ class RoleTests(RecordingsCase):
         with self.assertRaises(ValueError):   # the owner is a name no account can have
             self.app.users.add(self.app.recorders.store.get(answer["id"])["owner"], PASSWORD, "recorder")
         self.assertEqual(self.ask("GET", "/recordings")[1]["recordings"], [answer])
-        rec_id = self.started(self.ask("POST", "/profiles/select", None, {"name": "Rae"})[1]["token"])
-        self.assertEqual([(row["id"], row["mine"]) for row in self.list(self.rae)], [(rec_id, True)])
+        home = self.ask("POST", "/profiles/select", None, {"name": "default"})[1]["token"]
+        # The default user's, as at home without a token: so the same channel again is refused as already its own.
+        self.assertEqual(self.ask("POST", "/recordings", home, {"channel": 3, "end": time.time() + 600}),
+                         (409, {"error": "you are already recording this channel"}))
+        self.assertEqual(self.list(self.rae), [])
 
 
     def test_an_account_named_local_is_not_the_home_without_a_sign_in(self):

@@ -1,5 +1,6 @@
 """Requests carry the user record and its open profile, and what they store names users by id."""
 import json
+import os
 import time
 import unittest
 from unittest import mock
@@ -80,15 +81,15 @@ class UsersServerTests(ApiTestCase):
 
     def test_home_cap_is_the_default_users_role(self):
         self.users.set_role(self.users.default()["id"], "viewer")
-        status, answer = self.ask("POST", "/profiles/select", body={"name": "Keith"})
-        self.assertEqual((status, answer["user"], answer["role"]), (200, "Keith", "viewer"), answer)
-        self.assertEqual(self.app.devices.list()[0]["user"], self.users.id_of("Keith"))
+        status, answer = self.ask("POST", "/profiles/select", body={"name": "default"})
+        self.assertEqual((status, answer["user"], answer["role"]), (200, "default", "viewer"), answer)
+        self.assertEqual(self.app.devices.list()[0]["user"], self.users.default()["id"])
 
     def test_the_check_names_the_profile(self):
-        self.users.set_pin("Keith", "246824")
-        owner = self.users.profile("Keith", None)["id"]
+        self.users.set_pin("Sam", "246824")
+        token, owner = self.login(), self.users.profile("Sam", None)["id"]
         with mock.patch.object(self.users, "check_pin", wraps=self.users.check_pin) as check:
-            self.assertEqual(self.ask("POST", "/profiles/select", body={"name": "Keith", "pin": "246824"})[0], 200)
+            self.assertEqual(self.ask("POST", "/profiles/select", token, {"name": "Sam", "pin": "246824"})[0], 200)
         self.assertEqual(check.call_args.args[2], owner)
 
     def test_rename_keeps_devices_signed_in(self):
@@ -103,6 +104,188 @@ class UsersServerTests(ApiTestCase):
         self.assertEqual(self.request("DELETE", "/api/users/Sam")[0], 200)
         self.assertEqual((self.app.devices.list(), self.app.sessions.items), ([], {}))
         self.assertEqual(self.ask("GET", "/me", token)[0], 401)
+
+
+class ProfileRouteTests(ApiTestCase):
+    """Profiles belong to the signed-in user."""
+    ask = UsersServerTests.ask
+    login = UsersServerTests.login
+    REFUSED = (403, {"error": "Only this account's main profile can change profiles."})
+
+    def setUp(self):
+        super().setUp()
+        self.users = self.app.users
+        self.users.add("Keith", PASSWORD)
+        self.users.add("Dana", PASSWORD, "recorder")
+        self.kids = self.users.add_profile("Dana", "Kids")
+
+    def pick(self, token=None, **body):
+        return self.ask("POST", "/profiles/select", token, body)
+
+    def link(self, approver=None, **body):
+        """A TV's token, linked by the approver (a device token; None: at home without a sign-in)."""
+        link = self.ask("POST", "/link/start", body={"device_name": "Den TV", "kind": "tv"})[1]
+        status, answer = self.ask("POST", "/link/approve", approver, dict(body, user_code=link["user_code"]))
+        self.assertEqual(status, 200, answer)
+        return self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})[1]["token"]
+
+    def me(self, token=None):
+        return self.ask("GET", "/me", token)[1]
+
+    def test_profiles_lists_only_the_callers_user(self):
+        status, answer = self.ask("GET", "/profiles", self.login("Dana"))
+        owner = self.users.profile("Dana", None)["id"]
+        self.assertEqual((status, answer), (200, [
+            {"id": owner, "name": "Dana", "role": "recorder", "pin": False, "owner": True},
+            {"id": self.kids, "name": "Kids", "role": "recorder", "pin": False, "owner": False}]))
+        self.users.set_profile("Dana", self.kids, role="viewer")
+        self.assertEqual(self.ask("GET", "/profiles", self.login("Dana"))[1][1]["role"], "viewer")
+
+    def test_select_cannot_reach_another_users_profile(self):
+        token = self.login("Dana")
+        other = self.users.profile("Keith", None)["id"]
+        for body in ({"id": other}, {"name": "Keith"}, {"id": "p_nope"}, {"id": 5}, {}):
+            self.assertEqual(self.pick(token, **body), (404, {"error": "no such profile"}), body)
+        self.assertEqual(self.me(token)["user"], "Dana")
+        status, answer = self.pick(token, id=self.kids)
+        self.assertEqual((status, answer["user"], answer["profile"], answer["profile_id"]),
+                         (200, "Dana", "Kids", self.kids))
+        self.assertEqual(self.pick(token, name="dana")[1]["profile"], "Dana")
+
+    def test_home_without_token_gets_the_default_user(self):
+        self.assertEqual([p["name"] for p in self.ask("GET", "/profiles")[1]], ["default"])
+        status, answer = self.pick(name="default")
+        self.assertEqual((status, answer["user"], answer["profile"]), (200, "default", "default"), answer)
+        self.assertEqual(self.app.devices.list()[0]["user"], self.users.default()["id"])
+        self.assertEqual(self.pick(name="Keith")[0], 404)
+
+    def test_select_with_pin_and_wrong_pin(self):
+        self.users.set_pin("Dana", "1111", self.kids)
+        token = self.login("Dana")
+        self.assertEqual(self.pick(token, id=self.kids, pin="2222"), (403, {"error": "Wrong PIN."}))
+        self.assertEqual(self.pick(token, id=self.kids)[0], 403)
+        self.assertEqual(self.pick(token, id=self.kids, pin="1111")[0], 200)
+
+    def test_pin_tries_are_counted_per_profile_not_per_name(self):
+        theirs = self.users.add_profile("Keith", "Kids")
+        self.users.set_pin("Keith", "135713", theirs)
+        self.users.set_pin("Dana", "1111", self.kids)
+        mine, other = self.login("Dana"), self.login("Keith")
+        for _ in range(auth.FAIL_LIMIT):
+            self.app.pin_fails.clear("127.0.0.1")
+            self.assertEqual(self.pick(mine, id=self.kids, pin="2222")[0], 403)
+        self.app.pin_fails.clear("127.0.0.1")
+        self.assertEqual(self.pick(other, id=theirs, pin="135713")[0], 200)
+
+    def test_a_user_blocked_during_the_pick_gets_no_device(self):
+        token, real = self.login("Dana"), self.app.devices.set_profile
+
+        def slow(*args, **kwargs):
+            made = real(*args, **kwargs)
+            self.users.set_blocked("Dana", True)
+            return made
+        with mock.patch.object(self.app.devices, "set_profile", slow):
+            self.assertEqual(self.pick(token, id=self.kids)[0], 403)
+        self.assertEqual(self.app.devices.list(), [])
+
+    def test_only_the_owner_profile_manages_profiles(self):
+        token = self.login("Dana")
+        status, made = self.ask("POST", "/profiles", token, {"name": "Guest"})
+        self.assertEqual((status, made["name"], made["role"], made["owner"]), (200, "Guest", "recorder", False))
+        with open(os.path.join(os.path.dirname(__file__), "fixtures", "clientapi", "profile.json")) as handle:
+            self.assertEqual({k: type(v) for k, v in made.items()}, {k: type(v) for k, v in json.load(handle).items()})
+        status, changed = self.ask("PUT", "/profiles/" + made["id"], token,
+                                   {"name": "Visitor", "role": "viewer", "pin": "1234", "cut": ["3"], "owner": True})
+        self.assertEqual((status, changed), (200, dict(made, name="Visitor", role="viewer", pin=True)))
+        self.assertEqual(self.users.profile("Dana", made["id"])["cut"], ["3"])
+        self.assertFalse(self.ask("PUT", "/profiles/" + made["id"], token, {"pin": None})[1]["pin"])
+        other = self.users.profile("Keith", None)["id"]
+        for method in ("PUT", "DELETE"):
+            self.assertEqual(self.ask(method, "/profiles/" + other, token, {"name": "x"}),
+                             (404, {"error": "no such profile"}), method)
+        owner = self.users.profile("Dana", None)["id"]
+        self.assertEqual(self.ask("DELETE", "/profiles/" + owner, token)[0], 400)
+        self.assertEqual(self.ask("PUT", "/profiles/" + owner, token, {"role": "viewer"})[0], 400)
+        self.assertEqual(self.ask("POST", "/profiles", token, {"name": "kids"})[0], 400)
+        self.assertEqual(self.pick(token, id=self.kids)[0], 200)   # no ceiling, and still not the owner's say
+        for method, path in (("POST", "/profiles"), ("PUT", "/profiles/" + made["id"]), ("DELETE", "/profiles/" + made["id"])):
+            self.assertEqual(self.ask(method, path, token, {"name": "New"}), self.REFUSED, method)
+        self.assertEqual(self.ask("POST", "/profiles", body={"name": "New"}), self.REFUSED)   # at home, no token
+        tv = self.link(self.login("Dana"), role="viewer")   # the owner profile, on a device below its account's role
+        self.assertEqual(self.ask("POST", "/profiles", tv, {"name": "New"}), self.REFUSED)
+        self.assertEqual([p["name"] for p in self.users.get("Dana")["profiles"]], ["Dana", "Kids", "Visitor"])
+
+    def test_another_profile_changes_nothing_of_the_account(self):
+        token = self.login("Keith")
+        kids = self.users.add_profile("Keith", "Kids")   # an admin's, without a ceiling
+        self.assertEqual(self.pick(token, id=kids)[0], 200)
+        device = self.app.devices.list()[0]["id"]
+        for method, path, body in (("PUT", "/api/users/Keith/pin", {"pin": "246824"}),
+                                   ("PUT", "/api/users/Dana/pin", {"pin": "246824"}),
+                                   ("PUT", "/api/devices/" + device, {"name": "x"}), ("DELETE", "/api/devices/" + device, None),
+                                   ("PUT", "/client/v1/me", {"email": "a@b.c"}),
+                                   ("PUT", "/client/v1/me/password", {"current": PASSWORD, "password": "another-pass"})):
+            status = self.request(method, path, body, {"Authorization": "Bearer " + token})[0]
+            self.assertEqual(status, 403, path)
+        self.assertNotIn("email", self.me(token))
+
+    def test_the_default_users_device_has_no_password_to_change(self):
+        token = self.pick(name="default")[1]["token"]
+        status, answer = self.ask("PUT", "/me/password", token, {"current": PASSWORD, "password": "another-pass"})
+        self.assertEqual(status, 403, answer)
+        self.assertEqual(self.users.check("default", "another-pass"), None)
+
+    def test_a_profile_change_is_saved_whole_or_not_at_all(self):
+        token = self.login("Keith")
+        pid = self.users.add_profile("Keith", "Guest")
+        path = "/profiles/" + pid
+        self.assertEqual(self.ask("PUT", path, token, {"name": "x", "pin": "1234"})[0], 400)   # too short for an admin
+        self.assertEqual((self.users.profile("Keith", pid)["name"], self.users.profile("Keith", pid)["pin"]), ("Guest", False))
+        self.assertEqual(self.ask("PUT", path, token, {"role": "viewer", "pin": "1234"})[0], 200)
+        self.assertEqual(self.ask("PUT", path, token, {"role": None})[0], 400)
+        self.assertEqual(self.ask("PUT", path, token, {"role": None, "pin": "246824"})[0], 200)
+        for bad in ({"pin": "12"}, {"pin": 1234}, {"role": "owner"}, {"cut": [3]}, {"name": ""}):
+            self.assertEqual(self.ask("PUT", path, token, bad)[0], 400, bad)
+
+    def test_deleting_a_profile_moves_its_devices_home(self):
+        token = self.login("Dana")
+        self.users.set_pin("Dana", "1111", self.kids)
+        moved = self.login("Dana")
+        self.assertEqual(self.pick(moved, id=self.kids, pin="1111")[0], 200)
+        self.assertEqual(self.ask("DELETE", "/profiles/" + self.kids, token), (200, {}))
+        owner = self.users.profile("Dana", None)["id"]
+        self.assertEqual({d["profile"] for d in self.app.devices.list()}, {owner})
+        self.assertEqual([(v["pin"], v["top"]) for v in self.app.devices.items.values()], [(None, None)] * 2)
+        self.assertEqual(self.me(moved)["profile_id"], owner)
+
+    def test_me_names_user_and_profile(self):
+        token = self.login("Dana")
+        self.pick(token, id=self.kids)
+        me = self.me(token)
+        self.assertEqual((me["user"], me["user_id"], me["profile"], me["profile_id"]),
+                         ("Dana", self.users.id_of("Dana"), "Kids", self.kids))
+        self.assertFalse({"user_id", "profile", "profile_id"} & set(self.me()))   # at home, no token
+
+    def test_home_link_goes_to_the_default_user(self):
+        self.users.set_blocked("Dana", True)
+        for name in ("Keith", "Dana"):   # ignored, whoever it names
+            self.assertEqual(self.me(self.link(name=name))["user"], "default")
+
+    def test_a_tv_lands_on_the_approvers_profile(self):
+        self.users.set_pin("Dana", "1111")
+        phone = self.login("Dana")
+        self.pick(phone, id=self.kids)
+        self.assertEqual(self.me(self.link(phone))["profile_id"], self.kids)
+
+    def test_a_tv_keeps_the_pin_of_the_approvers_profile(self):
+        self.users.set_pin("Dana", "1111", self.kids)
+        tv = self.link(self.login("Dana"), role="viewer")
+        self.assertEqual((self.pick(tv, id=self.kids, pin="1111")[1]["role"], self.me(tv)["role"]), ("recorder", "recorder"))
+        second = self.link(tv)
+        me = self.me(second)
+        self.assertEqual((me["profile_id"], me["role"]), (self.kids, "recorder"))
+        self.users.set_pin("Dana", "2222", self.kids)
+        self.assertEqual(self.me(second)["role"], "viewer")
 
 
 class NoIdTests(ApiTestCase):

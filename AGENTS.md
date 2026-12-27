@@ -1215,24 +1215,29 @@ Stream ids, URLs and credentials never reach the browser.
   and a device the id of its open profile (the owner one once that is deleted). A blocked user's token is 401, its cookie
   signed out, its `t=` 403. Its rights are the lower of the
   account's role, the profile's ceiling and the cap (`access.role`), on every request, or the account's role while the PIN its profile was opened with is still
-  that profile's (`Devices.set_user`'s `pin`, `Handler._device_role`). A TV linked by a device a PIN lifted gets that device's
+  that profile's (`Devices.set_profile`'s `pin`, `Handler._device_role`). A linked TV opens the approver's profile (the default user's main one at home without a sign-in,
+  whatever the body names). A TV linked by a device a PIN lifted gets that device's
   cap and PIN mark, and the picked role as its `top` while the PIN holds. It ends with a logout, a revoke or `_sign_out` of its account or of the
   one that signed it in (`linked_by`, which a TV takes from the device that approved it; none on devices stored before
   it was kept); one unused for 180 days is refused (`Devices.lookup`) and dropped at the next start.
 - A PIN is 4 to 8 digits, at least `auth.LONG_PIN` for a manager or an admin: checked when it is set and when the role is raised
   (`pin_digits` in users.json; one of unknown length counts as short).
-- `profiles/select` moves a device to another account. A profile with a PIN always needs it; one above the device's cap
-  can be picked only with a PIN (its own, `linked_by`, also without one, at the cap), which lifts the cap until the next switch or PIN change. A device below its account's role, or one
-  that switched to the account without its PIN, cannot change the account's PIN or devices (`_need_full_account`; an admin's can). Refusals are 403, since 401 means the token is gone.
+- Profiles in `/client/v1` are the signed-in user's own (the default user's at home without a token): the list,
+  `profiles/select` (by `id` or `name`; another user's is 404) and, from the main profile only, `POST`, `PUT`,
+  `DELETE /client/v1/profiles[/<id>]`; a deleted profile's devices move to the main one. A profile with a PIN always
+  needs it, and opened with it the device's cap is lifted until the next switch or PIN change. A device on another
+  profile than the main one, below its account's role, or signed in by another account (stored from before profiles)
+  without the PIN, cannot change the account's PIN or devices (`_need_full_account`). Refusals are 403, since 401
+  means the token is gone.
 - An account changes its own email (`PUT /client/v1/me`, contact only) and password (`PUT /client/v1/me/password`) under the
   same rule, and never at home without a sign-in (`_need_profile`); `/me` has `email` only where it may, which is how an app knows
   to offer both. A new password keeps the caller signed in and signs every other session and device out, before it is saved
   and again after. A wrong current one is 403 and counts with the failed sign-ins (`app.fails`).
 - Links (`auth.Links`) are in memory, 10 minutes, single use, 3 waiting per address and 200 in all; the user code is typed at `/link.html`
   (or filled in from `?code=`, which the sign-in redirect keeps; its QR code holds that address only; unsigned at home it
-  preselects no account and no role; no page of coax can be framed, `_serve_static`), the
+  preselects no role; no page of coax can be framed, `_serve_static`), the
   device code collects the token. A wrong user code counts with the failed sign-ins (`app.fails`), PINs
-  (`app.pin_fails`, by address, by the account a device came from and by profile) and link starts (`app.link_starts`) have limits of their own.
+  (`app.pin_fails`, by address, by the account a device came from and by profile id) and link starts (`app.link_starts`) have limits of their own.
 - `pvr.stream_descs` makes a channel's `streams`, in the order of the channel's streams, the main one first: coax's
   clear stream (`hls` when `hub.channel_hls_direct`, else `ts`) at the place of the first one coax can play, FairPlay and
   Widevine each at the place of the first FastChannels stream that has it (only what `drmrelay.addresses` accepts, so the

@@ -1430,6 +1430,9 @@ class Handler(BaseHTTPRequestHandler):
         ("PUT", r"/client/v1/me/password", "h_client_me_password", "viewer"),
         ("GET", r"/client/v1/profiles", "h_client_profiles", "viewer"),
         ("POST", r"/client/v1/profiles/select", "h_client_profiles_select", "viewer"),
+        ("POST", r"/client/v1/profiles", "h_client_profile_add", "viewer"),
+        ("PUT", r"/client/v1/profiles/([A-Za-z0-9_]+)", "h_client_profile_update", "viewer"),
+        ("DELETE", r"/client/v1/profiles/([A-Za-z0-9_]+)", "h_client_profile_delete", "viewer"),
         ("POST", r"/client/v1/link/start", "h_client_link_start", "open"),
         ("POST", r"/client/v1/link/poll", "h_client_link_poll", "open"),
         ("POST", r"/client/v1/link/approve", "h_client_link_approve", "viewer"),
@@ -2242,13 +2245,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _need_full_account(self):
         """A device below its account's role (a TV linked as a viewer) changes nothing of the account, nor does one that
-        only switched to it: that takes a sign-in or link by the account, or its PIN. An admin's changes any account."""
+        only switched to it: that takes a sign-in or link by the account, or its PIN. Nor does one on another profile
+        than the main one. An admin's changes any account."""
         if not self._full_account():
             self.close_connection = True   # the body is left unread
             raise ApiError(403, "this device cannot do this")
 
     def _full_account(self):
-        return not self.device or bool(self.role == self.account["role"] and (
+        return not self.device or bool(self.profile["owner"] and self.role == self.account["role"] and (
             self.is_admin or self.app.users.id_of(self.device["linked_by"]) == self.account["id"]
             or self._pin_lifted(self.device)))
 
@@ -2343,7 +2347,7 @@ class Handler(BaseHTTPRequestHandler):
         device = self.device and {k: self.device[k] for k in ("id", "name", "kind")}
         body = {"user": self.user, "role": self.role, "device": device, "home": self.via == "local"}
         if self.profile:
-            body["profile_id"] = self.profile["id"]
+            body.update(user_id=self.account["id"], profile=self.profile["name"], profile_id=self.profile["id"])
         if not self.trusted and self._full_account():   # its presence tells an app it may show the profile
             body["email"] = self.app.users.email(self.account["id"])
         return body
@@ -2389,81 +2393,137 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True   # the body is left unread
             raise ApiError(401, "sign in first")
 
+    def _caller(self):
+        """The user whose profiles these are: the device's or browser's, at home without a sign-in the default user."""
+        if self.account:
+            return self.account
+        self._need_accounts_file()
+        return self.app.users.default()
+
+    @staticmethod
+    def _profile_item(account, profile):
+        """A profile as /client/v1 lists it, with the role it gives."""
+        return {"id": profile["id"], "name": profile["name"], "role": profile["role"] or account["role"],
+                "pin": profile["pin"], "owner": profile["owner"]}
+
+    def _find_profile(self, account, pid, name=None):
+        """The user's profile with this id, else (no id given) with this name, else 404."""
+        if pid is None:
+            name = name.strip().casefold() if isinstance(name, str) else None
+            found = next((p for p in account["profiles"] if p["name"].casefold() == name), None)
+        else:
+            found = next((p for p in account["profiles"] if p["id"] == pid), None)
+        if not found:
+            raise not_found("no such profile")
+        return found
+
     def h_client_profiles(self):
         self._need_device_or_home()
-        return [{k: u[k] for k in ("name", "role", "pin")} for u in self.app.users.detail()
-                if authmod.role_at_least(u["role"], "viewer")]
+        account = self._caller()
+        return [self._profile_item(account, p) for p in account["profiles"]]
 
-    def _check_pin(self, name, pin, profile):
-        """403 unless pin is the profile's. A wrong one counts for the address, and from a device also for the account that
-        signed it in and for the profile: a new device, another address or account gives no new tries, and neither does a
-        right PIN in between."""
+    def _check_pin(self, account, pin, profile):
+        """403 unless pin is the PIN of this profile (an id). A wrong one counts for the address, and from a device also
+        for the account that signed it in and for the profile: a new device, another address or account gives no new
+        tries, and neither does a right PIN in between."""
         if pin is None:
             raise ApiError(403, "This profile needs its PIN.")
         fails, held = self.app.pin_fails, []
         keys = [self.client_address[0]]
-        if self.device:
-            keys += ["account " + self.device["linked_by"].casefold(), "profile " + name.casefold()]
+        if self.device:   # a record from before ids has no profile id: its user's id stands for it
+            keys += ["account " + self.device["linked_by"].casefold(), "profile %s" % (profile or account["id"])]
         for key in keys:
             if not fails.reserve(key):
                 for other in held:
                     fails.refund(other)
                 raise ApiError(429, "Too many wrong PINs. Try again in 15 minutes.")
             held.append(key)
-        if not self.app.users.check_pin(name, pin, profile):
-            self._audit("login_failed", name=name, pin=True, via_client=True)
+        if not self.app.users.check_pin(account["id"], pin, profile):
+            self._audit("login_failed", name=account["name"], pin=True, via_client=True)
             raise ApiError(403, "Wrong PIN.")
         for key in held:
             fails.refund(key)
-
-    def _profile(self, name):
-        """The account called name, when it can have a device."""
-        name = self.app.users.find_name(name)
-        profile = next((u for u in self.app.users.detail() if u["name"] == name), None)
-        if not profile:
-            raise not_found("no such profile")
-        if not authmod.role_at_least(profile["role"], "viewer"):
-            raise ApiError(403, "your account cannot do this")
-        return profile
 
     def _home_cap(self):
         """The cap of a device made at home without a sign-in: the default user's role."""
         return self.app.users.default()["role"]
 
     def h_client_profiles_select(self):
-        """Switch this device to another profile, or at home give a device without a token its first one. Refusals
-        are 403: a 401 would tell the app that its token is gone."""
+        """Switch this device to another profile of its user, or at home give a device without a token its first one, on
+        the default user. Refusals are 403: a 401 would tell the app that its token is gone."""
         self._need_device_or_home()
         body = self._body_object(limit=64 * 1024)
         users, devices, device = self.app.users, self.app.devices, self.device
-        profile = self._profile(body.get("name"))
-        name, role = profile["name"], profile["role"]
+        account = self._caller()
+        opened = self._find_profile(account, body.get("id"), body.get("name"))
+        uid, gives = account["id"], opened["role"] or account["role"]
+        if not authmod.role_at_least(gives, "viewer"):
+            raise ApiError(403, "your account cannot do this")
         if not device:
             kind = body.get("kind", "home")
             try:
                 device_name = devices.check(body.get("device_name") or "Home device", kind)
             except ValueError as exc:
                 raise bad_request(str(exc))
-        uid = profile["id"]
-        opened = users.profile(uid, None)
         pin = users.pin_mark(uid, opened["id"])   # before the check: a PIN changed meanwhile lifts nothing
         if pin:
-            self._check_pin(name, body.get("pin"), opened["id"])
-        elif device and not authmod.role_at_least(device["cap"], role) and uid != users.id_of(device["linked_by"]):
+            self._check_pin(account, body.get("pin"), opened["id"])
+        elif device and not authmod.role_at_least(device["cap"], gives) \
+                and uid != users.id_of(device["linked_by"]):   # a stored device that another's sign-in switched here
             raise ApiError(403, "This device cannot switch to that profile.")
         out = {}
         if device:
-            devices.set_user(device["id"], uid, pin, profile=opened["id"])
+            devices.set_profile(device["id"], opened["id"], pin)
             device_id, cap = device["id"], device["cap"]
         else:
             cap = self._home_cap()
             device_id, out["token"] = devices.create(uid, device_name, kind, cap, pin=pin, profile=opened["id"])
-            self._audit("device_added", name=device_name, kind=kind, profile=name)
-        if users.role(uid) != profile["role"]:   # deleted or another role meanwhile, which ended its devices before this
+            self._audit("device_added", name=device_name, kind=kind, profile=opened["name"])
+        current = users.get(uid)
+        # Deleted, blocked or another role meanwhile, which ended its devices before this one was here.
+        if not current or current["blocked"] or users.role(uid) != account["role"]:
             devices.revoke(device_id)
-            raise ApiError(403, "This profile was just changed. Sign in again.")
+            raise ApiError(403, "This account was just changed. Sign in again.")
         opened_by = {"user": uid, "cap": cap, "pin": pin, "profile": opened["id"]}
-        return dict(out, device_id=device_id, user=name, role=self._device_role(profile, opened, opened_by))
+        return dict(out, device_id=device_id, user=account["name"], role=self._device_role(account, opened, opened_by),
+                    profile=opened["name"], profile_id=opened["id"])
+
+    def _need_owner_profile(self):
+        """Profiles are changed from the main profile, by a request that may change the account."""
+        if not (self.profile and self.profile["owner"] and self._full_account()):
+            self.close_connection = True   # the body is left unread
+            raise ApiError(403, "Only this account's main profile can change profiles.")
+
+    def _profile_fields(self):
+        body = self._body_object(limit=64 * 1024)
+        return {k: body[k] for k in ("name", "pin", "role", "cut") if k in body}
+
+    def _profile_answer(self, pid):
+        account = self.app.users.get(self.account["id"])
+        return self._profile_item(account, self._find_profile(account, pid))
+
+    def h_client_profile_add(self):
+        self._need_owner_profile()
+        name = self._profile_fields().get("name")
+        return self._profile_answer(self._users_call(self.app.users.add_profile, self.account["id"], name))
+
+    def h_client_profile_update(self, pid):
+        self._need_owner_profile()
+        self._find_profile(self.account, pid)
+        fields = self._profile_fields()
+        self._users_call(lambda: self.app.users.set_profile(self.account["id"], pid, **fields))
+        return self._profile_answer(pid)
+
+    def h_client_profile_delete(self, pid):
+        self._need_owner_profile()
+        self._find_profile(self.account, pid)
+        uid = self.account["id"]
+        self._users_call(self.app.users.delete_profile, uid, pid)
+        owner = self.app.users.profile(uid, None)["id"]
+        for device in self.app.devices.list(uid):
+            if device["profile"] == pid:   # clears the PIN mark and top: they were the deleted profile's
+                self.app.devices.set_profile(device["id"], owner)
+        return {}
 
     def h_client_link_start(self):
         if not self.app.link_starts.attempt(self.client_address[0]):   # before the body, like _login_body
@@ -2482,11 +2542,11 @@ class Handler(BaseHTTPRequestHandler):
         return link
 
     def h_client_link_poll(self):
-        def create(user, name, kind, cap, linked_by, pin, top):
+        def create(user, name, kind, cap, linked_by, pin, top, profile):
             account = self.app.users.get(user)
             if not account or account["blocked"] or not authmod.role_at_least(self.app.users.role(user), "viewer"):
                 return "expired"
-            opened = self.app.users.profile(user, None)
+            opened = self.app.users.profile(user, profile)   # the owner one once that is deleted
             device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top, profile=opened["id"])
             self.user = account["name"]
             self._audit("device_added", name=name, kind=kind)
@@ -2884,32 +2944,24 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("cannot note the license of recording %s: %s", rec_id, type(exc).__name__)
 
     def h_client_link_approve(self):
-        """Link the device that shows user_code to the caller's account. A browser at home has no account (it is
-        "local"), so it names one, under the rules of a profile pick."""
+        """Link the device that shows user_code to the caller's account and open profile. At home without a sign-in that
+        is the default user, whatever the body names: a TV on a named user takes a sign-in as them."""
         body = self._body_object(limit=4096)
-        user, account_name, own, cap, pin, linked_by = None, self.user, self.role, "admin", None, None
-        if not self.trusted:
-            user = self.account["id"]
+        pin, linked_by, profile = None, None, None
         if self.trusted:
-            if not body.get("name"):
-                raise bad_request("Choose the account this device is for.")
-            profile = self._profile(body["name"])
-            user, account_name, own, cap = profile["id"], profile["name"], profile["role"], self._home_cap()
-            # before the check, as in a profile pick
-            opened = self.app.users.profile(user, None)["id"]
-            pin = self.app.users.pin_mark(user, opened)
-            if not pin:
-                own = authmod.lower_role(own, cap)
-        elif self.device:   # the TV ends as its approver does: with whoever linked that
-            cap, linked_by = self.device["cap"], self.device["linked_by"]
-            pin = self.device["pin"] if self._pin_lifted(self.device) else None
+            account = self._caller()
+            user, account_name, own, cap = account["id"], account["name"], account["role"], self._home_cap()
+        else:
+            user, account_name, own, cap = self.account["id"], self.user, self.role, "admin"
+            profile = self.profile["id"]
+            if self.device:   # the TV ends as its approver does: with whoever linked that
+                cap, linked_by = self.device["cap"], self.device["linked_by"]
+                pin = self.device["pin"] if self._pin_lifted(self.device) else None
         role = own if body.get("role") is None else body["role"]
         if role not in authmod.ROLES:
             raise bad_request("A role is one of %s." % ", ".join(authmod.ROLES))
         if not authmod.role_at_least(own, role):
             raise ApiError(403, "This device can be at most a %s." % own)
-        if self.trusted and pin:
-            self._check_pin(account_name, body.get("pin"), opened)
         fails, address = self.app.fails, self.client_address[0]
         if not fails.reserve(address):
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
@@ -2921,7 +2973,7 @@ class Handler(BaseHTTPRequestHandler):
         cap = authmod.lower_role(role, cap)
         if cap == role:
             pin = None   # else it is above the cap, and only while the PIN holds
-        device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role)
+        device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role, profile)
         if not device:
             self._audit("link_failed")
             raise ApiError(403, "That code is wrong or has expired.")

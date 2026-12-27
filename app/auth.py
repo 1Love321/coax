@@ -354,7 +354,12 @@ class Users:
             raise ValueError("There is already a profile named %s." % name)
 
     def set_profile(self, key, pid, **fields):
-        """Change any of name, role (a ceiling below the user's role, or None) and cut. Other fields are ignored."""
+        """Change any of name, role (a ceiling below the user's role, or None), cut and pin (None clears it), all or
+        nothing. Other fields are ignored."""
+        pin, digits = fields.get("pin"), 0
+        if pin is not None:
+            self._check_pin_format(pin)
+            pin, digits = hash_password(pin), len(pin)
         with self.lock:
             users = self._all()
             user = self._need(users, key)
@@ -365,6 +370,8 @@ class Users:
                 profile["name"] = name
             if "cut" in fields:
                 profile["cut"] = self._ids(fields["cut"])
+            if "pin" in fields:   # before the role: the length is judged on what both end up as
+                profile["pin"], profile["pin_digits"] = pin, digits
             if "role" in fields:
                 role = fields["role"]
                 if role is not None:
@@ -375,6 +382,8 @@ class Users:
                         raise ValueError("A profile's role is below the account's role.")
                 self._check_pin_length(profile, role or self._role(user))
                 profile["role"] = role
+            if pin:
+                self._check_pin_digits(digits, profile.get("role") or self._role(user))
             _save(self.path, users)
 
     def delete_profile(self, key, pid):
@@ -480,13 +489,23 @@ class Users:
             _save(self.path, users)
         return user["name"]
 
+    @staticmethod
+    def _check_pin_format(pin):
+        if not isinstance(pin, str) or not re.fullmatch("[0-9]{4,8}", pin):
+            raise ValueError("A PIN is 4 to 8 digits.")
+
+    @staticmethod
+    def _check_pin_digits(digits, role):
+        if digits < LONG_PIN and role_at_least(role, "manager"):
+            raise ValueError("A PIN of a manager or an admin is %d to 8 digits." % LONG_PIN)
+
     def _store_pin(self, name, pid, pin, digits=0):
         with self.lock:
             users = self._all()
             user = self._need(users, name)
             profile = self._need_profile(user, pid)
-            if pin and digits < LONG_PIN and role_at_least(profile.get("role") or self._role(user), "manager"):
-                raise ValueError("A PIN of a manager or an admin is %d to 8 digits." % LONG_PIN)
+            if pin:
+                self._check_pin_digits(digits, profile.get("role") or self._role(user))
             profile["pin"], profile["pin_digits"] = pin, digits   # the length, for a later role change
             _save(self.path, users)
         return user["name"]
@@ -494,8 +513,7 @@ class Users:
     def set_pin(self, name, pin, profile=None):
         """The profile's PIN (the owner profile's without one named), asked for when a device switches to it. It never
         signs in to coax."""
-        if not isinstance(pin, str) or not re.fullmatch("[0-9]{4,8}", pin):
-            raise ValueError("A PIN is 4 to 8 digits.")
+        self._check_pin_format(pin)
         return self._store_pin(name, profile, hash_password(pin), len(pin))
 
     def clear_pin(self, name, profile=None):
@@ -873,20 +891,22 @@ class Links:
                                   "address": address}
         return {"device_code": device_code, "user_code": code, "expires_in": LINK_SECONDS, "interval": LINK_POLL}
 
-    def approve(self, user_code, user, cap, linked_by=None, still=lambda: True, pin=None, top=None):
+    def approve(self, user_code, user, cap, linked_by=None, still=lambda: True, pin=None, top=None,
+                profile=None):
         """The device's (name, kind), or None when no waiting link has this code. A code works once. linked_by, pin and
-        top: as for Devices.create. still(): whether the approver is still signed in, asked under the lock, so an approval that a
+        top and profile: as for Devices.create. still(): whether the approver is still signed in, asked under the lock, so an approval that a
         sign-out overtook links nothing."""
         code = re.sub(r"[\s-]", "", user_code).lower() if isinstance(user_code, str) else ""
         with self.lock:
             link = next((v for v in self._live().values() if v["code"] == code and "user" not in v), None)
             if not link or not still():
                 return None
-            link.update(user=user, cap=cap, linked_by=linked_by or user, pin=pin, top=top)
+            link.update(user=user, cap=cap, linked_by=linked_by or user, pin=pin, top=top, profile=profile)
             return link["name"], link["kind"]
 
     def poll(self, device_code, create):
-        """"pending", "slow_down", "expired" (an unknown code too), or once create(user, name, kind, cap, linked_by, pin, top).
+        """"pending", "slow_down", "expired" (an unknown code too), or once create(user, name, kind, cap, linked_by, pin, top,
+        profile).
         create runs under the lock, so end_user() either drops the link before it or finds its device after it."""
         now = time.monotonic()
         with self.lock:
@@ -899,7 +919,7 @@ class Links:
             if "user" not in link:
                 return "pending"
             made = create(link["user"], link["name"], link["kind"], link["cap"], link["linked_by"],
-                          link["pin"], link["top"])
+                          link["pin"], link["top"], link["profile"])
             del self.items[device_code]
             return made
 
