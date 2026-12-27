@@ -141,7 +141,7 @@ def default_config():
         # pasted; the rest is what Connect stored. api_token and tunnel_token are masked like passwords.
         "tunnel": default_tunnel(),
         # Settings > Access: require_signin_at_home True makes the web UI and coax's own apps sign in on the home network
-        # too; home_device_admin False makes a device made there without a sign-in a viewer (its cap), not an admin.
+        # too. home_device_admin only sets the default user's first role (auth.migrate, Users.default): False, a viewer.
         "access": {"require_signin_at_home": False, "home_device_admin": True},
     }
 
