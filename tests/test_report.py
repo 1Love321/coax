@@ -1,0 +1,92 @@
+"""The GitHub issue report names FastChannels and HDHomeRun, and nothing that says which IPTV service is used."""
+import time
+import unittest
+
+from app import report
+
+CFG = {"providers": [
+    {"id": "p1", "name": "Raccoon TV", "type": "xtream", "server": "http://panel.raccoon.example:8080",
+     "lines": [{"name": "kitchen", "username": "rc_user", "password": "hunter2secret"}]},
+    {"id": "p2", "name": "Cats", "type": "m3u", "m3u_url": "https://lists.cats.example/get.php", "lines": []},
+    {"id": "p3", "name": "My FC", "type": "fastchannels", "server": "http://192.168.1.20:5523", "lines": []},
+    {"id": "p4", "name": "Attic", "type": "hdhomerun", "server": "http://192.168.1.30", "lines": []},
+], "xmltv_sources": [{"id": "x1", "name": "Pigeon Listings", "url": "http://guide.pigeon.example/x.xml"}],
+    "lineups": [{"id": "main", "name": "Main"}, {"id": "two", "name": "Raccoon upstairs"}]}
+
+
+class ReportScrubTest(unittest.TestCase):
+    def test_nothing_names_the_service(self):
+        scrub = report.scrubber(CFG, ["keith"])
+        text = "\n".join(scrub(line) for line in [
+            "provider Raccoon TV added by keith; line kitchen (rc_user / hunter2secret)",
+            "GET http://panel.raccoon.example:8080/live/rc_user/hunter2secret/5.m3u8 failed",
+            "Failed to resolve hostname edge7.unknown-cdn.xyz: No address",
+            "HTTPConnectionPool(host='cdn.other-service.tv', port=80): requests.exceptions.ConnectionError",
+            "connect to 203.0.113.9:80 and 2001:db8::1 refused, mail admin@service.example",
+            "raccoon tv| panel.raccoon.example LISTS.CATS.EXAMPLE",
+        ])
+        for secret in ("Raccoon", "raccoon", "rc_user", "hunter2", "kitchen", "keith", "unknown-cdn", "other-service",
+                       "203.0.113.9", "2001:db8", "admin@", "cats.example", "CATS.EXAMPLE"):
+            self.assertNotIn(secret, text)
+        self.assertIn("requests.exceptions.ConnectionError", text)
+
+    def test_ordinary_log_text_survives(self):
+        scrub = report.scrubber(CFG)
+        for line in ("2026-12-26T10:11:12.345 audio: sound is back after about 4s",
+                     "coax.hub: transcoding with h264_vaapi, AC-3 5.1 640k in hlsloop.py; index.m3u8 v1.2.5"):
+            self.assertEqual(scrub(line), line)
+
+    def test_guide_sources_and_lineup_names(self):
+        text = report.scrubber(CFG)("Pigeon Listings at guide.pigeon.example; lineup Raccoon upstairs; Raccoon HD")
+        for secret in ("Pigeon", "pigeon", "Raccoon"):
+            self.assertNotIn(secret, text)
+
+    def test_variants_old_names_hosts_and_paths(self):
+        cfg = {"providers": [{"id": "p1", "name": "Acme TV", "type": "xtream", "server": "http://a.example",
+                              "lines": [{"name": "one", "server": "alt.cdnhost.so:8080"}]}],
+               "lineups": [{"id": "best-streams", "name": "Best Streams"}]}
+        scrub = report.scrubber(cfg)
+        for text, secret in (
+                ("acme down; AcmeTV; Acme-TV; ACME_TV", "acme"),
+                ("source coaxbeststreams for lineup best-streams", "beststreams"), ("lineup best-streams", "best-"),
+                ("app.cdnhost.tv coax.cdnhost.net edge.cdnhost.so cdnhost.md", "cdnhost"),
+                ("Edge.CdnHost.Tv cdn-host.Live GET //cdn9.cdnhost.tv/a", "cdn"),
+                ("Max retries exceeded with url: /ab12cd34/ef56gh78/123.ts (Caused by", "ab12cd34"),
+                ("open /ab12cd34/ef56gh78/123.m3u8 failed", "ef56gh78"),
+                ("connect to alt.cdnhost.so:8080 failed", "cdnhost"),
+                ("refused by 203.0.113.9. Trying 203.0.113.9...", "203.0"),
+                ("2a02:1234:5678:9abc:def0:1234:5678:9abc: refused", "2a02")):
+            self.assertNotIn(secret, scrub(text).lower(), text)
+        for text, secret in (
+                ("connect cdn9.host.tv/ab12cd34/ef56/1.ts", "ab12cd34"), ("GET //cdn9.host.tv/ab12cd34/1.ts", "ab12cd34"),
+                ("cdn9.host.tv:8080/ab12cd34/ef56/1.ts", "ab12cd34"), ("app.cdnhost.ru host='coax.cdnhost.ws'", "cdnhost"),
+                ("No lineups for USA 10001: none", "10001"), ("[2001:db8::1]:80/ab12cd34/1.ts", "ab12cd34")):
+            self.assertNotIn(secret, scrub(text), text)
+        for text in ("coax.sports.index coax.providers.hdhomerun coax.recordings",):
+            self.assertEqual(scrub(text), text)
+        for text in ("ssl.SSLError: urllib.error.URLError builtins.OSError socket.Timeout", "urllib3.connection.HTTPConnection object", "at 10:11:12: ok"):
+            self.assertEqual(scrub(text), text)
+
+    def test_a_renamed_provider_stays_hidden(self):
+        self.addCleanup(lambda: [past.clear() for past in report._PAST])
+        report.remember({"providers": [{"id": "p1", "name": "Gone Name", "type": "xtream"}]})
+        text = report.scrubber({"providers": []})("[CNN HD] Blocked stream 1 (Gone Name) for 12 hours")
+        self.assertNotIn("Gone", text)
+        self.assertIn("CNN HD", text)
+
+    def test_long_token_is_quick(self):
+        start = time.monotonic()
+        for text in ("a" * 200000, " /a" + "/." * 20000, "-/" * 20000, "refresh of " * 10000, "provider " * 10000):
+            report.scrubber(CFG)(text)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_a_lineups_ordinary_words_survive(self):
+        scrub = report.scrubber({"lineups": [{"id": "main", "name": "Living Room"}]})
+        self.assertEqual(scrub("on living room TV, in the room"), "on <private> TV, in the room")
+
+    def test_providers_line(self):
+        self.assertEqual(report.providers_line(CFG), "FastChannels, HDHomeRun, IPTV x2 (not named)")
+
+
+if __name__ == "__main__":
+    unittest.main()

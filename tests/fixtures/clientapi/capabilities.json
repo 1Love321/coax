@@ -6,6 +6,7 @@
   "roles": true,
   "profiles": true,
   "link": true,
+  "report": true,
   "hls_everywhere": false,
   "abr": false,
   "quality": {

@@ -59,7 +59,7 @@ function drawNet() {
   if (!el || !net) return;
   el.innerHTML = `<div class="row" style="align-items:flex-start;gap:14px"><div class="kpi-icon" style="position:static;flex:none">${icon("signal")}</div>
     <div style="min-width:0"><div class="stat-label">Public IP</div><div class="stat-value" style="font-size:18px">${esc(net.ip || "unknown")}</div>
-    <div class="faint small">${net.country ? `${flag(net.country)} ${placeName(net) ? `${esc(placeName(net))}, ` : ""}${esc(net.country)} · ` : ""}checked ${net.checked_at ? fmtAgo(net.checked_at) : "never"}</div>
+    <div class="faint small" data-private>${net.country ? `${flag(net.country)} ${placeName(net) ? `${esc(placeName(net))}, ` : ""}${esc(net.country)} · ` : ""}checked ${net.checked_at ? fmtAgo(net.checked_at) : "never"}</div>
     ${net.error ? `<div class="small" style="color:var(--bad);margin-top:4px">${esc(net.error)}</div>` : ""}</div></div>
     <p class="faint small" style="margin-top:10px">Behind a VPN this should be the VPN's address, not your home connection.</p>`;
 }
@@ -272,7 +272,7 @@ function viewerAbout(host, loc) {
   const isp = (loc?.org || "").replace(/^AS\d+\s*/, "");   // "AS7922 Comcast ..." is the name after the number
   const lines = [isp ? `<span class="va-isp">${esc(isp)}</span>` : "", host ? `<span class="va-host">${esc(host)}</span>` : "",
     place ? `<span class="va-place">${loc.country ? `${flag(loc.country)} ` : ""}${esc(place)}</span>` : ""].filter(Boolean);
-  return lines.length ? `<span class="faint viewer-about">${lines.join("")}</span>` : "";
+  return lines.length ? `<span class="faint viewer-about" data-private>${lines.join("")}</span>` : "";
 }
 function stopChannelButton(x) {
   return `<button type="button" class="btn btn-sm btn-danger" data-stop="channel"${x.kind === "watch" ? ` data-watch="1"` : ""} data-ch="${esc(x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-n="${esc(x.channel || `Channel ${x.channel_id}`)}">${(x.watchers?.length || 0) > 1 ? "Stop stream for all" : "Stop stream"}</button>`;

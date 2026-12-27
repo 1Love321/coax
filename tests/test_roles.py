@@ -138,12 +138,14 @@ MATRIX = {
         "GET /api/config", "PUT /api/config", "GET /api/providers", "PUT /api/providers/p1", "POST /api/channels",
         "PUT /api/channels/1", "POST /api/lineups", "PUT /api/lineups/main", "POST /api/guide/add", "GET /api/sports",
         "POST /api/sports/guide", "POST /api/sports/record", "PUT /api/suggestions", "POST /api/automatch/start",
-        "POST /api/notifications/clear", "GET /api/egress", "POST /api/lineups/main/dvr",
+        "POST /api/notifications/clear", "GET /api/reports",
+        "GET /api/egress", "POST /api/lineups/main/dvr",
         "POST /api/lineups/main/jellyfin", "GET /api/backups", "POST /api/backups"],
     "admin": [
         "POST /api/egress/test", "POST /api/egress/endpoint/test", "POST /api/egress/apply",   # provider logins go there
         "DELETE /api/channels/1", "POST /api/channels/bulk-delete", "DELETE /api/lineups/main",
-        "DELETE /api/providers/p1", "DELETE /api/xmltv/sources/x1", "DELETE /api/backups/config-1.json",
+        "DELETE /api/providers/p1", "DELETE /api/reports/0123456789abcdef0123456789abcdef",
+        "DELETE /api/xmltv/sources/x1", "DELETE /api/backups/config-1.json",
         "POST /api/backups/config-1.json/restore",
         "GET /api/backups/config-1.json",       # the whole config, provider logins included
         "GET /api/users", "POST /api/users", "PUT /api/users/Sam", "DELETE /api/users/Sam",

@@ -1436,6 +1436,8 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/channels", "h_client_channels", "viewer"),
         ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_client_epg", "viewer"),
         ("GET", r"/client/v1/channels/([0-9]{1,10})/media-token", "h_client_media_token", "viewer"),
+        ("POST", r"/client/v1/report/preview", "h_client_report_preview", "viewer"),
+        ("POST", r"/client/v1/report", "h_client_report", "viewer"),
         ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest\.mpd", "h_client_drm_mpd", "viewer"),
@@ -1636,6 +1638,10 @@ class Handler(BaseHTTPRequestHandler):
         ("DELETE", r"/api/backups/(config-[0-9A-Za-z.-]+\.(?:json|tar\.gz))", "h_backup_delete", "admin"),
         ("GET", r"/api/log/download", "h_log_download", "admin"),
         ("GET", r"/api/log", "h_log", "manager"),
+        ("POST", r"/api/report", "h_report", "manager"),
+        ("GET", r"/api/reports", "h_reports", "manager"),
+        ("GET", r"/api/reports/([0-9a-f]{32})", "h_reports_get", "manager"),
+        ("DELETE", r"/api/reports/([0-9a-f]{32})", "h_reports_delete", "admin"),
     ]
     COMPILED = [(m, re.compile("^" + p + "$"), n, role[0] if role else None) for m, p, n, *role in ROUTES]
 
@@ -1886,7 +1892,8 @@ class Handler(BaseHTTPRequestHandler):
                                                       self.client_address[0] not in LOCAL_ADDRESSES):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \
-                    and not re.fullmatch(KEY_REQUEST, path) and not re.fullmatch(RECORDING_POSITION, path)
+                    and not re.fullmatch(KEY_REQUEST, path) and not re.fullmatch(RECORDING_POSITION, path) \
+                    and path != "/client/v1/report/preview"
                 self._check_role(name, role)
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
@@ -8458,6 +8465,73 @@ class Handler(BaseHTTPRequestHandler):
         since = parse_int(self.query.get("since"), "since", 0, 0)
         limit = parse_int(self.query.get("limit"), "limit", 500, 1, 10000)
         return self.app.log_buffer.tail(since, limit)
+
+    def h_report(self):
+        """What a GitHub issue may carry: the log, and the screenshot's words the page sends, both scrubbed."""
+        report = lazy("app.report")
+        texts = self._body_object(limit=2_000_000).get("texts") or []
+        if not isinstance(texts, list):
+            raise ApiError(400, "texts must be a list")
+        cfg = self.app.store.get()
+        scrub = report.scrubber(cfg, self.app.users.list())
+        return dict(self._report_setup(report, cfg), log=self._report_log(scrub), texts=[scrub(t) for t in texts])
+
+    def _report_setup(self, report, cfg):
+        from app import VERSION
+        return {"version": VERSION, "providers": report.providers_line(cfg), "transcode": str(cfg.get("transcode") or "off")}
+
+    def _report_log(self, scrub):
+        return "".join("%s %-7s %s: %s\n" % (l["ts"], l["level"], l["name"], scrub(l["msg"]))
+                       for l in self.app.log_buffer.tail(0, 3000)["lines"])
+
+    def _reports_dir(self):
+        return os.path.join(self.app.store.data_dir, "reports")
+
+    def h_reports(self):
+        return lazy("app.reports").listing(self._reports_dir())
+
+    def h_reports_get(self, report_id):
+        found = lazy("app.reports").get(self._reports_dir(), report_id)
+        if found is None:
+            raise not_found("no such report")
+        return found
+
+    def h_reports_delete(self, report_id):
+        lazy("app.reports").delete(self._reports_dir(), report_id)
+        self._send_no_content()
+
+    def _client_report(self):
+        """An app's report body and the cleaner for it. Lines are cleaned one by one, as the server's log is."""
+        report, reports = lazy("app.report"), lazy("app.reports")
+        body = self._body_object(limit=reports.BODY_BYTES)
+        cfg = self.app.store.get()
+        scrub = report.scrubber(cfg, self.app.users.list())
+        try:
+            out = {key: "\n".join(scrub(line) for line in reports.text(body, key, limit).split("\n"))
+                   for key, limit in (("what", 4000), ("log", reports.LOG_CHARS), ("app", 100),
+                                      ("app_version", 100), ("device", 100))}
+            return body, out, cfg, scrub
+        except ValueError as exc:
+            raise bad_request(str(exc))
+
+    def h_client_report_preview(self):
+        out = self._client_report()[1]
+        return {"what": out["what"], "log": out["log"]}
+
+    def h_client_report(self):
+        reports, report = lazy("app.reports"), lazy("app.report")
+        body, out, cfg, scrub = self._client_report()
+        try:
+            out["screenshot"] = reports.picture(body)
+        except ValueError as exc:
+            raise bad_request(str(exc))
+        for key in ("app", "app_version", "device"):   # one line in the public issue, and it @-mentions nobody
+            out[key] = " ".join(out[key].replace("@", "").split())
+        out.update(self._report_setup(report, cfg), server_log=self._report_log(scrub))
+        try:
+            return {"id": reports.save(self._reports_dir(), out, self.user or self.client_address[0])}
+        except reports.Full as exc:
+            raise ApiError(429, str(exc))
 
     def h_log_download(self):
         lines = self.app.log_buffer.tail(0, 0)["lines"]
