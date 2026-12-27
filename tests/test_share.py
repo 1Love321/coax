@@ -1,0 +1,527 @@
+"""Several viewers on one playing stream (app/share.py and the hub's side of it): one engine, one line."""
+
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from app import hub as hubmod
+from app import channels_dvr, share, viewers
+from tests.fixtures.hub.support import EngineCommand, Reader, channel, config, fake_stream_url, provider, wait_for
+
+
+class SharedCase(unittest.TestCase):
+    def setUp(self):
+        mock.patch.object(hubmod, "RESTART_DELAY", 0.05).start()
+        mock.patch.object(share, "START", 0.2).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def hub(self, providers, channels, *flags, transcode="1080p60", recorded=False):
+        self.cfg = config(providers, channels, transcode=transcode)
+        self.eng = EngineCommand(*flags)
+        h = hubmod.Hub(lambda: self.cfg, stream_url=fake_stream_url, engine_command=self.eng)
+        h._recorded = lambda cfg, ch, ip: recorded
+        self.addCleanup(h.shutdown)
+        return h
+
+    def play(self, h, n, limit=None, delay=0.0):
+        """A viewer of channel n that is reading, past its first bytes."""
+        v, full = h.view("uuid-%d" % n, "10.0.0.%d" % n, "app")
+        if v is None:
+            return v, full
+        v.limit_by((n, ()), lambda *a: limit)
+        r = Reader(v, delay)
+        r.start()
+        self.assertTrue(wait_for(lambda: r.bytes > 188 * 200))
+        return v, r
+
+    def used(self, h):
+        return sum(l["used"] for l in h.line_status())
+
+
+class AsSentTests(SharedCase):
+    """An app that decodes MPEG-2 plays the antenna as it is sent; nobody else may be put on that."""
+
+    def start(self, h, as_sent):
+        v, _full = h.view("uuid-1", "ip", "app", as_sent=as_sent)
+        v.limit_by((1, ()), lambda *a: None)
+        r = Reader(v)
+        r.start()
+        self.assertTrue(wait_for(lambda: r.bytes > 188 * 200))
+        return v.session
+
+    def test_who_shares_it(self):
+        antenna = dict(provider("p5", 0, fmt="ts"), type="hdhomerun", server="http://tuner")
+        for prov, first, second, transcode, same in (
+                (antenna, True, True, "off", True), (antenna, True, False, "off", False), (antenna, False, True, "off", True),
+                (antenna, True, False, "1080p60", True), (provider("p5", 0), True, False, "off", True)):
+            with self.subTest(prov=prov.get("type"), first=first, second=second, transcode=transcode):
+                h = self.hub([prov], [channel(1, [("p5", "5.1")])], transcode=transcode)
+                self.assertIs(self.start(h, first) is self.start(h, second), same)
+                h.shutdown()
+
+
+class MessageTests(SharedCase):
+    """The message on screen, when the stream has several viewers."""
+
+    def shown(self, h, had_video=True):
+        """A session with two viewers and its message up."""
+        v, r = self.play(h, 1)
+        other, o = self.play(h, 1)
+        s = v.session
+        self.assertIs(other.session, s)
+        s.screen, s.had_video = mock.Mock(fd=os.open(os.devnull, os.O_RDONLY), read=lambda: b""), had_video
+        return s, r, o
+
+    def test_tuning_again_gets_the_line_the_other_viewer_still_holds(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a"), ("p1", "b")]), channel(2, [("p1", "b")])])
+        s, first, second = self.shown(h)
+        self.assertIsNone(h.view("uuid-2", "ip", "app")[0])        # another channel's tune ends nothing
+        self.assertFalse(s.closed)
+        first.stop()
+        self.assertTrue(first.finished.wait(5))
+        self.assertFalse(s.closed)
+        again, _full = h.view("uuid-1", "ip", "app")
+        self.assertIsNotNone(again)
+        self.assertTrue(s.closed)
+        self.assertTrue(second.finished.wait(5))
+        self.assertEqual(self.used(h), 1)
+        again.close()
+
+    def test_two_players_on_a_dead_channel_do_not_end_each_others(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
+        s, _first, _second = self.shown(h, had_video=False)
+        self.assertIsNone(h.view("uuid-1", "ip", "app")[0])
+        self.assertFalse(s.closed)
+        s.back_at = time.monotonic()                               # "The channel is back. Retune this channel to watch it."
+        again, _full = h.view("uuid-1", "ip", "app")
+        self.assertTrue(s.closed)
+        again.close()
+
+    def test_a_limited_viewers_own_engine_shows_none_and_looks_for_no_format(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])], transcode="off")
+        v, _full = h.view("uuid-1", "ip", "app")
+        v.limit_by((1, ()), lambda *a: (720, 0))
+        v.engine.no_video, v.engine.stuck_at, v.engine.stuck_on = 60.0, time.monotonic(), v.engine.cur_key
+        self.assertFalse(v.engine._screen_due())
+        with mock.patch.object(hubmod.subprocess, "Popen") as popen, mock.patch.object(v.engine, "_pump_stderr"):
+            v.engine._spawn()
+        self.assertFalse({"COAX_ADAPT", "COAX_NO_AV1"} & set(popen.call_args[1]["env"]))
+        v.engine.proc = None
+        v.close()
+
+
+class JoinTests(SharedCase):
+    def test_two_channels_on_one_stream_are_one_engine_until_the_last_viewer_leaves(self):
+        h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a"), ("p1", "b")])])
+        one, r1 = self.play(h, 1)
+        two, r2 = self.play(h, 2)
+        s = one.session
+        self.assertIs(two.session, s)
+        self.assertEqual((self.used(h), self.eng.count(), len(h.status())), (1, 1, 1))
+        self.assertEqual([(c["ip"], c.get("channel")) for c in h.status()[0]["clients"]],
+                         [("10.0.0.1", None), ("10.0.0.2", "Channel 2")])
+        r1.stop()                                                  # the viewer who started it leaves first
+        self.assertTrue(r1.finished.wait(5))
+        had = r2.bytes
+        self.assertTrue(wait_for(lambda: r2.bytes > had + 188 * 500))
+        self.assertEqual((s.closed, self.used(h), self.eng.count()), (False, 1, 1))
+        self.assertEqual((s.channel_id, s.name, s.engine), (2, "Channel 2", (1, 0)))
+        self.assertEqual((r1.misaligned, r2.misaligned), (0, 0))
+        r2.stop()
+        self.assertTrue(r2.finished.wait(5))
+        self.assertTrue(wait_for(lambda: self.used(h) == 0))
+        self.assertEqual((s.closed, h.status()), (True, []))
+
+    def test_a_second_connection_on_the_same_channel_shares_too(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
+        a, _ = self.play(h, 1)
+        b, _ = self.play(h, 1)
+        self.assertIs(a.session, b.session)
+
+    def test_a_viewer_gets_the_stream_its_own_tune_would_pick(self):
+        h = self.hub([provider("p1", 1), provider("p2", 1)],
+                     [channel(1, [("p1", "a")]), channel(2, [("p2", "b"), ("p1", "a")]), channel(3, [("p2", "c"), ("p1", "a")])])
+        one, _ = self.play(h, 1)
+        two, _ = self.play(h, 2)                                   # its first choice is free: not the lower one that plays
+        self.assertIsNot(two.session, one.session)
+        three, _ = self.play(h, 3)                                 # its first choice is busy: the next one, already playing
+        self.assertIs(three.session, one.session)
+        self.assertEqual(self.used(h), 2)
+
+    def test_a_game_channel_takes_any_stream_sure_to_have_the_game(self):
+        for sure in (True, False):
+            with self.subTest(sure=sure):
+                game = dict(channel(2, [("p1", "b"), ("p1", "a")]), game={"key": "g"})
+                if sure:
+                    game["streams"][1]["sure"] = True
+                h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a")]), game])
+                one, _ = self.play(h, 1)
+                two, _ = self.play(h, 2)
+                self.assertEqual(two.session is one.session, sure)
+
+    def test_a_stream_in_trouble_takes_no_one(self):
+        h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a")])])
+        one, _ = self.play(h, 1)
+        s = one.session
+        cands = list(h._candidates(self.cfg["channels"][1], h._providers(self.cfg)))
+        self.assertEqual(h._playing_for(self.cfg["channels"][1], cands), (s, ("p1", "a")))
+        for field, value in (("reserve_empty", True), ("had_video", False), ("hls_last_seen", 1.0),
+                             ("switch_msg", "x")):
+            with self.subTest(field), mock.patch.object(s, field, value, create=True):
+                self.assertIsNone(h._playing_for(self.cfg["channels"][1], cands))
+        now = time.monotonic()
+        def takes(**kw):
+            left = {"pulled": now, "ended": False, "live": [1], **{k: kw.pop(k) for k in list(kw) if k in ("pulled", "ended", "live")}}
+            return h._takes(mock.Mock(**{"closed": False, "had_video": True, "hls_last_seen": None, "no_video": 0.0,
+                                         "reserve_empty": False, "locking": False, "switch_msg": None, "screen": None,
+                                         "share": mock.Mock(**left), **kw}))
+        self.assertTrue(takes())
+        for kw in ({"no_video": 60.0}, {"pulled": now - 60}, {"ended": True}, {"live": []}, {"closed": True}, {"screen": 1}):
+            with self.subTest(kw):                                   # pulled: its one viewer is paused
+                self.assertFalse(takes(**kw))
+
+    def test_a_first_choice_a_browser_watch_holds_is_still_the_first_choice(self):
+        h = self.hub([provider("p1", 1), provider("p2", 1)],
+                     [channel(1, [("p1", "a")]), channel(2, [("p2", "b"), ("p1", "a")])])
+        one, _ = self.play(h, 1)
+        hold = object.__new__(hubmod.LineHold)          # what a tune ends to get the line
+        cands = list(h._candidates(self.cfg["channels"][1], h._providers(self.cfg)))
+        with mock.patch.dict(h._slots, {("p2", "l1"): [hold]}):
+            self.assertIsNone(h._playing_for(self.cfg["channels"][1], cands))
+        with mock.patch.dict(h._slots, {("p2", "l1"): [object()]}):
+            self.assertIs(h._playing_for(self.cfg["channels"][1], cands)[0], one.session)
+
+    def test_a_stream_that_was_switched_after_it_was_picked_is_not_joined(self):
+        h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a")])])
+        one, _ = self.play(h, 1)
+        found = (one.session, ("p1", "a"))
+        with mock.patch.object(one.session, "cur_key", ("p1", "x")):
+            self.assertIsNone(h._join(found, self.cfg["channels"][1], "ip", "app"))
+        v = h._join(found, self.cfg["channels"][1], "ip", "app")
+        self.assertIs(v.session, one.session)
+        v.close()
+
+    def test_a_recording_gets_its_own_stream_unless_no_line_is_free(self):
+        for lines, shared in ((2, False), (1, True)):
+            with self.subTest(lines=lines):
+                h = self.hub([provider("p1", lines)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a")])], recorded=True)
+                one, _ = self.play(h, 1)
+                two, _ = self.play(h, 2)
+                self.assertEqual(two.session is one.session, shared)
+
+    def test_a_tune_as_the_last_viewer_leaves_never_lands_on_a_dead_stream(self):
+        h = self.hub([provider("p1", 2)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a")])])
+        v, r = self.play(h, 1)
+        for i in range(12):
+            leaving = threading.Thread(target=r.stop)
+            leaving.start()
+            v, r = self.play(h, 1 + i % 2)
+            leaving.join()
+            had = r.bytes
+            self.assertTrue(wait_for(lambda: r.bytes > had + 188 * 50))
+        r.stop()
+        self.assertTrue(wait_for(lambda: self.used(h) == 0))
+
+
+class SlowViewerTests(SharedCase):
+    def test_a_stalled_viewer_holds_up_nobody_and_is_dropped_alone(self):
+        for stalled in (0, 1):
+            with self.subTest(stalled=stalled), mock.patch.object(share, "MAX_BYTES", 188 * 2000):
+                h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a")])], "--rate", str(188 * 8000))
+                pair = [self.play(h, 1), self.play(h, 2)]
+                (slow, rs), (fine, rf) = pair[stalled], pair[1 - stalled]
+                rs.delay = 30           # as a socket that takes no more
+                had = rf.bytes
+                self.assertTrue(wait_for(lambda: slow.dropped))
+                self.assertTrue(wait_for(lambda: rf.bytes > had + 188 * 4000, 10))
+                self.assertFalse(fine.dropped or fine.session.closed)
+                self.assertLess(sum(len(c) for _, _, c in fine.session.share.chunks), 188 * 3000)
+
+    def test_a_dropped_viewer_whose_connection_is_stuck_keeps_no_line(self):
+        with mock.patch.object(share, "MAX_BYTES", 188 * 2000):
+            h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a")]), channel(3, [("p1", "c")])],
+                         "--rate", str(188 * 8000))
+            (stuck, rs), (fine, rf) = self.play(h, 1), self.play(h, 2)
+            rs.delay = 30
+            self.assertTrue(wait_for(lambda: stuck.dropped))
+            self.assertEqual([c["ip"] for c in h.status()[0]["clients"]], ["10.0.0.2"])
+            rf.stop()
+            self.assertTrue(wait_for(lambda: self.used(h) == 0))
+            self.assertFalse(rs.finished.is_set())
+            three, _ = self.play(h, 3)
+            stuck.close()                               # its connection ends at last: nobody else notices
+            self.assertEqual((three.session.closed, self.used(h)), (False, 1))
+
+    def test_a_viewer_alone_is_never_dropped(self):
+        with mock.patch.object(share, "MAX_BYTES", 188 * 100):
+            h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])], "--rate", str(188 * 20000))
+            v, _ = h.view("uuid-1", "ip", "app")
+            self.addCleanup(v.close)
+            got = b""
+            for chunk in v.iter_bytes():
+                got += chunk
+                if len(got) < 188 * 1000:
+                    time.sleep(0.1)          # the engine is held back, as it was with one viewer per engine
+                if len(got) > 188 * 12000:
+                    break
+            counters = [int.from_bytes(got[i + 1:i + 5], "big") for i in range(0, len(got) - 187, 188)]
+            self.assertEqual((v.dropped, counters), (False, list(range(len(counters)))))
+
+
+class LimitTests(SharedCase):
+    def test_a_limit_is_of_one_viewer_and_ends_nobody(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a")]), channel(3, [("p1", "a")])])
+        limits = {}
+        one, r1 = self.play(h, 1)
+        two, r2 = self.play(h, 2, limit=(480, 0))                  # joins, with an engine of its own beside the shared one
+        three, r3 = self.play(h, 3)                                # and is no obstacle to the next one
+        s, proc = one.session, one.session.proc
+        self.assertEqual({v.session for v in (one, two, three)}, {s})
+        self.assertEqual((self.used(h), self.eng.count(), two.limit), (1, 2, (480, 0)))
+        limits[3] = (720, 0)
+        with mock.patch.object(h, "_sound", return_value=["aac", 2, "stereo"]), \
+                mock.patch.object(s.share, "clock", return_value=100.0):
+            h.relimit(lambda place, asked: limits.get(place))      # three gets one, two loses it
+            self.assertTrue(wait_for(lambda: three.engine.proc is not None))
+        had = [r.bytes for r in (r1, r2, r3)]
+        self.assertTrue(wait_for(lambda: all(r.bytes > n + 188 * 200 for r, n in zip((r1, r2, r3), had))))
+        self.assertEqual((one.limit, two.limit, three.limit), (None, (2160, 0), (720, 0)))
+        self.assertIs(s.proc, proc)
+        self.assertEqual((self.used(h), s.restarts), (1, []))
+        engines = [two.engine, three.engine]
+        r3.stop()
+        self.assertTrue(r3.finished.wait(5))
+        self.assertEqual(list(h._limited.values()), [two])
+        s.close()                                                  # the Stop button: a limited viewer ends with the stream
+        for r in (r1, r2):
+            self.assertTrue(r.finished.wait(5))
+        self.assertEqual((h._limited, [e.proc for e in engines], self.used(h)), ({}, [None, None], 0))
+
+
+class PlaceTests(unittest.TestCase):
+    def setUp(self):
+        self.session = mock.Mock(closed=False)
+        self.share = share.Share(self.session)
+        self.viewer = share.Viewer(self.session, {}, "ip", "ua")
+        self.session.share, self.share.viewers = self.share, [self.viewer]
+
+    def test_a_reader_whose_place_was_taken_moves_nothing(self):
+        """A limited viewer's engine is started again while the old one's request waits for the stream."""
+        def output():
+            new = self.viewer.tap()
+            self.session.iter_bytes = None
+            self.share.pulling, self.share.ended = False, True      # the new one finds nothing yet
+            next(new, None)
+            self.share.ended = False
+            yield b"G" * 188
+        self.session.iter_bytes = output
+        next(self.viewer.tap())
+        self.assertEqual((self.viewer.at, self.share.end), (0, 188))
+
+    def test_its_place_stays_in_the_buffer_while_it_is_looked_for(self):
+        self.share.chunks.extend((k * 188, 0.0, bytes([k]) * 188) for k in range(4))
+        self.share.end = self.viewer.at = 4 * 188
+
+        def scan(_data, _first, _target):
+            self.share._keep(b"x" * 188)        # another viewer's pull: all four are old enough to go
+            return 2 * 188, b""
+        with mock.patch.object(share, "start_point", scan):
+            self.share.place(self.viewer, self.viewer.at)
+        self.assertEqual(self.share.read(self.viewer, 0), b"\x02" * 188)
+
+    def test_a_limited_viewer_goes_on_where_it_was(self):
+        """Others have read further: their place is not its place, and the clock is the newest of sound and picture."""
+        self.share.chunks.extend((k * 188, time.monotonic(), bytes([k]) * 188) for k in range(9))
+        self.share.end, self.viewer.at = 9 * 188, 4 * 188
+        with mock.patch.object(share, "start_point", side_effect=lambda data, first, target: (target, b"")):
+            self.share.place(self.viewer, self.viewer.at)
+        self.assertEqual(self.viewer.at, 4 * 188)
+        with mock.patch.object(share.quality, "last_time", side_effect=lambda c, _start: [5.0, None, 6.2, 5.9][c[0]]):
+            self.assertEqual(self.share.clock(self.viewer), 6.2)
+        with mock.patch.object(share.quality, "last_time", side_effect=lambda c, _start: [share.quality.WR - 1, None, 0.3, 0.1][c[0]]):
+            self.assertEqual(self.share.clock(self.viewer), 0.3)
+
+
+class MoveTests(SharedCase):
+    def test_a_backup_every_viewer_has_goes_first(self):
+        h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a"), ("p1", "x"), ("p1", "b")]),
+                                           channel(2, [("p1", "a"), ("p1", "b")])])
+        self.play(h, 1)
+        self.assertEqual([p[2] for p in h._failover_plan(1)[2]], ["a", "x", "b"])
+        self.play(h, 2)
+        self.assertEqual([p[2] for p in h._failover_plan(1)[2]], ["a", "b", "x"])
+
+    def test_the_engine_goes_on_with_the_streams_of_the_channel_that_is_left(self):
+        h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a"), ("p1", "x")]), channel(2, [("p1", "a"), ("p1", "b")])])
+        one, r1 = self.play(h, 1)
+        two, _ = self.play(h, 2)
+        self.assertEqual(h.viewed(1), [1, 2])
+        r1.stop()
+        self.cfg["channels"].pop(0)                   # a game channel is gone when its game is over
+        self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/b"])
+        self.assertEqual((h.viewed(1), h.status()[0]["channel_id"]), ([2], 2))
+        self.cfg["channels"].insert(0, channel(1, [("p1", "z")]))
+        again, _ = self.play(h, 1)                    # its engine's files must not be those of the engine still running
+        self.assertEqual((again.session.engine, two.session.engine), ((1, 1), (1, 0)))
+        self.assertEqual(h.backup_urls(1), [])        # two engines run as channel 1: each has to say which it is
+        self.assertEqual((h.viewed(1, 0), h.viewed(1, 1)), ([2], [1]))
+        self.assertEqual([[url for url, _ in h.backup_streams(1, i)] for i in (0, 1)],
+                         [["fake://p1/l1/a", "fake://p1/l1/b"], ["fake://p1/l1/z"]])
+        for v in (two, again):                        # and a dead feed on either is that session's to fail over
+            self.assertIs(h._failover_plan(1, v.session)[0], v.session)
+
+    def test_a_switch_moves_everyone_and_the_one_left_goes_back_to_its_own_channel(self):
+        h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a"), ("p1", "x")]), channel(2, [("p1", "a")])])
+        one, r1 = self.play(h, 1)
+        two, r2 = self.play(h, 2)
+        h.switch(1, 0, "p1", "x")
+        self.assertTrue(wait_for(lambda: self.eng.count() == 2))
+        for r in (r1, r2):
+            had = r.bytes
+            self.assertTrue(wait_for(lambda: r.bytes > had + 188 * 200))
+            self.assertEqual(r.misaligned, 0)
+        self.assertEqual(two.session.cur_key, ("p1", "x"))
+        r1.stop()
+        self.assertTrue(wait_for(lambda: two.session.cur_key == ("p1", "a")))
+        had = r2.bytes
+        self.assertTrue(wait_for(lambda: r2.bytes > had + 188 * 200))
+        self.assertEqual(self.used(h), 1)
+
+    def test_the_one_left_goes_to_its_next_stream_when_the_first_has_no_line(self):
+        h = self.hub([provider("p1", 1), provider("p2", 1), provider("p3", 1)],
+                     [channel(1, [("p1", "a"), ("p1", "x")]), channel(2, [("p2", "b"), ("p1", "a"), ("p3", "c")]), channel(3, [("p2", "z")])])
+        self.play(h, 3)                                            # p2's one line is taken
+        one, r1 = self.play(h, 1)
+        two, _ = self.play(h, 2)
+        self.assertIs(two.session, one.session)
+        self.cfg["channels"][1]["streams"][1]["disabled"] = True   # a is no stream of channel 2 any more
+        r1.stop()
+        self.assertTrue(wait_for(lambda: two.session.cur_key == ("p3", "c")))
+
+    def test_a_third_channel_taking_over_during_the_switch_ends_on_a_stream_it_has(self):
+        h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a"), ("p1", "x")]), channel(2, [("p1", "a"), ("p1", "y")]),
+                                           channel(3, [("p1", "a"), ("p1", "x")])])
+        one, r1 = self.play(h, 1)
+        two, r2 = self.play(h, 2)
+        three, _ = self.play(h, 3)
+        self.cfg["channels"][1]["streams"][0]["disabled"] = True
+        address = h._stream_url
+
+        def slow(provider, line, sid):
+            if sid == "y" and not r2.finished.is_set():     # the second viewer leaves as its own stream is being set up
+                r2.stop()
+                r2.finished.wait(5)
+            return address(provider, line, sid)
+        with mock.patch.object(h, "_stream_url", slow):
+            r1.stop()
+            self.assertTrue(wait_for(lambda: self.eng.count() >= 2 and three.session.cur_key[1] in ("a", "x")))
+        self.assertEqual((three.session.channel_id, self.used(h)), (3, 1))
+
+    def test_a_stream_disabled_on_the_other_channel_ends_that_viewer_alone(self):
+        h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a"), ("p1", "b")])])
+        one, r1 = self.play(h, 1)
+        two, r2 = self.play(h, 2)
+        self.cfg["channels"][1]["streams"][0]["disabled"] = True
+        h.feed_disabled(2, "p1", "a")
+        self.assertTrue(r2.finished.wait(5))
+        self.assertFalse(r1.finished.is_set())
+
+    def test_stop_ends_everyone_and_a_crash_nobody(self):
+        h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a")])])
+        one, r1 = self.play(h, 1)
+        two, r2 = self.play(h, 2)
+        one.session.proc.kill()
+        self.assertTrue(wait_for(lambda: self.eng.count() == 2))
+        had = r2.bytes
+        self.assertTrue(wait_for(lambda: r2.bytes > had + 188 * 200))
+        h.stop(1)
+        self.assertTrue(r1.finished.wait(5) and r2.finished.wait(5))
+        self.assertEqual(self.used(h), 0)
+
+
+class RecordedTests(unittest.TestCase):
+    CFG = {"channels_dvr": {"url": "http://dvr:8089"}, "lineups": [{"id": "main"}]}
+
+    def due(self, channel, answers, cfg=None, ip="dvr"):
+        def call(path):
+            if path not in answers:
+                raise OSError("no answer")
+            return answers[path]
+        with mock.patch("app.hdhr._from_dvr", lambda cfg, ip: ip == "dvr"):
+            return viewers.recorded(cfg or self.CFG, channel, ip, call)
+
+    def test_recorded(self):
+        now = time.time()
+        ch, numbers = {"id": 7, "uuid": "u"}, [{"GuideNumber": "1805", "ID": "coax-7"}, {"GuideNumber": "6001", "ID": "coax-game-6001"}]
+        for start, length, number, expect in ((now - 100, 200, "1805", True), (now + 30, 60, "1805", True),
+                                              (now + 300, 60, "1805", False), (now - 100, 50, "1805", False),
+                                              (now - 100, 200, "9", False)):
+            with self.subTest(start=start - now, number=number):
+                self.assertEqual(self.due(ch, {"/dvr/jobs": [{"Time": start, "Duration": length, "Channel": number}],
+                                               "/devices/%s/channels" % channels_dvr.device_id("main"): numbers}), expect)
+        job = {"Time": now - 5, "Duration": 60, "Channels": ["6001"]}
+        self.assertTrue(self.due({"id": 900001, "uuid": "game-6001"}, {"/dvr/jobs": [job], "/devices/%s/channels" % channels_dvr.device_id("main"): numbers}))
+        self.assertFalse(self.due(ch, {"/dvr/jobs": [dict(job, Channel="1805", Skipped=True)]}))
+        answers = {"/dvr/jobs": [dict(job, Channels=["1805"])],
+                   "/devices/%s/channels" % channels_dvr.device_id("main"): numbers}
+        self.assertFalse(self.due(ch, answers, ip="plex"))               # an app or Plex can watch what is recorded
+        for device, expect in (("", True), (channels_dvr.device_id("main"), True), ("M3U-another", False)):
+            answers["/dvr/jobs"][0]["DeviceID"] = device                 # the same number on another source is not coax's
+            self.assertEqual(self.due(ch, answers), expect)
+        with mock.patch.object(channels_dvr.requests, "request") as ask:         # a lineup Channels DVR does not have
+            ask.side_effect = lambda m, url, **kw: mock.Mock(status_code=200, json=lambda: [job]) if url.endswith("/dvr/jobs") \
+                else mock.Mock(status_code=404)
+            with mock.patch("app.hdhr._from_dvr", return_value=True):
+                self.assertFalse(viewers.recorded(self.CFG, ch, "dvr"))
+        self.assertTrue(self.due(ch, {}))                                # no answer: a stream of its own
+        self.assertFalse(self.due(ch, {}, {"lineups": []}))              # no Channels DVR
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+class StartPointTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ts = {}
+        with tempfile.TemporaryDirectory() as d:
+            for codec, args in (("h264", ["-c:v", "libx264", "-preset", "ultrafast", "-g", "50"]), ("mpeg2", ["-c:v", "mpeg2video", "-g", "15"])):
+                out = os.path.join(d, codec + ".ts")
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=25:d=8", "-f", "lavfi", "-i",
+                                "sine=d=8", *args, "-pix_fmt", "yuv420p", "-c:a", "ac3", "-f", "mpegts", out], check=True)
+                with open(out, "rb") as f:
+                    cls.ts[codec] = f.read()
+
+    def decode(self, data):
+        r = subprocess.run(["ffmpeg", "-v", "error", "-i", "-", "-map", "0:v", "-map", "0:a", "-f", "null", "-"],
+                           input=data, capture_output=True)
+        return r.returncode, r.stderr.decode()
+
+    def test_a_viewer_starts_on_a_picture_it_can_decode(self):
+        for codec, ts in self.ts.items():
+            with self.subTest(codec):
+                cut = 188 * 300 + 77                      # the buffer can begin inside a packet
+                data = ts[cut:]
+                target = len(data) // 2
+                at, tables = share.start_point(data, -cut % 188, target)
+                self.assertEqual(((at + cut) % 188, len(tables)), (0, 376))
+                self.assertLessEqual(at, target)
+                self.assertGreater(at, target // 3)
+                self.assertEqual(self.decode(tables + data[at:]), (0, ""))
+                self.assertNotEqual(self.decode(data[target - (target + cut) % 188:])[1], "")     # the check can fail
+
+    def test_without_a_marked_keyframe_it_starts_on_a_picture(self):
+        data = bytearray(self.ts["h264"])
+        for i in range(0, len(data), 188):
+            if data[i + 3] & 0x20 and data[i + 4]:
+                data[i + 5] &= ~0x40
+        at, tables = share.start_point(bytes(data), 0, len(data) // 2)
+        self.assertEqual((len(tables), data[at + 1] & 0x40), (376, 0x40))
+        self.assertLessEqual(at, len(data) // 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -875,7 +875,7 @@ class SportsIndexTest(unittest.TestCase):
         with mock.patch.object(config, "DATA_DIR", self.dir), mock.patch("app.guide.xmltv.refresh_events"):
             saved = channels.plan(cfg, start)["6000"]
         self.assertEqual(saved["parts"][0]["main_start"], start + 3 * H)
-        self.assertEqual(saved["streams"], [{"provider": "P", "stream_id": "31"}])
+        self.assertEqual(saved["streams"], [{"provider": "P", "stream_id": "31", "sure": True}])
         feed["name"] = "DAZN US 31: Haney vs. Paro (Main Card) @ 19 Dec 09:00 PM ET"
         self.assertEqual(refresh(start)[0]["main_start"], start + 4 * H)
         feed["name"] = "DAZN US 31: Haney vs. Paro @ 19 Dec 08:00 PM ET"

@@ -1356,8 +1356,8 @@ class CrossEngineFailoverTest(unittest.TestCase):
         s = h.open("uuid-1", "ip", "ua")
         plan, new = h._failover_plan, []
 
-        def replaced(channel_id):
-            got = plan(channel_id)
+        def replaced(channel_id, session):
+            got = plan(channel_id, session)
             s.close()                                   # the DVR left and tuned again meanwhile
             new.append(h.open("uuid-1", "ip", "ua"))
             return got

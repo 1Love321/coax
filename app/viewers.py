@@ -81,6 +81,7 @@ def resolve(ip):
 DVR_TTL = 10.0                # the activity is read at most this often, and only while Status is open
 DVR_MAP_TTL = 300.0           # the DVR's channel numbers for coax's sources
 DVR_MAP_RETRY = 30.0          # read again this soon for a watched number the map lacks
+DUE_EARLY = 60.0              # a recording counts this long before it starts: the DVR can tune early
 DVR_FAIL = 60.0               # after a failed read the next one waits this long (a hung DVR is not polled every TTL)
 # "Watching ch7.1 from Den (Remux Running: 5s): ..." and, for an M3U source, "Watching ch4001 ESPN 2 from Den: buf=0%"
 WATCHING = re.compile(r"^Watching ch\S+.*? from .")
@@ -132,6 +133,39 @@ def _dvr_start(cfg, devices):
     threading.Thread(target=dvr_read, args=(cfg, devices), name="dvr-watchers", daemon=True).start()
 
 
+def _numbers(call, device):
+    """{the DVR's channel number: coax channel id, or "game-<n>"} of one of coax's sources."""
+    return {str(c.get("GuideNumber")): int(m[2]) if not m[1] else "game-" + m[2]
+            for c in call("/devices/%s/channels" % device) or []
+            if (m := re.fullmatch(r"coax-(game-)?(\d+)", str(c.get("ID") or "")))}
+
+
+def recorded(cfg, channel, ip, call=None):
+    """Whether a tune from this address is, or may be, Channels DVR's for a recording due on this coax channel now. Read
+    at a tune, which waits for it, so with a short timeout; a DVR that does not answer counts as recording (the channel
+    then gets a stream of its own)."""
+    if not ((cfg.get("channels_dvr") or {}).get("url") or "").strip():
+        return False
+    from app import hdhr
+    if not hdhr._from_dvr(cfg, ip):
+        return False      # an app's or Plex's tune
+    # missing_ok: a lineup that is not in Channels DVR records nothing
+    call = call or (lambda path: channels_dvr._call(cfg, "GET", path, timeout=2, missing_ok=True))
+    try:
+        now = time.time()
+        due = {(j.get("DeviceID") or "", str(n)) for j in call("/dvr/jobs") or [] if not j.get("Skipped")
+               and float(j.get("Time") or 0) - DUE_EARLY <= now < float(j.get("Time") or 0) + float(j.get("Duration") or 0)
+               for n in [j.get("Channel"), *(j.get("Channels") or [])] if n}
+        mine = {str(channel.get("id")), str(channel.get("uuid"))}      # a game channel is mapped by its number
+        # A job says its source only when it is tied to one.
+        return bool(due) and any(str(cid) in mine and due & {("", number), (device, number)}
+                                 for device in (channels_dvr.device_id(l["id"]) for l in cfg.get("lineups") or [])
+                                 for number, cid in _numbers(call, device).items())
+    except Exception as exc:  # noqa: BLE001 - a tune never fails on this
+        log.info("viewers: could not read the recordings from Channels DVR (%s)", type(exc).__name__)
+        return True
+
+
 def dvr_read(cfg, devices, call=None):
     """Read the DVR's activity now and remember who watches which coax channel. Never raises."""
     call = call or (lambda path: channels_dvr._call(cfg, "GET", path, timeout=5))
@@ -145,9 +179,7 @@ def dvr_read(cfg, devices, call=None):
             if age >= DVR_MAP_TTL or age >= DVR_MAP_RETRY and any(
                     str(s["tuner"].get("channel")) not in _dvr["maps"].get(s["tuner"]["device_id"], {}) for s in streams):
                 # Over the old map: a game gone from the DVR's list at its end can still be playing.
-                _dvr["maps"] = {d: _dvr["maps"].get(d, {}) | {str(c.get("GuideNumber")): int(m[2]) if not m[1] else "game-" + m[2]
-                                    for c in call("/devices/%s/channels" % d) or []
-                                    if (m := re.fullmatch(r"coax-(game-)?(\d+)", str(c.get("ID") or "")))} for d in devices}
+                _dvr["maps"] = {d: _dvr["maps"].get(d, {}) | _numbers(call, d) for d in devices}
                 _dvr["maps_at"] = time.time()
             found = watchers_from(streams, call("/dvr/clients/info") or [], _dvr["maps"])
     except Exception as exc:  # noqa: BLE001 - Status shows the DVR's own connection when this fails

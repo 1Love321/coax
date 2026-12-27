@@ -241,19 +241,19 @@ class EngineTests(unittest.TestCase):
 
     def test_who_is_told_not_to_play_av1(self):
         plain = {}
-        for setting, extra, had_video, limit, told in (
-                ("off", plain, False, None, "1"), ("off", plain, True, None, "1"), ("1080p60", plain, False, None, None),
-                ("off", {"transcode_input": True}, False, None, None),
-                ("off", {"type": "hdhomerun", "server": "http://tuner"}, False, None, "1"), ("off", plain, False, (720, 0), "1")):
+        for setting, extra, had_video, told in (
+                ("off", plain, False, "1"), ("off", plain, True, "1"), ("1080p60", plain, False, None),
+                ("off", {"transcode_input": True}, False, None),
+                ("off", {"type": "hdhomerun", "server": "http://tuner"}, False, "1")):
             cfg = config([dict(provider("p1", 1), **extra)], [channel(1, [("p1", "a")])], transcode=setting)
             s = hubmod.Hub(lambda: cfg, stream_url=lambda *a: "fake://a").open("uuid-1", "ip", "ua")
-            s.had_video, s.limit = had_video, limit
+            s.had_video = had_video
             if had_video:
                 s.tc_preset = "1080p60"
             with mock.patch.object(hubmod.subprocess, "Popen") as popen, mock.patch.object(s, "_pump_stderr"):
                 s._spawn()
             self.assertEqual(popen.call_args[1]["env"].get("COAX_NO_AV1"), told)
-            self.assertEqual("COAX_ADAPT" in popen.call_args[1]["env"], (setting, extra, had_video, limit) == ("off", plain, False, None))
+            self.assertEqual("COAX_ADAPT" in popen.call_args[1]["env"], (setting, extra, had_video) == ("off", plain, False))
             s.proc = None
             s.close()
 

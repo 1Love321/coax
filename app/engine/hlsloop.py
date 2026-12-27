@@ -111,21 +111,26 @@ def ref(u):
 
 def iapi(path):
     # coax's internal API (served on 127.0.0.1 only, no key)
-    r = requests.get(IAPI + path, headers={"Accept": "application/json"}, timeout=5)
+    # Two engines can run as one channel: the session says which one asks.
+    r = requests.get(IAPI + path, headers={"Accept": "application/json",
+                                           "X-Coax-Session": os.environ.get("COAX_SESSION", "")[1:] or "0"}, timeout=5)
     r.raise_for_status()
     return r.json()
 
-def jobs_load(d, chid):
-    # Recordings already extended on this channel, by either engine: a switch to the other engine must not take an
-    # extended Duration for the original and extend it again. A job in both files keeps its first record.
+def jobs_load(d):
+    # Recordings already extended, by either engine and on any channel (a job's ID is its own, and a shared stream extends
+    # the recordings of several channels): another engine must not take an extended Duration for the original and extend it
+    # again. A job in several files keeps its first record.
     og = {}
-    for e in ("hlsloop", "tsloop"):
+    for f in sorted(os.listdir(d)):
+        if not re.fullmatch(r"(hls|ts)loop-jobs-.*\.json", f):
+            continue
         try:
-            jd = json.load(open(os.path.join(d, "%s-jobs-%s.json" % (e, chid))))
+            jd = json.load(open(os.path.join(d, f)))
         except FileNotFoundError:
             continue
         except Exception as x:
-            log("recording history of the %s engine is unreadable (%s); its recordings may be lengthened twice" % (e, x))
+            log("recording history %s is unreadable (%s); its recordings may be lengthened twice" % (f, x))
             continue
         for a, b in (jd.items() if isinstance(jd, dict) else ()):
             if isinstance(b, list) and len(b) == 2 and isinstance(b[1], (int, float)) and (a not in og or b[1] < og[a][1]):
@@ -1663,8 +1668,8 @@ def watch():
                 rv = min(Qs[0] + max(wlead, 0.0), rtgt() + tgt)
             ad = min(int(rv + PM), 180)
             now_ = time.time()
-            if og is None:
-                og = jobs_load(os.path.dirname(JF), chid)
+            if og is None or rj - set(og):     # new here: another engine can have extended it
+                og = dict(jobs_load(os.path.dirname(JF)), **(og or {}))
 
             def wog():
                 nonlocal og
@@ -1687,7 +1692,7 @@ def watch():
                     try:
                         jb["Duration"] = nd
                         jw.put(base + "/dvr/jobs/" + up.quote(jid), json=jb, timeout=5).raise_for_status()
-                        log("recording: %s on ch %s extended by %ds on top of its own padding (%ds for this stream running behind, %ds for the provider running behind the broadcast)" % (jb.get("Name") or jid, num, nd - int(og[jid][0]), int(rv), int(PM)))
+                        log("recording: %s on ch %s extended by %ds on top of its own padding (%ds for this stream running behind, %ds for the provider running behind the broadcast)" % (jb.get("Name") or jid, jb.get("Channel") or num, nd - int(og[jid][0]), int(rv), int(PM)))
                     except Exception as x:
                         if jid not in jerr:
                             jerr.add(jid)
@@ -1699,19 +1704,30 @@ def watch():
                 log("recording: could not check or extend recordings (%s); will keep trying quietly" % str(x)[:80])
     recd = None
     try:
-        uid = str(iapi("/internal/channels/%d" % int(chid))["uuid"])
+        uids = [str(iapi("/internal/channels/%d" % int(chid))["uuid"])]
     except Exception as x:
         say("db", "off (could not read this channel from coax: %s)" % x)
         return
+
+    maps = {}   # channel uuid -> its (Channels DVR source, number): viewers of another channel can read this stream too
 
     def nm(l):
         x = re.sub("\\\"[^\\\"]*\\\"", "", l)
         return x.split(",", 1)[1].strip() if "," in x else ""
     while run:
         try:
+            try:
+                ch = iapi("/internal/channels/%d" % int(chid))
+                now_for = [str(u) for u in [ch["uuid"]] + (ch.get("shared") or [])]
+            except Exception as x:
+                now_for = uids
+                say("who", "could not ask coax which channels this stream is for (%s); keeping the last answer" % str(x)[:80])
+            if now_for != uids:
+                uids, tmap = now_for, -1000000000.0
             if mono() - tmap > 300:
                 tmap = mono()
                 num = dev = None
+                maps = {}
                 st = w.get(base + "/settings", timeout=5).json()
                 for k, v in st.items():
                     mm = re.fullmatch("m3u\\.src\\.(.+)\\.url", k)
@@ -1719,7 +1735,7 @@ def watch():
                         continue
                     t = w.get(v, timeout=20).text.splitlines()
                     ent = [(nm(t[i]), t[i + 1].strip()) for i in range(len(t) - 1) if t[i].startswith("#EXTINF")]
-                    hit = [i for i, (n, x) in enumerate(ent) if uid in x]
+                    hit = {u: i for u in uids if u not in maps for i, (n, x) in enumerate(ent) if u in x}
                     if not hit:
                         continue
                     d = "M3U-" + mm.group(1)
@@ -1734,26 +1750,33 @@ def watch():
                     else:
                         say("drift" + d, "Channels DVR source %s still does not match the playlist after a refresh" % d)
                         continue
-                    dev = d
-                    num = str(cl[hit[0]]["GuideNumber"])
-                    say("map" + dev + num, "this stream is Channels DVR %s ch %s" % (dev, num))
-                    break
+                    for u, i in hit.items():
+                        maps[u] = (d, str(cl[i]["GuideNumber"]))
+                        dev, num = maps.get(uids[0]) or maps[u]     # now: a source after this one can fail
+                        say("map" + d + maps[u][1], "this stream is Channels DVR %s ch %s" % maps[u])
+                    if len(maps) == len(uids):
+                        break
                 if num is None:
                     say("nomap", "off for now (this channel is not in a Channels DVR source that matches the playlist)")
             if num is None:
                 time.sleep(30)
                 continue
-            k = 0
+            k = nk = 0   # viewers behind the stream; nk: those of the other channels past each one's first, which joined in coax
+            also = False
             nr = 0
             rj = set()
             act = w.get(base + "/dvr/activity", timeout=3).json()
             for x in act.get("streams") or []:
                 tu = x.get("tuner") or {}
-                if tu.get("device_id") == dev and str(tu.get("channel")) == num:
+                on = (tu.get("device_id"), str(tu.get("channel")))
+                if on == (dev, num):
                     k = max(k, int(tu.get("readers") or 1))
+                elif on in maps.values():
+                    nk += max(int(tu.get("readers") or 1) - 1, 0)
+                    also = True
             for x in act.get("recordings") or []:
                 tu = x.get("tuner") or {}
-                if tu.get("device_id") == dev and str(tu.get("channel")) == num and (x.get("state") == "recording"):
+                if (tu.get("device_id"), str(tu.get("channel"))) in maps.values() and x.get("state") == "recording":
                     nr += 1
                     rj.add(str(x.get("job_id") or ""))
             rj.discard("")
@@ -1764,6 +1787,8 @@ def watch():
                 tj = mono()
                 jt = threading.Thread(target=ext, args=(set(rj),), daemon=True)
                 jt.start()
+            if also:
+                k = max(k, 1) + nk
             if k or nr:
                 seen = mono()
             elif seen is None and mono() - t0 > 90:

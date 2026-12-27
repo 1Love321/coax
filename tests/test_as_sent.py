@@ -25,7 +25,7 @@ def antenna(**extra):
 
 
 class HubTests(unittest.TestCase):
-    def play(self, cfg, as_sent, limit=None):
+    def play(self, cfg, as_sent):
         import os
         hub = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url,
                          engine_command=lambda *a: [sys.executable, "-c", ENGINE % os.getcwd()])
@@ -35,17 +35,14 @@ class HubTests(unittest.TestCase):
         s._watch = lambda line: (said.append(line), watch(line))
         if as_sent:
             s.play_as_sent()
-        if limit:
-            s.limit_to(limit)
         threading.Thread(target=lambda: [None for _ in s.iter_bytes()], daemon=True).start()
         self.assertTrue(wait_for(lambda: any("told" in line for line in said) and s.had_video))
         return s, next(line.split("told ")[1] for line in said if "told" in line)
 
     def test_who_gets_it_converted(self):
         off, on = antenna(transcode="off"), antenna(transcode="720p60")
-        for cfg, as_sent, limit, told in ((off, False, None, "1080p60"), (off, True, None, "nothing"),
-                                          (on, True, None, "720p60"), (off, True, (720, 0), "1080p60")):
-            s, said = self.play(cfg, as_sent, limit)
+        for cfg, as_sent, told in ((off, False, "1080p60"), (off, True, "nothing"), (on, True, "720p60")):
+            s, said = self.play(cfg, as_sent)
             self.assertEqual(said, told)
             self.assertEqual(s.transcoded, told != "nothing")
             s.close()
@@ -73,16 +70,17 @@ class RequestTests(_MediaTokenCase):
         asked = []
 
         class Session(StubSession):
-            def play_as_sent(self):
-                asked.append(True)
-
             def iter_bytes(self):
                 yield b"G" * 188
-        self.hub.tune = lambda uuid, *a: (Session([], self.hub), False)
-        for query, want in (("", 0), ("?as_sent=0", 0), ("?as_sent=1", 1), ("?as_sent=1&t=" + self.mint(), 1)):
+
+        def view(uuid, ip, ua, as_sent):
+            asked.append(as_sent)
+            return Session([], self.hub), False
+        self.hub.view = view
+        for query, want in (("", False), ("?as_sent=0", False), ("?as_sent=1", True), ("?as_sent=1&t=" + self.mint(), True)):
             asked.clear()
             self.assertEqual(self.get("/stream/u1.ts" + query, None)[0], 200)
-            self.assertEqual(len(asked), want, query)
+            self.assertEqual(asked, [want], query)
 
 
 if __name__ == "__main__":
