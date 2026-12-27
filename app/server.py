@@ -2355,6 +2355,11 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body_object()   # before the 404: the body is read whatever the answer
         uid = self._account_of(urllib.parse.unquote(key))["id"]
         fields = {k: body[k] for k in ("name", "role", "grants", "blocked", "password") if k in body}
+        grants = fields.get("grants")
+        if isinstance(grants, dict) and isinstance(grants.get("lineups"), list):
+            # A lineup since deleted is dropped, not a reason to refuse the save; its id would go to the next one.
+            known = {lu["id"] for lu in self.app.store.get()["lineups"]}
+            fields["grants"] = dict(grants, lineups=[i for i in grants["lineups"] if not isinstance(i, str) or i in known])
         self._users_call(lambda: self.app.users.update(uid, **fields))
         if "role" in fields or "password" in fields or fields.get("blocked"):
             self._sign_out(uid)
