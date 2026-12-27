@@ -474,7 +474,7 @@ class CatalogTests(unittest.TestCase):
         self.provider["lines"][-1].update(playlist=True, server="https://example.org/private-path?sig=private-key")
         error = net.requests.ConnectionError("failed /private-path?sig=private-key")
         with patch.object(net.requests, "get", side_effect=error), self.assertLogs("coax.providers") as logs:
-            _, _, _, message = fastchannels._routes(self.provider, [], fastchannels.load_state("p9"), {})
+            *_, message = fastchannels._routes(self.provider, [], fastchannels.load_state("p9"), {})
         self.assertIn("ConnectionError", message)
         self.assertNotIn("private-", message + "".join(logs.output))
 
@@ -664,6 +664,51 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             fastchannels.stream_url(self.provider, self.streams()["A&E"]["stream_id"], bridge)
         self.assertEqual(fastchannels.load_state("p9")["bridged"], {sid: tv["url"]})
+
+    def test_an_unflagged_channel_the_bridge_lists_moves_there_once_found_drm(self):
+        # FC misses some of Fubo's DRM, and the bridge lists Fubo's clear channels too: only the engine can tell.
+        self.with_bridge(None)
+        self.serve_pages()
+        ae = next(c for c in fastchannels.list_channels(self.provider) if c["name"] == "A&E")
+        sid, url = str(ae["id"]), "http://wvb.local:8765/fc/fubo/1/playlist.m3u8"
+        listed = '#EXTM3U\n#EXTINF:-1 tvg-chno="%s" tvg-name="A&E",A&E\n%s\n' % (ae["number"], url)
+        self.fake.set("/wvb/channels.m3u8", (200, {}, listed.encode()))
+        self.assertNotEqual(self.streams()["A&E"]["url"], url)            # not known as DRM: the plain route
+        self.assertNotIn(sid, fastchannels.bridged(self.provider))
+        self.assertTrue(fastchannels.mark_drm(self.provider, sid))
+        self.assertEqual(fastchannels.stream_url(self.provider, sid, self.provider["lines"][1]), url)   # at once
+        ae = self.streams()["A&E"]                                        # and after the next refresh
+        self.assertEqual((ae["url"], ae["fc_state"]), (url, ""))
+        self.serve_pages()
+        with patch.object(fastchannels, "list_channels", return_value=[   # FC flags it itself later, with no bridge
+                dict(c, disable_reason="DRM:FairPlay") if str(c["id"]) == sid else c
+                for c in fastchannels.list_channels(self.provider)]):
+            self.assertEqual(self.streams()["A&E"]["url"], url)
+            state = fastchannels.load_state("p9")
+            marks, state["drm"] = state["drm"], {}
+            fastchannels.save_state("p9", state)
+            self.assertEqual(self.streams()["A&E"]["url"], url)           # also once coax's own mark lapsed
+            fastchannels.save_state("p9", dict(fastchannels.load_state("p9"), drm=marks))
+        # A refresh begun before the mark published without the route: the next find moves it again.
+        fastchannels.publish_routes("p9", {"bridged": {}, "bridge_lines": {}, "bridge_spare": {sid: [url, "bridge"]}})
+        self.assertTrue(fastchannels.mark_drm(self.provider, sid))
+        self.assertIn(sid, fastchannels.bridged(self.provider))
+        # Unblock (of any block) does not send it back to the address that is DRM.
+        self.assertFalse(fastchannels.unmark_drm(self.provider, sid))
+        self.assertEqual(self.streams()["A&E"]["url"], url)
+        # Once the mark lapses it is spare again; a bridge that stops answering keeps the spare addresses too.
+        state = fastchannels.load_state("p9")
+        state["drm"][sid] -= fastchannels.DRM_FOR + 1
+        fastchannels.save_state("p9", state)
+        self.streams()
+        for answer in ((404, {}, b""), (200, {}, b"#EXTM3U\n")):
+            self.fake.set("/wvb/channels.m3u8", answer)
+            with self.assertLogs("coax.providers", "WARNING"):
+                self.streams()
+            self.assertEqual(fastchannels.load_state("p9")["bridge_spare"], {sid: [url, "bridge"]})
+        # Without the bridge there is nothing to move to.
+        self.provider["lines"][1]["enabled"] = False
+        self.assertFalse(fastchannels.mark_drm(self.provider, sid))
 
     def test_a_bridged_channel_takes_fcs_own_guide_id_before_the_bridges(self):
         self.with_bridge(self.BRIDGE_M3U)

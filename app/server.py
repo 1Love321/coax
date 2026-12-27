@@ -4050,6 +4050,7 @@ class Handler(BaseHTTPRequestHandler):
                     with fastchannels.state_lock(provider_id):
                         state = fastchannels.load_state(provider_id)
                         state.update({"owned": [], "resolved": {}, "in_use": [], "drm": {}, "bridged": {}, "bridge_lines": {},
+                                      "bridge_spare": {},
                                       "server": fastchannels.base(provider)})
                         fastchannels.new_server(provider_id)   # a sync or DRM mark still running for the old one is dropped
                         fastchannels.save_state(provider_id, state)

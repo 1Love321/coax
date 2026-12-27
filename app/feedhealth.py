@@ -55,7 +55,7 @@ MAX_NOTES = 200
 
 TEXT = {"desync": "its audio was out of sync with the video",
         "placeholder": "the provider showed an offline screen instead of the channel",
-        "drm": "it is DRM-protected, which coax cannot play",
+        "drm": "it is DRM-protected and no DRM bridge plays it",
         "dead": "it stopped working 3 times in 6 hours while another stream was working",
         "frozen": "it froze 3 times in an hour", "novideo": "it sent no video 3 times in an hour"}
 

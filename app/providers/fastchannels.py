@@ -23,7 +23,8 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
    "plain_guide": true when FC's native output is off (see GUIDE),
    "drm": {fc_id: when} coax's engine found DRM-protected, for DRM_FOR seconds (see mark_drm),
    "bridged": {fc_id: play URL at the bridge} from the last catalog read that reached the bridge,
-   "bridge_lines": {fc_id: line id} (defaults to BRIDGE_LINE for old caches)}
+   "bridge_lines": {fc_id: line id} (defaults to BRIDGE_LINE for old caches),
+   "bridge_spare": {fc_id: [play URL, line id]} what a bridge lists and FC does not flag as DRM: unused until mark_drm}
 
 The guide is FC's native feed (GUIDE): every channel with its own programs, those with a Gracenote station included.
 FC's plain /m3u and /epg.xml leave those out (they go to its Gracenote M3U, which has no XMLTV), so coax reads the
@@ -110,7 +111,7 @@ def state_lock(provider_id):
 
 def _empty_state():
     return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False,
-            "drm": {}, "bridged": {}, "bridge_lines": {}, "capture_cursor": 0, "no_server_reported": False}
+            "drm": {}, "bridged": {}, "bridge_lines": {}, "bridge_spare": {}, "capture_cursor": 0, "no_server_reported": False}
 
 
 def load_state(provider_id):
@@ -267,7 +268,8 @@ def retain_routes(before, provider):
     with state_lock(pid):
         state = load_state(pid)
         routes = BridgeRoutes(state["bridged"], state["bridge_lines"]).for_lines(keep)
-        state.update(bridged=dict(routes), bridge_lines=routes.owners)
+        spare = {sid: s for sid, s in state["bridge_spare"].items() if s[1] in keep}
+        state.update(bridged=dict(routes), bridge_lines=routes.owners, bridge_spare=spare)
         save_state(pid, state)
         _bridged[str(pid)] = routes
 
@@ -478,9 +480,15 @@ def _bridge_matches(line, entries, by_id, keys, fc_base, final_url=None, *, requ
 
 
 def _routes(provider, channels, state, keys):
-    by_id = {str(c["id"]): c for c in channels if c.get("id") is not None and drm(c) == "bridge"}
+    """(play URLs, their line ids, guide ids, spare, errors). Routed: the channels FC plays through a bridge and those
+    coax found DRM itself. A bridge also lists channels FC does not flag (every Fubo channel, clear ones it cannot play
+    included): those are spare, for mark_drm."""
+    marked = drm_marks(state) | set(state["bridged"])   # FC's own later flag does not take one off a bridge that lists it
+    by_id = {str(c["id"]): c for c in channels if c.get("id") is not None
+             and (drm(c) != "no bridge" or str(c["id"]) in marked)}
     routes, owners, guides, failed, errors = {}, {}, {}, set(), []
     previous = {state["bridge_lines"].get(sid, BRIDGE_LINE) for sid in state["bridged"]}
+    previous |= {owner for _play, owner in state["bridge_spare"].values()}
     for line in _active_bridges(provider):
         lid = line["id"]
         label = line.get("name") or "DRM bridge"
@@ -506,11 +514,15 @@ def _routes(provider, channels, state, keys):
                         lid, provider.get("id"), exc)
             continue
     # Prefer a fresh match on any line to stale data from an unavailable bridge.
-    for sid, play in state["bridged"].items():
-        owner = state["bridge_lines"].get(sid, BRIDGE_LINE)
+    last = {**state["bridge_spare"],
+            **{sid: [play, state["bridge_lines"].get(sid, BRIDGE_LINE)] for sid, play in state["bridged"].items()}}
+    for sid, (play, owner) in last.items():
         if owner in failed and sid in by_id and sid not in routes:
             routes[sid], owners[sid] = play, owner
-    return routes, owners, guides, "; ".join(errors)
+    spare = {sid: [routes.pop(sid), owners.pop(sid)] for sid in list(routes) if not drm(by_id[sid])}
+    for sid in spare:
+        guides.pop(sid, None)
+    return routes, owners, guides, spare, "; ".join(errors)
 
 
 UNMARKS = {}   # (provider id, fc_id) -> times the mark was cleared by hand; a mark found before the last one is dropped
@@ -532,21 +544,35 @@ def unmarks(provider, fc_id):
 
 
 def mark_drm(provider, fc_id, seen=None):
-    """coax's engine found this channel DRM-protected. From the next catalog refresh it reads as FC's own DRM flag
-    (list_channels): listed only while a channel uses it, never turned on in FC. Playing it is left to the engine and
-    Smart Standby. Lapses after DRM_FOR; Unblock or Undo of the stream's block clears it (unmark_drm). seen is
-    unmarks() when the engine found it: a mark the user cleared since, or found before the provider was pointed at
-    another FastChannels server, is not written."""
+    """coax's engine found this channel DRM-protected. When a bridge lists it, it plays there from now on: returns True.
+    Otherwise, from the next catalog refresh, it reads as FC's own DRM flag (list_channels): listed only while a channel
+    uses it, never turned on in FC. Playing it is left to the engine and Smart Standby. Lapses after DRM_FOR; Unblock
+    or Undo of the stream's block clears it (unmark_drm). seen is unmarks() when the engine found it: a mark the user
+    cleared since, or found before the provider was pointed at another FastChannels server, is not written."""
     pid, fc_id = provider.get("id"), str(fc_id)
     with state_lock(pid):
         state = load_state(pid)
-        if fc_id in drm_marks(state) or (seen is not None and seen != unmarks(provider, fc_id)):
-            return
+        if seen is not None and seen != unmarks(provider, fc_id):
+            return False
+        play, owner = state["bridge_spare"].get(fc_id) or (None, None)
+        # Also when marked already: a refresh begun before the mark publishes without the route.
+        moved = fc_id not in state["bridged"] and owner in {line["id"] for line in _active_bridges(provider)}
         live = drm_marks(state)
-        state["drm"] = {i: t for i, t in state["drm"].items() if i in live}   # lapsed marks go
-        state["drm"][fc_id] = time.time()
-        save_state(pid, state)
-    log.warning("FastChannels channel %s is DRM-protected; coax leaves it out of the catalog for a week", fc_id)
+        if moved:
+            state["bridged"][fc_id], state["bridge_lines"][fc_id] = play, owner
+        if fc_id not in live:
+            state["drm"] = {i: t for i, t in state["drm"].items() if i in live}   # lapsed marks go
+            state["drm"][fc_id] = time.time()
+        if moved or fc_id not in live:
+            save_state(pid, state)
+        if moved:
+            _bridged[str(pid)] = BridgeRoutes(state["bridged"], state["bridge_lines"])
+        at_bridge = fc_id in _published_routes(provider)   # not a hub snapshot's older ones
+    if moved:
+        log.info("FastChannels channel %s is DRM-protected; coax plays it through the DRM bridge now", fc_id)
+    elif fc_id not in live and not at_bridge:
+        log.warning("FastChannels channel %s is DRM-protected; coax leaves it out of the catalog for a week", fc_id)
+    return at_bridge
 
 
 def unmark_drm(provider, fc_id):
@@ -556,8 +582,8 @@ def unmark_drm(provider, fc_id):
     with state_lock(pid):
         UNMARKS[(str(pid), fc_id)] = UNMARKS.get((str(pid), fc_id), 0) + 1
         state = load_state(pid)
-        if fc_id not in state["drm"]:
-            return False
+        if fc_id not in state["drm"] or fc_id in _published_routes(provider):
+            return False   # at a bridge the mark is what keeps it there: its plain address is still DRM
         del state["drm"][fc_id]
         save_state(pid, state)
     log.info("FastChannels channel %s: DRM mark cleared by hand", fc_id)
@@ -749,7 +775,7 @@ def fetch_catalog(provider, save=True, pending=None):
         feed_down = True
     state = load_state(provider.get("id"))
     keys = _number_keys(channels)
-    bridge, owners, guides, bridge_error = _routes(provider, channels, state, keys)
+    bridge, owners, guides, spare, bridge_error = _routes(provider, channels, state, keys)
     formats = {line["id"]: line.get("bridge_format", "auto") for line in _active_bridges(provider)}
     native_ids = {}
     for key, sid in keys.items():
@@ -823,9 +849,9 @@ def fetch_catalog(provider, save=True, pending=None):
         })
     pid = str(provider.get("id"))
     if pending is not None:
-        pending.update(bridged=bridge, bridge_lines=owners)
+        pending.update(bridged=bridge, bridge_lines=owners, bridge_spare=spare)
     elif save:
-        publish_routes(pid, {"bridged": bridge, "bridge_lines": owners})
+        publish_routes(pid, {"bridged": bridge, "bridge_lines": owners, "bridge_spare": spare})
     result = {"groups": groups, "streams": streams}
     if source_errors:
         result["source_errors"] = source_errors
