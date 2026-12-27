@@ -2931,12 +2931,13 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return self.app.hub.claim(row[3], row[1][1], take, but)
 
-    def _first_free(self, rows, take, name, but=None):
+    def _first_free(self, rows, take, name, but=None, gone=()):
         """What take(row) gives for the first of the rows it gets a place for, or None. A browser watch gives its place up
-        before all are refused."""
+        before all are refused, but not for a stream (its place in the channel) that take() put in gone."""
         got = next(filter(None, map(take, rows)), None)
         if got is None and self.app.hub is not None:
-            got = next(filter(None, (self.app.hub.make_room(row[3], row[1][1], name, but) and take(row) for row in rows)), None)
+            got = next(filter(None, (self.app.hub.make_room(row[3], row[1][1], name, but) and take(row) for row in rows
+                                     if row[0] not in gone)), None)
         return got
 
     def _log_text(self, text):
@@ -3197,26 +3198,28 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("end is needed: the guide has no program on this channel now")
             end = min(program["end"] + cfg["recorder"]["pad"]["post"], now + RECORD_AHEAD)
         mains = list({row[0]: row for row in reversed(rows)}.values())[::-1]   # the first way of each stream
-        no_copy = set()
+        mains.sort(key=recorder.reach)
+        asked, why = set(), []
 
         def start(row):
             """(the recording, whether it is a new one), or None when the next stream is to be tried."""
-            if row[0] in no_copy:
-                return None     # asked its source already
+            if row[0] in asked:
+                return None     # its source gave nothing already
             _place, (_provider_id, stream_id), _system, *source = row
             try:
                 return self._recordings_call("start a recording", self.app.recorders.start, self._recorder_user,
                                              {"uid": uid, "name": name}, *source, stream_id, end, program,
                                              lambda take: self._claim(row, take))
             except recorder.Refused as exc:
-                if str(exc) == recorder.NO_COPY:
-                    no_copy.add(row[0])
-                if str(exc) == recorder.SOURCE_FULL or str(exc) == recorder.NO_COPY and row is not mains[0]:
-                    return None
-                raise ApiError(409, str(exc))
-        got = self._first_free(mains, start, name)
+                if str(exc) not in recorder.TRY_NEXT:
+                    raise ApiError(409, str(exc))
+                why.append(str(exc))
+                if str(exc) != recorder.SOURCE_FULL:
+                    asked.add(row[0])
+                return None
+        got = self._first_free(mains, start, name, gone=asked)
         if not got:
-            raise ApiError(409, recorder.SOURCE_FULL)
+            raise ApiError(409, next((text for text in why if text != recorder.NO_COPY), recorder.NO_COPY))
         rec, created = got
         self._send_json(201 if created else 200, self._recording(rec))
 

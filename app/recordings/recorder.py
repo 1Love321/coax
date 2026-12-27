@@ -37,12 +37,13 @@ MAX_SEGMENT = 64 << 20
 REDIRECTS = 5
 PRIVATE = -1                # the status of an address that is not on the public internet, which is never fetched
 
-NO_COPY = "this channel has no copy that plays on every device yet"
+NO_COPY = "this channel has no copy coax can record yet"
 NO_FOLDER = "the recordings folder is not available"
 UNREADABLE = "this channel's stream is in a form coax cannot record yet"
 UNANSWERED = "this channel's stream did not answer, try again"
 FULL = "the recordings disk is full"
 SOURCE_FULL = "this channel's service is at its stream limit"
+TRY_NEXT = (NO_COPY, UNREADABLE, UNANSWERED, SOURCE_FULL)   # what another stream of the channel may not have
 LATE = "the end time passed while the stream was read, try again"
 
 _SEQUENCE = re.compile(r"^#EXT-X-MEDIA-SEQUENCE:\s*(\d+)", re.MULTILINE)
@@ -106,13 +107,21 @@ def _playlist(fetch, url, provider):
     return (text, base) if status == 200 and text.lstrip("\ufeff \r\n").startswith("#EXTM3U") else None
 
 
-def shared_copy(provider, entry, fetch, relay):
-    """The source playlist address when both key systems have a license address and every protected segment of every
-    track has both on fMP4, else None: a track that only one system can play would be saved empty. Refused or
-    RelayError when the source does not answer, ValueError when it cannot be read."""
+def reach(row):
+    """The order in which a channel's streams (rows of pvr.drm_sources) are tried: one that can have a copy for every
+    device first. The stored fields say it, so no source is asked."""
+    return 0 if drmrelay.addresses(row[3], row[4], hls.FAIRPLAY) and drmrelay.addresses(row[3], row[4], hls.WIDEVINE) else 1
+
+
+def source_copy(provider, entry, fetch, relay):
+    """(the source playlist address, what it is a copy for), or None when FairPlay cannot play every track. "shared":
+    both key systems have a license address and every protected segment of every track has both on fMP4. "fairplay":
+    the rest, which plays on Apple devices only. Refused or RelayError when the source does not answer, ValueError when
+    it cannot be read."""
     found = drmrelay.addresses(provider, entry, hls.FAIRPLAY)
-    if not (found and drmrelay.addresses(provider, entry, hls.WIDEVINE)):
+    if not found:
         return None
+    shared = bool(drmrelay.addresses(provider, entry, hls.WIDEVINE))
     url = relay.manifest(provider, found)
     if isinstance(url, bytes):   # a manifest FastChannels serves itself is DASH: no copy to save
         return None
@@ -130,10 +139,13 @@ def shared_copy(provider, entry, fetch, relay):
         segments = hls.segments(*media)
         groups = {(segment["keys"], bool(segment["map"])) for segment in segments if hls.protected(segment["keys"])}
         # Nothing listed yet says nothing about its keys; clear sound beside protected pictures plays everywhere.
-        if not segments or not all(hls.on_every_device(keys, fmp4) for keys, fmp4 in groups) \
+        if not segments or not all(hls.plays(keys, fmp4, False) for keys, fmp4 in groups) \
                 or (track["kind"] == "video" and not groups):
             return None
-    return url if any(track["kind"] == "video" for track in listed) else None
+        shared = shared and all(hls.plays(keys, fmp4, True) for keys, fmp4 in groups)
+    if not any(track["kind"] == "video" for track in listed):
+        return None
+    return url, "shared" if shared else "fairplay"
 
 
 def _since(track, name, now):
@@ -217,6 +229,7 @@ class _Reader:
         self.stopped = threading.Event()
         self.thread = None
         self.provider, self.entry = provider, entry   # None after a restart, until _ask looks them up
+        self.copy = recs[0]["copy"]     # "fairplay": only FairPlay's keys count, on MPEG-TS too
         self.stored = []                # the tracks as every recording lists them
         for track in (track for rec in recs for track in rec["tracks"]):
             if track["id"] not in [other["id"] for other in self.stored]:
@@ -509,10 +522,10 @@ class _Reader:
         for number, segment, ended in new[:BATCH]:
             if track.through >= self.end:
                 return math.inf
-            if not hls.on_every_device(segment["keys"], bool(segment["map"])):
+            if not hls.plays(segment["keys"], bool(segment["map"]), self.copy == "shared"):
                 if self._once("left_out"):
-                    log.warning("recording %s (%s): segments that not every device can play are left out",
-                                self.id, self.name)
+                    log.warning("recording %s (%s): segments that %s are left out", self.id, self.name,
+                                "not every device can play" if self.copy == "shared" else "FairPlay cannot play")
                 track.last, track.through, track.gap = number, ended, True
                 track.saved_at = self.owner.clock.time()   # the source is not idle, new addresses would not help
                 continue
@@ -568,8 +581,11 @@ class _Reader:
         if ended <= member.joined or track.through >= member.end \
                 or (before is not None and before >= number):   # there from a try cut short
             return
-        name, init, keys = "%s-%d.mp4" % (track.id, number), "", list(segment["keys"])
+        # shortcut: packed AC-3 is named .aac too; look at its sync word if a player minds the content type.
+        ending = "mp4" if segment["map"] or self.copy == "shared" else "ts" if body[:1] == b"G" else "aac"
+        name, init, keys = "%s-%d.%s" % (track.id, number, ending), "", list(segment["keys"])
         systems, key_ids, rotating = member.known
+        plays = hls.systems(segment["keys"], bool(segment["map"]))
         if segment["map"]:
             _, init, init_body = track.init
             if init not in member.inits:
@@ -577,7 +593,7 @@ class _Reader:
                 member.inits.add(init)
             key_ids = key_ids | set(hls.key_ids(init_body))
         self._put(member, name, body, [other for other in self.members if other.last.get(track.id) == number])
-        known = (systems | hls.systems(segment["keys"], bool(segment["map"])), key_ids,
+        known = (systems | (plays if self.copy == "shared" else plays & {hls.FAIRPLAY}), key_ids,
                  rotating or (held is not None and held != keys))
         if known != member.known:
             self.store.update(member.id, systems=sorted(known[0]), key_ids=sorted(known[1]),
@@ -645,17 +661,17 @@ class Recorders:
                 raise Refused(SOURCE_FULL)
         try:
             try:
-                copy = shared_copy(provider, entry, self.fetch, self.relay)
+                found = source_copy(provider, entry, self.fetch, self.relay)
             except drmrelay.RelayError as error:
                 log.warning("cannot record %s: %s", channel["name"], error)   # its text never has an address
                 raise Refused(UNANSWERED) from None
             except ValueError:
                 raise Refused(UNREADABLE) from None
-            if copy is None:
+            if found is None:
                 raise Refused(NO_COPY)
             with self._lock:
-                rec = self._create(wanted, owner, channel, end, program)
-                self._launch([rec], copy, provider, entry)
+                rec = self._create(wanted, owner, channel, end, program, found[1])
+                self._launch([rec], found[0], provider, entry)
         finally:
             with self._lock:
                 self._starting.discard(starting)
@@ -686,7 +702,7 @@ class Recorders:
         if reader is None:
             return None
         with reader.lock:
-            rec = self._create(wanted, owner, channel, end, program, [dict(track) for track in reader.stored])
+            rec = self._create(wanted, owner, channel, end, program, reader.copy, [dict(track) for track in reader.stored])
             reader.join(rec)
         return rec, True
 
@@ -695,16 +711,17 @@ class Recorders:
         and resume_all has not come to them yet: this goes on with them, and as there no claim is asked."""
         return self._running.get(stream) or self._launch([rec for rec in recs if rec["end"] > self.clock.time()])
 
-    def _create(self, wanted, owner, channel, end, program, tracks=()):
+    def _create(self, wanted, owner, channel, end, program, copy, tracks=()):
         now = self.clock.time()   # one reading: the check and the start cannot disagree
         if end <= now:   # the reads before it can take longer than a short recording
             raise Refused(LATE)
         try:
-            rec = self.store.create(owner, channel, *wanted, now, end, "shared", program, tracks)
+            rec = self.store.create(owner, channel, *wanted, now, end, copy, program, tracks)
         except OSError as error:
             log.warning("cannot create a recording of %s: %s", channel["name"], type(error).__name__)
             raise Refused(NO_FOLDER) from None
-        log.info("recording %s (%s) started", rec["id"], channel["name"])
+        log.info("recording %s (%s) started from stream %s%s", rec["id"], channel["name"], wanted[1],
+                 "" if copy == "shared" else ", for Apple devices only")
         return rec
 
     def active(self):

@@ -190,22 +190,29 @@ class RecorderCase(unittest.TestCase):
 
 class SharedCopyTests(RecorderCase):
     def copy(self):
-        return recorder.shared_copy(PROVIDER, ENTRY, self.source, self.source)
+        """What the source is a copy for, None for no copy."""
+        found = recorder.source_copy(PROVIDER, ENTRY, self.source, self.source)
+        return found and found[1]
 
     def test_both_systems_on_fmp4(self):
-        self.assertEqual(self.copy(), "%s/1/master.m3u8?t=%s" % (CDN, TOKEN))
+        self.assertEqual(recorder.source_copy(PROVIDER, ENTRY, self.source, self.source),
+                         ("%s/1/master.m3u8?t=%s" % (CDN, TOKEN), "shared"))
 
     def test_a_later_group_without_widevine(self):
         self.source.keys = {104: ("#EXT-X-KEY:METHOD=NONE",) + both()[:1]}
+        self.assertEqual(self.copy(), "fairplay")
+
+    def test_a_group_without_fairplay(self):
+        self.source.keys = {104: ("#EXT-X-KEY:METHOD=NONE",) + both()[1:]}
         self.assertIsNone(self.copy())
 
     def test_a_track_only_one_system_can_play(self):
-        """Every track is read: an audio track or a second quality level without Widevine would be saved empty."""
+        """Every track is read: an audio track or a second quality level without Widevine is for Apple devices only."""
         whole = self.source.media
         for odd in ("a", "v"):
             self.source.master = [AUDIO + ',URI="a.m3u8"', VARIANT, "w.m3u8", VARIANT, "v.m3u8"]
             self.source.media = lambda track: whole(track).replace(both()[1] + "\n", "") if track == odd else whole(track)
-            self.assertIsNone(self.copy(), odd)
+            self.assertEqual(self.copy(), "fairplay", odd)
         clear = "\n".join(line for line in whole("a").split("\n") if not line.startswith(("#EXT-X-KEY", "#EXT-X-MAP")))
         for sound, playable in ((clear, True), ("#EXTM3U", False)):   # clear sound plays everywhere, none says nothing
             self.source.media = lambda track: sound if track == "a" else whole(track)
@@ -239,17 +246,16 @@ class SharedCopyTests(RecorderCase):
 
     def test_mpeg_ts_segments(self):
         self.source.inits = {}
-        self.assertIsNone(self.copy())
+        self.assertEqual(self.copy(), "fairplay")
 
     def test_no_widevine_license_address(self):
         """The playlist has a Widevine key all the same."""
         without = {key: value for key, value in ENTRY.items() if key != "widevine"}
         for entry in (without, dict(without, widevine=dict(ENTRY["widevine"], license_url=""))):
-            self.assertIsNone(recorder.shared_copy(PROVIDER, entry, self.source, self.source))
-        self.assertEqual(self.source.asked, 0)
+            self.assertEqual(recorder.source_copy(PROVIDER, entry, self.source, self.source)[1], "fairplay")
 
     def test_no_fairplay_entry(self):
-        self.assertIsNone(recorder.shared_copy(PROVIDER, {}, self.source, self.source))
+        self.assertIsNone(recorder.source_copy(PROVIDER, {}, self.source, self.source))
         self.assertEqual(self.source.asked, 0)
 
 
@@ -259,9 +265,9 @@ class StartTests(RecorderCase):
             self.start(**more)
         self.assertEqual(str(caught.exception), text)
 
-    def test_a_manifest_served_as_bytes_is_no_shared_copy(self):
+    def test_a_manifest_served_as_bytes_is_no_copy(self):
         self.source.manifest = lambda provider, found: b"<MPD/>"
-        self.assertIsNone(recorder.shared_copy(PROVIDER, ENTRY, self.source, self.source))
+        self.assertIsNone(recorder.source_copy(PROVIDER, ENTRY, self.source, self.source))
 
     def test_an_end_that_passes_while_the_stream_is_read_is_refused(self):
         self.source.on_fetch = lambda url: setattr(self.clock, "now", self.clock.now + 10)
@@ -275,10 +281,33 @@ class StartTests(RecorderCase):
             rec = self.store.get(self.start(seconds=5))
         self.assertLess(rec["start"], rec["end"])
 
-    def test_no_shared_copy_is_refused(self):
-        self.source.keys = {0: both()[:1]}
-        self.refused("this channel has no copy that plays on every device yet")
+    def test_no_copy_is_refused(self):
+        self.source.keys = {0: both()[1:]}
+        self.refused(recorder.NO_COPY)
         self.assertEqual(self.store.all(), [])
+
+    def test_fairplay_only_on_mpeg_ts_is_recorded_for_apple_devices(self):
+        self.source.keys, self.source.inits = {0: both()[:1], 104: both()}, {}
+        whole = self.source.__call__
+
+        def fetch(url, provider, binary):   # pictures in MPEG-TS, the sound packed AAC
+            status, body, url = whole(url, provider, binary)
+            return status, (b"G" if body[:1] == b"v" else b"ID3") + body if binary else body, url
+        self.recorders._fetch = fetch
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.poll(rec_id, 2)
+        rec = self.store.get(rec_id)
+        self.assertEqual((rec["copy"], rec["systems"]), ("fairplay", ["fairplay"]))   # a later Widevine key is not learned
+        self.assertEqual(self.files(rec_id), ["v0-%d.ts" % n for n in range(103, 108)])
+        self.assertEqual(self.files(rec_id, "a0"), ["a0-%d.aac" % n for n in range(103, 108)])
+        self.assertEqual([row["keys"] for row in self.rows(rec_id)][0], list(both()[:1]))
+
+    def test_a_recording_that_joins_has_the_copy_of_the_reader(self):
+        self.source.keys = {0: both()[:1]}
+        self.start()
+        joined, new = self.recorders.start("pat", dict(CHANNEL, uid="c2"), PROVIDER, ENTRY, "s1", self.clock.now + 600)
+        self.assertEqual((joined["copy"], new, len(self.recorders._running)), ("fairplay", True, 1))
 
     def test_no_folder_is_refused(self):
         self.store.root = os.path.join(self.root, "missing")

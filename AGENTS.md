@@ -1254,14 +1254,18 @@ Stream ids, URLs and credentials never reach the browser.
 
 ### Recordings of protected channels (app/recordings/)
 
-- Start (`POST /client/v1/recordings`, `server.h_client_recordings_start`): the channel's main stream from FastChannels
-  (`pvr.drm_sources`), or the next the relay plays while its source is full (409 when all are), an end at most 12 hours ahead (`RECORD_AHEAD`); without `end`, the end
+- Start (`POST /client/v1/recordings`, `server.h_client_recordings_start`): the channel's streams from FastChannels
+  (`pvr.drm_sources`; the main stream must be one of them), an end at most 12 hours ahead (`RECORD_AHEAD`); without `end`, the end
   of the program on now plus `recorder.pad.post`, capped there, and 400 when the guide has none. The program's EPG row is
   kept in `recording.json` (`program`), and `duration` (the longest video track's row durations) is added when it ends. A disk already under `store.FLOOR` (5 GB free) is
-  refused before the source is asked. `recorder.shared_copy` needs a license address for FairPlay and for Widevine in the
-  FastChannels entry, then asks the relay for the FairPlay play address and takes it only when every protected segment of
-  every track's playlist (each quality level, and each audio track with a playlist of its own) has both a FairPlay and
-  a Widevine key on fMP4; a quality level needs at least one protected segment, and a playlist that lists nothing yet
+  refused before the source is asked. `recorder.source_copy` needs a license address for FairPlay in the
+  FastChannels entry, then asks the relay for the FairPlay play address and reads every track's playlist (each quality
+  level, and each audio track with a playlist of its own). Its copy is `shared` when the entry has a Widevine license
+  address too and every protected segment has both a FairPlay and a Widevine key on fMP4, else `fairplay` when each has
+  a FairPlay key (MPEG-TS SAMPLE-AES included; saved as `.ts`, packed audio as `.aac`, plays on Apple devices only).
+  The streams whose stored fields name both systems are tried first (`recorder.reach`), then the others, each until one
+  has a copy, answers and has room (`TRY_NEXT`); the answer is `copy` in
+  `recording.json`, and every recording on one reader has the same. A quality level needs at least one protected segment, and a playlist that lists nothing yet
   is no copy. Else 409 with the reason. A stream that is being
   recorded is not asked for again, whoever starts: the same program (the same channel, on any service, and equal `program.start` or both without one) is the
   recording there is, with the later of the two ends and its owner (200, not 201), and another program or channel is a new recording
@@ -1279,7 +1283,7 @@ Stream ids, URLs and credentials never reach the browser.
 - The reader's thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
   segments with their key lines, four tracks at a time (`WORKERS`; one request at a time fell behind a real source), starting with the newest 3 and going on by media sequence number. A missing segment
   and a window that moved past what is saved become a discontinuity. So does a protected segment that arrives later
-  without both keys on fMP4 (`hls.on_every_device`): it is not fetched and its key lines are not written; clear segments
+  without the keys its copy needs (`hls.plays`): it is not fetched and its key lines are not written; clear segments
   are saved. It asks FastChannels for fresh addresses when a playlist fails or nothing is new for 60 s. A recording ends at
   its `end` (`done`), on a stop (`POST <id>/stop`: `done`, `end` moved to now but never later, files kept; one that is over
   is answered unchanged), on a delete, or `stopped` with a reason (the disk under `store.FLOOR`, 5 GB free; a playlist that

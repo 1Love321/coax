@@ -905,6 +905,9 @@ paths:
         A program that is being recorded already on that channel, by anyone, is not recorded twice: the answer is that recording (200), its
         `end` moved to the later of the two, and it stays its owner's. Another program on a channel being recorded is a
         recording of its own.
+        coax records the first of the channel's streams that plays with both key systems, else the first that plays with
+        FairPlay. The second plays on Apple devices only: `systems` is then `[fairplay]` and `playable.widevine` stays
+        false. An app without FairPlay says so instead of trying to play it.
       requestBody:
         required: true
         content:
@@ -941,8 +944,8 @@ paths:
         "409":
           description: |
             It cannot be recorded, and the message says why in words for the user. The channel has no copy that plays with
-            both key systems, its source did not answer, the recordings folder is not there, the channel's service is at
-            its stream limit, or the end passed while the source was read.
+            FairPlay, its source did not answer, the recordings folder is not there, the channel's service is at its
+            stream limit, or the end passed while the source was read.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}

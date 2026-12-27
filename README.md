@@ -2060,8 +2060,11 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
   Docker created for it. A folder that already holds something must be owned by user 1000 (coax) or be writable by
   its group, which cannot be root. It is outside the data folder, so it is not in backups. When less than 5 GB is free on it, a recording stops and
   keeps what it saved.
-- **Which channels:** only one whose source has a single copy that both FairPlay devices (Apple) and Widevine
-  devices can play. Any other channel is refused, with the reason.
+- **Which channels:** one whose source has a FairPlay (Apple) copy. When that copy also plays with Widevine, the
+  recording plays on every device. When it does not, coax looks through the channel's other FastChannels streams, in
+  their order, for one that does and records that. If there is none, it records the FairPlay copy, which plays on
+  Apple devices only, never on Android or in Chrome, also when the source has a separate Widevine copy. A channel
+  with no FairPlay copy is refused, with the reason.
 - **Who:** every signed-in user sees and plays every recording of a channel they may watch, and their own; a manager or an admin also sees who made it. Starting
   one takes the Recorder role or higher, and only its owner or an admin can stop or delete it (a stop keeps what is saved). A recording runs from now until a
   set time, at most 12 hours ahead, or without one until 2 minutes after the program on now ends. At home, while *Require
