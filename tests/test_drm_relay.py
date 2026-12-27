@@ -341,13 +341,21 @@ class RelayTests(RelayCase):
                              ["[%s] fairplay manifest ready for 127.0.0.1 (Den TV, app)" % logged, "[%s] widevine license" % logged])
 
     def test_the_log_names_the_app_of_a_player_without_a_device(self):
-        """By its User-Agent, which is any text: on one line, not endless, and without an address."""
+        """By its User-Agent, which is any text: on one line, not endless, and without a URL or a login, also where it is cut."""
+        self.mutate(lambda cfg: cfg["providers"][0]["lines"][0].update(username="hunter2-secret", password="pw-of-line-1"))
         for agent, logged in ((None, ""), ("Kodi/21.2 (Linux)", " (Kodi/21.2 (Linux))"), ("A\tB\x1b[31mC", " (A B[31mC)"),
                               ("x" * 200, " (%s)" % ("x" * 100)), ("App http://source.example/u/p", " (App)"),
-                              ("http%3A%2F%2Fsource.example%2F1", "")):
+                              ("http%3A%2F%2Fsource.example%2F1", ""), ("x" * 88 + " hunter2-secret/pw-of-line-1 z", "")):
             with self.assertLogs("coax.server", "INFO") as logs:
                 self.assertEqual(self.drm("/3/fairplay/certificate", token=False, **{"User-Agent": agent} if agent else {})[0], 200)
             self.assertEqual([r.getMessage().partition("ready for ")[2] for r in logs.records], ["127.0.0.1" + logged])
+
+    def test_the_log_names_a_device_without_an_address(self):
+        for name, logged in (("Den http://source.example/u/p", "Den, app"), ("http%3A%2F%2Fsource.example%2F1", "app")):
+            self.token = self.login(device_name=name)[1]["token"]
+            with self.assertLogs("coax.server", "INFO") as logs:
+                self.drm("/3/fairplay/certificate")
+            self.assertEqual([r.getMessage().partition("ready for ")[2] for r in logs.records], ["127.0.0.1 (%s)" % logged])
 
     def test_the_log_names_a_stream_that_is_not_there(self):
         with self.assertLogs("coax.server", "INFO") as logs:

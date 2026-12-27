@@ -2521,17 +2521,20 @@ class Handler(BaseHTTPRequestHandler):
         self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
 
     def _log_text(self, text):
-        """A text from outside on one line, without an address or a login: a channel without a name in its M3U has those there."""
+        """A channel's, a device's or a player's own name on one line, without a URL or a login."""
         text = "".join(c for c in " ".join(text.split()) if c.isprintable())
         return lazy("app.guide").Logins(self.app.store.get()).text(text)
 
     def _log_name(self, name):
+        """A channel without a name in its M3U is named by its address, so nothing of that is left."""
         return self._log_text(name) or "unnamed channel"
 
     def _log_viewer(self):
         """The viewer's address and app: the name and kind its device signed in with, else what the player calls itself."""
-        app = "%s, %s" % (self.device["name"], self.device["kind"]) if self.device else self.headers.get("User-Agent") or ""
-        app = self._log_text(app[:100])
+        name = self.device["name"] if self.device else self.headers.get("User-Agent") or ""
+        app = self._log_text(name)[:100]   # cut last, so no cut leaves half a login
+        if self.device:   # a report finds the name by the kind after it
+            app = ", ".join(filter(None, (app, self.device["kind"])))
         return self.client_address[0] + (" (%s)" % app if app else "")
 
     def _drm_failed(self, name, system, step, why, repeats=False):

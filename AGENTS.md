@@ -1078,7 +1078,7 @@ Stream ids, URLs and credentials never reach the browser.
   No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key.
 - The log has one line for each step of a protected play (`_drm_step`: manifest, certificate, license), with the channel,
   or the id of the recording, the viewer's address and app (`_log_viewer`: the name and kind the device signed in with, else
-  its User-Agent), and why one failed. A name goes in without an address or a login
+  its User-Agent), and why one failed. A report leaves out the device's name. A name goes in without a URL or a login
   (`_log_name`; "unnamed channel" when nothing is left). A request turned down before its stream is looked for has no line
   (no such channel or recording, a key system the recording lacks, a broken request). What a player asks for every few seconds
   (a DASH `manifest update`, a playlist or segment of the `stream` through WARP) is logged only when it fails, the same
