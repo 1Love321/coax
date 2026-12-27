@@ -98,6 +98,16 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(playing.join([play], [session]), [])
         self.assertEqual([c.get("app") for c in session["clients"]], [None, play])
 
+    def test_a_device_that_reaches_coax_by_two_addresses_is_one_viewer(self):
+        session = {"channel_id": 3, "clients": [{"ip": "10.0.0.5", "channel_id": 3, "device_id": "d2"},
+                                                {"ip": "192.168.1.2", "channel_id": 3, "device_id": "d1"}]}
+        play, other = self.play(device_id="d1"), self.play(device_id="d3")   # d3 at d2's address: a viewer of its own
+        self.assertEqual(playing.join([other, play], [session]), [])
+        self.assertEqual([(c["ip"], c.get("app") is play) for c in session["clients"]],
+                         [("10.0.0.5", False), ("192.168.1.2", True), ("10.0.0.5", False)])
+        self.assertIs(session["clients"][2]["app"], other)
+        self.assertNotIn("device_id", str(session))
+
     def test_two_at_one_address(self):
         session = {"channel_id": 3, "clients": [{"ip": "10.0.0.5", "channel_id": 3}]}
         a, b = self.play(), self.play(user="Mia")

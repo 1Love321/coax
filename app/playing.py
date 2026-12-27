@@ -67,7 +67,7 @@ class Plays:
             if old and old["state"] == "ended":
                 return False
             same = old if old and old["target"] == target else {}
-            row = dict(report, user=user, device=device["name"] if device else "", client_ip=ip, target=target,
+            row = dict(report, user=user, device=device["name"] if device else "", device_id=device["id"] if device else None, client_ip=ip, target=target,
                        channel=name, seen=now, started=same.get("started", now), program=same.get("program"))
             if "elapsed" in report:   # the app's own count: it outlives a coax restart
                 row["started"] = now - report["elapsed"]
@@ -112,28 +112,36 @@ class Plays:
 
 
 def join(plays, sessions):
-    """Put each play of a clear channel on the viewer coax streams it to, matched by channel and address, as that
-    client's "app". One without a viewer of its own (HLS players share one) becomes one more client of the channel's
-    session. Returns the plays no session has: protected ones and recordings."""
-    left, free = [], [(s, c) for s in sessions if s.get("kind") != "watch" for c in s.get("clients") or []]
+    """Put each play of a clear channel on the viewer coax streams it to, as that client's "app": the one its device
+    opened, else one at its address that no other device did (an app can reach coax by two addresses). One without a
+    viewer of its own (HLS players share one) becomes one more client of the channel's session. Returns the plays no
+    session has: protected ones and recordings."""
+    live = [s for s in sessions if s.get("kind") != "watch"]
+    free = [(str(c.get("channel_id", s.get("channel_id"))), c, c.pop("device_id", None))
+            for s in live for c in s.get("clients") or []]
+    left, rest = [], []
+
+    def take(play, fits):
+        found = next((f for f in free if f[0] == play["target"][1] and fits(*f[1:])), None)
+        if found:
+            free.remove(found)
+            found[1]["app"] = play
+        return found
+
     for p in plays:
-        kind, target = p["target"]
-        if kind != "channel" or p["stream"] not in ("hls", "ts"):
+        device = p.pop("device_id", None)
+        if p["target"][0] != "channel" or p["stream"] not in ("hls", "ts"):
             left.append(p)
+        elif not (device and take(p, lambda _c, opened, device=device: opened == device)):
+            rest.append(p)
+    for p in rest:   # after every device has its own
+        if take(p, lambda c, opened, ip=p["client_ip"]: not opened and c.get("ip") == ip):
             continue
-        on = [(s, c) for s, c in free if str(c.get("channel_id", s.get("channel_id"))) == target]
-        at = next(((s, c) for s, c in on if c.get("ip") == p["client_ip"]), None)
-        if at:
-            free.remove(at)
-            at[1]["app"] = p
-            continue
-        session = next((s for s in sessions if s.get("kind") != "watch" and (str(s.get("channel_id")) == target or any(
-            str(c.get("channel_id")) == target for c in s.get("clients") or []))), None)
+        target = p["target"][1]
+        session, channel_id = next(((s, i) for s in live for i in (s.get("channel_id"), *(c.get("channel_id") for c in s.get("clients") or []))
+                                    if str(i) == target), (None, None))
         if session is None:
             left.append(p)
             continue
-        session["clients"].append({"ip": p["client_ip"], "user_agent": "", "connected": p["seconds"],
-                                   "channel_id": next((c["channel_id"] for c in session["clients"]
-                                                       if str(c.get("channel_id")) == target), session.get("channel_id")),
-                                   "app": p})
+        session["clients"].append({"ip": p["client_ip"], "user_agent": "", "connected": p["seconds"], "channel_id": channel_id, "app": p})
     return left

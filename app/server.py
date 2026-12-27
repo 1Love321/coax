@@ -3550,6 +3550,7 @@ class Handler(BaseHTTPRequestHandler):
         if on_tuned is not None:
             on_tuned()
         session.limit_by(viewer, self.app.limit_of)
+        session.device = self.device and self.device["id"]
         self.close_connection = True
         sent = 0
         # A DVR that vanishes without closing the socket must not hold the line forever.
