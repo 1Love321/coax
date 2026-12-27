@@ -156,6 +156,14 @@ class ServerMailTests(ApiTestCase, Faked):
         self.request("PUT", "/api/config", {"mail": None})
         self.assertEqual(self.stored()["password"], SECRET)
 
+    def test_a_signed_in_admin_is_told_their_address(self):   # the card fills To with it
+        self.app.users.add("Keith", "s3cret-pass")
+        self.app.users.set_email("Keith", "keith@example.com")
+        cookie = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Keith")))}
+        with remote():
+            status, me = self.request("GET", "/client/v1/me", headers=cookie)[:2]
+        self.assertEqual((status, me.get("email")), (200, "keith@example.com"))
+
     def test_a_manager_cannot_read_or_change_mail(self):
         self.put(BLOCK)
         before = dict(self.stored())

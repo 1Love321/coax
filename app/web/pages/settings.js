@@ -1875,9 +1875,9 @@ async function loadMail() {
   if (!el) return;
   const draw = (to) => { el.innerHTML = mailForm(cfg.mail || {}, to); };
   const value = (id) => $(id, el).value;
-  const save = async () => {
+  const save = async (test) => {   // a test leaves the switch to Save: with changed settings it would be refused
     const mail = mailBody({ host: value("#mlHost"), port: value("#mlPort"), user: value("#mlUser"), password: value("#mlPass"),
-      sender: value("#mlFrom"), verify: $("#mlVerify", el).checked }, cfg.mail || {});
+      sender: value("#mlFrom"), verify: test ? cfg.mail?.verify_invites === true : $("#mlVerify", el).checked }, cfg.mail || {});
     cfg.mail = (await api.putConfig({ mail })).mail;
     invalidate("config");
   };
@@ -1887,13 +1887,13 @@ async function loadMail() {
     if (!b) return;
     const to = value("#mlTo").trim();
     if (b.dataset.mlsave != null) {
-      try { await busy(b, save); draw(to); toast("Mail server saved", "", "ok"); } catch (err) { toastError("Save failed", err); }
+      try { await busy(b, () => save()); draw(to); toast("Mail server saved", "", "ok"); } catch (err) { toastError("Save failed", err); }
       return;
     }
     let said = "";
     try {
       await busy(b, async () => {
-        await save();   // the test runs with what is stored
+        await save(true);   // the test runs with what is stored
         try { await api.testMail({ to }); said = "The test was sent."; }
         catch (err) { said = err.message; }
         cfg.mail = (await api.getConfig()).mail;   // the test stores or clears tested
