@@ -59,12 +59,15 @@ const profilesOf = (u, d = {}) => u.profiles.map((p) => ({ ...p, ...d.profiles?.
 export function limits(u, d, signinHome) {
   const g = grantsOf(u, d), profiles = profilesOf(u, d);
   const userLimit = g.lineups !== "all" || g.cut.length > 0;
-  const profileLimit = profiles.some((p) => p.role || p.cut.length);
+  // Under a manager or an admin the server says recorder for a ceiling nobody set: not a limit to warn about.
+  const role = d?.role ?? u.role, above = role === "manager" || role === "admin";
+  const limited = (p) => !!(p.role && !(above && p.role === "recorder")) || p.cut.length > 0;
+  const profileLimit = profiles.some(limited);
   const main = profiles.find((p) => p.owner);
   return {
     access: !signinHome && userLimit,
     profiles: !signinHome && !userLimit && profileLimit,
-    mainPin: !!main && !main.pin && profiles.some((p) => !p.owner && (p.role || p.cut.length || p.pin)),
+    mainPin: !!main && !main.pin && profiles.some((p) => !p.owner && (limited(p) || p.pin)),
   };
 }
 const warn = (text) => `<p class="small us-warn">${text}</p>`;
@@ -227,7 +230,9 @@ export function swap(el, html, doc = document) {
   if (at != null) again.setSelectionRange?.(at, at);
 }
 
-function paintRow(uid) {
+// typed: the part being typed in. Its input already shows the text, so it is only noted as drawn, never replaced:
+// a new input would end an accent or keyboard composition.
+function paintRow(uid, typed) {
   const el = rowOf(uid), u = account(uid);
   if (!el || !u) return;
   const head = el.querySelector("[data-open]"), body = el.querySelector(".us-body"), shown = open.has(uid);
@@ -240,7 +245,11 @@ function paintRow(uid) {
   const admins = data.accounts.filter((a) => a.role === "admin" && !a.default && !a.blocked).length;
   const parts = { account: accountHtml(u, d, admins), access: accessHtml(u, d, lineups, signinHome),
     profiles: profilesHtml(u, d, signinHome), devices: devicesHtml(devices[uid]), foot: footHtml(u, d) };
-  for (const k in parts) swap(body.querySelector(`[data-sec="${k}"]`), parts[k]);
+  for (const k in parts) {
+    const sec = body.querySelector(`[data-sec="${k}"]`);
+    if (k === typed) sec._html = parts[k];
+    else swap(sec, parts[k]);
+  }
 }
 
 function render() {
@@ -295,8 +304,9 @@ export async function mount(el) {
     const [l, c, cfg] = await Promise.all([api.listLineups(), api.listChannels(), loadConfig(true)]);
     lineups = l; channels = c; signinHome = cfg?.access?.require_signin_at_home === true;
   } catch (e) { toastError("Could not load the lineups", e); }
-  if (!root.isConnected) return;
+  if (!el.isConnected) return;
   await load();
+  if (!el.isConnected) return;   // left while loading: unmount has run, so no timer may start now
   clearInterval(timer);
   timer = setInterval(() => { if (!document.hidden) load(); }, POLL);
 }
@@ -313,7 +323,7 @@ function onInput(e) {
   if (t.dataset.d === "name") draft(uid).name = t.value;
   else if (t.dataset.pf === "name") profileDraft(uid, t.closest("[data-p]").dataset.p).name = t.value;
   else return;
-  paintRow(uid);
+  paintRow(uid, t.dataset.d ? "account" : "profiles");
 }
 
 function onChange(e) {

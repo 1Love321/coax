@@ -119,13 +119,18 @@ return sent;""")
 
     def test_a_poll_does_not_close_an_open_row_or_drop_an_unsaved_edit(self):
         got = self.run_js("""await mount(page); await openRow("u_2");
+const before = sec("u_2", "account");
 page.oninput({ target: target("u_2", { d: "name" }, { value: "Dana Q" }) });
 SERVER.accounts[2].used = 100; SERVER.accounts[2].devices = 4;
 await tick(); await settle();
-return [row("u_2").querySelector(".us-body").hidden, sec("u_2", "account"), sec("u_2", "foot"),
+const kept = sec("u_2", "account") === before;   // the input typed in was not replaced
+SERVER.accounts[2].email = "dana@example.com";   // a real change does redraw it, with the typed text
+await tick(); await settle();
+return [row("u_2").querySelector(".us-body").hidden, kept, sec("u_2", "account"), sec("u_2", "foot"),
         row("u_2").querySelector("[data-open]").innerHTML, sent];""")
-        hidden, account, foot, head, sent = got
+        hidden, kept, account, foot, head, sent = got
         self.assertFalse(hidden)
+        self.assertTrue(kept)
         self.assertIn('value="Dana Q"', account)
         self.assertIn('data-act="save"', foot)
         self.assertIn("4 devices", head)   # the poll did repaint
@@ -156,6 +161,25 @@ return u.flatMap(([u, home]) => (accessHtml(u, {}, [], home) + profilesHtml(u, {
                  user("u_3", "Sam", profiles=[main, dict(kid, cut=[])])]
         got = self.run_js("return %s.map((u) => profilesHtml(u, {}, true).includes(%s));" % (json.dumps(cases), json.dumps(text)))
         self.assertEqual(got, [True, False, False])
+
+    def test_a_ceiling_nobody_set_does_not_warn(self):
+        main = KEITH["profiles"][0]
+        kid = {"id": "pk", "name": "Kid", "owner": False, "pin": False, "role": "recorder", "cut": []}
+        cases = [dict(KEITH, profiles=[main, kid]), dict(KEITH, profiles=[main, dict(kid, role="viewer")])]
+        got = self.run_js("return %s.map((u) => limits(u, {}, false));" % json.dumps(cases))
+        self.assertEqual(got, [{"access": False, "profiles": False, "mainPin": False},
+                               {"access": False, "profiles": True, "mainPin": True}])
+
+    def test_leaving_while_the_users_load_starts_no_poll(self):
+        got = self.run_js("""const real = globalThis.fetch;
+let answer;
+globalThis.fetch = (url, opt) => (String(url) === "/api/users" ? new Promise((ok) => { answer = () => ok(real(url, opt)); }) : real(url, opt));
+const mounted = mount(page);
+await settle();
+unmount(); page.isConnected = false;
+answer(); await mounted;
+return tick === undefined;""")
+        self.assertTrue(got)
 
     def test_the_default_user_has_no_block_delete_or_password(self):
         got = self.run_js("return [%s, %s].map((u) => accountHtml(u) + footHtml(u));" % (json.dumps(HOME), json.dumps(KEITH)))
