@@ -664,14 +664,16 @@ def m3u(config, lineup_id, part=None, livetv=False):
 
 
 def direct_url(config, ch):
-    """Channels DVR's own address when the channel's first stream is a tuner it has, else "".
+    """Channels DVR's own address when the stream the hub would tune is a tuner it has, else "". Smart Standby is
+    not asked, so the address does not move.
 
     Channels DVR then plays its tuner itself, whatever Transcode says, and the video never passes through coax; the
     price is no failover to the channel's backups. Only /output/m3u, the playlist Channels DVR reads, uses it."""
     from app.providers import tuners
-    on = {p["id"] for p in config.get("providers") or [] if p.get("enabled", True) is not False}
-    main = next((s for s in tuners.route(config, ch.get("streams"))
-                 if not s.get("disabled") and s.get("provider") in on), None)
+    on = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
+    main = min((s for s in tuners.route(config, ch.get("streams"))
+                if not s.get("disabled") and s.get("provider") in on and s.get("stream_id") not in (None, "")),
+               key=lambda s: tuners.stream_rank(ch, on[s["provider"]]), default=None)
     return _no_surrogates(tuners.dvr_url(config, main)) if main else ""
 
 
@@ -717,8 +719,8 @@ def _hls_opted_in(config, lineup):
 def _channel_hls_served(config, lineup, ch):
     """True when this channel is served as HLS: its lineup opted in (_hls_opted_in) and its main stream
     is an HLS playlist (_hls_main_url), on a provider that does not transcode on input. Game channels
-    are never served (their streams are whatever the providers have)."""
-    if is_game(ch) or not _hls_opted_in(config, lineup):
+    are never served (their streams are whatever the providers have), nor one Channels DVR plays itself."""
+    if is_game(ch) or not _hls_opted_in(config, lineup) or direct_url(config, ch):
         return False
     providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)

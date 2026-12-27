@@ -5833,7 +5833,7 @@ class Handler(BaseHTTPRequestHandler):
     def _dvr_plays_itself(self, cfg, session):
         """True for a session of a channel Channels DVR plays from its own tuner: its plays of that channel are not
         behind this session, unless the DVR is the session's client."""
-        channel = next((c for c in cfg["channels"] if c["id"] == session.get("channel_id")), None)
+        channel = lazy("app.hub").channel_of(cfg, id=session.get("channel_id"))    # game channels are not in config
         if not channel or not lazy("app.guide.output").direct_url(cfg, channel):
             return False
         return not any(lazy("app.hdhr")._from_dvr(cfg, c.get("ip")) for c in session.get("clients") or [])

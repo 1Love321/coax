@@ -17,6 +17,24 @@ TYPES = ("hdhomerun", "dvrhdhr")
 _warned = set()   # provider ids with no usable address, logged once: Status asks on every poll
 
 
+def rank(provider):
+    """Feed preference by provider type: HDHomeRun tuners first, then FastChannels (the DRM
+    bridge path — most reliable and the only one carrying subtitle renditions), then IPTV
+    (Xtream/M3U). Call sites sort blocked streams and just-failed streams ahead of this;
+    within a type the channel's stored stream order decides."""
+    t = str((provider or {}).get("type") or "").lower()
+    if t in TYPES:
+        return 0
+    if t == "fastchannels":
+        return 1
+    return 2
+
+
+def stream_rank(channel_cfg, provider):
+    """rank, except that a game channel plays its streams in their stored order (sports.channels)."""
+    return 0 if channel_cfg.get("game") is not None else rank(provider)
+
+
 def _direct(config):
     """{provider id: device id} of the direct tuners switched on whose device id is known."""
     out = {}

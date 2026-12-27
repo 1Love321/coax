@@ -302,21 +302,14 @@ def _group(provider_id, stream):
 
 
 def _provider_rank(provider):
-    """Feed preference by provider type: HDHomeRun tuners first, then FastChannels (the DRM
-    bridge path — most reliable and the only one carrying subtitle renditions), then IPTV
-    (Xtream/M3U). Call sites sort blocked streams and just-failed streams ahead of this;
-    within a type the channel's stored stream order decides."""
-    t = str((provider or {}).get("type") or "").lower()
-    if t in ("hdhomerun", "dvrhdhr"):
-        return 0
-    if t == "fastchannels":
-        return 1
-    return 2
+    """tuners.rank, which the Channels DVR playlist shares."""
+    from app.providers import tuners
+    return tuners.rank(provider)
 
 
 def _stream_rank(channel_cfg, provider):
-    """_provider_rank, except that a game channel plays its streams in their stored order (sports.channels)."""
-    return 0 if channel_cfg.get("game") is not None else _provider_rank(provider)
+    from app.providers import tuners
+    return tuners.stream_rank(channel_cfg, provider)
 
 
 def _int(value, default=0):

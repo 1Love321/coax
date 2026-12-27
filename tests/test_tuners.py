@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from app import feedhealth, guide, server, xcapi
+from app import channels_dvr, feedhealth, guide, hdhr, server, xcapi
 from app.guide import browse, events, output
 from app.providers import catalog, net, tuners
 from app.sports import airs, channels, match
@@ -112,9 +112,31 @@ class PlaylistTests(Catalogs):
             self.assertIn("\n" + DVR_URL + "\n", output.m3u(config([DIRECT], transcode=transcode), "l1"))
 
     def test_coax_address_with_channels_dvr_off_or_another_stream_first(self):
-        for cfg in (config([DIRECT], dvr=False), config([THROUGH], dvr=False), config([("ip", "7"), DIRECT]),
+        for cfg in (config([DIRECT], dvr=False), config([THROUGH], dvr=False), config([("p5", "50.1"), DIRECT]),
                     config([("p5", "50.1")])):
             self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
+        cfg = config([("ip", "7")])
+        cfg["channels"][0]["streams"].insert(0, ref(*DIRECT, disabled=True))
+        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
+
+    def test_the_stream_the_hub_would_tune_decides_whatever_the_saved_order(self):
+        for first in ("fc", "ip"):
+            cfg = config([(first, "7"), DIRECT])
+            cfg["providers"].append({"id": "fc", "name": "FC", "type": "fastchannels", "server": "http://fc"})
+            self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), DVR_URL)
+            before = output.m3u(cfg, "l1")
+            cfg["channels"][0]["streams"].reverse()                     # a promotion
+            self.assertEqual(output.m3u(cfg, "l1"), before)
+            game = dict(cfg["channels"][0], game={"key": "g"}, streams=[ref(first, "7"), ref(*DIRECT)])
+            self.assertEqual(output.direct_url(cfg, game), "")          # a game keeps its stored order
+
+    def test_a_channel_the_dvr_plays_itself_is_not_served_as_hls(self):
+        cfg = config([("fc", "7"), DIRECT])
+        cfg["providers"].append({"id": "fc", "name": "FC", "type": "fastchannels", "server": "http://fc"})
+        cfg["channels"][0]["streams"][0].update(format="hls", url="http://fc/play/7/index.m3u8")
+        cfg["lineups"][0]["direct_hls"] = True
+        self.assertFalse(output.lineup_direct_hls(cfg, "l1"))
+        self.assertIn("\n" + DVR_URL + "\n", output.m3u(cfg, "l1"))
 
     def test_other_outputs_keep_coax_and_numbers_do_not_move(self):
         cfg = config([DIRECT])
@@ -134,6 +156,27 @@ class PlaylistTests(Catalogs):
         with mock.patch.object(catalog.json, "load", side_effect=catalog.json.load) as parsed:
             self.assertEqual(output.m3u(cfg, "l1").count(DVR_URL), 250)
         self.assertLessEqual(parsed.call_count, 2)
+
+
+class DeviceIdTests(Catalogs):
+    def test_the_dvr_sync_sees_the_addresses_change_when_the_device_id_arrives(self):
+        cfg = config([DIRECT])
+        cfg["lineups"][0]["dvr"] = {"source_name": "coax"}
+        self.save("p5", ["11.1"])
+        before = channels_dvr._snapshot(cfg, "l1", output.m3u)["m3u"]
+        self.save("p5", ["11.1"], device_id=DEV)
+        self.assertNotEqual(channels_dvr._snapshot(cfg, "l1", output.m3u)["m3u"], before)
+
+
+class StatusTests(Catalogs):
+    def test_the_dvr_plays_a_game_channel_itself_so_its_viewers_stay_off_the_coax_row(self):
+        cfg = config([DIRECT])
+        cfg["channels"] = []
+        game = {"id": "g1", "game": {"key": "g1"}, "game_number": 6000, "streams": [ref(*DIRECT)]}
+        session = {"channel_id": "g1", "clients": [{"ip": "192.168.1.55"}]}
+        with mock.patch.object(channels, "find", return_value=game), \
+                mock.patch.object(hdhr, "_from_dvr", return_value=False):
+            self.assertTrue(server.Handler._dvr_plays_itself(None, cfg, session))
 
 
 class GuidePlayerTests(Catalogs):
