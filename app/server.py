@@ -3100,15 +3100,15 @@ class Handler(BaseHTTPRequestHandler):
     def _program_on_now(self, cfg, uid, now):
         """The EPG row of what is on the channel now, None when the guide has none or cannot be read."""
         now = int(now)
-        try:
-            for lineup in cfg.get("lineups") or []:
+        for lineup in cfg.get("lineups") or []:
+            try:
                 programmes = self.app.browser.programmes(lineup["id"], now, now + 1)
                 for row in lazy("app.pvr").epg(cfg, lineup["id"], programmes or {}, only_uid=uid,
                                                output=lazy("app.guide.output"), start=now, end=now + 1):
                     if row["start"] <= now < row["end"]:
                         return row
-        except Exception as exc:  # noqa: BLE001 - a recording does not need the guide
-            log.warning("cannot read the guide for channel %s: %s", uid, type(exc).__name__)
+            except Exception as exc:  # noqa: BLE001 - a recording does not need the guide, another lineup may have it
+                log.warning("cannot read the guide for channel %s: %s", uid, type(exc).__name__)
         return None
 
     def h_client_recordings_stop(self, rec_id):

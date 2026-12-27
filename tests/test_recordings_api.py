@@ -42,6 +42,10 @@ class RecordingsCase(RelayCase):
         self.viewer = self.token
         self.pat, self.rae, self.admin = (self.login(name)[1]["token"] for name in ("Pat", "Rae", "Keith"))
 
+    def manager(self):
+        self.app.users.add("Mia", PASSWORD, "manager")
+        return self.login("Mia")[1]["token"]
+
     def next_program(self):
         """Another show is on now, so a start is another recording."""
         self.guide(guide_index.Program(channel="x", start=self.ends - 3000, stop=self.ends, title="Trash Talk", subtitle="",
@@ -75,10 +79,6 @@ class RecordingsCase(RelayCase):
 
 
 class RoleTests(RecordingsCase):
-    def manager(self):
-        self.app.users.add("Mia", PASSWORD, "manager")
-        return self.login("Mia")[1]["token"]
-
     def test_signed_in_only(self):
         rec_id = self.started()
         for method, path, body in (("GET", "/recordings", None),
@@ -267,7 +267,7 @@ class StartTests(RecordingsCase):
         self.assertEqual(self.app.recorders.store.get(answer["id"])["stream"], "9")
         self.poll(answer["id"])
         row, = self.list()
-        self.assertAnswer({"recordings": [row]}, "recordings")
+        self.assertAnswer({"recordings": self.list(self.manager())}, "recordings")
         self.assertGreaterEqual(row["duration"], answer["duration"])
         row["duration"] = answer["duration"]   # it is still recording
         self.assertEqual(row, dict(answer, systems=["fairplay", "widevine"], playable={"fairplay": True, "widevine": True}))
@@ -407,6 +407,19 @@ class ProgramTests(RecordingsCase):
             status, answer = self.start()
         self.assertEqual((status, answer["program"]), (201, None))
 
+    def test_a_lineup_whose_guide_cannot_be_read_does_not_hide_the_program(self):
+        self.mutate(lambda cfg: cfg["lineups"].append(dict(cfg["lineups"][0], id="den", name="Den")))
+        programs = self.app._browser.programmes.return_value
+
+        def programmes(lineup, *_args):
+            if lineup == "main":
+                raise OSError("gone")
+            return programs
+        self.app._browser.programmes.side_effect = programmes
+        with self.assertLogs("coax.server", "WARNING"):
+            status, answer = self.without_end()
+        self.assertEqual((status, answer.get("title"), answer.get("end")), (201, "News", self.ends + 120), answer)
+
     def test_a_recording_from_before_has_a_title_and_a_duration(self):
         rec_id = self.started()
         path = os.path.join(self.root, rec_id, "recording.json")
@@ -469,7 +482,7 @@ class StopTests(RecordingsCase):
         files = sorted(os.listdir(os.path.join(self.root, rec_id)))
         status, answer = self.stop(rec_id, body=["ignored"])
         self.assertEqual(status, 200, answer)
-        self.assertAnswer({"recordings": [answer]}, "recordings")
+        self.assertAnswer({"recordings": self.list(self.manager())}, "recordings")
         self.assertEqual((answer["state"], answer["reason"]), ("done", ""))
         self.assertGreater(answer["duration"], 0)
         self.assertEqual(self.list(), [answer])
