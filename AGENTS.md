@@ -1094,16 +1094,22 @@ Stream ids, URLs and credentials never reach the browser.
   `POST /api/invite/look`, `code` and `accept` (`code`, `name`, `password`, `email_code`; signs the browser in and
   answers `{next: "/welcome.html"}`). A wrong link or mail code counts with `app.fails`; a refused name or password
   is refunded and keeps the invite. An invite dies when its maker is deleted, blocked or no longer an admin (the
-  default user, an at-home maker, never ends one), checked again at look and accept; a lineup made or gone leaves
-  invites' grants before it leaves users'. `GET /api/welcome` (any account) answers `{name, xtream_user, web_player}`.
+  default user, an at-home maker, never ends one), and also when no admin account exists; both are checked again when
+  the link is opened (look, code and accept). A lineup leaves grants in an order that depends on the path: deleting it
+  (`h_lineup_delete`) takes it from users' grants, then invites', before the config write; the config listener
+  (`_lineup_grants`, any swap that makes or removes a lineup, a restore's included) takes invites' first, then users';
+  a restore that brought back `users.json` then takes ids the config lacks from users', then invites'. `GET /api/welcome` (any account) answers `{name, xtream_user, web_player}`.
 - **Invite locks:** `Invites.lock`, then `Users.lock`, never the other way (`take` runs `Users.add` under the invite's
   lock, and the callback must not call back into `Invites` except `check_email_code`, which has its own
   `codes_lock`). No mail is sent while a lock is held. Mail codes are in memory only.
 - **Mail:** config key `mail` (`host`, `port`, `user`, `password`, `sender`, `tested`, `verify_invites`) is admin-only:
   it is in `ADMIN_SETTINGS`, left out of a manager's config, its `password` and `tested` masked, its password redacted
-  from logs and problem reports. `POST /api/mail/test` (admin) stores `tested`, a digest of the settings, or clears it;
-  a save that changes a setting clears `tested` and turns `verify_invites` off (`_save_mail`). `mail.ready` is a
-  passed test with the settings as they are.
+  from problem reports, and from logs when it has 6 or more characters. `POST /api/mail/test` (admin) stores `tested`,
+  a digest of the settings, or clears it; a save that changes a setting clears `tested` and leaves `verify_invites` as
+  it was (`_save_mail`), and turning the switch on needs a passed test. `mail.ready` is a passed test with the settings
+  as they are. With the switch on and mail not ready no code is sent, so an invite with an address is accepted only
+  with a code sent earlier that is still good. An email address is one recipient everywhere (`Users._check_email`:
+  no spaces and none of `,;<>()"`), and `mail.send` names that one address as the envelope recipient.
 - **The welcome page's account:** at home without a sign-in a request is the default user, so `/api/welcome`,
   `POST`/`DELETE /client/v1/me/app-password` and `POST /client/v1/link/approve` with `own: true` act for the session
   cookie's account instead (`Handler._cookie_account`, `_as_cookie_account`; a device keeps to its token). With `own`

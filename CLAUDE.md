@@ -756,6 +756,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - an invite accepted through a real Cloudflare Tunnel;
   - the dark theme;
   - a discarded phone tab restoring the invite;
+  - the "last test failed" warning on the Mail card, the Share button, and a long name beside both row buttons (never
+    rendered);
   - pyflakes.
   Known limits:
   - the Android and Kodi sections are hidden until `app/web/applinks.js` has an address for them;
@@ -764,7 +766,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - invites are not in backups;
   - mailed six-digit codes are in memory, so a restart clears them and their limits;
   - a link holds the address of when it was made, so a free tunnel's restart breaks links already sent;
-  - a change to any mail setting turns *Verify email on invites* off, and a failed test with it on stops new codes;
+  - after a mail setting change, or with a failing test, no new codes are sent while *Verify email on invites* is on,
+    so invites with an address cannot be accepted until a test passes (a code sent earlier works until it runs out);
   - the welcome page makes an app password but cannot revoke one, and nothing in the web UI links back to it;
   - at home with sign-in off, a browser that lost its session cannot get back to the welcome page: the sign-in page
     sends it on to the web UI;

@@ -1625,7 +1625,7 @@ saved in `data/config.json`.
 | Guide | Free Gracenote listings | Lineups from the public listings grid that zap2it became (United States and Canada, no account). Pick a country, type a postal code, press *Find lineups* and add your cable, satellite or antenna lineup; add as many as you like, then save. A channel with a Gracenote station and no programs from another guide then gets that station's next 14 days in the XMLTV coax serves to Kodi, Jellyfin and other players. Each lineup is downloaded in the background twice a day, and at once when a channel gets a station it carries. A failed download keeps the listings already there and is tried again after an hour. Channels DVR keeps using its own Gracenote guide, and the Guide page's search does not include these programs. It is an unofficial web address that the site can change or block at any time. |
 | Outputs | Jellyfin | *Serve live channels to Jellyfin* (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full). A Quick Connect token may lack the *ManageLiveTV* permission, and Jellyfin then refuses provisioning: use an API key if that happens. **Disconnect** forgets the Quick Connect sign-in. One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Jellyfin](#live-tv-in-jellyfin). |
 | Outputs | Emby | *Serve live channels to Emby* (off by default): the Emby URL and API key (both required when on; the key is never shown again in full). One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Emby](#live-tv-in-emby). A lineup added to a live destination carries a block on the lineup in `config.json` (`lineups[].jellyfin` or `lineups[].emby`: `{tuner_id, guide_id, name, added_at, dest_url}`); its presence is the opt-in, and coax only ever removes the tuner and guide whose ids it recorded there. |
-| Users page | Users | Who may sign in: each user's name, password and role, what they may watch, profiles and PINs, *App password* for IPTV apps, devices, Block and [invite links](#users). From coax's own apps a signed-in user can change their own password and email address; nobody signs in with the email, and coax sends mail only for invites, through the mail server you set up. See [Users](#users). |
+| Users page | Users | Who may sign in: each user's name, password and role, what they may watch, profiles and PINs, *App password* for IPTV apps, devices, Block and [invite links](#users). From coax's own apps a signed-in user can change their own password and email address; nobody signs in with the email, and coax sends mail only for invites and for *Send a test*, through the mail server you set up. See [Users](#users). |
 | Access | Require sign-in at home | Off by default. On, browsers, coax's own apps and the Kodi add-on sign in on your home network and Tailscale too. It needs an account first. See [Remote access](#remote-access). |
 | Access | Devices | The devices signed in to coax's own apps and the Kodi add-on, with their account and when each was last used. *Revoke* signs one out, *Link a TV* opens the page where you type a TV's code. See [Client apps](#client-apps). |
 | Access | Tunnel | The Cloudflare Tunnel for reaching coax from anywhere without opening a port. See [Remote access](#remote-access). |
@@ -1671,6 +1671,29 @@ or if Plex does not list them (Plex on the same machine as coax, or on another n
 lineup id is in the lineup's M3U address). Home network only.
 
 Per-provider settings (stream format, refresh interval, lines and stream limits, groups, auto add) are on the *Providers* page; see [First run](#first-run).
+
+### Mail server
+
+Optional. In Settings > Access > Mail server, enter your mail provider's host, port, user name, password and a *From
+address*, and press *Save*. Port 465 is encrypted from the start; any other port has to offer STARTTLS, or coax does
+not send. The password is never shown again, and it is hidden in problem reports and, when it has 6 or more
+characters, in the log. Only admins can see or change these settings. To try them, type an address under *To* and press
+*Send a test*, which saves the settings first.
+
+With a passed test:
+
+- **Email it** appears on an invite that has an email address, both in the dialog and in *Waiting invites*. coax mails
+  the person a new link, built from coax's current address, and the old link stops working. The end date stays the
+  same. This is how to fix an invite whose link died because the free tunnel's address changed.
+- **Verify email on invites** can be switched on. Each new invite then needs an email address. The person accepting it
+  presses a button to get a six-digit code at that address and types it in; a code works for 10 minutes and 5 tries,
+  and at most 3 are sent per invite in an hour. So a link passed on to someone else is not enough. Invites without an
+  email address, made before the switch was on, need no code.
+
+Changing any mail server setting asks for a new test; the switch stays as it was. While it is on and the settings have
+not passed a test (after a change, or when a later test failed), no new codes are sent, so **invites with an email
+address cannot be accepted until a test passes or you switch *Verify email on invites* off**. A person who already has
+a code that has not run out can still use it.
 
 ## How playback stays smooth
 
@@ -2666,26 +2689,6 @@ only Widevine needs a Widevine CDM on the device: Kodi has one on Android, and o
 Kodi can also read a lineup's playlist and guide with its *IPTV Simple Client*, without the add-on: use the addresses
 in *For other players* in Settings > Outputs.
 
-### Mail server
-
-Optional. In Settings > Access > Mail server, enter your mail provider's host, port, user name, password and a *From
-address*, and press *Save*. Port 465 is encrypted from the start; any other port has to offer STARTTLS, or coax does
-not send. The password is never shown again and is hidden in the log and in problem reports. Only admins can see or
-change these settings. To try them, type an address under *To* and press *Send a test*, which saves the settings first.
-
-With a passed test:
-
-- **Email it** appears on an invite that has an email address, both in the dialog and in *Waiting invites*. coax mails
-  the person a new link, and the link you had before stops working. The end date stays the same.
-- **Verify email on invites** can be switched on. Each new invite then needs an email address. The person accepting it
-  presses a button to get a six-digit code at that address and types it in; a code works for 10 minutes and 5 tries,
-  and at most 3 are sent per invite in an hour. So a link passed on to someone else is not enough. Invites without an
-  email address, made before the switch was on, need no code.
-
-Changing any mail server setting asks for a new test and switches *Verify email on invites* off. If a later test fails
-with the switch on, no new codes are sent, so **invites with an email address cannot be accepted until a test passes**,
-unless the person already has a code that has not run out.
-
 ## Users
 
 The **Users** page (admins only) is for sharing coax with family and friends. Each person gets an account, and you
@@ -2698,8 +2701,9 @@ an admin. For friends, *Viewer* is the usual choice. Away from home they reach c
 **Inviting someone.** Instead of making the account yourself, you can send a link and let the person pick their own
 name and password. Press *Invite* on the Users page and fill in a name for them (they can change it), their email
 address (optional), a role, and what they may watch, chosen as below. An admin account has to exist first, and the
-[Base URL](#settings-reference) has to be set. Press *Create*, then *Copy* the link, or *Share* it where the browser
-can. **coax shows the link only once.** A link makes one account and ends after 7 days; up to 50 can be waiting.
+[Base URL](#settings-reference) has to be set when no [Cloudflare Tunnel](#remote-access) is connected. Press
+*Create*, then *Copy* the link, or *Share* it where the browser can. **coax shows the link only once.** A link makes
+one account and ends after 7 days; up to 50 can be waiting.
 *Waiting invites*, below the users, lists them with who made each one and when it ends; *Revoke* stops one. Blocking
 or deleting the admin who made an invite, or lowering their role, ends it too.
 
