@@ -221,16 +221,16 @@ class LimitInTheEnginesTest(unittest.TestCase):
         """The whole way: hub, server and both engines. The player's sound and picture go on, on one clock."""
         os.environ["COAX_CONFIG"], before = self.config, os.environ.get("COAX_CONFIG")
         self.addCleanup(lambda: os.environ.update(COAX_CONFIG=before) if before else os.environ.pop("COAX_CONFIG"))
-        cfg = {**configmod.default_config(), **config([provider("p1", 1)], [channel(1, [("p1", "a")])], transcode="off")}
+        cfg = config([provider("p1", 1)], [channel(9101, [("p1", "a")])], transcode="off")      # its state files are no other test's
         hub = hubmod.Hub(lambda: cfg, stream_url=lambda *_a: self.base + "ts/live.m3u8")
         self.addCleanup(hub.shutdown)
-        web = server.make_server(server.App(types.SimpleNamespace(get=lambda: cfg, data_dir=self.dir), hub), "127.0.0.1", 0)
+        web = server.make_server(server.App(configmod.ConfigStore(os.path.join(self.dir, "shared.json")), hub), "127.0.0.1", 0)
         self.addCleanup(web.server_close)
         self.addCleanup(web.shutdown)
         threading.Thread(target=web.serve_forever, daemon=True).start()
         hub.port = web.server_address[1]
         Feed.begun = time.monotonic()
-        viewer, _full = hub.view("uuid-1", "ip", "ua")
+        viewer, _full = hub.view("uuid-9101", "ip", "ua")
         self.addCleanup(viewer.close)
         viewer.limit_by(("home", ()), lambda *_a: None)
         read, write = os.pipe()
