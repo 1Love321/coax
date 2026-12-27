@@ -2,6 +2,7 @@
 
 A backup is one .tar.gz in /data/backups (mode 0600, it holds provider passwords) with:
   config.json            settings, providers, channels, lineups
+  users.json             accounts, profiles and grants (scrypt hashes). Never sessions.json or devices.json
   feedhealth.json        Smart Standby history and blocks (cache/feedhealth.json)
   notifications.json     the bell
   history/*.jsonl        each channel's 10-minute stream history (cache/history)
@@ -19,6 +20,11 @@ restored config, held numbers only decide the retry's guide refresh) is left out
 a restore is a config change, which the DVR sync compares with the numbers it last synced, so a restore that moves
 numbers asks for the refresh by itself (unless coax restarts before that sync runs).
 
+A restore takes the backup's users.json only on a server with no account that can sign in now (none added, or all
+deleted: the default user alone, or no file), which is what rebuilding a server needs. A server with at least one
+account keeps its own, so there a restore never brings back a deleted user or undoes a block. Undoing a restore that
+brought accounts in with the pre-restore backup therefore does not remove them.
+
 Restoring first saves the current state as a "pre-restore" backup, so a restore can always be undone.
 Older backups that are a plain config.json are still listed and restore the config only.
 """
@@ -33,6 +39,7 @@ import tarfile
 import threading
 import time
 
+from app import auth
 from app import config as configmod
 
 log = logging.getLogger("coax.backups")
@@ -65,7 +72,8 @@ DATA_FILES = ("notifications.json", "dvr_collections.json", "dvr-history.jsonl",
 def _extras(store):
     """(name in the archive, path on disk) for the data files that go with the config."""
     d = store.data_dir
-    out = [("feedhealth.json", os.path.join(d, "cache", "feedhealth.json")),
+    out = [("users.json", os.path.join(d, "users.json")),
+           ("feedhealth.json", os.path.join(d, "cache", "feedhealth.json")),
            ("notifications.json", os.path.join(d, "notifications.json")),
            ("dvr_collections.json", os.path.join(d, "dvr_collections.json")),
            ("dvr-history.jsonl", os.path.join(d, "dvr-history.jsonl")),
@@ -173,9 +181,81 @@ def _write_file(path, data):
     configmod.atomic_write(path, data)   # 0600 + fsync, like every other sensitive write
 
 
-def restore(store, name, on_data_restored=None, writers=None, lock=None):
+# every file auth.migrate() can write
+_USER_FILES = ("users.json", "devices.json", "sessions.json", "users.json.bak", "devices.json.bak",
+               "sessions.json.bak", "users-migrating.json")
+
+
+@contextlib.contextmanager
+def _all_or_nothing(paths):
+    """Puts the files back as they were (or removes new ones) when the block raises."""
+    before = {}
+    for path in paths:
+        try:
+            with open(path, "rb") as handle:
+                before[path] = handle.read()
+        except FileNotFoundError:
+            before[path] = None
+    try:
+        yield
+    except BaseException:
+        for path, data in before.items():
+            try:
+                if data is not None:
+                    _write_file(path, data)
+                elif os.path.exists(path):
+                    os.remove(path)
+            except OSError:   # the others still go back
+                log.exception("could not put %s back", os.path.basename(path))
+        raise
+
+
+def _default_user(users):
+    """(id, main profile id) of the default user, None without one."""
+    user = next((u for u in users._all() if u.get("default")), None)
+    return user and (user.get("id"), next((p["id"] for p in user.get("profiles") or [] if p.get("owner")), None))
+
+
+def _restore_users(store, users, sessions, devices, blob):
+    """Writes the backup's users.json, migrated, unless the server has accounts of its own. True when written."""
+    with users.lock:   # an account added meanwhile must not be overwritten
+        if not users.none_made():   # not empty(): that is True for a file that cannot be read too
+            log.info("restore: the accounts stay as they are")
+            return False
+        data = json.loads(blob.decode("utf-8-sig"))
+        if not isinstance(data, list) or not all(
+                isinstance(u, dict) and isinstance(u.get("name"), str) and u["name"]
+                and (u.get("hash") or u.get("default")) for u in data):
+            raise ValueError("the backup's users.json is not a list of accounts")
+        old = _default_user(users)
+        with sessions.lock, devices.lock:   # no request saves over what the migration writes
+            held = dict(devices.items)   # before it: the migration drops what is on a user it does not know
+            try:
+                with _all_or_nothing([os.path.join(store.data_dir, n) for n in _USER_FILES]):
+                    _write_file(users.path, blob)
+                    auth.migrate(store.data_dir, store.get()["access"]["home_device_admin"], defer=True)
+                    new = _default_user(users)
+                    if old and new and old != new:
+                        auth.reown_later(store.data_dir, {old[0]: new[0]})
+                        devices.load()
+                        # Home devices follow the default user, from its main profile to the new one. One on another of
+                        # its profiles stays behind and is signed out: the main one could give it more.
+                        for token, item in held.items():
+                            if item["user"] == old[0] and item.get("profile") in (None, old[1]):
+                                devices.items[token] = dict(item, user=new[0], profile=new[1], pin=None, top=None,
+                                                            linked_by=new[0] if item.get("linked_by") == old[0]
+                                                            else item.get("linked_by"))
+                        auth._save(devices.path, devices.items)
+            finally:
+                sessions.load()
+                devices.load()
+    return True
+
+
+def restore(store, name, on_data_restored=None, writers=None, lock=None, users=None, sessions=None, devices=None):
     """Replace the live data with a backup. The current state is backed up first. `writers` maps a file in the
-    backup to a function that takes it over instead of a plain write (the Plex watch state, kept in memory too)."""
+    backup to a function that takes it over instead of a plain write (the Plex watch state, kept in memory too).
+    `users`, `sessions` and `devices` are the running server's (app.auth), for their locks and what they hold."""
     path = _path(store, name)
     data = _config_of(path)
     if not isinstance(data, dict):
@@ -187,13 +267,22 @@ def restore(store, name, on_data_restored=None, writers=None, lock=None):
                 arc = m.name
                 if not m.isfile():
                     continue
-                if arc in ("feedhealth.json",) + DATA_FILES + CACHE_FILES or \
+                if arc in ("users.json", "feedhealth.json",) + DATA_FILES + CACHE_FILES or \
                         re.match(r"^history/[0-9A-Za-z_-]+\.jsonl$", arc):
                     extras[arc] = tar.extractfile(m).read()
     safety = create(store, "pre-restore")
     store.replace(data)
     d = store.data_dir
     written, errors = [], {}
+    blob = extras.pop("users.json", None)
+    if blob is not None:
+        try:
+            if _restore_users(store, users or auth.Users(d), sessions or auth.Sessions(d), devices or auth.Devices(d),
+                              blob):
+                written.append("users.json")
+        except Exception as exc:  # noqa: BLE001 - reported like the other files
+            log.warning("could not restore users.json: %s", exc)
+            errors["users.json"] = str(exc)
     # `lock` (Smart Standby's, when the caller passes it) is held across the extras write and
     # the reload callback: a problem() landing in between would otherwise overwrite the
     # restored feedhealth file with stale in-memory state, or be overwritten by the swap.

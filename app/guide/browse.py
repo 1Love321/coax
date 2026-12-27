@@ -72,6 +72,7 @@ class Filters(NamedTuple):
     quality: str = ""               # "4k", "fhd" and "hd" keep that or better, "sd" only SD
     all_groups: bool = False
     groups: frozenset = frozenset()  # group keys, or "c" / "p:<provider>" for all of a place: only rows in one
+    keep: object = None             # row -> whether the caller may see it (a shared user's grants); None for all
 
 
 class _Built(NamedTuple):
@@ -120,7 +121,8 @@ class Browser:
                 continue
             if ((filters.collection and filters.collection not in row.collections)
                     or (filters.favorites and not row.favorite) or (filters.quality and row.quality not in _AT_LEAST[filters.quality])
-                    or (filters.groups and not _in_groups(row, filters.groups))):
+                    or (filters.groups and not _in_groups(row, filters.groups))
+                    or (filters.keep and not filters.keep(row))):
                 continue
             out.append(row)
         return out
@@ -237,9 +239,9 @@ class Browser:
         entry = _Airings(sources).of(row, program, now if program.stop > now else 0, words)
         return views.airing(entry, sources)
 
-    def info(self):
-        """What the filter bar offers, and when each guide was read."""
-        config, rows = self._get_config(), self._all_rows()
+    def info(self, keep=None):
+        """What the filter bar offers, and when each guide was read. keep: as in Filters."""
+        config, rows = self._get_config(), [r for r in self._all_rows() if keep is None or keep(r)]
         logins = guide.Logins(config)
         with_rows = {device for row in rows for device in row.dvr_sources}
         devices, favorites = {}, False
