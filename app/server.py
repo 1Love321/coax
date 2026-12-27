@@ -4752,12 +4752,14 @@ class Handler(BaseHTTPRequestHandler):
         counts = entry["group_counts"] if entry else {}
         names = list(dict.fromkeys(list(provider["groups"]) + list(counts)))
         hub, saved, rows = self.app.hub, provider.get("sources") or {}, []
+        logins = None if self.is_admin else lazy("app.guide").Logins(self.app.store.get())
         for name in names:
             key, kind, limit = fcsources.settings(provider, name)
             if key and not any(row["key"] == key for row in rows):
                 rows.append({"key": key, "name": name, "kind": kind, "limit": limit, "changed": key in saved,
                              "channels": counts.get(name, 0), "selected": name in provider["groups"],
-                             "playing": hub.on_source(provider, key) if hub is not None else []})
+                             "playing": [text if logins is None else logins.text(text) or "unnamed channel"
+                                         for text in (hub.on_source(provider, key) if hub is not None else [])]})
         return {"provider": provider_id, "sources": rows, "order": fcsources.fill_order(provider)}
 
     def h_provider_sources_save(self, provider_id):
