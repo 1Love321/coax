@@ -2,7 +2,7 @@
 // service, then a new GitHub issue. GitHub takes no file in a link, so the files are saved for the user to drag in.
 // Nothing is sent anywhere by coax itself. Clipboard and screen capture need https, which a LAN coax lacks.
 import { api } from "./api.js";
-import { $, can, esc, openModal, toast, toastError } from "./ui.js";
+import { $, can, esc, confirmDialog, openModal, toast, toastError } from "./ui.js";
 
 const REPO = "https://github.com/keithah/coax/issues/new";
 const URL_MAX = 7000;   // GitHub refuses links past about 8,000 characters
@@ -178,27 +178,39 @@ export async function openReport(saved) {
     <label class="row" style="gap:8px;margin:8px 0"><input type="checkbox" class="check" id="rpLogOn" checked> Include log (cleaned; read it below and delete anything you like)</label>
     <textarea class="input mono small" id="rpLog" rows="10" wrap="off" style="width:100%">${esc(info.log)}</textarea>
     <p class="small" id="rpSaved" role="status"></p>`,
-    foot: `${saved && can("admin") ? `<button class="btn" data-discard>Discard report</button>` : ""}<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-send>Open GitHub issue</button>` });
+    foot: `${saved && can("admin") ? `<button class="btn" data-discard>Discard report</button>` : ""}${saved ? `<button class="btn" data-posted>Mark as posted</button>` : ""}<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-send>Open GitHub issue</button>` });
 
   $("#rpShotOn", m.el)?.addEventListener("change", (e) => { $("#rpShot", m.el).style.display = e.target.checked ? "block" : "none"; });
   $("#rpLogOn", m.el).addEventListener("change", (e) => { $("#rpLog", m.el).hidden = !e.target.checked; });
   $("[data-discard]", m.el)?.addEventListener("click", async () => {
-    try { await api.reportDelete(saved.id); m.close(); toast("Discarded", "The report is gone.", "ok"); }
+    try { await api.reportDelete(saved.id); m.close(); toast("Discarded", "The report is gone.", "ok"); window.dispatchEvent(new Event("coax-reports")); }
     catch (err) { toastError("Could not discard", err); }
+  });
+  // By hand: an opened link does not say that GitHub took the issue.
+  $("[data-posted]", m.el)?.addEventListener("click", async () => {
+    if (!await confirmDialog({ title: "Mark as posted?", message: "Only when the issue is on GitHub. coax then deletes the report.", confirm: "Mark as posted" })) return;
+    try { await api.reportPosted(saved.id); m.close(); toast("Marked as posted", "It no longer waits.", "ok"); window.dispatchEvent(new Event("coax-reports")); }
+    catch (err) { toastError("Could not mark it", err); }
   });
   $("[data-send]", m.el).addEventListener("click", () => {
     const log = $("#rpLogOn", m.el).checked ? $("#rpLog", m.el).value : "";
     const withShot = !!$("#rpShotOn", m.el)?.checked;
     const title = $("#rpTitle", m.el).value.trim() || "Problem report";
+    const url = issueUrl(title, $("#rpWhat", m.el).value.trim(), info, log, withShot);
+    if (url.length > URL_MAX) {   // the log's lines give way; the user's own words are theirs to shorten
+      toast("Too long for GitHub", "Shorten what happened or the title, and paste the rest into the issue.", "warn");
+      return;
+    }
     // First, while this is still the click: a later window.open is blocked as a popup.
-    window.open(issueUrl(title, $("#rpWhat", m.el).value.trim(), info, log, withShot), "_blank", "noopener");
+    window.open(url, "_blank", "noopener");
     const files = [];
     if (withShot) files.push(["coax-screenshot.png", shot]);
     if (log) files.push(["coax-log.txt", URL.createObjectURL(new Blob([log], { type: "text/plain" }))]);
-    if (!files.length) { m.close(); return; }
+    const next = saved ? "Once the issue is there, press Mark as posted. " : "";
+    if (!files.length) { if (saved) $("#rpSaved", m.el).textContent = next; else m.close(); return; }
     files.forEach(([name, href]) => save(name, href));
     // A browser may hold back a second download, so the dialog stays with a link for each.
-    $("#rpSaved", m.el).innerHTML = `Drag these from your downloads into the issue. If one is missing, save it here: ${
+    $("#rpSaved", m.el).innerHTML = `${next}Drag these from your downloads into the issue. If one is missing, save it here: ${
       files.map(([name, href]) => `<a href="${href}" download="${name}">${name}</a>`).join(" · ")}`;
     $("#rpSaved", m.el).scrollIntoView({ block: "nearest" });
   });

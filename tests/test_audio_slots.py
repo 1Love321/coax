@@ -108,6 +108,25 @@ class LanguageTests(unittest.TestCase):
         self.assertEqual(aslots.describe(bytes([0x81, 3, 0, 0, 0x40])), ("", False))   # ATSC bsmod 2
 
 
+class HealthTests(unittest.TestCase):
+    def test_a_status_line_counts_only_its_own_dropouts(self):
+        f = aslots.Feeder("")
+        f.gaps, f.gap_time = 2, 7.0
+        self.assertEqual(f.health(), ", audio dropouts 2 (7s)")
+        self.assertEqual(f.health(), ", audio dropouts 0 (0s)")
+        f.gaps, f.quiet = 4, 90000 * 30
+        f.health()
+        f.reset()   # a failover ends it, and the next line must not go below zero
+        self.assertEqual(f.health(), ", audio dropouts 1 (0s)")
+        f.health()
+        f.gaps, f.gap_time, f.told = 2, 7.0, (2, 7.0, 0)
+        f.gaps, f.quiet = 3, 90000 * 30   # one that is still going on at the line
+        self.assertEqual(f.health(), ", audio dropouts 1 (30s)")
+        f.gap_time, f.quiet = 57.0, 0      # and ends 20 s later
+        self.assertEqual(f.health(), ", audio dropouts 1 (20s)")
+        self.assertEqual(f.health(), ", audio dropouts 0 (0s)")
+
+
 class ChoiceTests(unittest.TestCase):
     def feeder(self, pref, streams):
         logs = []

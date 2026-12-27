@@ -37,7 +37,8 @@ _GENERIC = {"iptv", "live", "premium", "stream", "streams", "provider", "channel
 def _host(match):
     text, tld = match.group(0), match.group(1)
     own = text.startswith(_OWN) and text.split(".")[1] in _MODULES and tld.lower() not in _COMMON_TLD
-    if own or tld.lower() in _NOT_TLD or re.search("[a-z][A-Z]|[A-Z]{2}[a-z]", tld):
+    camel = tld.lower() not in _COMMON_TLD and re.search("[a-z][A-Z]|[A-Z]{2}[a-z]", tld)   # ".cOm" is still .com
+    if own or tld.lower() in _NOT_TLD or camel:
         return text
     return "<host>"
 

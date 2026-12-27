@@ -1,4 +1,4 @@
-"""Problem reports an app sent (/client/v1/report), kept in <data>/reports until a manager posts or discards them.
+"""Problem reports an app sent (/client/v1/report), kept in <data>/reports until a manager marks them posted or an admin discards them; both remove it.
 Nothing here goes anywhere by itself. Everything textual is cleaned (app.report) before it is stored."""
 import base64
 import binascii
@@ -22,11 +22,17 @@ class Full(Exception):
     pass
 
 
-def text(body, key, limit):
-    """body[key] as a string, its newest limit characters; ValueError when it is something else."""
+def string(body, key):
+    """body[key] as a string; ValueError when it is something else."""
     value = body.get(key) or ""
     if not isinstance(value, str):
         raise ValueError("%s must be a string" % key)
+    return value
+
+
+def text(body, key, limit):
+    """A log: its newest limit characters, from a whole line on."""
+    value = string(body, key)
     if len(value) <= limit:
         return value
     return value[-limit:].partition("\n")[2]   # a half line can carry half of a secret past the cleaner
@@ -34,7 +40,7 @@ def text(body, key, limit):
 
 def picture(body):
     """The PNG as base64, "" for none; ValueError when it is not a PNG or too large."""
-    shot = text(body, "screenshot", SHOT_CHARS + 1)
+    shot = string(body, "screenshot")
     if not shot:
         return ""
     try:
@@ -78,7 +84,7 @@ def save(folder, report, account, now=None):
     with _LOCK:
         kept = _all(folder, now)
         if sum(1 for r in kept if r["account"] == account) >= PER_ACCOUNT:
-            raise Full("%d reports are already waiting. Post or discard one on coax's web page first." % PER_ACCOUNT)
+            raise Full("%d reports are already waiting. Post one on coax's web page and mark it posted." % PER_ACCOUNT)
         for old in kept[:max(0, len(kept) - KEEP + 1)]:
             _remove(os.path.join(folder, old["id"] + ".json"))
         report = dict(report, id=uuid.uuid4().hex, t=now, account=account)
