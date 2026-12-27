@@ -210,7 +210,13 @@ def _all_or_nothing(paths):
         raise
 
 
-def _restore_users(store, users, blob):
+def _default_user(users):
+    """(id, main profile id) of the default user, None without one."""
+    user = next((u for u in users._all() if u.get("default")), None)
+    return user and (user.get("id"), next((p["id"] for p in user.get("profiles") or [] if p.get("owner")), None))
+
+
+def _restore_users(store, users, sessions, devices, blob):
     """Writes the backup's users.json, migrated, unless the server has accounts of its own. True when written."""
     with users.lock:   # an account added meanwhile must not be overwritten
         if not users.none_made():   # not empty(): that is True for a file that cannot be read too
@@ -221,20 +227,35 @@ def _restore_users(store, users, blob):
                 isinstance(u, dict) and isinstance(u.get("name"), str) and u["name"]
                 and (u.get("hash") or u.get("default")) for u in data):
             raise ValueError("the backup's users.json is not a list of accounts")
-        old = next((u.get("id") for u in users._all() if u.get("default")), None)
-        with _all_or_nothing([os.path.join(store.data_dir, n) for n in _USER_FILES]):
-            _write_file(users.path, blob)
-            auth.migrate(store.data_dir, store.get()["access"]["home_device_admin"], defer=True)
-            new = next((u.get("id") for u in users._all() if u.get("default")), None)
-            if old and new and old != new:
-                auth.reown_later(store.data_dir, {old: new})
+        old = _default_user(users)
+        with sessions.lock, devices.lock:   # no request saves over what the migration writes
+            held = dict(devices.items)   # before it: the migration drops what is on a user it does not know
+            try:
+                with _all_or_nothing([os.path.join(store.data_dir, n) for n in _USER_FILES]):
+                    _write_file(users.path, blob)
+                    auth.migrate(store.data_dir, store.get()["access"]["home_device_admin"], defer=True)
+                    new = _default_user(users)
+                    if old and new and old != new:
+                        auth.reown_later(store.data_dir, {old[0]: new[0]})
+                        devices.load()
+                        # Home devices follow the default user, from its main profile to the new one. One on another of
+                        # its profiles stays behind and is signed out: the main one could give it more.
+                        for token, item in held.items():
+                            if item["user"] == old[0] and item.get("profile") in (None, old[1]):
+                                devices.items[token] = dict(item, user=new[0], profile=new[1], pin=None, top=None,
+                                                            linked_by=new[0] if item.get("linked_by") == old[0]
+                                                            else item.get("linked_by"))
+                        auth._save(devices.path, devices.items)
+            finally:
+                sessions.load()
+                devices.load()
     return True
 
 
-def restore(store, name, on_data_restored=None, writers=None, lock=None, users=None):
+def restore(store, name, on_data_restored=None, writers=None, lock=None, users=None, sessions=None, devices=None):
     """Replace the live data with a backup. The current state is backed up first. `writers` maps a file in the
     backup to a function that takes it over instead of a plain write (the Plex watch state, kept in memory too).
-    `users` is the running server's auth.Users, for its lock."""
+    `users`, `sessions` and `devices` are the running server's (app.auth), for their locks and what they hold."""
     path = _path(store, name)
     data = _config_of(path)
     if not isinstance(data, dict):
@@ -256,7 +277,8 @@ def restore(store, name, on_data_restored=None, writers=None, lock=None, users=N
     blob = extras.pop("users.json", None)
     if blob is not None:
         try:
-            if _restore_users(store, users or auth.Users(d), blob):
+            if _restore_users(store, users or auth.Users(d), sessions or auth.Sessions(d), devices or auth.Devices(d),
+                              blob):
                 written.append("users.json")
         except Exception as exc:  # noqa: BLE001 - reported like the other files
             log.warning("could not restore users.json: %s", exc)

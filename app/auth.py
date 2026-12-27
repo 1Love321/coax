@@ -763,6 +763,10 @@ class Sessions:
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "sessions.json")
         self.lock = threading.Lock()
+        self.load()
+
+    def load(self):
+        """Read the file (again: a restore's migration writes it). The caller holds the lock, but for __init__."""
         data = _load(self.path, {})
         self.items = data if isinstance(data, dict) else {}
 
@@ -823,6 +827,10 @@ class Devices:
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "devices.json")
         self.lock = threading.Lock()
+        self.load()
+
+    def load(self):
+        """As Sessions.load."""
         data, now = _load(self.path, {}), time.time()
         self.items = {k: v for k, v in data.items() if isinstance(v, dict) and v.get("id") and v.get("cap") in ROLES
                       and now - v.get("used", 0) <= DEVICE_DAYS * 86400} if isinstance(data, dict) else {}

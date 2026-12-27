@@ -8478,7 +8478,8 @@ class Handler(BaseHTTPRequestHandler):
             result = lazy("app.snapshots").restore(self.app.store, name, on_data_restored=self._reload_health,
                                                     writers=writers,
                                                     lock=getattr(self.app.health, "lock", None),
-                                                    users=self.app.users)
+                                                    users=self.app.users, sessions=self.app.sessions,
+                                                    devices=self.app.devices)
             if "users.json" in result["files"]:
                 # The backup's users came after the listener ran: they can grant lineups this config does not have.
                 known = {lu["id"] for lu in self.app.store.get()["lineups"]}

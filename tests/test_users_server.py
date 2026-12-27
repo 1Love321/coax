@@ -613,6 +613,38 @@ class StaleLineupGrantTests(ApiTestCase):
         self.assertEqual(self.granted(), ["main"])
 
 
+class RestoreDeviceTests(ApiTestCase):
+    """A server with no accounts takes the backup's users, its default user's id with them. Home devices stay."""
+    ask = UsersServerTests.ask
+
+    def restored(self, accounts):
+        with open(self.app.users.path, "w") as handle:
+            json.dump(accounts, handle)
+        backup = self.request("POST", "/api/backups")[1]
+        os.remove(self.app.users.path)
+        token = self.ask("POST", "/profiles/select", body={"name": "default"})[1]["token"]
+        old = self.app.users.default()["id"]
+        status, answer, _ = self.request("POST", "/api/backups/%s/restore" % backup["name"])
+        self.assertEqual(status, 200, answer)
+        self.assertNotIn("errors", answer)
+        new = self.app.users.default()["id"]
+        self.assertNotEqual(new, old)
+        status, me = self.ask("GET", "/me", token)
+        self.assertEqual((status, me.get("user_id")), (200, new), me)
+        self.assertEqual([d["user"] for d in self.app.devices.list()], [new])   # and a later save keeps it that way
+        with open(self.app.devices.path) as handle:
+            self.assertEqual([d["user"] for d in json.load(handle).values()], [new])
+
+    def test_a_backup_of_today(self):
+        backed = auth.Users(self.dir)
+        backed.default()
+        with open(backed.path) as handle:
+            self.restored(json.load(handle))
+
+    def test_a_backup_from_before_ids(self):
+        self.restored([{"name": "Dana", "hash": auth.hash_password(PASSWORD)}])
+
+
 class NoIdTests(ApiTestCase):
     """users.json from before ids, the migration not run (main.migrate_users logs a failure and serves anyway)."""
     ask = UsersServerTests.ask
