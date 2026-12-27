@@ -7,6 +7,7 @@ See AGENTS.md for an overview of the routes.
 """
 
 import collections
+import contextlib
 import copy
 import datetime
 import email.utils
@@ -2536,30 +2537,46 @@ class Handler(BaseHTTPRequestHandler):
         play = (self.user, self.device["id"] if self.device else self.client_address[0], int(uid), system)
         source = self.app.drm.source(play, [row[1] for row in sources], starts)
         if source is None:
+            self._drm_failed(found[1], system, "stream", "the channel has none, or no longer the one this play started with")
             raise not_found("this channel is not available with %s" % system)
         provider, entry = next(row[3:] for row in sources if row[1] == source)
         return found[1], provider, entry, drmrelay.addresses(provider, entry, system)
 
-    def _drm_addresses(self, provider, entry, system):
+    def _drm_addresses(self, name, provider, entry, system):
         addresses = entry and drmrelay.addresses(provider, entry, system)
         if not addresses:
+            self._drm_failed(name, system, "stream", "FastChannels has none for it")
             raise not_found("this channel is not available with %s" % system)
         return addresses
 
     def _drm_play(self, uid, channel, system):
         self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
 
-    # A relay failure answers 424, not 502: Cloudflare puts its own page over a 502, and the app never sees why.
+    def _drm_failed(self, name, system, step, why):
+        line = "[%s] %s %s failed for %s: %s" % (name, system, step, self.client_address[0], why)
+        if step not in ("manifest update", "stream") or self.app.drm.is_news(line):   # those two come every few seconds
+            log.warning("%s", line)
+
+    @contextlib.contextmanager
+    def _drm_step(self, name, system, step):
+        """One line in the log for each step of a protected play, never a source's address, a key or an upstream's answer.
+        A failure answers 424, not 502: Cloudflare puts its own page over a 502, and the app never sees why."""
+        try:
+            yield
+        except drmrelay.RelayError as exc:
+            self._drm_failed(name, system, step, exc)
+            raise ApiError(424, str(exc))
+        if step != "manifest update":   # a player asks for one every few seconds
+            log.info("[%s] %s %s ready for %s", name, system, step, self.client_address[0])
+
     def h_client_drm_manifest(self, uid, system, own=False):
         """A redirect to the manifest (with as=json its address in a 200). One FastChannels serves itself is answered
         at coax's own .mpd address: a player asks for that without the device's token, so the address carries a t=."""
         if not own and self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
         channel, provider, _entry, found = self._drm_source(uid, system, starts=not own)
-        try:
+        with self._drm_step(channel, system, "manifest update" if own else "manifest"):
             url = self.app.drm.manifest(provider, found)
-        except drmrelay.RelayError as exc:
-            raise ApiError(424, str(exc))
         self._drm_play(uid, channel, system)
         if isinstance(url, bytes):
             if own:
@@ -2581,13 +2598,12 @@ class Handler(BaseHTTPRequestHandler):
         """As h_client_drm_manifest, for coax's own address of the playlist: the video is read through WARP."""
         if self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
-        _channel, provider, _entry, found = self._drm_source(uid, "fairplay", starts=True)
+        channel, provider, _entry, found = self._drm_source(uid, "fairplay", starts=True)
         if self._warp() is None:
+            self._drm_failed(channel, "fairplay", "manifest through WARP", "no WARP endpoint can be used")
             raise not_found("no WARP endpoint can be used")
-        try:
+        with self._drm_step(channel, "fairplay", "manifest through WARP"):
             url = self.app.drm.manifest(provider, found)
-        except drmrelay.RelayError as exc:
-            raise ApiError(424, str(exc))
         token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
         name = self.app.renditions.name("drm/" + uid, url, (provider["id"], url), "m3u8")
         url = "%s/client/v1/drm/%s/fairplay/warp/%s%s" % (self._xc_base(), uid, name, "?t=" + token if token else "")
@@ -2603,6 +2619,7 @@ class Handler(BaseHTTPRequestHandler):
         if found is None or found[1][0] != provider["id"]:
             raise not_found("no such file")
         if proxies is None:   # never by another way: the source would see the address change
+            self._drm_failed(channel, "fairplay", "stream", "no WARP endpoint can be used")
             raise not_found("no WARP endpoint can be used")
         (url, origin), is_list = found, name.endswith(".m3u8")
         asked = self.headers.get("Range") or ""
@@ -2620,7 +2637,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise drmrelay.RelayError("playlist: it names no versions to hold to the quality limit")
                 code, part, body = 200, None, text.encode()
         except (renditions.RenditionError, drmrelay.RelayError) as exc:
-            log.warning("channel %s: not read through WARP: %s", channel, exc)
+            self._drm_failed(channel, "fairplay", "stream", "not read through WARP: %s" % exc)
             raise ApiError(404 if getattr(exc, "status", 0) == 404 else 424, str(exc))
         if is_list:
             self._drm_play(uid, channel, "fairplay")
@@ -2628,14 +2645,12 @@ class Handler(BaseHTTPRequestHandler):
                        {"X-Content-Type-Options": "nosniff", **({"Content-Range": part} if part else {})})
 
     def h_client_drm_certificate(self, uid):
-        _channel, provider, entry, found = self._drm_source(uid, "fairplay")
-        self._send_certificate(provider, entry, found)
+        channel, provider, entry, found = self._drm_source(uid, "fairplay")
+        self._send_certificate(channel, provider, entry, found)
 
-    def _send_certificate(self, provider, entry, found):
-        try:
+    def _send_certificate(self, name, provider, entry, found):
+        with self._drm_step(name, "fairplay", "certificate"):
             body = self.app.drm.certificate(provider, entry, found)
-        except drmrelay.RelayError as exc:
-            raise ApiError(424, str(exc))
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
     def _key_request(self):
@@ -2648,20 +2663,21 @@ class Handler(BaseHTTPRequestHandler):
             raise
         return key_request
 
-    def _license(self, provider, entry, system, key_request, refused=None):
+    def _license(self, name, provider, entry, system, key_request, refused=None):
         """FastChannels' answer to a player's key request. refused is called when the source says no, not when it fails."""
-        found = self._drm_addresses(provider, entry, system)
-        try:
-            return self.app.drm.license(provider, found, key_request)
-        except drmrelay.RelayError as exc:
-            if refused and 400 <= exc.status < 500:
-                refused()
-            raise ApiError(424, str(exc))
+        found = self._drm_addresses(name, provider, entry, system)
+        with self._drm_step(name, system, "license"):
+            try:
+                return self.app.drm.license(provider, found, key_request)
+            except drmrelay.RelayError as exc:
+                if refused and 400 <= exc.status < 500:
+                    refused()
+                raise
 
     def h_client_drm_license(self, uid, system):
         key_request = self._key_request()
         channel, provider, entry, _found = self._drm_source(uid, system)
-        body = self._license(provider, entry, system, key_request)
+        body = self._license(channel, provider, entry, system, key_request)
         self._drm_play(uid, channel, system)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
@@ -2818,17 +2834,20 @@ class Handler(BaseHTTPRequestHandler):
         self._needs_system(rec, system)
         provider, entry = self._recording_entry(rec)
         if not entry:
+            self._drm_failed("recording " + rec_id, system, "stream", "its channel is gone from FastChannels, or the provider is off")
             raise ApiError(410, "this channel is gone from FastChannels, so its recordings cannot get a key")
         return provider, entry
 
     def h_client_recordings_certificate(self, rec_id):
         provider, entry = self._recording_source(rec_id, "fairplay")
-        self._send_certificate(provider, entry, self._drm_addresses(provider, entry, "fairplay"))
+        name = "recording " + rec_id
+        self._send_certificate(name, provider, entry, self._drm_addresses(name, provider, entry, "fairplay"))
 
     def h_client_recordings_license(self, rec_id, system):
         key_request = self._key_request()
         provider, entry = self._recording_source(rec_id, system)
-        body = self._license(provider, entry, system, key_request, lambda: self._note_license(rec_id, refused=True))
+        body = self._license("recording " + rec_id, provider, entry, system, key_request,
+                             lambda: self._note_license(rec_id, refused=True))
         self._note_license(rec_id, refused=False)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
