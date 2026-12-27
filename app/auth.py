@@ -356,6 +356,22 @@ class Users:
     def set_grants(self, key, grants):
         return self.update(key, grants=grants)
 
+    def drop_lineup(self, lineup_id):
+        """Takes a lineup being deleted out of every user's grants, in one save: a later one of the same name must not
+        be theirs. ValueError when users.json cannot be read."""
+        with self.lock:
+            users = self._all()
+            if not users and not self.none_made():
+                raise ValueError(UNREADABLE)
+            changed = False
+            for user in users:
+                lineups = (user.get("grants") or {}).get("lineups")
+                if isinstance(lineups, list) and lineup_id in lineups:
+                    user["grants"]["lineups"] = [i for i in lineups if i != lineup_id]
+                    changed = True
+            if changed:
+                _save(self.path, users)
+
     @staticmethod
     def _ids(value):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):

@@ -492,6 +492,36 @@ class UserApiTests(ApiTestCase):
         self.assertEqual(self.users.detail(), before)
 
 
+class LineupDeleteTests(ApiTestCase):
+    def setUp(self):
+        super().setUp()
+        self.users = self.app.users
+        self.users.add("Keith", PASSWORD)
+        self.users.add("Dana", PASSWORD, "viewer")
+        self.assertEqual(self.request("POST", "/api/lineups", {"name": "Other"})[0], 200)
+        self.default = self.users.default()["id"]
+        for who in ("Dana", self.default):
+            self.users.set_grants(who, {"lineups": ["other", "kept"], "add": [], "cut": []})
+
+    def lineups(self):
+        return [lineup["id"] for lineup in self.store.get()["lineups"]]
+
+    def test_a_deleted_lineup_leaves_every_users_grants(self):
+        self.assertEqual(self.request("DELETE", "/api/lineups/other")[0], 200)
+        for who in ("Dana", self.default):
+            self.assertEqual(self.users.get(who)["grants"]["lineups"], ["kept"], who)
+        self.assertEqual(self.users.get("Keith")["grants"]["lineups"], "all")
+
+    def test_a_lineup_stays_when_the_users_cannot_be_saved(self):
+        with mock.patch.object(auth, "_save", side_effect=OSError("disk")), self.assertLogs("coax.server", "ERROR"):
+            self.assertEqual(self.request("DELETE", "/api/lineups/other")[0], 500)
+        self.assertIn("other", self.lineups())
+        with open(self.users.path, "w") as handle:
+            handle.write("{")
+        self.assertEqual(self.request("DELETE", "/api/lineups/other")[0], 400)
+        self.assertIn("other", self.lineups())
+
+
 class NoIdTests(ApiTestCase):
     """users.json from before ids, the migration not run (main.migrate_users logs a failure and serves anyway)."""
     ask = UsersServerTests.ask

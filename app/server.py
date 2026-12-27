@@ -8049,6 +8049,9 @@ class Handler(BaseHTTPRequestHandler):
         def mutate(c):
             find_lineup(c, lineup_id)
             c["lineups"] = [l for l in c["lineups"] if l["id"] != lineup_id]
+        # Grants first: if either write fails the lineup is still listed and the delete can be tried again, at worst
+        # with fewer people seeing it. The other order could leave grants a new lineup of the same name would inherit.
+        self._users_call(self.app.users.drop_lineup, lineup_id)
         self.app.store.update(mutate)
         for dest in opted:
             syncer = getattr(self.app, dest + "_live", None)
