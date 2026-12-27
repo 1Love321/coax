@@ -201,7 +201,9 @@ async function pickChannels(u, mode, pid) {
     || `<p class="faint small" style="padding:12px">No channels to choose from.</p>`}</div></div>`,
     foot: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn btn-primary" data-ok>Done</button>`,
   });
-  m.el.addEventListener("change", (e) => { if (e.target.value) e.target.checked ? ticked.add(e.target.value) : ticked.delete(e.target.value); });
+  m.el.addEventListener("change", (e) => {
+    if (e.target.type === "checkbox") e.target.checked ? ticked.add(e.target.value) : ticked.delete(e.target.value);   // not the search box, which fires this on blur
+  });
   m.el.addEventListener("input", (e) => {
     if (!e.target.matches("[data-q]")) return;
     const q = e.target.value.trim().toLowerCase();

@@ -52,6 +52,15 @@ globalThis.setInterval = (fn) => { tick = fn; return 1; };
 globalThis.clearInterval = () => {};
 """
 
+# The channel picker, without a DOM: its change listener and Done button.
+PICKER = r"""await mount(page);
+const listeners = {}, parts = {}, el = { addEventListener(t, fn) { listeners[t] = fn; }, querySelector: (s) => (parts[s] ||= {}) };
+openModal = () => ({ el, close() {} });
+const pick = async (id, mode) => { await page.onclick({ target: target(id, { pick: mode }) }); await settle(); };
+const tick_ = (value, checked) => listeners.change({ target: { type: "checkbox", value, checked } });
+const done = () => parts["[data-ok]"].onclick();
+"""
+
 
 @unittest.skipUnless(NODE, "node is not installed")
 class UsersPageTests(unittest.TestCase):
@@ -242,6 +251,15 @@ return [ids("add"), ids("cut"), ids("pcut"), ids("cut", %s),
         self.assertEqual(got[3], ["1", "2", "3", "4", "5", "6"])
         self.assertEqual(got[4], [["Friends", [1, 2, 3]], ["Main", [4]], ["Old", [5]], ["In no lineup", [6]]])
         self.assertEqual(got[5], ["99", "2"])         # a choice the picker cannot show is kept
+
+    def test_typing_in_the_picker_search_box_unticks_nothing(self):
+        got = self.run_js(PICKER + """await openRow("u_2");
+await pick("u_2", "cut");
+listeners.change({ target: { type: "search", value: "1", checked: false } });   // blur of the search box
+listeners.change({ target: { type: "checkbox", value: "3", checked: true } });
+done();
+return sec("u_2", "access");""")
+        self.assertIn("Cut channels (3)", got)
 
     def test_the_first_account_is_known_from_the_server_not_the_rows(self):
         got = self.run_js("""const out = [];
