@@ -361,7 +361,7 @@ class Relay:
             if not play or play["uid"] != uid:
                 return
             if not ended:
-                play.update(app=app_play, seen=time.monotonic())
+                play.update(app=app_play, app_before=None, seen=time.monotonic())   # the same play goes on
             elif play.get("app", app_play) == app_play != play.get("app_before"):
                 self._left[key] = time.monotonic()
                 self._plays.pop(key)

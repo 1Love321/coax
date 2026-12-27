@@ -947,6 +947,11 @@ class StatusTests(RelayCase):
         relay.reported(*me, 3, "play-2", True)
         relay.note(*me, 3, "One", "widevine", ("fc1", "9"), asked)      # its license, on the way meanwhile
         self.assertEqual(relay.held(), [])
+        for _ in range(2):                                              # one play that tries another key system
+            start()
+            relay.reported(*me, 3, "play-3", False)
+        relay.reported(*me, 3, "play-3", True)
+        self.assertEqual(relay.held(), [])
 
     def test_an_app_that_reports_its_play_takes_and_gives_back_a_place(self):
         self.limit_one()
