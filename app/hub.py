@@ -48,7 +48,7 @@ import urllib.parse
 log = logging.getLogger("coax.hub")
 
 READ_SIZE = 64 * 1024
-from app import USER_AGENT, share, viewers
+from app import USER_AGENT, screen as screenmod, share, viewers
 from app.engine import quality
 from app.guide import _url_logins
 ENGINE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
@@ -62,6 +62,15 @@ LOCKED_AFTER = 30.0        # s of video after a failover: a stream never describ
 SIGNAL_RETRY = 60.0        # s before signal errors are acted on again after no backup sent video
 DEAD_TIMEOUT = 90.0        # bytes but no real video for this long: retune
 LOST_VIDEO = 10.0          # a session that ends after this long without video from its stuck engine lost the stream
+SCREEN_AFTER = 5.0         # s without video from an engine stuck on its stream before the message is shown
+SCREEN_TUNE = 7.0          # the same at a tune with no other stream to wait for: Channels DVR gives up at about 10 s
+SCREEN_WHY = 15.0          # a failure counts this long at the tune (a retry can wait 10 s)
+SCREEN_RECORDING = 15.0    # the engine gets this long to find out whether Channels DVR records the channel
+SCREEN_STUCK = 90.0        # the engine's stuck line counts this long after the last video (its reserve plays on)
+SCREEN_CHECK = 45.0        # s between looks for a backup while the message is shown: under _mark_bad_locked's first 60 s
+SCREEN_HEAD = 3 << 19      # bytes kept of an engine's first output (its format) ...
+SCREEN_TAIL = 1 << 19      # ... and of the newest output (its clock)
+MUX_DELAY = 1.4            # s ffmpeg's MPEG-TS muxer adds to the clock the engines keep
 FC_REASON_EVERY = 60.0     # FastChannels' log is asked about one stream at most this often
 LINE_COOLDOWN = 5.0        # a line released this recently is used last
 HOLD_STOP_WAIT = 8.0       # a tune waits this long for a stopped hold's provider connection to be gone (slow panels)
@@ -269,15 +278,16 @@ def _shared_line(provider, line):
     return provider.get("type") == "fastchannels" and not fastchannels.is_bridge(line.get("id"))
 
 
-def _tc_preset(cfg, provider, limit=None):
+def _tc_preset(cfg, provider, limit=None, as_sent=False):
     """The transcode preset a session on this provider plays with: the global preset when transcoding
     is on; else "1080p60" (the recommended preset) when the provider is an antenna tuner (MPEG-2) or has
-    "Transcode on input" on, or the session a quality limit; else None (passthrough). One decision, used at
+    "Transcode on input" on, or the session a quality limit; else None (passthrough). as_sent: the player asked for
+    the antenna's own MPEG-2. One decision, used at
     tune, at every spawn and on the Status card."""
     glob = str((cfg or {}).get("transcode") or "off").strip().lower()
     if glob != "off":
         return glob
-    return "1080p60" if limit or _is_tuner(provider) or (provider or {}).get("transcode_input") is True else None
+    return "1080p60" if limit or (_is_tuner(provider) and not as_sent) or (provider or {}).get("transcode_input") is True else None
 
 
 def _is_uhd(provider_id, stream):
@@ -410,15 +420,28 @@ class Session:
         self.stuck_again = None     # (charge, stream, engine) of a stuck-engine call that arrived during a signal check
         self.no_video = 0.0         # seconds the engine has sent none; not the time the DVR takes to read
         self.tc_preset = _tc_preset(hub._config(), provider)   # the preset this session's engine transcodes with (None = passthrough)
+        self.as_sent = False        # the player decodes MPEG-2 itself, see play_as_sent
         self.transcoded = False     # whether the newest engine transcodes; tc_preset can already be the next one's
         self.limit = None           # LimitedEngine's (max height, max kbps), 0 for one not set
         self.hls_viewers = {}       # the same of those who read it as HLS: when each last asked
         self.quality = None         # with a limit: the step the engine last said it sends, "720p60, 4.5 Mbps"
-        self.spawned_at = time.monotonic()
+        self.spawned_at = self.tuned_at = time.monotonic()
         self.instance = 0           # 0 for the first session of this channel, 1 for a second one, ...
         self.engine_was = None      # (channel id, instance) its engine keeps, once another channel took the session over
         self.share = share.Share(self)
         self.proc = None
+        self.screen = None          # the message shown in place of the video (app/screen.py)
+        self.retune = False         # the message says to tune again (Hub._explain)
+        self.screen_failed = False  # it could not be made: null packets, as without it
+        self.out_end = None         # where the message ended on the output's clock, for the next engine
+        self.head = bytearray()     # the first output of the newest engine with video, and the newest output:
+        self.tail = bytearray()     # the format and the clock the message goes on with
+        self.why = (0, "", 0.0)     # (how telling, sentence, when) of the newest failure, see screen.reason
+        self.clock = None           # the newest timestamp the tail no longer holds
+        self.stuck_at = None        # when the engine last said it has no video and no other stream; None once it has
+        self.moved_at = 0.0         # when the engine last went to another stream
+        self.recording = None       # Channels DVR records this channel: no message, which it would record. None: not known yet
+        self.back_at = self.back_since = 0.0    # video again under the message of a failed tune: its last and first time
         self.closed = False
         self.reading = False       # a thread is inside os.read on proc.stdout
         self.egress_socks = None   # SOCKS address the playing stream leaves by (None = direct)
@@ -429,6 +452,13 @@ class Session:
         self.on_air = False        # True between the tune and the end of the session: a live stream on this route
         self._lock = threading.Lock()  # guards proc and closed
 
+    def play_as_sent(self):
+        """An app of coax decodes the antenna's MPEG-2 itself: pass it through, before the engine starts. Transcode in
+        Settings still wins."""
+        self.as_sent = True
+        provider = self.hub._providers(self.hub._config()).get(self.provider_id)
+        self.tc_preset = _tc_preset(self.hub._config(), provider, None, True)
+
     @property
     def engine(self):
         """(channel id, instance) its engine runs as: the names of its state files, and what it asks coax about."""
@@ -438,6 +468,7 @@ class Session:
 
     def _spawn(self):
         cmd = self.hub._engine_command(self.fmt, self.url, self.engine_ua, self.engine[0])
+        self.stuck_at = None    # the old engine's word, not the new one's
         env = dict(os.environ)
         env["COAX_PORT"] = str(self.hub._port())
         # The transcode decision for this spawn: the global preset, or the tuned provider's
@@ -445,7 +476,7 @@ class Session:
         # switch to another provider re-decides; the engine reads it over the config file's preset.
         cfg_now = self.hub._config()
         prov_now = next((p for p in cfg_now.get("providers") or [] if str(p.get("id")) == str(self.provider_id)), None)
-        preset = _tc_preset(cfg_now, prov_now or {}, self.limit)
+        preset = _tc_preset(cfg_now, prov_now or {}, self.limit, self.as_sent)
         # A player that has had transcoded video keeps getting it: a format change mid-stream can freeze it.
         self.tc_preset = preset or (self.tc_preset if self.had_video else None)
         self.transcoded = bool(self.tc_preset)
@@ -455,6 +486,13 @@ class Session:
             env["COAX_TRANSCODE"] = self.tc_preset
         else:
             env.pop("COAX_TRANSCODE", None)
+        env.pop("COAX_ADAPT", None)
+        env.pop("COAX_NO_AV1", None)
+        looks = getattr(self, "hls_last_seen", None) is None and not isinstance(self, (WatchSession, LimitedEngine))   # they convert for themselves
+        if looks and not _tc_preset(cfg_now, dict(prov_now or {}, type="")):
+            env["COAX_NO_AV1"] = "1"        # too much work to convert, unless Settings say to: not for an antenna or a limit
+        if looks and not self.tc_preset and not self.had_video:
+            env["COAX_ADAPT"] = "1080p60"   # should the stream turn out to be in a format players cannot decode
         if self.limit:
             env["COAX_LIMIT"] = quality.text(*self.limit)
         else:
@@ -496,6 +534,10 @@ class Session:
         else:
             env.pop("COAX_HLS_SERVE", None)
             env.pop("COAX_SEGSTORE", None)
+        if self.out_end is not None:
+            env["COAX_OUT_END"] = "%.3f" % self.out_end
+        else:
+            env.pop("COAX_OUT_END", None)
         self.fresh = self.locking = False
         self.spawns += 1
         self.spawned_at = time.monotonic()
@@ -553,6 +595,8 @@ class Session:
         m = re.search(r"transcoding with (.+)$", line)
         if m:
             self.encoder = m.group(1).strip()
+        if line.endswith("which many players cannot decode; starting again with transcoding"):
+            self.tc_preset, self.transcoded = "1080p60", True      # the engine did it itself, before its first video
         m = re.search(r"\] quality: (.+)$", line)
         if m:
             self.quality = m.group(1)
@@ -598,6 +642,20 @@ class Session:
                         break   # it blocks the stream itself, unless a DRM bridge plays it
                 self.hub._health("problem", self.channel_id, key, kind)
                 break
+        m = re.search(r"\] recording: Channels DVR is (not )?recording this channel$", line)
+        if m:
+            self.recording = not m.group(1)
+        elif self.recording is None and re.search(r"\] viewer buffer: (?:off|waiting|Channels DVR not reachable)", line):
+            self.recording = False      # not tuned by the Channels DVR in Settings, or no telling
+        said = screenmod.reason(line)
+        if said and (said[0] >= self.why[0] or time.monotonic() - self.why[2] > SCREEN_STUCK):
+            self.why = said + (time.monotonic(),)
+        if "switching to stream" in line:
+            self.why, self.moved_at = (0, "", 0.0), time.monotonic()     # that was the stream it left
+        if "] provider format: " in line:
+            self.why = (0, "", 0.0)     # the stream answers now: an earlier refusal says nothing about it
+        if line.endswith("this feed delivers new video, no longer stuck"):
+            self.stuck_at = None
         # A tuner refusing before any video is busy, not dead (every tuner in use).
         refused = REFUSED in line
         ref = REF.search(line)
@@ -607,6 +665,8 @@ class Session:
             # The engine wants to fail over and has no stream left it can play itself: the hub may have one of the
             # other format (or, for MPEG-TS, on another route), which needs a new engine.
             self.stuck_on = failed = self.cur_key
+            if "delivering" not in line:    # not a feed that is only slow
+                self.stuck_at = time.monotonic()
             # "On this channel": the engine logged no failed line (that line charges a stream), so a switch charges it.
             charge = "on this channel" in line and not self.stuck_free
             self.stuck_free = False
@@ -621,7 +681,7 @@ class Session:
                 # connections still delivers: try it last for a while, but do not count it in Smart Standby.
                 hit = self.hub._refs.get(m.group(1))
                 self.hub._note_bad(m.group(1), self, charge=not any(
-                    p in line for p in ("during provider proxy errors", "after short connections"))
+                    p in line for p in ("during provider proxy errors", "after short connections", "(AV1 video is not supported)"))
                     and not (refused and hit and self.hub._tuner(hit[0])))
                 if hit:
                     self.hub._ask_fastchannels(self, (hit[0], hit[2]))
@@ -697,6 +757,85 @@ class Session:
             return b""
         return NUL_PKT * 7
 
+    # -- the message on screen ------------------------------------------------------
+
+    def _sent(self, chunk):
+        """Counts what goes to the DVR."""
+        self.bytes_out += len(chunk)
+        self._pos = (self._pos + len(chunk)) % 188
+        self.tail += chunk
+        if len(self.tail) > 2 * SCREEN_TAIL:
+            # Null packets can push the last timestamp out, those of a new engine without video yet too.
+            if self.no_video >= SCREEN_AFTER or self.video_proc is not self.proc:
+                self.clock = self._clock()
+            del self.tail[:-SCREEN_TAIL]
+        return chunk
+
+    def _clock(self):
+        """The newest timestamp sent, in seconds, or None."""
+        end = screenmod.last_pts(self.tail)
+        return self.clock if end is None else end
+
+    def _screen_due(self):
+        """The engine is stuck on a stream without video, and nothing else is about to play."""
+        if (self.no_video < SCREEN_AFTER or self.screen_failed or self.recording or getattr(self, "auto_switching", False)
+                or getattr(self, "hls_last_seen", None) is not None):
+            return False
+        now = time.monotonic()
+        if self.recording is None and now - self.tuned_at < SCREEN_RECORDING:
+            return False
+        if self.stuck_at is not None and self.stuck_on == self.cur_key:
+            return now - self.no_video - self.stuck_at < SCREEN_STUCK
+        return (not self.had_video and min(self.no_video, now - self.moved_at) >= SCREEN_TUNE
+                and self.why[0] >= 2 and now - self.why[2] < SCREEN_WHY and not self.hub._others(self))
+
+    def _screen_why(self):
+        return self.why[1] or "The source sent no video."
+
+    def _screen_on(self):
+        """Starts the message, on the output's clock and in its format."""
+        end = self._clock() or 0.0
+        why = self._screen_why()
+        title = "This stream stopped" if self.had_video else "Channel failed to tune"
+        try:
+            shown = screenmod.Screen(title, "%s\n%s\nLooking for a backup source..." % (self.name, why),
+                                      end + 0.1, screenmod.format_of(self.head))
+        except Exception as exc:  # noqa: BLE001 - the stream goes on without it
+            log.warning("[%s] the message could not be shown: %s", self.name, type(exc).__name__)
+            self.screen_failed = True
+            return
+        with self._lock:
+            if self.closed:
+                shown.stop()
+                return
+            self.screen, self.retune = shown, False
+        log.warning("[%s] no video for %.0fs; showing a message: %s", self.name, self.no_video, why)
+        self.event("error", "No video; showing a message on screen: %s" % why, "warn")
+        threading.Thread(target=self.hub._explain, args=(self, shown), daemon=True, name="coax-screen-%s" % self.channel_id).start()
+
+    def _screen_off(self):
+        """Ends the message. The next engine continues the output's clock from where it ended."""
+        with self._lock:
+            shown, self.screen = self.screen, None
+        if shown is not None:
+            shown.stop()
+            end = self._clock()
+            self.back_at = 0.0
+            if end is not None:
+                self.out_end = end + 0.1 - MUX_DELAY
+
+    def _screen_read(self):
+        """What the message has to send now, b"" for nothing."""
+        shown = self.screen
+        data = shown.read() if shown is not None else b""
+        if data is None:
+            if not self.closed and shown is self.screen:
+                log.warning("[%s] the message on screen ended by itself", self.name)
+                self._screen_off()
+                self.screen_failed = True
+            return b""
+        return self._sent(data) if data else b""
+
     # -- the copy loop (ah4c copyFlush) -------------------------------------------
 
     def iter_bytes(self):
@@ -718,25 +857,43 @@ class Session:
             started = time.monotonic()
             last_byte = last_video = None
             last_gone_check = 0.0
+            pos = 0             # bytes this engine sent mod 188: not self._pos while the message is shown
             try:
                 fd = proc.stdout.fileno()
                 while True:
+                    shown = self.screen
                     try:
-                        ready, _, _ = select.select([fd], [], [], 1.0)
+                        ready, _, _ = select.select([fd] + ([shown.fd] if shown else []), [], [], 1.0)
                     except (OSError, ValueError):
                         break
                     now = time.monotonic()
                     self.no_video = now - (last_video or started)
-                    if not ready:
-                        if self._dvr_left():
+                    if shown is None and fd not in ready and self._screen_due():
+                        self._screen_on()
+                        shown = self.screen
+                        if shown is not None and self._pos:   # finish the packet the engine left half-written
+                            yield self._sent(b"\xff" * (188 - self._pos))
+                    elif shown is not None and shown.fd in ready:
+                        data = self._screen_read()
+                        if data:
+                            yield data
+                    if shown is not None and (self.recording or self.screen is None):
+                        # A recording gets the stream whatever its format. A message that ended by itself moved the clock
+                        # on, so it takes a new engine too.
+                        why = "back"
+                        break
+                    if fd not in ready:
+                        if (shown is None or now - last_gone_check >= 1.0) and self._dvr_left():
                             return
+                        if shown is not None and now - last_gone_check >= 1.0:
+                            last_gone_check = now
                         if last_video is not None and now - last_byte >= STALL_TIMEOUT:
                             why = "frozen"
                             break
                         if now - (last_video or started) >= DEAD_TIMEOUT:
                             why = "dead"
                             break
-                        if now - (last_byte or started) >= 2:
+                        if shown is None and now - (last_byte or started) >= 2:
                             ka = self._keepalive()
                             if ka:
                                 yield ka
@@ -748,6 +905,24 @@ class Session:
                     if not chunk:
                         break
                     last_byte = now
+                    if shown is not None:
+                        # The message stays until there is video again. That video is not sent: it is on the clock of
+                        # before the message, so a new engine sends it again from the message's end. After a failed tune
+                        # the player knows only the message's format, and another one can freeze it: the message says
+                        # to retune instead.
+                        if _has_video(chunk, pos):
+                            if self.had_video:
+                                why = "back"
+                                break
+                            if now - self.back_at > SCREEN_AFTER:
+                                self.back_since = now
+                            last_video = self.back_at = now
+                        pos = (pos + len(chunk)) % 188
+                        if now - (last_video or started) >= DEAD_TIMEOUT:
+                            why = "dead"
+                            break
+                        continue
+                    pos = (pos + len(chunk)) % 188
                     if (last_video is None or now - last_video >= 1.0) and now - last_gone_check >= 1.0:
                         last_gone_check = now
                         if not _has_video(chunk, self._pos) and self._dvr_left():
@@ -759,13 +934,20 @@ class Session:
                         if self.video_proc is not proc:
                             self._readings_start_over()   # what the tuner said while locking on does not count
                             self.video_proc = proc
+                            self.head = bytearray()
+                            self.out_end = None
                         if self.locking and now - self.locking >= LOCKED_AFTER:
                             self._readings_start_over()
                             self.locking = False
                         self.dead_retunes = 0
-                    self.bytes_out += len(chunk)
-                    self._pos = (self._pos + len(chunk)) % 188
-                    yield chunk
+                    if self.video_proc is proc and len(self.head) < SCREEN_HEAD:
+                        self.head += chunk
+                    due = self._screen_due() and not _has_video(chunk, self._pos)    # video may have waited in the pipe
+                    yield self._sent(chunk)
+                    if due:
+                        self._screen_on()
+                        if self.screen is not None and self._pos:
+                            yield self._sent(b"\xff" * (188 - self._pos))
                     if now - (last_video or started) >= DEAD_TIMEOUT:
                         why = "dead"
                         break
@@ -792,6 +974,8 @@ class Session:
                 self.proc = None
             moved = False
             hand = False
+            if why == "back" or (self.switch_msg and self.had_video):     # else the message stays, as in the loop above
+                self._screen_off()
             if why in ("frozen", "dead"):
                 self._charge("frozen" if why == "frozen" else "novideo")
             if why == "frozen":
@@ -808,6 +992,16 @@ class Session:
                 else:
                     log.warning("[%s] no video for %.0fs; retuning with a fresh engine", self.name, DEAD_TIMEOUT)
                     self.event("restart", "No video for %.0fs; retuned with a fresh connection" % DEAD_TIMEOUT, "warn")
+            elif why == "back" and not self.switch_msg:
+                self.reserve, self.reserve_empty = None, False      # the stuck engine's, and it would keep new viewers out
+                self.stuck_on = None    # or a new engine slow to start would bring the message back, and so on
+                said = "a recording started" if self.recording else "it failed" if self.screen_failed else "video is back"
+                if said == "video is back":
+                    with self.hub._lock:
+                        self.hub._bad.pop(self.hub._path(self.cur_key), None)
+                log.info("[%s] %s; ending the message on screen", self.name, said)
+                self.event("restart", "The message on screen ended: %s" % said)
+                hand = True
             elif self.switch_msg:
                 self.event("failover", self.switch_msg, "warn")
                 hand = True   # chosen by hand, not a crash: start the new stream at once
@@ -819,7 +1013,7 @@ class Session:
                 pad = b"\xff" * (188 - self._pos)
                 self._pos = 0
                 yield pad
-            ka = self._keepalive(gap=True)
+            ka = b"" if self.screen else self._keepalive(gap=True)
             if ka:
                 yield ka
             end = time.monotonic() + (0 if hand else self._backoff())
@@ -827,10 +1021,18 @@ class Session:
                 left = end - time.monotonic()
                 if left <= 0 or self.closed:
                     break
-                time.sleep(min(1.0, left))
+                shown = self.screen
+                if shown is not None:
+                    select.select([shown.fd], [], [], min(1.0, left))
+                    data = self._screen_read()
+                    if data:
+                        yield data
+                        continue
+                else:
+                    time.sleep(min(1.0, left))
                 if self._dvr_left():
                     return
-                ka = self._keepalive(gap=True) if left >= 1.0 and not self.closed else b""
+                ka = b"" if self.screen else self._keepalive(gap=True) if left >= 1.0 and not self.closed else b""
                 if ka:
                     yield ka
 
@@ -854,15 +1056,16 @@ class Session:
             self.closed = True
             self.on_air = False        # no longer on a route, so downloads stop following it
             proc, self.proc = self.proc, None
+            shown, self.screen = self.screen, None
             reading = self.reading
             key = self.cur_key
             lost = self.had_video and self.stuck_on == key and self.no_video >= LOST_VIDEO
         if lost:
             # The stream died and the engine had to stay on it (passthrough): the viewer's next tune tries it last
             # for a while instead of landing on it again. Not counted in Smart Standby.
-            key = self.hub._path(key)
-            with self.hub._lock:
-                self.hub._mark_bad_locked(key)
+            self.hub._keep_bad(key)
+        if shown is not None:
+            shown.stop()
         self._kill(proc, close_stdout=not reading)
         self.hub._release(self)
         log.info("[%s] %s disconnected after %.0fs, %d bytes%s", self.name, self.client_ip, time.time() - self.started_at,
@@ -930,6 +1133,9 @@ class LimitedEngine(Session):
 
     def _readings_start_over(self):
         pass
+
+    def _screen_due(self):
+        return False     # the shared stream shows the message, and it is encoded here like the rest
 
     def _dvr_left(self):
         return self.of.over() or self.of.gone()
@@ -1619,6 +1825,8 @@ class Hub:
                 text = "Stream %s: %s" % (key[1], reason)   # it can be a backup's
                 # A stream that stays down fails each minute: said again only an hour later, or the timeline holds
                 # nothing else.
+                if reason and session.stuck_on == key:
+                    session.why = (9, reason, time.monotonic())
                 said = any(e["text"] == text and time.time() - e["t"] < 3600 for e in list(session.events))
                 if reason and not said and not session.closed:
                     session.event("error", text, "warn")
@@ -1660,6 +1868,15 @@ class Hub:
     def _mark_bad_locked(self, key):
         strikes = (self._bad.get(key) or [0, 0])[1]
         self._bad[key] = [time.monotonic() + min(60 * 2 ** strikes, 600), strikes + 1]
+
+    def _keep_bad(self, key):
+        """Marks a stream that is still dead as failed for at least the next minute, as one failure however long it is."""
+        key = self._path(key)
+        with self._lock:
+            if self._is_bad(*key):
+                self._bad[key][0] = max(self._bad[key][0], time.monotonic() + 60)
+            else:
+                self._mark_bad_locked(key)
 
     def signal_trouble(self, provider_id, stream_id):
         """The antenna signal of a playing stream has errors (app/tunersignal.py): every session on it is judged."""
@@ -1831,15 +2048,15 @@ class Hub:
         """The viewer left, chose a stream, or the session moved by itself during a signal check."""
         return session.closed or session.hand_picked or (str(session.cur_key[0]), str(session.cur_key[1])) != expect_cur
 
-    def _check_backup(self, session, cfg, provider, stream_id):
+    def _check_backup(self, session, cfg, provider, stream_id, idle=False):
         """(it sends video, the line held for it) of a backup, read on a line no connection is on
         (a tuner's or FastChannels' plain line may be in use: _shared_line). It sends video is
-        None if there is no such line (none is held then). The caller gives the held line to switch() or back (_unhold)."""
+        None if there is no such line (none is held then). idle: never on a login in use, whatever its limit. The caller gives the held line to switch() or back (_unhold)."""
         with self._lock:
             # "No limit" (0) is no proof that a line in use takes a second connection, as for a hand Switch. A tuner
             # and FastChannels' plain line are no panel login: they take one (the tuner count is in _free_locked).
             line = next((l for l in self._lines(provider, stream_id) if self._free_locked(provider, l)
-                         and (_int(l.get("max_streams")) > 1 or _shared_line(provider, l)
+                         and (_int(l.get("max_streams")) > 1 and not idle or _shared_line(provider, l)
                               or not self._slots.get((provider.get("id"), l.get("id"))))), None)
             if line is None:
                 return None, None
@@ -1859,6 +2076,83 @@ class Hub:
             log.info("[%s] stream %s showed no video: %s", session.name, stream_id, _redact(str(exc) or type(exc).__name__))
             sends = False
         return sends, held
+
+    def _explain(self, session, shown):
+        """Beside the message on screen: finds out whether a backup sends video and says so. The stream is marked as
+        failed all the while, so the viewer's next tune starts on that backup."""
+        found, said, check = None, None, 0.0
+        was, since = session.cur_key, 0.0
+        while session.screen is shown:
+            try:
+                key, now = session.cur_key, time.monotonic()
+                if key != was:
+                    was, since = key, now       # a Switch or a failover: the new stream gets its time
+                    session.back_at = session.back_since = 0.0      # the old one's video
+                back = now - session.back_at < 10 and session.back_at - session.back_since >= 3     # not one burst
+                if back:
+                    with self._lock:
+                        self._bad.pop(self._path(key), None)
+                elif now >= check:
+                    if now - since >= SCREEN_WHY:
+                        self._keep_bad(key)
+                    found = self._any_backup(session)
+                    check = time.monotonic() + (SCREEN_CHECK if found is not None else SCREEN_CHECK / 4)
+                text = "%s\n%s" % (session.name, "The channel is back.\nRetune this channel to watch it." if back else
+                                   "%s\n%s" % (session._screen_why(), {
+                                       True: "Retune this channel to switch to its backup stream.",
+                                       None: "This channel has a backup stream, but coax cannot check it now. Retune this channel to try it.",
+                                       False: "No backup source was found. coax keeps trying."}[found]))
+                session.retune = back or found is not False
+                if text != said:
+                    shown.say(text)
+                    said = text
+            except Exception:  # noqa: BLE001 - it only explains
+                log.exception("[%s] the message on screen was not updated", session.name)
+                time.sleep(5)
+            time.sleep(0.5)
+
+    def _others(self, session):
+        """The channel's other streams a tune would take now, in its order, as (stream, provider)."""
+        cfg = self._config()
+        channel_cfg = channel_of(cfg, id=session.channel_id) or {}
+        playing = self._path(session.cur_key, cfg)
+        cands = self._in_order(channel_cfg, self._candidates(channel_cfg, self._providers(cfg)))
+        with self._lock:    # the session's own place is free again at the next tune
+            cands = [(s, p) for s, p in cands if not self._source_full_locked(p, s, session)]
+        return sorted((sp for sp in cands
+                       if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) != playing and sp[1].get("enabled", True)
+                       and not (channel_cfg.get("game") is not None and _is_uhd(sp[1].get("id"), sp[0]))     # as in tune
+                       and not self._blocked(session.channel_id, sp) and not self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))),
+                      key=lambda sp: _stream_rank(channel_cfg, sp[1]))
+
+    def _any_backup(self, session):
+        """Whether another stream of the channel sends video now: True, False, or None when one is there but every line
+        for it is in use. Only in passthrough once video has played, when coax does not go to a backup by itself; else
+        the engine and _engine_stuck have tried them, and a check here could be a second connection."""
+        if not session.had_video or session.tc_preset:
+            return False
+        cfg = self._config()
+        unknown = False
+        for stream, provider in self._others(session):
+            if session.closed or session.screen is None:
+                break
+            sid = str(stream.get("stream_id"))
+            with self._lock:
+                full = self._source_full_locked(provider, stream)
+            if full:        # with the stuck stream itself: reading this one would be one more there
+                unknown = True
+                continue
+            sends, held = self._check_backup(session, cfg, provider, sid, idle=True)
+            if held:
+                self._unhold(session, held)
+            if sends:
+                log.info("[%s] backup stream %s sends video", session.name, sid)
+                return True
+            if sends is None:
+                unknown = True
+            else:
+                self._keep_bad((str(provider.get("id")), sid))
+        return None if unknown else False
 
     def _unhold(self, session, key):
         with self._lock:
@@ -2137,12 +2431,14 @@ class Hub:
         """Take a line slot for this channel. None means no stream: see tune()."""
         return self.tune(uuid, client_ip, user_agent)[0]
 
-    def view(self, uuid, client_ip, user_agent):
+    def view(self, uuid, client_ip, user_agent, as_sent=False):
         """tune() for a /stream connection: (share.Viewer, False) or (None, full). A stream that is already playing takes it
-        in when it can (_join)."""
-        found, full = self.tune(uuid, client_ip, user_agent, join=True)
+        in when it can (_join). as_sent: its player decodes MPEG-2 (Session.play_as_sent)."""
+        found, full = self.tune(uuid, client_ip, user_agent, join=True, as_sent=as_sent)
         if found is None or isinstance(found, share.Viewer):
             return found, full
+        if as_sent:
+            found.play_as_sent()
         viewer = share.Viewer(found, channel_of(self._config(), uuid=uuid) or {"id": found.channel_id, "uuid": uuid,
                                                                                     "name": found.name}, client_ip, user_agent)
         with self._lock:
@@ -2243,18 +2539,18 @@ class Hub:
         now = time.monotonic()
         return bool(not s.closed and s.share.live and not s.share.ended and s.had_video
                     and getattr(s, "hls_last_seen", None) is None and now - s.share.pulled < share.FRESH
-                    and s.no_video < share.FRESH and not s.reserve_empty and not s.locking and not s.switch_msg)
+                    and s.no_video < share.FRESH and s.screen is None and not s.reserve_empty and not s.locking and not s.switch_msg)
 
     def _could_play_locked(self, provider, line):
         """Whether a tune gets a slot on this line: it is free, or a browser watch or a line hold would give it up."""
         return self._free_locked(provider, line) or any(
             isinstance(x, (WatchSession, LineHold)) for x in self._slots.get((provider.get("id"), line.get("id")), ()))
 
-    def _playing_for(self, channel_cfg, cands):
+    def _playing_for(self, channel_cfg, cands, as_sent=False):
         """(session, its stream) a new viewer of this channel can read, or None: one playing the very stream the tune would pick, so
         nobody gets a lower choice, or for a game channel any stream sure to have the game. Not one
         read as HLS (it has no MPEG-TS output), or one in trouble: a viewer who tunes again to get off a bad
-        stream must not land on it again."""
+        stream must not land on it again. Nor one with the antenna's own MPEG-2, unless as_sent."""
         from app.providers import tuners
         path = tuners.keyer(self._config())
         for sure in (True, False) if channel_cfg.get("game") is not None else (False,):
@@ -2266,6 +2562,8 @@ class Hub:
                     continue
                 with self._lock:
                     for s in self._sessions:
+                        if s.as_sent and not s.tc_preset and not as_sent and _is_tuner(provider):
+                            continue
                         if self._takes(s) and path({"provider": s.cur_key[0],
                                                     "stream_id": s.cur_key[1]}) == (str(pid), str(sid)):
                             return s, s.cur_key
@@ -2273,6 +2571,18 @@ class Hub:
                             and any(self._could_play_locked(provider, l) for l in self._lines(provider, sid)):
                         return None      # the tune would play this one, and nobody does yet
         return None
+
+    def _end_message(self, channel_cfg):
+        """A viewer who tunes again, as the message on screen says to, needs its line, which the others still on the message
+        hold. They have no picture, and their next tune joins this one. Not a message that does not say so: it ends by
+        itself, and two players on a dead channel would end each other's for ever. True when a line may be free now."""
+        with self._lock:
+            ending = [s for s in self._sessions if s.screen is not None and s.retune
+                      and any(str(v.channel_id) == str(channel_cfg.get("id")) for v in s.share.live)]
+        for s in ending:
+            log.info("[%s] tuned again: ending the message the other viewers still have", s.name)
+            s.close()
+        return bool(ending)
 
     def _join(self, playing, channel_cfg, client_ip, user_agent):
         """A Viewer on what _playing_for found, or None when that ended, moved to another stream or got in trouble since."""
@@ -2287,7 +2597,7 @@ class Hub:
         log.info("[%s] %s joined stream %s, already playing for %s", viewer.name, client_ip, session.cur_key[1], session.name)
         return viewer
 
-    def tune(self, uuid, client_ip, user_agent, join=False):
+    def tune(self, uuid, client_ip, user_agent, join=False, as_sent=False):
         """Take a line slot for this channel: (session, False) or (None, full). `full` is True when the channel can
         play but every line its streams could use was taken in this very attempt (the stream limit), False when it
         cannot play (unknown, switched off, no line, no address could be built).
@@ -2314,7 +2624,7 @@ class Hub:
                        key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
                                        _stream_rank(channel_cfg, sp[1])))
-        playing = self._playing_for(channel_cfg, cands) if join else None
+        playing = self._playing_for(channel_cfg, cands, as_sent) if join else None
         if playing is not None and not self._recorded(cfg, channel_cfg, client_ip):
             viewer = self._join(playing, channel_cfg, client_ip, user_agent)
             if viewer is not None:
@@ -2335,6 +2645,8 @@ class Hub:
                             break
             finally:
                 self._done_evicting(pids, owner)
+        if session is None and self._end_message(channel_cfg):
+            session, full = self._open(channel_cfg, cands, client_ip, user_agent)
         if session is None and playing is not None:
             session = self._join(playing, channel_cfg, client_ip, user_agent)   # a recording: shared beats none
         if session is None:
@@ -3223,6 +3535,7 @@ class Hub:
             s.extra_slots = []
             s.fmt, s.url, s.stream_id = fmt, url, stream_id
             s.cur_key, s.stream_no, s.input_fmt = (provider_id, stream_id), i + 1, {}
+            s.why = (0, "", 0.0)
             s.fresh = True
             s.hand_picked = why is None     # only the Switch button gives no reason
             s.switch_msg = msg

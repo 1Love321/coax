@@ -48,7 +48,7 @@ def extract(name, wanted, namespace):
 
 def base_namespace():
     import requests
-    return {"os": os, "json": json, "re": re, "up": urllib.parse, "requests": requests}
+    return {"AV1": set(), "os": os, "json": json, "re": re, "up": urllib.parse, "requests": requests}
 
 
 class QuickServer(ThreadingHTTPServer):

@@ -158,6 +158,19 @@ class HubSourceTests(unittest.TestCase):
         self.assertTrue(h.home_full(1, 0))
         self.assertFalse(h.home_full(9, 0))
 
+    def test_the_message_on_screen_looks_for_no_backup_on_a_full_source(self):
+        h = self.hub(channel(1, [self.add("S1", S), self.add("S1b", S), self.add("D1", D)]), *[self.everywhere(n) for n in (2, 3, 4)])
+        self.assertEqual([self.tune(h, n) for n in (1, 2)], ["S1", "S2"])
+        s = h._sessions[0]
+        s.had_video, s.screen, s.tc_preset, asked = True, mock.Mock(), None, []
+        with mock.patch.object(h, "_check_backup", side_effect=lambda s, c, p, sid, idle: asked.append(sid) or (False, None)):
+            self.assertEqual([r["stream_id"] for r, _p in h._others(s)], ["S1b", "D1"])     # its own place on Sling
+            self.assertIsNone(h._any_backup(s))
+            self.assertEqual(asked, ["D1"])
+            h._bad.clear()
+            self.assertEqual([self.tune(h, n) for n in (3, 4)], ["D3", "D4"])
+            self.assertEqual([r["stream_id"] for r, _p in h._others(s)], ["S1b"])
+
     def test_what_plays_without_a_session_counts(self):
         h = self.hub(*[self.everywhere(n) for n in range(1, 4)])
         self.add("S9", S)

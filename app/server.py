@@ -3558,7 +3558,8 @@ class Handler(BaseHTTPRequestHandler):
         viewer = self._viewer()      # a bad limit takes no line
         self._drm_ended()   # the device's protected play is over: its place can be this tune's
         # One attempt says both: the session, or why there is none (every line taken is the stream limit).
-        session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
+        session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""),
+                                 as_sent=self.query.get("as_sent") == "1")
         if session is None:
             if full:
                 return self._stream_limit()

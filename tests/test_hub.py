@@ -1238,7 +1238,7 @@ class CrossEngineFailoverTest(unittest.TestCase):
         self.assertTrue(wait_for(lambda: eng.count() == 2))
         self.assertEqual(eng.calls[-1][:2], ("hls", "fake://p2/l1/b"))
         self.assertEqual((s.cur_key, s.fmt, s.provider_id), (("p2", "b"), "hls", "p2"))
-        self.assertTrue(h._is_bad("p1", "a"), "the stream it left is tried last for a while")
+        self.assertTrue(wait_for(lambda: h._is_bad("p1", "a")), "the stream it left is tried last for a while")
         self.assertTrue(wait_for(lambda: {(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()} ==
                                  {("p1", "l1"): 0, ("p2", "l1"): 1}), "the old line is released once its engine is dead")
         r.stop()

@@ -61,6 +61,7 @@ app/
   snapshots.py       backups of /data as .tar.gz (daily, manual, restore); old .json backups still restore
   cleanup.py         daily removal of stale engine files, orphaned caches and guide indexes
   names.py           strips provider prefixes (US|, [US], NFL| ...) from names; always on
+  screen.py          the message shown in place of the video when a channel fails
   streamprobe.py     probes another stream's format before a Switch with transcoding off (one HLS segment or a
                      short MPEG-TS sample through fmtprobe); a different codec, resolution, frame rate or
                      audio format is refused so the picture does not freeze. `delivers()` is the stricter check of a
@@ -106,6 +107,10 @@ app/
     tsloop.py        stream engine for MPEG-TS input
     gpu.py           which encoder: VAAPI, NVENC or the CPU, and when to check again
     quality.py       quality limits: the steps under a limit, and Viewer, which picks one from the writes to the viewer
+    unusual.py       formats players cannot decode (DTS, LATM, VC-1 ...): with Transcode off the hub gives the engine
+                     COAX_ADAPT until the first video; the engine reads the first bytes and starts itself again (exec) with
+                     COAX_TRANSCODE. AV1 is a failed stream instead (Unsupported) while
+                     COAX_NO_AV1 is set (Settings do not transcode): the engine never opens it again. The hub reads its log line and keeps the session transcoded
     fmtprobe.py      reads the provider's format (codecs, resolution, frame rate, bitrates) for the Status card
   guide/
     gracenote.py     station search and matching through Channels DVR's Gracenote data; region lineup index.
@@ -237,7 +242,7 @@ their last-seen time on the next start).
    `_move_line`. A FastChannels source (its group) also has a limit of its own, bridge lines included
    (`providers/fcsources.py`: known sources, sign-in kind, `LIMITS` 2 direct and 4 TVE, the provider's `sources` and `source_order` from
    Providers > Limits). `Hub._source_full_locked` counts sessions by the stream playing (`cur_key`) and is checked in
-   `_open`, `_playing_for`, `_failover_plan`, `switch`, `feed_disabled` and `open_watch`; two failovers at the same moment can pass a
+   `_open`, `_playing_for`, `_failover_plan`, `_others`, `_any_backup`, `switch`, `feed_disabled` and `open_watch`; two failovers at the same moment can pass a
    limit by one. `Hub.home_full` keeps an engine from adding the stream it was tuned on back by itself (`only` in
    `/internal/channels/<id>/streams`). `fcsources.in_order` lets Sling, DirecTV and Fubo trade places before the stable sorts, never on a game
    channel, and `fcsources.refused` drops Sling's one-device channels. What plays without a session counts through
@@ -278,7 +283,8 @@ Dec 27, 2026 (`share.py`). It never ends a stream on its own while a viewer is c
 - **Sharing.** `h_stream` asks `Hub.view`, which gives a `share.Viewer`. `_playing_for` finds a session to join: one
   playing the very stream this tune would pick, or for a game channel any stream marked `sure` (one of the user's own
   channels lists the game, or the match has evidence) that is not blocked. Never a session
-  read as HLS, one in trouble (`_takes`), or a browser watch. A channel Channels DVR is due to record now
+  read as HLS, one in trouble or showing the message on screen (`_takes`), or a browser watch, and never the antenna's
+  own MPEG-2 (`Session.play_as_sent`) unless this player asked for that too. A channel Channels DVR is due to record now
   (`viewers.recorded`, asked only when there is something to join) tunes its own stream and shares only when no line
   is free.
 - **A quality limit is the viewer's, not the session's.** A limited `share.Viewer` has a `LimitedEngine` beside it: `tsloop.py`
@@ -298,6 +304,19 @@ Dec 27, 2026 (`share.py`). It never ends a stream on its own while a viewer is c
   provider (`_move_line`, which drops backup slots and keeps the stream that is playing).
 - Between engines the hub sends MPEG-TS null packets (only after video has flowed, only on a 188-byte boundary)
   so the DVR keeps the connection. Backoff doubles to 15 s.
+- **Message on screen** (`screen.py`, `Session._screen_on`): an engine stuck on its stream ("staying on this feed") and
+  `SCREEN_AFTER` (5 s) without video: the hub sends a picture with the reason instead of null packets, made by ffmpeg in
+  the format of the engine's first output (`head`; 1080p H.264 and AAC when nothing played yet) and on its clock (the
+  newest timestamp in `tail`). The engine keeps trying underneath. Its first video ends the message: a new engine
+  starts with `COAX_OUT_END` and goes on from the message's end. `Hub._explain` looks for a backup on a free line when
+  passthrough does not fail over by itself, and keeps the stream marked failed, so a retune lands on the backup.
+  Before any video it comes after `SCREEN_TUNE` (7 s) already when no other stream is left (`_others`), and it stays: when
+  there is video the text says to retune, since the player only knows the message's format. None while Channels DVR
+  records the channel, nor for the first `SCREEN_RECORDING` (15 s) while that is not known (the engines' `recording: Channels DVR is recording this channel` line, read by `_watch`).
+  The message never counts as video (`had_video`, `no_video`). The reasons are fixed sentences (`screen.reason`, or the
+  one from FastChannels' log), never the engine's line. Not on a session that serves HLS, nor in a browser watch.
+  All viewers of the stream see it (a limited one through its own engine). One who tunes again gets the line even while
+  others are still on the message, if it says to tune again (`Session.retune`, `Hub._end_message`).
 - While idle it checks whether the DVR closed the socket (`client_gone`, set by the server), so a slot is never
   held for a client that left.
 - Engine log lines carry `[ref xxxxxxxx]` (md5 of the stream URL). The hub maps refs back to (provider, line,

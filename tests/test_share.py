@@ -43,6 +43,75 @@ class SharedCase(unittest.TestCase):
         return sum(l["used"] for l in h.line_status())
 
 
+class AsSentTests(SharedCase):
+    """An app that decodes MPEG-2 plays the antenna as it is sent; nobody else may be put on that."""
+
+    def start(self, h, as_sent):
+        v, _full = h.view("uuid-1", "ip", "app", as_sent=as_sent)
+        v.limit_by((1, ()), lambda *a: None)
+        r = Reader(v)
+        r.start()
+        self.assertTrue(wait_for(lambda: r.bytes > 188 * 200))
+        return v.session
+
+    def test_who_shares_it(self):
+        antenna = dict(provider("p5", 0, fmt="ts"), type="hdhomerun", server="http://tuner")
+        for prov, first, second, transcode, same in (
+                (antenna, True, True, "off", True), (antenna, True, False, "off", False), (antenna, False, True, "off", True),
+                (antenna, True, False, "1080p60", True), (provider("p5", 0), True, False, "off", True)):
+            with self.subTest(prov=prov.get("type"), first=first, second=second, transcode=transcode):
+                h = self.hub([prov], [channel(1, [("p5", "5.1")])], transcode=transcode)
+                self.assertIs(self.start(h, first) is self.start(h, second), same)
+                h.shutdown()
+
+
+class MessageTests(SharedCase):
+    """The message on screen, when the stream has several viewers."""
+
+    def shown(self, h, retune):
+        """A session with two viewers and its message up."""
+        v, r = self.play(h, 1)
+        other, o = self.play(h, 1)
+        s = v.session
+        self.assertIs(other.session, s)
+        s.screen, s.retune = mock.Mock(fd=os.open(os.devnull, os.O_RDONLY), read=lambda: b""), retune
+        return s, r, o
+
+    def test_tuning_again_gets_the_line_the_other_viewer_still_holds(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a"), ("p1", "b")]), channel(2, [("p1", "b")])])
+        s, first, second = self.shown(h, True)
+        self.assertIsNone(h.view("uuid-2", "ip", "app")[0])        # another channel's tune ends nothing
+        self.assertFalse(s.closed)
+        first.stop()
+        self.assertTrue(first.finished.wait(5))
+        self.assertFalse(s.closed)
+        again, _full = h.view("uuid-1", "ip", "app")
+        self.assertIsNotNone(again)
+        self.assertTrue(s.closed)
+        self.assertTrue(second.finished.wait(5))
+        self.assertEqual(self.used(h), 1)
+        again.close()
+
+    def test_a_message_that_does_not_say_to_tune_again_stays(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
+        s, _first, _second = self.shown(h, False)
+        self.assertTrue(s.had_video)
+        self.assertIsNone(h.view("uuid-1", "ip", "app")[0])
+        self.assertFalse(s.closed)
+
+    def test_a_limited_viewers_own_engine_shows_none_and_looks_for_no_format(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])], transcode="off")
+        v, _full = h.view("uuid-1", "ip", "app")
+        v.limit_by((1, ()), lambda *a: (720, 0))
+        v.engine.no_video, v.engine.stuck_at, v.engine.stuck_on = 60.0, time.monotonic(), v.engine.cur_key
+        self.assertFalse(v.engine._screen_due())
+        with mock.patch.object(hubmod.subprocess, "Popen") as popen, mock.patch.object(v.engine, "_pump_stderr"):
+            v.engine._spawn()
+        self.assertFalse({"COAX_ADAPT", "COAX_NO_AV1"} & set(popen.call_args[1]["env"]))
+        v.engine.proc = None
+        v.close()
+
+
 class JoinTests(SharedCase):
     def test_two_channels_on_one_stream_are_one_engine_until_the_last_viewer_leaves(self):
         h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a"), ("p1", "b")])])
@@ -106,10 +175,10 @@ class JoinTests(SharedCase):
         def takes(**kw):
             left = {"pulled": now, "ended": False, "live": [1], **{k: kw.pop(k) for k in list(kw) if k in ("pulled", "ended", "live")}}
             return h._takes(mock.Mock(**{"closed": False, "had_video": True, "hls_last_seen": None, "no_video": 0.0,
-                                         "reserve_empty": False, "locking": False, "switch_msg": None,
+                                         "reserve_empty": False, "locking": False, "switch_msg": None, "screen": None,
                                          "share": mock.Mock(**left), **kw}))
         self.assertTrue(takes())
-        for kw in ({"no_video": 60.0}, {"pulled": now - 60}, {"ended": True}, {"live": []}, {"closed": True}):
+        for kw in ({"no_video": 60.0}, {"pulled": now - 60}, {"ended": True}, {"live": []}, {"closed": True}, {"screen": 1}):
             with self.subTest(kw):                                   # pulled: its one viewer is paused
                 self.assertFalse(takes(**kw))
 
