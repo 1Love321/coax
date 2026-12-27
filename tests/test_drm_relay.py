@@ -313,6 +313,15 @@ class RelayTests(RelayCase):
                              ["widevine manifest update failed for 127.0.0.1: manifest: FastChannels answered HTTP 503"])
             self.app.drm._failures = {line: until - 61 for line, until in self.app.drm._failures.items()}   # a minute later
 
+    def test_a_stream_that_goes_while_a_player_asks_on_is_logged_once(self):
+        self.self_served(MPD)
+        _, _, location = self.drm("/3/widevine/manifest")
+        self.resolve(FAIRPLAY)
+        with self.assertLogs("coax.server", "INFO") as logs:
+            self.assertEqual([self.get(location)[0] for _ in range(3)], [404] * 3)
+        self.assertEqual([r.getMessage().partition("] ")[2] for r in logs.records], [
+            "widevine manifest update failed for 127.0.0.1: the channel has no such stream, or no longer the one this play started with"])
+
     def test_the_log_names_a_stream_that_is_not_there(self):
         with self.assertLogs("coax.server", "INFO") as logs:
             self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 404)

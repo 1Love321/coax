@@ -2833,24 +2833,24 @@ class Handler(BaseHTTPRequestHandler):
         self._send_file(path, renditions.TYPES[name.rpartition(".")[2]], ranges=True)
 
     def _recording_source(self, rec_id, system, step):
-        """(provider, entry) that a certificate or key for the recording comes from."""
+        """(its name in the log, provider, entry) that a certificate or key for the recording comes from."""
+        name = "recording " + rec_id
         rec = self._own_recording(rec_id)
         self._needs_system(rec, system)
         provider, entry = self._recording_entry(rec)
         if not entry:
-            self._drm_failed("recording " + rec_id, system, step, "its channel is gone from FastChannels, or the provider is off")
+            self._drm_failed(name, system, step, "its channel is gone from FastChannels, or the provider is off")
             raise ApiError(410, "this channel is gone from FastChannels, so its recordings cannot get a key")
-        return provider, entry
+        return name, provider, entry
 
     def h_client_recordings_certificate(self, rec_id):
-        provider, entry = self._recording_source(rec_id, "fairplay", "certificate")
-        name = "recording " + rec_id
+        name, provider, entry = self._recording_source(rec_id, "fairplay", "certificate")
         self._send_certificate(name, provider, entry, self._drm_addresses(name, provider, entry, "fairplay", "certificate"))
 
     def h_client_recordings_license(self, rec_id, system):
         key_request = self._key_request()
-        provider, entry = self._recording_source(rec_id, system, "license")
-        body = self._license("recording " + rec_id, provider, entry, system, key_request,
+        name, provider, entry = self._recording_source(rec_id, system, "license")
+        body = self._license(name, provider, entry, system, key_request,
                              lambda: self._note_license(rec_id, refused=True))
         self._note_license(rec_id, refused=False)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
