@@ -141,14 +141,15 @@ class UsersTest(unittest.TestCase):
         self.assertIsNone(self.users.pin_mark("Dana", pid))
 
     def test_pin_length_follows_the_profiles_role(self):
-        self.add(role="manager")
+        owner = self.add(role="manager")["profiles"][0]["id"]
         pid = self.users.add_profile("Dana", "Kids")
         with self.assertRaisesRegex(ValueError, "manager or an admin"):
-            self.users.set_pin("Dana", "1234", pid)
+            self.users.set_pin("Dana", "1234", owner)
+        self.users.set_pin("Dana", "1234", pid)   # only the main profile is a manager
+        self.assertEqual(self.users.profile("Dana", pid)["role"], "recorder")
+        self.users.clear_pin("Dana", pid)
         self.users.set_profile("Dana", pid, role="viewer")
         self.users.set_pin("Dana", "1234", pid)
-        with self.assertRaisesRegex(ValueError, "PIN is too short"):
-            self.users.set_profile("Dana", pid, role=None)
         self.users.set_role("Dana", "admin")   # the capped profile's PIN stays long enough
         self.users.set_role("Dana", "viewer")
         demoted = self.users.get("Dana")["profiles"][1]["role"], self.users.profile("Dana", pid)["role"]

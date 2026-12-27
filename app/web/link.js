@@ -1,5 +1,5 @@
 // The page a TV's code is typed into. Signed in, the TV gets that account. At home without a sign-in it gets the
-// default user, and the page asks for the role without picking one. A QR code opens it with ?code= filled in. Plain fetch, like login.js.
+// default user, and the page asks for the role without picking one (and for that user's PIN when it has one). A QR code opens it with ?code= filled in. Plain fetch, like login.js.
 import { qrcode } from "./vendor/qrcode.mjs";
 
 const ROLES = [["viewer", "Viewer"], ["recorder", "Recorder"], ["manager", "Manager"], ["admin", "Admin"]];
@@ -57,7 +57,9 @@ async function start() {
       return;
     }
     // Without a sign-in the profiles are the default user's, and its main one has its role.
-    most = local ? (await ask("/client/v1/profiles")).find((p) => p.owner).role : me.role;
+    const main = local && (await ask("/client/v1/profiles")).find((p) => p.owner);
+    most = local ? main.role : me.role;
+    $("linkPinField").hidden = !main?.pin;
     draw();
     if (filled) show("linkNote", "Link this TV only if its screen shows this code. It works for 10 minutes.");
     else form.elements.code.focus();
@@ -73,9 +75,10 @@ form.addEventListener("submit", async (e) => {
   $("linkBtn").disabled = true;
   try {
     const body = { user_code: form.elements.code.value, role: form.elements.role.value };
+    if (!$("linkPinField").hidden) body.pin = form.elements.pin.value;
     const done = await ask("/client/v1/link/approve", body);
     show("linkDone", `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
-    form.elements.code.value = "";
+    form.elements.code.value = form.elements.pin.value = "";
     drawQr();
   } catch (err) {
     show("linkError", err.message);

@@ -61,9 +61,10 @@ const els = {};
 const el = (id) => (els[id] ||= { id, hidden: true, value: "", textContent: "", innerHTML: "", on: {}, focus() {},
   replaceChildren(...all) { this.options = all.map((o) => o.value); },
   addEventListener(name, fn) { this.on[name] = fn; }, setAttribute() {} });
-el("linkForm").elements = { code: el("linkCode"), role: el("linkRole") };
+el("linkForm").elements = { code: el("linkCode"), role: el("linkRole"), pin: el("linkPin") };
 const document = { getElementById: el }, Option = class { constructor(label, value) { this.value = value; } };
-const fetch = async (url, sent) => { asked.push([url, !!sent.method]); return { ok: true, status: 200, json: async () => (url.endsWith("/profiles") ? %s : %s) }; };
+const sentBodies = [];
+const fetch = async (url, sent) => { asked.push([url, !!sent.method]); if (sent.body) sentBodies.push(JSON.parse(sent.body)); return { ok: true, status: 200, json: async () => (url.endsWith("/profiles") ? %s : %s) }; };
 %s
 setTimeout(() => {
   const shown = [els.linkCode.value, els.linkQr?.hidden ?? true, els.linkQrText?.textContent, /^<svg/.test(els.linkQrCode?.innerHTML)];
@@ -80,6 +81,14 @@ setTimeout(() => {
                         [{"name": "default", "role": "recorder", "pin": True, "owner": True}],
                         look + "els.linkRole.value = 'viewer'; els.linkRole.on.change();" + look)
         self.assertEqual(got["more"], [["", ["", "viewer", "recorder"], True], ["viewer", ["", "viewer", "recorder"], False]])
+        submit = "els.linkForm.on.submit({ preventDefault() {} }); more.push(sentBodies[0]);"
+        for pin in (True, False):   # asked for only when the default user's main profile has one
+            got = self.page("http://192.168.1.50:7780/link.html?code=k7m2xq", {"user": "local", "role": "admin", "local": True},
+                            [{"name": "default", "role": "admin", "pin": pin, "owner": True}],
+                            "more.push(els.linkPinField.hidden); els.linkPin.value = '246824';"
+                            "els.linkRole.value = 'viewer';" + submit)
+            self.assertEqual(got["more"], [not pin, dict({"user_code": "AB c-9", "role": "viewer"},
+                                                         **({"pin": "246824"} if pin else {}))])
         got = self.page("https://coax.example.com/link.html", {"user": "Sam", "role": "recorder", "local": False}, (), look)
         self.assertEqual(got["more"], [["recorder", ["viewer", "recorder"], False]])   # signed in: as before
 

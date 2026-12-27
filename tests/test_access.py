@@ -13,8 +13,9 @@ def user(role="viewer", lineups="all", add=(), cut=()):
     return {"role": role, "grants": {"lineups": lineups, "add": list(add), "cut": list(cut)}}
 
 
-def profile(role=None, cut=()):
-    return {"role": role, "cut": list(cut)}
+def profile(role=None, cut=(), owner=None):
+    """The main profile unless it has a ceiling, which the main one cannot."""
+    return {"role": role, "cut": list(cut), "owner": role is None if owner is None else owner}
 
 
 class AccessTest(unittest.TestCase):
@@ -117,7 +118,8 @@ class AccessTest(unittest.TestCase):
     def test_role_is_the_lowest_of_user_profile_and_cap(self):
         recorder, admin = user("recorder"), user("admin")
         self.assertEqual(access.role(recorder, {"role": "viewer"}, "admin", False, None), "viewer")
-        self.assertEqual(access.role(admin, {"role": None}, "viewer", True, None), "admin")
+        self.assertEqual(access.role(admin, profile(), "viewer", True, None), "admin")
+        self.assertEqual(access.role(admin, profile(owner=False), "viewer", True, None), "recorder")   # not the main profile
         self.assertEqual(access.role(admin, None, "viewer", False, None), "viewer")
         self.assertEqual(access.role(admin, None, "viewer", True, "manager"), "manager")
         self.assertEqual(access.role(admin, {"role": "recorder"}, "viewer", True, None), "recorder")

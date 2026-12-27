@@ -97,6 +97,14 @@ def lower_role(role, cap):
     return cap if role_at_least(role, cap) else role
 
 
+def profile_role(user_role, profile):
+    """What a profile (None: no profile) lets its user be: its ceiling, and only the main one a manager or an admin."""
+    if profile is None:
+        return user_role
+    out = lower_role(user_role, profile["role"]) if profile.get("role") else user_role
+    return out if profile.get("owner") else lower_role(out, "recorder")
+
+
 class Users:
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "users.json")
@@ -167,8 +175,9 @@ class Users:
 
     @staticmethod
     def _shape_profile(profile, user_role):
-        role = profile.get("role")   # a ceiling kept through a demotion is not reported: it limits nothing then
-        below = role and user_role in ROLES and not role_at_least(role, user_role)
+        # A role is reported only when it is below the user's: a ceiling kept through a demotion limits nothing then.
+        role = profile_role(user_role, profile) if user_role in ROLES else None
+        below = role and not role_at_least(role, user_role)
         return {"id": profile.get("id"), "name": profile["name"], "owner": bool(profile.get("owner")),
                 "pin": bool(profile.get("pin")), "role": role if below else None, "cut": list(profile.get("cut") or [])}
 
@@ -380,10 +389,9 @@ class Users:
                         raise ValueError("The main profile always has the account's role.")
                     if role_at_least(role, self._role(user)):
                         raise ValueError("A profile's role is below the account's role.")
-                self._check_pin_length(profile, role or self._role(user))
                 profile["role"] = role
             if pin:
-                self._check_pin_digits(digits, profile.get("role") or self._role(user))
+                self._check_pin_digits(digits, profile_role(self._role(user), profile))
             _save(self.path, users)
 
     def delete_profile(self, key, pid):
@@ -472,7 +480,7 @@ class Users:
             if role != "admin":
                 self._keep_an_admin(users, user)
             for profile in self._profiles(user):   # a ceiling stays, so a later promotion does not lift it
-                self._check_pin_length(profile, lower_role(role, profile.get("role") or role))
+                self._check_pin_length(profile, profile_role(role, profile))
             user["role"] = role
             _save(self.path, users)
         return user["name"]
@@ -505,7 +513,7 @@ class Users:
             user = self._need(users, name)
             profile = self._need_profile(user, pid)
             if pin:
-                self._check_pin_digits(digits, profile.get("role") or self._role(user))
+                self._check_pin_digits(digits, profile_role(self._role(user), profile))
             profile["pin"], profile["pin_digits"] = pin, digits   # the length, for a later role change
             _save(self.path, users)
         return user["name"]

@@ -1,11 +1,10 @@
 """What a user and profile may list and play: pure functions over the config and the dicts of auth.Users.get and
 .profile. Channel ids are compared as str. Game channels are not config channels, so the caller decides those."""
-from app.auth import lower_role, role_at_least
+from app.auth import lower_role, profile_role, role_at_least
 
 
 def _manager(user, profile):
-    ceiling = (profile or {}).get("role")
-    return role_at_least(lower_role(user["role"], ceiling) if ceiling else user["role"], "manager")
+    return role_at_least(profile_role(user["role"], profile), "manager")
 
 
 def unfiltered(user, profile):
@@ -76,8 +75,6 @@ def lineup_ids(cfg, user, profile):
 
 
 def role(user, profile, cap, lifted, top):
-    """What a device may do: the lowest of the user's role, the profile's role when set, and the device's cap (its top,
-    or admin, while the PIN is lifted)."""
-    out = lower_role(user["role"], (top or "admin") if lifted else cap)
-    ceiling = (profile or {}).get("role")
-    return lower_role(out, ceiling) if ceiling else out
+    """What a device may do: the lowest of the user's role, what the profile allows (auth.profile_role), and the
+    device's cap (its top, or admin, while the PIN is lifted)."""
+    return lower_role(profile_role(user["role"], profile), (top or "admin") if lifted else cap)

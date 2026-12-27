@@ -436,7 +436,8 @@ paths:
       description: |
         Asked with a device's token or by the web page `/link.html`: the TV goes on the caller's user and open profile.
         Without a token at home while `signin_at_home` is false it goes on the default user, at that user's role; to put
-        a TV on a named user, sign in as them. A code works once. A device above the role it signed in with, by a PIN,
+        a TV on a named user, sign in as them. When the default user's main profile has a PIN (`pin` in
+        `/client/v1/profiles`), that approval needs it. A code works once. A device above the role it signed in with, by a PIN,
         links one that loses that role with it when the PIN changes: read `role` at `/client/v1/me`.
       security: [{device: []}, {}]
       requestBody:
@@ -451,6 +452,7 @@ paths:
                 role:
                   description: The most the TV can do. At most, and by default, the caller's own role (without a sign-in, the default user's).
                   $ref: "#/components/schemas/Role"
+                pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Without a sign-in only: the PIN of the default user's main profile, when it has one."}
       responses:
         "200":
           description: The TV gets its token at its next poll.
@@ -467,12 +469,12 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403":
-          description: The code is wrong, used or expired, or the role is above the caller's.
+          description: The code is wrong, used or expired, the role is above the caller's, or the PIN is missing or wrong.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "429":
-          description: Ten wrong codes or failed sign-ins from this address in 15 minutes.
+          description: Ten wrong codes or failed sign-ins from this address in 15 minutes, or ten wrong PINs.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -1057,7 +1059,11 @@ components:
       properties:
         id: {type: string}
         name: {type: string}
-        role: {$ref: "#/components/schemas/Role"}
+        role:
+          description: >-
+            What the profile gives: the user's role, lowered by the profile's ceiling. Only the main profile is ever a
+            manager or an admin; any other is at most a recorder.
+          $ref: "#/components/schemas/Role"
         pin: {type: boolean, description: "True: switching to it needs its PIN."}
         owner: {type: boolean, description: "The user's main profile."}
     Error:

@@ -5,6 +5,7 @@ import time
 import unittest
 from unittest import mock
 
+from app import access as accessmod
 from app import auth
 from app import clientapi
 from tests.test_recordings_api import RecordingsCase
@@ -225,14 +226,51 @@ class ProfileRouteTests(ApiTestCase):
         kids = self.users.add_profile("Keith", "Kids")   # an admin's, without a ceiling
         self.assertEqual(self.pick(token, id=kids)[0], 200)
         device = self.app.devices.list()[0]["id"]
-        for method, path, body in (("PUT", "/api/users/Keith/pin", {"pin": "246824"}),
+        changed = {"password": "another-pass"}
+        for method, path, body in (("PUT", "/api/users/Keith", changed), ("PUT", "/api/users/Dana", changed),
+                                   ("PUT", "/api/users/Keith/role", {"role": "viewer"}),
+                                   ("PUT", "/api/users/Dana/role", {"role": "viewer"}), ("DELETE", "/api/users/Dana", None),
+                                   ("POST", "/api/users/Keith/app-password", {}), ("DELETE", "/api/users/Keith/app-password", None),
+                                   ("POST", "/api/users", {"name": "Eve", "password": PASSWORD}),
+                                   ("PUT", "/api/users/Keith/pin", {"pin": "246824"}), ("DELETE", "/api/users/Keith/pin", None),
                                    ("PUT", "/api/users/Dana/pin", {"pin": "246824"}),
                                    ("PUT", "/api/devices/" + device, {"name": "x"}), ("DELETE", "/api/devices/" + device, None),
                                    ("PUT", "/client/v1/me", {"email": "a@b.c"}),
                                    ("PUT", "/client/v1/me/password", {"current": PASSWORD, "password": "another-pass"})):
             status = self.request(method, path, body, {"Authorization": "Bearer " + token})[0]
-            self.assertEqual(status, 403, path)
+            self.assertEqual(status, 403, (method, path))
         self.assertNotIn("email", self.me(token))
+        self.assertEqual(self.users.check("Keith", PASSWORD), "Keith")
+
+    def test_only_the_main_profile_is_a_manager_or_admin(self):
+        token = self.login("Keith")
+        owner = self.users.profile("Keith", None)["id"]
+        kids = self.users.add_profile("Keith", "Kids")
+        self.users.set_grants("Keith", {"lineups": [], "add": [], "cut": []})
+        self.assertEqual([p["role"] for p in self.ask("GET", "/profiles", token)[1]], ["admin", "recorder"])
+        for pid, role, free in ((kids, "recorder", False), (owner, "admin", True)):
+            self.assertEqual(self.pick(token, id=pid)[1]["role"], role)
+            self.assertEqual(self.me(token)["role"], role)
+            user, profile = self.users.get("Keith"), self.users.profile("Keith", pid)
+            self.assertEqual(accessmod.unfiltered(user, profile), free)
+            self.assertEqual(accessmod.channels({"channels": [{"id": 1}], "lineups": []}, user, profile),
+                             None if free else set())
+            self.assertEqual(accessmod.role(user, profile, "admin", True, None), role)
+
+    def test_a_home_link_needs_the_main_profiles_pin(self):
+        self.users.set_pin(self.users.default()["id"], "246824")
+        link = self.ask("POST", "/link/start", body={"device_name": "Den TV", "kind": "tv"})[1]
+
+        def approve(**body):
+            return self.ask("POST", "/link/approve", body=dict(body, user_code=link["user_code"]))
+        self.assertEqual(approve(), (403, {"error": "This profile needs its PIN."}))
+        self.assertEqual(approve(pin="1111"), (403, {"error": "Wrong PIN."}))
+        self.assertEqual(self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})[1], {"status": "pending"})
+        self.assertEqual(approve(pin="246824")[0], 200)
+        self.app.pin_fails.clear("127.0.0.1")
+        for _ in range(auth.FAIL_LIMIT):
+            self.assertEqual(approve(pin="1111")[0], 403)
+        self.assertEqual(approve(pin="246824")[0], 429)
 
     def test_the_default_users_device_has_no_password_to_change(self):
         token = self.pick(name="default")[1]["token"]
@@ -243,14 +281,17 @@ class ProfileRouteTests(ApiTestCase):
     def test_a_profile_change_is_saved_whole_or_not_at_all(self):
         token = self.login("Keith")
         pid = self.users.add_profile("Keith", "Guest")
+        owner = self.users.profile("Keith", None)["id"]
+        self.assertEqual(self.ask("PUT", "/profiles/" + owner, token, {"name": "x", "pin": "1234"})[0], 400)   # an admin's
+        self.assertEqual((self.users.profile("Keith", owner)["name"], self.users.profile("Keith", owner)["pin"]),
+                         ("Keith", False))
         path = "/profiles/" + pid
-        self.assertEqual(self.ask("PUT", path, token, {"name": "x", "pin": "1234"})[0], 400)   # too short for an admin
-        self.assertEqual((self.users.profile("Keith", pid)["name"], self.users.profile("Keith", pid)["pin"]), ("Guest", False))
-        self.assertEqual(self.ask("PUT", path, token, {"role": "viewer", "pin": "1234"})[0], 200)
-        self.assertEqual(self.ask("PUT", path, token, {"role": None})[0], 400)
-        self.assertEqual(self.ask("PUT", path, token, {"role": None, "pin": "246824"})[0], 200)
         for bad in ({"pin": "12"}, {"pin": 1234}, {"role": "owner"}, {"cut": [3]}, {"name": ""}):
-            self.assertEqual(self.ask("PUT", path, token, bad)[0], 400, bad)
+            self.assertEqual(self.ask("PUT", path, token, dict({"name": "x"}, **bad))[0], 400, bad)
+        self.assertEqual(self.users.profile("Keith", pid)["name"], "Guest")
+        self.assertEqual(self.ask("PUT", path, token, {"role": "viewer", "pin": "1234"})[0], 200)
+        answer = self.ask("PUT", path, token, {"role": None})[1]   # never a manager, so its short PIN will do
+        self.assertEqual((answer["role"], answer["pin"]), ("recorder", True))
 
     def test_deleting_a_profile_signs_its_devices_out(self):
         token = self.login("Dana")

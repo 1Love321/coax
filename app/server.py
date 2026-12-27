@@ -2956,7 +2956,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_link_approve(self):
         """Link the device that shows user_code to the caller's account and open profile. At home without a sign-in that
-        is the default user, whatever the body names: a TV on a named user takes a sign-in as them."""
+        is the default user, whatever the body names (a TV on a named user takes a sign-in as them), and a PIN on its
+        main profile has to be sent."""
         body = self._body_object(limit=4096)
         pin, linked_by, profile = None, None, None
         if self.trusted:
@@ -2973,6 +2974,10 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("A role is one of %s." % ", ".join(authmod.ROLES))
         if not authmod.role_at_least(own, role):
             raise ApiError(403, "This device can be at most a %s." % own)
+        if self.trusted:
+            main = next(p for p in account["profiles"] if p["owner"])
+            if main["pin"]:
+                self._check_pin(account, body.get("pin"), main["id"])
         fails, address = self.app.fails, self.client_address[0]
         if not fails.reserve(address):
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")

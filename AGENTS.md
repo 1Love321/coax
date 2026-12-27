@@ -1214,7 +1214,8 @@ Stream ids, URLs and credentials never reach the browser.
   user's role, `_home_cap`; a link approved at home without a sign-in too). devices.json and sessions.json hold user ids,
   and a device the id of its open profile (None: the owner one; a device whose profile was deleted is 401). A blocked user's token is 401, its cookie
   signed out, its `t=` 403. Its rights are the lower of the
-  account's role, the profile's ceiling and the cap (`access.role`), on every request, or the account's role while the PIN its profile was opened with is still
+  account's role, the profile's ceiling and the cap (`access.role`; a profile other than the main one is at most a recorder,
+  `auth.profile_role`), on every request, or the account's role while the PIN its profile was opened with is still
   that profile's (`Devices.set_profile`'s `pin`, `Handler._device_role`). A linked TV opens the approver's profile (the default user's main one at home without a sign-in,
   whatever the body names). A TV linked by a device a PIN lifted gets that device's
   cap and PIN mark, and the picked role as its `top` while the PIN holds. It ends with a logout, a revoke or `_sign_out` of its account or of the
@@ -1236,7 +1237,7 @@ Stream ids, URLs and credentials never reach the browser.
   and again after. A wrong current one is 403 and counts with the failed sign-ins (`app.fails`).
 - Links (`auth.Links`) are in memory, 10 minutes, single use, 3 waiting per address and 200 in all; the user code is typed at `/link.html`
   (or filled in from `?code=`, which the sign-in redirect keeps; its QR code holds that address only; unsigned at home it
-  preselects no role; no page of coax can be framed, `_serve_static`), the
+  preselects no role and asks for the default user's PIN when its main profile has one; no page of coax can be framed, `_serve_static`), the
   device code collects the token. A wrong user code counts with the failed sign-ins (`app.fails`), PINs
   (`app.pin_fails`, by address, by the account a device came from and by profile id) and link starts (`app.link_starts`) have limits of their own.
 - `pvr.stream_descs` makes a channel's `streams`, in the order of the channel's streams, the main one first: coax's
