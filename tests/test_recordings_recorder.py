@@ -181,6 +181,28 @@ class SharedCopyTests(RecorderCase):
         self.source.keys = {104: ("#EXT-X-KEY:METHOD=NONE",) + both()[:1]}
         self.assertIsNone(self.copy())
 
+    def test_a_track_only_one_system_can_play(self):
+        """Every track is read: an audio track or a second quality level without Widevine would be saved empty."""
+        whole = self.source.media
+        for odd in ("a", "v"):
+            self.source.master = [AUDIO + ',URI="a.m3u8"', VARIANT, "w.m3u8", VARIANT, "v.m3u8"]
+            self.source.media = lambda track: whole(track).replace(both()[1] + "\n", "") if track == odd else whole(track)
+            self.assertIsNone(self.copy(), odd)
+        clear = "\n".join(line for line in whole("a").split("\n") if not line.startswith(("#EXT-X-KEY", "#EXT-X-MAP")))
+        for sound, playable in ((clear, True), ("#EXTM3U", False)):   # clear sound plays everywhere, none says nothing
+            self.source.media = lambda track: sound if track == "a" else whole(track)
+            self.assertEqual(bool(self.copy()), playable, sound[:20])
+        self.source.media = lambda track: clear if track == "v" else whole(track)   # a clear second quality level
+        self.assertIsNone(self.copy())
+        self.source.media, self.source.broken = whole, {"a.m3u8"}
+        with self.assertRaises(recorder.Refused):
+            self.copy()
+
+    def test_a_quality_level_listed_for_each_audio_group_is_read_once(self):
+        self.source.master = [AUDIO + ',URI="a.m3u8"', VARIANT, "v.m3u8", VARIANT, "v.m3u8", VARIANT, "v.m3u8"]
+        self.assertTrue(self.copy())
+        self.assertEqual(len(self.source.requests), 3)
+
     def test_one_key_line_sent_again_leaves_the_other_in_force(self):
         self.source.keys = {104: both()[:1]}
         self.assertTrue(self.copy())
@@ -191,6 +213,10 @@ class SharedCopyTests(RecorderCase):
 
     def test_nothing_protected(self):
         self.source.keys = {0: ()}
+        self.assertIsNone(self.copy())
+
+    def test_sound_only(self):
+        self.source.master = [AUDIO + ',URI="a.m3u8"']
         self.assertIsNone(self.copy())
 
     def test_mpeg_ts_segments(self):
@@ -280,6 +306,23 @@ class PollTests(RecorderCase):
     def test_first_poll_takes_newest_three(self):
         rec_id = self.start()
         self.assertEqual(self.poll(rec_id), recorder.POLL)
+        self.assertEqual(self.saved(rec_id), ["v-103.mp4", "v-104.mp4", "v-105.mp4"])
+        self.assertEqual(self.saved(rec_id, "a0"), ["a-103.mp4", "a-104.mp4", "a-105.mp4"])
+
+    def test_tracks_are_fetched_at_the_same_time(self):
+        # One request at a time took 0.8 s a segment on a real source: 10 tracks were saved at 86% of real time.
+        rec_id, together = self.start(), threading.Barrier(2)
+
+        daemons = set()
+
+        def held(url):
+            if url.split("/")[-1].startswith(("v-103", "a-103")):
+                daemons.add(threading.current_thread().daemon)
+                together.wait(5)   # broken unless the other track's segment is asked for meanwhile
+        self.source.on_fetch = held
+        self.poll(rec_id)
+        self.assertFalse(together.broken)
+        self.assertEqual(daemons, {True})   # a thread still in a request must never hold up coax's exit
         self.assertEqual(self.saved(rec_id), ["v-103.mp4", "v-104.mp4", "v-105.mp4"])
         self.assertEqual(self.saved(rec_id, "a0"), ["a-103.mp4", "a-104.mp4", "a-105.mp4"])
 
@@ -646,10 +689,13 @@ INSIDE = ("http://127.0.0.1/x.mp4", "http://192.168.1.5/x.mp4", "http://[::1]/x.
 class AddressTests(RecorderCase):
     WARNING = "the source named an address inside this network"
 
-    def polls(self, count=7):
-        """What a recording of some polls logs about addresses; none inside this network was ever asked for."""
+    def polls(self, count=7, after=None):
+        """What a recording of some polls logs about addresses; none inside this network was ever asked for. after
+        changes the source once the recording has started."""
         with self.assertLogs("coax.recordings", "WARNING") as logs:
             rec_id = self.start()
+            if after:
+                after()
             for _ in range(count):
                 self.poll(rec_id)
         self.assertEqual([url for url in self.source.requests if url.startswith(INSIDE)], [])
@@ -670,15 +716,22 @@ class AddressTests(RecorderCase):
         self.assertEqual(self.rows(self.polls()), [])
 
     def test_a_playlist_inside_this_network(self):
-        self.source.addresses = {"a.m3u8": INSIDE[1]}
-        rec_id = self.polls()
+        rec_id = self.polls(after=lambda: self.source.addresses.update({"a.m3u8": INSIDE[1]}))
         self.assertEqual((len(self.rows(rec_id)), self.rows(rec_id, "a0")), (3, []))
+
+    def test_a_start_reads_no_audio_playlist_inside_this_network(self):
+        self.source.addresses = {"a.m3u8": INSIDE[1]}
+        self.refused_start()
 
     def test_a_start_reads_no_playlist_inside_this_network(self):
         self.source.addresses = {"v.m3u8": INSIDE[0]}
+        self.refused_start()
+
+    def refused_start(self):
         with self.assertRaises(recorder.Refused):
             self.start()
-        self.assertNotIn(INSIDE[0], self.source.requests)
+        self.assertEqual([url for url in self.source.requests if url.startswith(INSIDE)], [])
+        self.assertEqual(self.store.all(), [])
 
     def test_a_public_address_is_fetched(self):
         self.source.addresses = {"v-104.mp4": "https://8.8.8.8/live/1/other.mp4"}
