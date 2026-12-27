@@ -1,6 +1,6 @@
 // Users: who may sign in, what each one sees, their profiles and devices (admin only; kept in /data/users.json).
 import { api } from "../api.js";
-import { $, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo, openModal, skeletonCards, switchHtml, checkHtml } from "../ui.js";
+import { $, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo, openModal, skeletonCards, switchHtml, checkHtml, can } from "../ui.js";
 import { invalidate, loadConfig } from "../state.js";
 
 const POLL = 5000;
@@ -11,7 +11,7 @@ const NO_MAIN_PIN = "The main profile has no PIN, so anyone on this account can 
 
 let root, timer, loadGen = 0;
 let data = { accounts: [], users: [] }, lineups = [], channels = [], signinHome = false;
-let open = new Set(), drafts = {}, devices = {}, deviceGen = {};
+let open = new Set(), drafts = {}, devices = {}, deviceGen = {}, inviteGen = 0;
 
 // ---------- What a row says ----------
 export function accessSummary(u, lineups) {
@@ -203,7 +203,7 @@ function noteTicks(d, key, before, after) {
   d[`${key}_remove`] = [...new Set([...remove, ...off.filter((id) => !add.includes(id))])].filter((id) => !on.includes(id));
 }
 
-async function pickChannels(u, mode, pid) {
+async function pickChannels(u, mode, pid, repaint = paintRow) {
   try {
     [lineups, channels] = await Promise.all([api.listLineups(), api.listChannels()]);
   } catch (e) { return toastError("Could not read the channels", e); }
@@ -237,7 +237,7 @@ async function pickChannels(u, mode, pid) {
     if (mode === "pcut") noteTicks(profileDraft(u.id, pid), "cut", before, list);
     else noteTicks(draft(u.id), mode, before, list);
     m.close();
-    paintRow(u.id);
+    repaint(u.id);
   };
 }
 
@@ -317,6 +317,39 @@ async function load() {
   data = got;
   render();
   for (const uid of open) if (account(uid)) loadDevices(uid);
+  if (can("admin")) loadInvites();
+}
+
+// ---------- Waiting invites ----------
+export function invitesHtml(rows, accounts) {
+  if (!rows.length) return "";
+  return `<div class="card card-pad stack" style="gap:10px;margin-top:16px"><h3>Waiting invites</h3>${rows.map((i) => {
+    const name = i.name_hint || "No name";
+    const by = accounts.find((u) => u.id === i.made_by)?.name ?? "someone removed";
+    const ends = new Date(i.expires * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    return `<div class="line-row dv-row"><div style="min-width:0;overflow-wrap:anywhere"><div>${esc(name)}</div>
+      <div class="faint small">${esc(USER_ROLES.find(([id]) => id === i.role)?.[1] || i.role)} · made by ${esc(by)} · ends ${esc(ends)}</div></div>
+      <button type="button" class="btn btn-sm btn-danger" data-act="revoke" data-invite="${esc(i.id)}" data-f="iv-${esc(i.id)}" aria-label="Revoke the invite for ${esc(name)}">Revoke</button></div>`;
+  }).join("")}</div>`;
+}
+
+// Also drops a poll still on its way, which would draw the list as it was.
+function paintInvites(rows) {
+  inviteGen++;
+  swap(root.querySelector("#uInvites"), invitesHtml(rows, data.accounts));
+}
+
+async function loadInvites() {
+  const gen = ++inviteGen;
+  let rows;
+  try { rows = (await api.invites()).invites; } catch { return; }   // the next poll asks again
+  if (gen === inviteGen && root.isConnected) paintInvites(rows);
+}
+
+async function revokeInvite(id) {
+  if (!await confirmDialog({ title: "Revoke this invite?", message: "Its link stops working.", confirm: "Revoke", danger: true })) return;
+  try { paintInvites((await api.deleteInvite(id)).invites); }
+  catch (e) { toastError("Could not revoke the invite", e); loadInvites(); }
 }
 
 export async function mount(el) {
@@ -324,8 +357,9 @@ export async function mount(el) {
   data = { accounts: [], users: [] }; open = new Set(); drafts = {}; devices = {};
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Access</div><h1>Users</h1>
       <p class="sub">Everyone who signs in, and what each one sees. <b>Viewer</b> and <b>Recorder</b>: the Guide and Watch. <b>Manager</b>: everything except deleting, provider logins, restoring a backup, connecting other servers and users. <b>Admin</b>: everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div>
-    <div class="page-actions"><button type="button" class="btn btn-primary" data-act="add">${icon("plus")}Add user</button></div></div>
-    <div class="stack" style="gap:10px" id="uList">${skeletonCards(2, 60)}</div>`;
+    <div class="page-actions">${can("admin") ? `<button type="button" class="btn" data-act="invite">${icon("link")}Invite</button>` : ""}<button type="button" class="btn btn-primary" data-act="add">${icon("plus")}Add user</button></div></div>
+    <div class="stack" style="gap:10px" id="uList">${skeletonCards(2, 60)}</div>
+    <div id="uInvites"></div>`;
   root.onclick = onClick;
   root.oninput = onInput;
   root.onchange = onChange;
@@ -363,15 +397,18 @@ function onChange(e) {
   if (t.dataset.d === "role") draft(uid).role = t.value;
   else if (t.dataset.pf === "role") profileDraft(uid, t.closest("[data-p]").dataset.p).role = t.value || null;
   else if (t.matches("[data-all]")) return setAllLineups(uid, t);
-  else if (t.dataset.lineup) {
-    const now = grantsOf(u, drafts[uid]).lineups;
-    draft(uid).lineups = t.checked ? [...now, t.dataset.lineup] : now.filter((id) => id !== t.dataset.lineup);
-  } else return;
+  else if (t.dataset.lineup) tickLineup(u, t);
+  else return;
   paintRow(uid);
 }
 
+function tickLineup(u, box) {
+  const now = grantsOf(u, drafts[u.id]).lineups;
+  draft(u.id).lineups = box.checked ? [...now, box.dataset.lineup] : now.filter((id) => id !== box.dataset.lineup);
+}
+
 // Unticking starts from the same access: every lineup there is now, not as loaded (one may be deleted since).
-async function setAllLineups(uid, box) {
+async function setAllLineups(uid, box, repaint = paintRow) {
   if (box.checked) draft(uid).lineups = "all";
   else {
     const mine = drafts;
@@ -380,7 +417,7 @@ async function setAllLineups(uid, box) {
     if (box.checked || mine !== drafts) return;   // ticked again meanwhile, or the page was left and opened again
     draft(uid).lineups = lineups.map((l) => l.id);
   }
-  paintRow(uid);
+  repaint(uid);
 }
 
 async function setBlocked(u, box) {
@@ -438,6 +475,8 @@ async function onClick(e) {
   const uid = t.closest("[data-id]")?.dataset.id, u = uid && account(uid);
   const act = t.dataset.act;
   if (act === "add") return addUser(t);
+  if (act === "invite") return inviteDialog();
+  if (act === "revoke") return revokeInvite(t.dataset.invite);
   if (!u) return;
   if (t.dataset.open != null) {
     if (open.has(uid)) open.delete(uid);
@@ -480,6 +519,60 @@ async function onClick(e) {
 }
 
 // ---------- Dialogs ----------
+// A link for someone to make their own account. Its access is picked as a user's is, and sent as whole lists.
+function inviteDialog() {
+  const u = { id: "invite", name: "this invite", role: "viewer", grants: { lineups: "all", add: [], cut: [] }, profiles: [] };
+  delete drafts.invite;
+  const m = openModal({
+    title: "Invite someone",
+    body: `<div class="stack" style="gap:14px">
+      <div class="field"><label for="invName">Name</label><input class="input" id="invName" data-enter autocomplete="off" maxlength="64"></div>
+      <div class="field"><label for="invEmail">Email (optional)</label><input class="input" id="invEmail" data-enter type="email" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+      <div class="field"><label for="invRole">Role</label><select class="input" id="invRole">${USER_ROLES.map(([id, name]) => `<option value="${id}">${name}</option>`).join("")}</select></div>
+      <div class="us-sec" data-access>${accessHtml(u, {}, lineups, signinHome)}</div>
+      <p class="login-error" data-err role="alert" hidden></p></div>`,
+    foot: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn btn-primary" data-save>Create</button>`,
+  });
+  const at = (sel) => m.el.querySelector(sel);
+  const paint = () => swap(at("[data-access]"), accessHtml(u, drafts.invite, lineups, signinHome));
+  let link = "", sending = false;
+  const create = async () => {
+    if (sending || link) return;   // Enter again must not make a second invite
+    sending = true;
+    at("[data-err]").hidden = true;
+    try {
+      const got = await busy(at("[data-save]"), () => api.addInvite({ name_hint: at("#invName").value.trim(),
+        email: at("#invEmail").value.trim(), role: u.role, grants: grantsOf(u, drafts.invite) }));
+      link = got.link;
+      paintInvites(got.invites);
+      at(".modal-body").innerHTML = `<div class="stack" style="gap:12px">
+        <div class="field"><label for="invLink">Invite link</label><input class="input" id="invLink" readonly value="${esc(link)}"></div>
+        <div class="row row-wrap" style="gap:8px"><button type="button" class="btn" data-copy>${icon("copy")}Copy</button>${navigator.share ? `<button type="button" class="btn" data-share>Share</button>` : ""}</div>
+        ${got.home_only ? warn(esc("This link only works on your home network. Connect a tunnel in Settings > Access to invite someone away from home.")) : ""}
+        <p class="small"><strong>Copy it now:</strong> coax does not show it again.</p></div>`;
+      at("[data-save]").remove();
+      at(".modal-foot [data-close]").textContent = "Done";
+    } catch (e) { at("[data-err]").textContent = e.message; at("[data-err]").hidden = false; }
+    sending = false;
+  };
+  m.el.addEventListener("click", (e) => {
+    const pick = e.target.closest("[data-pick]");
+    if (pick) return pickChannels(u, pick.dataset.pick, undefined, paint);
+    if (e.target.closest("[data-save]")) return create();
+    if (e.target.closest("[data-copy]")) return copyText(link);
+    if (e.target.closest("[data-share]")) return navigator.share({ url: link }).catch(() => {});   // closing the share sheet rejects
+  });
+  m.el.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.matches("[data-all]")) return setAllLineups(u.id, t, paint);
+    if (t.matches("#invRole")) u.role = t.value;
+    else if (t.matches("[data-lineup]")) tickLineup(u, t);
+    else return;
+    paint();
+  });
+  m.el.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("[data-enter]")) { e.preventDefault(); create(); } });
+}
+
 // A small form in a modal: send() on Save or Enter, its error shown in the dialog.
 function formDialog(title, fields, send, { save = "Save", extra = "" } = {}) {
   const m = openModal({
