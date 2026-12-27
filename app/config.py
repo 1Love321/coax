@@ -1151,7 +1151,7 @@ class ConfigStore:
             # A restore never changes the tunnel: an old backup would switch it off, a newer one bring back old
             # tokens, and the tunnel may be how the person restoring is connected.
             new_cfg["tunnel"] = copy.deepcopy(self.get().get("tunnel") or default_tunnel())
-            # Nor who signs in at home: the accounts it needs are in no backup, and an old one would switch it off.
+            # Nor who signs in at home: a restore keeps the server's accounts, and an old setting would switch it off.
             new_cfg["access"] = copy.deepcopy(self.get().get("access"))
             new_cfg["version"] = CURRENT_VERSION
             new_cfg["next_channel_id"] = max(int(new_cfg.get("next_channel_id") or 0),

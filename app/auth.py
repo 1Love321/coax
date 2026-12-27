@@ -2,8 +2,8 @@
 
 Local means the connecting address is loopback, a private LAN range or Tailscale's 100.64.0.0/10; no header is
 ever read to decide it. Accounts are kept in /data/users.json, sessions in /data/sessions.json and devices in
-/data/devices.json (all 0600), outside config.json, so they never reach a backup or its download and a restore never
-brings an old account back.
+/data/devices.json (all 0600), outside config.json. Backups hold users.json, never sessions or devices, and a restore
+never replaces a server's own accounts (app/snapshots.py).
 """
 import base64
 import hashlib
@@ -624,6 +624,13 @@ def migrate(data_dir, home_admin, reown=None, defer=False):
         _rewrite(obj, users, marker, home_admin)
     moved = False if defer else reown_pending(data_dir, reown)
     return rewrite or moved
+
+
+def reown_later(data_dir, mapping):
+    """Adds old id: new id pairs to what reown_pending() still has to move."""
+    marker = os.path.join(data_dir, "users-migrating.json")
+    kept = _load(marker, {})
+    _save(marker, dict(kept, saved=True, reown=dict(kept.get("reown", {}), **mapping)))
 
 
 def reown_pending(data_dir, reown=None):

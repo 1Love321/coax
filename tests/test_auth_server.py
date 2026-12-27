@@ -188,7 +188,7 @@ class AuthServerTests(ApiTestCase):
         self.raw("PUT", "/api/providers/nope", {"name": "x"})
         self.assertEqual(self.entries("change", 2)[0]["status"], 404)
 
-    def test_users_never_in_config_or_backup(self):
+    def test_users_in_the_backup_but_never_in_config(self):
         self.app.users.add("Keith", "s3cret-pass")
         self.app.devices.create(self.app.users.id_of("Keith"), "Den TV", "tv", "viewer")
         self.assertNotIn("scrypt$", json.dumps(self.raw("GET", "/api/config")[1]))
@@ -199,11 +199,27 @@ class AuthServerTests(ApiTestCase):
         with tarfile.open(fileobj=io.BytesIO(snapshots.read(self.store, info["name"]))) as tar:
             names = tar.getnames()
             text = b"".join(tar.extractfile(n).read() for n in names if tar.getmember(n).isfile())
-        self.assertNotIn("users.json", names)
+        self.assertIn("users.json", names)
         self.assertNotIn("devices.json", names)
+        self.assertNotIn("sessions.json", names)
         self.assertTrue(os.path.exists(os.path.join(self.store.data_dir, "server.json")))
         self.assertNotIn("server.json", names)
-        self.assertNotIn(b"scrypt$", text)
+
+    def test_restore_signs_out_users_who_are_gone(self):
+        self.app.users.add("Dana", "s3cret-pass")
+        name = self.raw("POST", "/api/backups")[1]["name"]
+        os.remove(self.app.users.path)
+        old = self.app.users.default()["id"]
+        _, device = self.app.devices.create(old, "Den TV", "tv", "viewer")
+        session = self.app.sessions.create(old)
+        with mock.patch("app.main.reown_recordings") as reown:
+            self.assertEqual(self.raw("POST", "/api/backups/%s/restore" % name)[0], 200)
+        reown.assert_called_once_with(self.store.data_dir, self.app.recorders.store)
+        self.assertEqual(self.app.users.list(), ["Dana"])
+        for devices, sessions in ((self.app.devices, self.app.sessions),
+                                  (auth.Devices(self.store.data_dir), auth.Sessions(self.store.data_dir))):
+            self.assertIsNone(devices.lookup(device))
+            self.assertIsNone(sessions.user_for(session))
 
     def test_audit_route(self):
         audit.record(self.store.data_dir, "login", "Keith", "203.0.113.9", "tunnel")

@@ -1954,7 +1954,7 @@ function wireExtra() {
   if (can("admin")) { loadAccounts(); loadDevices(); loadTunnel(); }
 }
 
-// ---------- Access: sign-in accounts (kept in /data/users.json, never in config or backups) ----------
+// ---------- Access: sign-in accounts (kept in /data/users.json, never in config) ----------
 const ROLES = [["viewer", "Viewer"], ["recorder", "Recorder"], ["manager", "Manager"], ["admin", "Admin"]];
 const roleOptions = (role) => (ROLES.some(([id]) => id === role) ? "" : `<option value="" selected disabled>No access</option>`)
   + ROLES.map(([id, name]) => `<option value="${id}"${id === role ? " selected" : ""}>${name}</option>`).join("");

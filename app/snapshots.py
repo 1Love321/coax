@@ -2,6 +2,7 @@
 
 A backup is one .tar.gz in /data/backups (mode 0600, it holds provider passwords) with:
   config.json            settings, providers, channels, lineups
+  users.json             accounts, profiles and grants (scrypt hashes). Never sessions.json or devices.json
   feedhealth.json        Smart Standby history and blocks (cache/feedhealth.json)
   notifications.json     the bell
   history/*.jsonl        each channel's 10-minute stream history (cache/history)
@@ -19,6 +20,10 @@ restored config, held numbers only decide the retry's guide refresh) is left out
 a restore is a config change, which the DVR sync compares with the numbers it last synced, so a restore that moves
 numbers asks for the refresh by itself (unless coax restarts before that sync runs).
 
+A restore takes the backup's users.json only on a server where no account that can sign in was ever added (the
+default user alone, or no file): it never brings back a deleted account or lifts a block. So undoing such a restore
+with the pre-restore backup does not remove the accounts it brought in.
+
 Restoring first saves the current state as a "pre-restore" backup, so a restore can always be undone.
 Older backups that are a plain config.json are still listed and restore the config only.
 """
@@ -33,6 +38,7 @@ import tarfile
 import threading
 import time
 
+from app import auth
 from app import config as configmod
 
 log = logging.getLogger("coax.backups")
@@ -65,7 +71,8 @@ DATA_FILES = ("notifications.json", "dvr_collections.json", "dvr-history.jsonl",
 def _extras(store):
     """(name in the archive, path on disk) for the data files that go with the config."""
     d = store.data_dir
-    out = [("feedhealth.json", os.path.join(d, "cache", "feedhealth.json")),
+    out = [("users.json", os.path.join(d, "users.json")),
+           ("feedhealth.json", os.path.join(d, "cache", "feedhealth.json")),
            ("notifications.json", os.path.join(d, "notifications.json")),
            ("dvr_collections.json", os.path.join(d, "dvr_collections.json")),
            ("dvr-history.jsonl", os.path.join(d, "dvr-history.jsonl")),
@@ -173,9 +180,29 @@ def _write_file(path, data):
     configmod.atomic_write(path, data)   # 0600 + fsync, like every other sensitive write
 
 
-def restore(store, name, on_data_restored=None, writers=None, lock=None):
+def _restore_users(store, users, blob):
+    """Writes the backup's users.json, migrated, unless the server has accounts of its own. True when written."""
+    with users.lock:   # an account added meanwhile must not be overwritten
+        if not users.none_made():   # not empty(): that is True for a file that cannot be read too
+            log.info("restore: the accounts stay as they are")
+            return False
+        data = json.loads(blob.decode("utf-8-sig"))
+        if not isinstance(data, list) or not all(
+                isinstance(u, dict) and u.get("name") and (u.get("hash") or u.get("default")) for u in data):
+            raise ValueError("the backup's users.json is not a list of accounts")
+        old = next((u.get("id") for u in users._all() if u.get("default")), None)
+        _write_file(users.path, blob)
+        auth.migrate(store.data_dir, store.get()["access"]["home_device_admin"], defer=True)
+        new = next((u.get("id") for u in users._all() if u.get("default")), None)
+        if old and new and old != new:
+            auth.reown_later(store.data_dir, {old: new})
+    return True
+
+
+def restore(store, name, on_data_restored=None, writers=None, lock=None, users=None):
     """Replace the live data with a backup. The current state is backed up first. `writers` maps a file in the
-    backup to a function that takes it over instead of a plain write (the Plex watch state, kept in memory too)."""
+    backup to a function that takes it over instead of a plain write (the Plex watch state, kept in memory too).
+    `users` is the running server's auth.Users, for its lock."""
     path = _path(store, name)
     data = _config_of(path)
     if not isinstance(data, dict):
@@ -187,13 +214,21 @@ def restore(store, name, on_data_restored=None, writers=None, lock=None):
                 arc = m.name
                 if not m.isfile():
                     continue
-                if arc in ("feedhealth.json",) + DATA_FILES + CACHE_FILES or \
+                if arc in ("users.json", "feedhealth.json",) + DATA_FILES + CACHE_FILES or \
                         re.match(r"^history/[0-9A-Za-z_-]+\.jsonl$", arc):
                     extras[arc] = tar.extractfile(m).read()
     safety = create(store, "pre-restore")
     store.replace(data)
     d = store.data_dir
     written, errors = [], {}
+    blob = extras.pop("users.json", None)
+    if blob is not None:
+        try:
+            if _restore_users(store, users or auth.Users(d), blob):
+                written.append("users.json")
+        except Exception as exc:  # noqa: BLE001 - reported like the other files
+            log.warning("could not restore users.json: %s", exc)
+            errors["users.json"] = str(exc)
     # `lock` (Smart Standby's, when the caller passes it) is held across the extras write and
     # the reload callback: a problem() landing in between would otherwise overwrite the
     # restored feedhealth file with stale in-memory state, or be overwritten by the swap.

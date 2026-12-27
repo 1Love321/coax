@@ -293,7 +293,7 @@ class App:
         self.log_buffer = log_buffer or LOG_BUFFER
         self.catalogs = CatalogCache(store.data_dir)
         self.started = time.time()
-        self.users = authmod.Users(store.data_dir)        # sign-in accounts (users.json, outside config and backups)
+        self.users = authmod.Users(store.data_dir)        # sign-in accounts (users.json, outside config)
         self.sessions = authmod.Sessions(store.data_dir)
         self.devices = authmod.Devices(store.data_dir)
         self.identity = clientapi.identity(store.data_dir)   # {"id", "key"}: only the id is ever sent
@@ -8440,9 +8440,15 @@ class Handler(BaseHTTPRequestHandler):
             plex = getattr(self.app, "plex", None)
             views = getattr(plex, "views", None) if plex is not None else None
             writers = {"plex-viewstate.json": views.restore} if hasattr(views, "restore") else None
+            before = {u["id"] for u in self.app.users.detail()}
             result = lazy("app.snapshots").restore(self.app.store, name, on_data_restored=self._reload_health,
                                                     writers=writers,
-                                                    lock=getattr(self.app.health, "lock", None))
+                                                    lock=getattr(self.app.health, "lock", None),
+                                                    users=self.app.users)
+            for uid in before - {u["id"] for u in self.app.users.detail()}:
+                self._sign_out(uid)
+            if "users.json" in result["files"]:
+                lazy("app.main").reown_recordings(self.app.store.data_dir, self.app.recorders.store)
             self.app.forget_suggestions()
             self.app.relimit()
             return result
