@@ -5,7 +5,7 @@ info:
   version: "1"
   description: |
     One token per device. POST /client/v1/login or a link returns it once; every later request sends it as
-    `Authorization: Bearer <token>`. It has no expiry. It ends on a logout, when the device is revoked, when the
+    `Authorization: Bearer <token>`. It has no expiry. It ends on a logout, when the device is revoked or its profile deleted, when the
     account's password or role changes or the account is deleted (its profile's or that of the account it was
     signed in with, which a linked TV shares with the device that approved it), and after 180 days without use.
 
@@ -280,8 +280,7 @@ paths:
     delete:
       summary: Delete a profile.
       description: >-
-        Who may is as for adding one. The main profile cannot be deleted. Devices on the deleted one move to the main
-        profile, without asking its PIN.
+        Who may is as for adding one. The main profile cannot be deleted. Devices on the deleted one are signed out.
       responses:
         "200":
           description: Deleted. An empty object.

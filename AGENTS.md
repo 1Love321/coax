@@ -1212,7 +1212,7 @@ Stream ids, URLs and credentials never reach the browser.
 - A device token comes from `login` (cap: the account's role), a link (cap: the role picked at the approval, up to the
   approver's own) or, at home without a sign-in, `profiles/select` (cap: the default
   user's role, `_home_cap`; a link approved at home without a sign-in too). devices.json and sessions.json hold user ids,
-  and a device the id of its open profile (the owner one once that is deleted). A blocked user's token is 401, its cookie
+  and a device the id of its open profile (None: the owner one; a device whose profile was deleted is 401). A blocked user's token is 401, its cookie
   signed out, its `t=` 403. Its rights are the lower of the
   account's role, the profile's ceiling and the cap (`access.role`), on every request, or the account's role while the PIN its profile was opened with is still
   that profile's (`Devices.set_profile`'s `pin`, `Handler._device_role`). A linked TV opens the approver's profile (the default user's main one at home without a sign-in,
@@ -1224,7 +1224,7 @@ Stream ids, URLs and credentials never reach the browser.
   (`pin_digits` in users.json; one of unknown length counts as short).
 - Profiles in `/client/v1` are the signed-in user's own (the default user's at home without a token): the list,
   `profiles/select` (by `id` or `name`; another user's is 404) and, from the main profile only, `POST`, `PUT`,
-  `DELETE /client/v1/profiles[/<id>]`; a deleted profile's devices move to the main one. A profile with a PIN always
+  `DELETE /client/v1/profiles[/<id>]`; deleting a profile revokes its devices. A profile with a PIN always
   needs it, and opened with it the device's cap is lifted until the next switch or PIN change. A device on another
   profile than the main one, below its account's role, or signed in by another account (stored from before profiles)
   without the PIN, cannot change the account's PIN or devices (`_need_full_account`; an admin's device on its main

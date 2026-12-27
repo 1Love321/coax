@@ -71,13 +71,18 @@ class UsersServerTests(ApiTestCase):
         self.assertEqual((status, me["role"], me["profile_id"]), (200, "viewer", pid))
         self.assertNotIn("email", me)   # below its account's role
 
-    def test_deleted_profile_falls_to_the_owner_profile(self):
+    def test_a_device_whose_profile_is_gone_is_signed_out(self):
         token = self.login()
         pid = self.users.add_profile("Sam", "Kids")
-        self.app.devices.set_profile(self.app.devices.list()[0]["id"], pid)
-        self.users.delete_profile("Sam", pid)
-        status, me = self.ask("GET", "/me", token)
-        self.assertEqual((status, me["profile_id"]), (200, self.users.profile("Sam", None)["id"]))
+        device = self.app.devices.list()[0]["id"]
+        self.app.devices.set_profile(device, pid)
+        t = clientapi.mint(self.app.identity["key"], device, "abc")
+        self.users.delete_profile("Sam", pid)   # not through the route, so the device is still stored
+        self.assertEqual(self.ask("GET", "/me", token), (401, {"error": "this device is not signed in"}))
+        with remote():
+            self.assertEqual(self.request("GET", "/stream/abc.m3u8?t=" + t)[0], 401)
+        self.app.devices.set_profile(device, None)   # a device from before profiles is on the main one
+        self.assertEqual(self.ask("GET", "/me", token)[1]["profile_id"], self.users.profile("Sam", None)["id"])
 
     def test_home_cap_is_the_default_users_role(self):
         self.users.set_role(self.users.default()["id"], "viewer")
@@ -247,16 +252,18 @@ class ProfileRouteTests(ApiTestCase):
         for bad in ({"pin": "12"}, {"pin": 1234}, {"role": "owner"}, {"cut": [3]}, {"name": ""}):
             self.assertEqual(self.ask("PUT", path, token, bad)[0], 400, bad)
 
-    def test_deleting_a_profile_moves_its_devices_home(self):
+    def test_deleting_a_profile_signs_its_devices_out(self):
         token = self.login("Dana")
-        self.users.set_pin("Dana", "1111", self.kids)
         moved = self.login("Dana")
-        self.assertEqual(self.pick(moved, id=self.kids, pin="1111")[0], 200)
+        self.assertEqual(self.pick(moved, id=self.kids)[0], 200)
+        link = self.ask("POST", "/link/start", body={"device_name": "Den TV", "kind": "tv"})[1]
+        self.assertEqual(self.ask("POST", "/link/approve", moved, {"user_code": link["user_code"]})[0], 200)
         self.assertEqual(self.ask("DELETE", "/profiles/" + self.kids, token), (200, {}))
-        owner = self.users.profile("Dana", None)["id"]
-        self.assertEqual({d["profile"] for d in self.app.devices.list()}, {owner})
-        self.assertEqual([(v["pin"], v["top"]) for v in self.app.devices.items.values()], [(None, None)] * 2)
-        self.assertEqual(self.me(moved)["profile_id"], owner)
+        self.assertEqual(self.ask("GET", "/me", moved)[0], 401)
+        self.assertEqual(self.ask("GET", "/me", token)[0], 200)
+        # A TV approved from the deleted profile and not collected yet gets nothing.
+        self.assertEqual(self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})[1], {"status": "expired"})
+        self.assertEqual(len(self.app.devices.list()), 1)
 
     def test_me_names_user_and_profile(self):
         token = self.login("Dana")

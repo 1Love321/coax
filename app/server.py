@@ -1693,8 +1693,8 @@ class Handler(BaseHTTPRequestHandler):
         if scheme.lower() == "bearer":   # before home's trust: a viewer's device is a viewer at home too
             device = self.app.devices.lookup(token.strip())
             account = self.app.users.get(device["user"]) if device else None
-            # Unknown, revoked, or its user is gone or blocked: never a fall back to local or the cookie.
-            if account is None or account["blocked"]:
+            # Unknown, revoked, its profile deleted, or its user gone or blocked: never a fall back to local or the cookie.
+            if account is None or account["blocked"] or self._profile_gone(account, device["profile"]):
                 self.close_connection = True   # the body is left unread
                 raise ApiError(401, "this device is not signed in")
             self._set_account(account, device["profile"])
@@ -1719,9 +1719,15 @@ class Handler(BaseHTTPRequestHandler):
             self.role = account["role"]
 
     def _set_account(self, account, profile_id=None):
-        """The request is this user's, on this profile (the owner one for None or one since deleted)."""
+        """The request is this user's, on this profile (the owner one for None)."""
         self.account, self.user = account, account["name"]
         self.profile = self.app.users.profile(account["id"], profile_id)
+
+    @staticmethod
+    def _profile_gone(account, pid):
+        """True for a profile since deleted. The owner one in its place could give more, so such a device is signed out.
+        None: a device from before profiles, on the owner one."""
+        return pid is not None and all(p["id"] != pid for p in account["profiles"])
 
     def _pin_lifted(self, device):
         """True while the device's profile was opened with the PIN it has now."""
@@ -1754,6 +1760,8 @@ class Handler(BaseHTTPRequestHandler):
         if not device or not self.app.media_uses.allow(token, found[1]):
             return None
         account = self.app.users.get(device["user"])
+        if account and self._profile_gone(account, device["profile"]):
+            return None   # as a revoked device's
         if not account or account["blocked"] or not authmod.role_at_least(account["role"], "viewer"):
             self.close_connection = True
             raise ApiError(403, "This channel is not shared with you.")
@@ -2521,10 +2529,10 @@ class Handler(BaseHTTPRequestHandler):
         self._find_profile(self.account, pid)
         uid = self.account["id"]
         self._users_call(self.app.users.delete_profile, uid, pid)
-        owner = self.app.users.profile(uid, None)["id"]
         for device in self.app.devices.list(uid):
-            if device["profile"] == pid:   # clears the PIN mark and top: they were the deleted profile's
-                self.app.devices.set_profile(device["id"], owner)
+            if device["profile"] == pid:   # the main profile could give them more than they had
+                self.app.devices.revoke(device["id"])
+                self._audit("device_revoked", name=device["name"], kind=device["kind"])
         return {}
 
     def h_client_link_start(self):
@@ -2546,9 +2554,10 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_link_poll(self):
         def create(user, name, kind, cap, linked_by, pin, top, profile):
             account = self.app.users.get(user)
-            if not account or account["blocked"] or not authmod.role_at_least(self.app.users.role(user), "viewer"):
+            if not account or account["blocked"] or self._profile_gone(account, profile) \
+                    or not authmod.role_at_least(self.app.users.role(user), "viewer"):
                 return "expired"
-            opened = self.app.users.profile(user, profile)   # the owner one once that is deleted
+            opened = self.app.users.profile(user, profile)
             device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top, profile=opened["id"])
             self.user = account["name"]
             self._audit("device_added", name=name, kind=kind)
