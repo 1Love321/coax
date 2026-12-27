@@ -701,6 +701,18 @@ class SharedViewerTest(GuideApiCase):
         for path in ("/livetv/second.m3u", "/livetv/second.xml"):
             self.assertEqual(self.fetch("Dana", path)[0], 404, path)
 
+    def test_a_damaged_guide_still_answers_a_shared_viewer(self):
+        a, b, _c = self.ids
+        fd, path = tempfile.mkstemp(suffix=".xml")
+        self.addCleanup(os.remove, path)
+        with os.fdopen(fd, "w") as handle:
+            handle.write('<tv><channel id="coax-%d"/><channel id="coax-%d"/><programme channel="coax-%d"' % (a, b, a))
+        with mock.patch("app.guide.livetv.ensure", lambda *args, **kwargs: path):
+            status, xml = self.fetch("Dana", "/livetv/main.xml")
+        self.assertEqual(status, 200, xml)
+        self.assertEqual(('coax-%d"' % a in xml, 'coax-%d"' % b in xml, xml.endswith("</tv>\n")),
+                         (True, False, True))
+
     def test_an_admin_sees_what_home_sees(self):
         for path, query in (("/api/guide", {}), ("/api/guide/grid", {"start": str(self.now)}),
                             ("/api/guide/sources", {}), ("/api/guide/plex", {}), ("/livetv/main.m3u", {}),

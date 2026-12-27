@@ -3368,11 +3368,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_bytes(200, body, "application/xml; charset=utf-8", {"Cache-Control": "no-cache"})
         with handle:
             if keep is not None:
-                tv = ElementTree.parse(handle).getroot()
-                for elem in list(tv):
-                    if elem.get("id" if elem.tag == "channel" else "channel") not in keep:
-                        tv.remove(elem)
-                body = ElementTree.tostring(tv, encoding="utf-8", xml_declaration=True)
+                # Element by element, as xcapi.write_xmltv: a guide can be far bigger than what is kept of it.
+                parts = [b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">\n']
+                try:
+                    for _event, elem in ElementTree.iterparse(handle):
+                        if elem.tag not in ("channel", "programme"):
+                            continue
+                        if elem.get("id" if elem.tag == "channel" else "channel") in keep:
+                            elem.tail = "\n"
+                            parts.append(ElementTree.tostring(elem, encoding="utf-8", xml_declaration=False))
+                        elem.clear()
+                except ElementTree.ParseError:
+                    log.warning("the guide of lineup %s is damaged: sending what reads", lineup_id)
+                body = b"".join(parts) + b"</tv>\n"
                 return self._send_bytes(200, body, "application/xml; charset=utf-8", {"Cache-Control": "no-cache"})
             self._stream_socket()
             self.send_response(200)
