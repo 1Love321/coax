@@ -110,7 +110,7 @@ Channel names, providers and logos below are made up for the demo.
 - **Connection pools**: several lines (logins) per provider, each with its own max streams. A tune takes the
   first stream of the channel that has a free line, across providers.
 - **Backup streams per channel**, mixed across providers, with automatic failover in the stream engine (with
-  transcoding on) and suggested matches (same name, call sign, or provider guide ID).
+  transcoding on, or from an antenna channel) and suggested matches (same name, call sign, or provider guide ID).
 - **Tuner sharing**: a second viewer of the same channel shares the running stream and uses no extra line.
 - **Smart Standby**: switches to a backup only on real trouble, tries the least troubled backup first, blocks
   streams that keep failing for a while (never deletes them), and moves the stream that proves stable ahead of
@@ -1376,7 +1376,7 @@ with the same commands; everything coax keeps is in `data`.
    If a stream disappears from the catalog, coax remembers its last known provider group across restarts.
    Removing the stream from all channels clears that memory. A backup keeps the settings, but a fresh
    installation needs the catalog to identify groups. Streams with unknown groups follow the usual listing rules.
-5. **Channels.** The list opens on *In Channels DVR*: every lineup coax sends, game channels included, in DVR number order. Each channel row shows the channel's streams as provider pills in their saved order, with the stream that plays first marked (coax tries HDHomeRun tuners, then FastChannels, then IPTV, then saved order within a type, skipping disabled, vanished and blocked streams). For example, *Raccoon News* might show Alpha TV first, then Beta IPTV. Hover a pill to see its stream; a disabled or vanished stream is marked as such. Game channels are read-only rows that link to the Sports page. Tabs with counts hold the rest: *Event sources* for slot and team channels marked *Source only*, *Off / not sent* with the reason each channel is not sent (switched off, only on providers switched off, in no lineup, only in lineups switched off, or *Not in the TV lineup*), and read-only *Other tuners* for channels Channels DVR has from other sources. A channel in two lineups has two rows, one for each lineup, and selecting either selects the channel. A lineup split into an MPEG-TS and an HLS source is still one list of rows; each channel is checked against the source it is in. Press **+ Add channels** to open the catalog as a panel over the list, tick streams and press **Add selected**; new channels appear in the list at once. A plain click on a row (not its checkbox) opens its side panel: drag its streams into order, use *Play first*, disable or remove a stream, or open its guide, name and number, lineups, or Add backup dialogs. Saving a stream order never switches a stream that is playing. To reorder the channels themselves, pick *Coax order* in the sort menu; drag handles show only there.
+5. **Channels.** The list opens on *In Channels DVR*: every lineup coax sends, game channels included, in DVR number order. Each channel row shows the channel's streams as provider pills in their saved order, with the stream that plays first marked (coax tries HDHomeRun tuners, then FastChannels, then IPTV, then saved order within a type, skipping disabled, vanished and blocked streams; game channels keep their own order, see [Sports](#sports)). For example, *Raccoon News* might show Alpha TV first, then Beta IPTV. Hover a pill to see its stream; a disabled or vanished stream is marked as such. Game channels are read-only rows that link to the Sports page. Tabs with counts hold the rest: *Event sources* for slot and team channels marked *Source only*, *Off / not sent* with the reason each channel is not sent (switched off, only on providers switched off, in no lineup, only in lineups switched off, or *Not in the TV lineup*), and read-only *Other tuners* for channels Channels DVR has from other sources. A channel in two lineups has two rows, one for each lineup, and selecting either selects the channel. A lineup split into an MPEG-TS and an HLS source is still one list of rows; each channel is checked against the source it is in. Press **+ Add channels** to open the catalog as a panel over the list, tick streams and press **Add selected**; new channels appear in the list at once. A plain click on a row (not its checkbox) opens its side panel: drag its streams into order, use *Play first*, disable or remove a stream, or open its guide, name and number, lineups, or Add backup dialogs. Saving a stream order never switches a stream that is playing. To reorder the channels themselves, pick *Coax order* in the sort menu; drag handles show only there.
 
    **Checked against Channels DVR.** The status line under the tabs says when the page last checked Channels DVR, or that it was not checked, with the reason when Channels DVR did not answer. Nothing is marked different until a check succeeds. If a switched-on lineup is not added to Channels DVR, the header names it. If Channels DVR differs from coax (a channel missing there, or another number, name or station, or an extra channel there), the header counts the differences and offers a **Sync** button for that lineup, the same sync as on the Lineups page. Extras left by a retired part source (a split part the lineup no longer serves) count as differences but offer no Sync on their own — Sync reloads the parts the lineup serves now and cannot remove a retired source; delete that source in Channels DVR to clear it. The page changes nothing in Channels DVR by itself. A row that needs a look carries one badge, in this order: *DVR differs*, *Guide doubt*, *Stream vanished*, *No backup*, *To review*.
 
@@ -1414,8 +1414,8 @@ with the same commands; everything coax keeps is in `data`.
    Saved backups follow the **provider priority**, the order of the Providers page (move a provider with the
    up and down arrows on its card). A match from a higher provider goes ahead of the channel's streams from
    lower ones, so with an HDHomeRun first, FastChannels second and IPTV last, a local channel plays from the
-   antenna and fails over to FastChannels, then IPTV (failover from an HDHomeRun needs transcoding on, and the
-   picture stops for a few seconds while coax changes engines; see [HDHomeRun](#hdhomerun)). Streams you ordered by hand, in the side panel or the streams dialog, keep their order.
+   antenna and fails over to FastChannels, then IPTV (except in Channels DVR when the antenna is the channel's first
+   stream and Channels DVR has that tuner; see [HDHomeRun](#hdhomerun)). Streams you ordered by hand, in the side panel or the streams dialog, keep their order.
 6. **Guide.** Each channel uses one guide source, never two:
    - **Gracenote**: coax searches Channels DVR's station database and suggests the best match with a
      confidence score, stations in your *Auto-match region* first and US English feeds ahead of other
@@ -1533,9 +1533,11 @@ with the same commands; everything coax keeps is in `data`.
    collections at all while groups are on, coax changes nothing (an empty answer is not proof they are gone);
    switch those groups off to clear them. Backups include coax's record of the channels it added.
 
-   To add a source by hand instead (for example on another DVR), use *Custom Channels* with stream format
+   To add a source by hand instead, use *Custom Channels* with stream format
    **MPEG-TS**, the source URL `http://<coax-host>:7780/output/m3u/<lineup>.m3u`, and, for XMLTV guide data,
-   `http://<coax-host>:7780/output/xmltv/<lineup>.xml`. A source added by hand is not kept in sync.
+   `http://<coax-host>:7780/output/xmltv/<lineup>.xml`. A source added by hand is not kept in sync. In `/output/m3u`,
+   [antenna channels](#hdhomerun) can point at the tuner of the Channels DVR set in Settings. For another DVR or any
+   other player, use `http://<coax-host>:7780/livetv/<lineup>.m3u`, which plays everything through coax.
 
 The *Status* page shows live sessions, viewers, which line each channel holds, refresh results, and the log.
 
@@ -1552,11 +1554,13 @@ it unblocks the stream at once. *Disabled* means you turned it off.
   Switch had to stop a browser *Watch* for its line, the switch goes ahead unchecked, as before, and a stream
   whose format cannot be probed still switches (see
   [Offline placeholders and failover](#offline-placeholders-and-failover)).
+  An antenna stream is refused there on a channel that started without transcoding, because coax always converts it.
 - **Disable** turns a stream off without removing it: it stays listed (dimmed), but coax never tunes it, never
   uses it as a backup and never moves it up. Disabling the stream that is playing moves the channel to the
   next enabled stream at once (with transcoding off, when a spare line can be read, coax probes that stream
   first and stays on the disabled stream until the next tune when the switch would freeze the picture). Untick it to use the stream again. One stream of each channel always stays
-  enabled. The same checkbox is in the channel's stream editor on the *Channels* page.
+  enabled. The same checkbox is in the channel's stream editor on the *Channels* page. An antenna channel saved
+  twice (from the tuner and through Channels DVR) is one stream here, and *Disable* covers both.
 - **Drag** a stream by its grip (or focus the grip and press Alt with the up or down arrow) to change the
   channel's order. It is saved when you let go; the stream playing now keeps playing. The first enabled
   stream is the main one for the next tune, and at a failover coax tries the backups by score (below), using
@@ -1572,7 +1576,8 @@ and tends to stay that way. Disable it and coax will not use it again.
 With your Channels DVR set in Settings, the Status page also shows what Channels DVR itself is doing, not only
 the channels coax serves. *Now playing* has one card for each channel coax is streaming: the program's artwork
 and progress, then each device watching it with its own *Stop*, address and internet provider. Anything else
-Channels DVR plays (recordings, videos, other sources' channels) has a card of its own beside them. A *DVR* card beside it lists what is recording now, what is
+Channels DVR plays (recordings, videos, other sources' channels) has a card of its own beside them; several viewers
+of one channel share a card, and each viewer is counted once. A *DVR* card beside it lists what is recording now, what is
 coming up in the next 24 hours, how many tuners are in use and how much disk space is free.
 
 - **Position, pause and Stop** come from the Channels app on the device itself (port 57000). coax can only
@@ -1607,9 +1612,8 @@ saved in `data/config.json`.
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
 | Guide | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
 | General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history, the Channels DVR viewing history, the game channels' numbers and Record requests. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
-| Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
+| Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). Antenna channels that play through coax are converted even when off. See [GPU transcoding](#gpu-transcoding). |
 | General | Sports schedules | *TheSportsDB API key* (optional): adds leagues ESPN does not cover and is a fallback when ESPN is down, and describes event slots no league covers. A paid (premium) key adds every game of the day and TV listings by country. See [Sports](#sports) and [Event channels](#event-channels). |
-| Transcode | Transcode warning | With an HDHomeRun provider set up and transcoding off, the Transcode section warns that HDHomeRun channels then play straight from the tuner and never fail over — unless that provider has *Transcode on input* on. See [HDHomeRun](#hdhomerun). |
 | Transcode | Always send Dolby Digital 5.1 (640 kbps) | Transcoding only. Every channel goes out as Dolby Digital 5.1; off means AAC stereo at 192 kbps. See [Presets](#presets). |
 | Transcode | Audio language | Transcoding only. The language coax plays when a channel carries it; otherwise the provider's main track. |
 | Transcode | Quality limits for coax's apps | The most a live stream may use, one choice for Home and one for Away: no limit (the default), a picture height or a bitrate. See [Quality limits](#quality-limits). |
@@ -1634,7 +1638,7 @@ no real programs left for (a placeholder or only the channel's own name every ho
 any error it reported. After a source's address changes, its figures are the old feed's until the next guide refresh,
 and its row says so. *Standalone XMLTV sources* is on the same section.
 
-**Kodi, Jellyfin and Emby.** *For other players* in the Outputs section shows each lineup's M3U, XMLTV and HDHomeRun
+**Kodi, Jellyfin and Emby.** *For other players* in the Outputs section shows each lineup's M3U (the `/livetv` address), XMLTV and HDHomeRun
 addresses, and the Xtream Codes server address, each with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the
 same lineup you use for Channels DVR. A channel shows programs in those players when its guide is an XMLTV id, or when
 FastChannels has programs for its station.
@@ -1703,7 +1707,8 @@ often uses a different audio format (AAC on one, Dolby on the other) or frame ra
 up when a stream starts, so that change freezes the picture until you retune. With transcoding off, coax
 therefore switches to a backup on its own only while a channel has not shown any picture yet (a stream that
 is dead when you tune): no player has set anything up at that point. After the first picture it never does: wherever the table below says coax switches to the next
-stream, with transcoding off it keeps retrying the stream you tuned instead. A new tune still starts on the
+stream, with transcoding off it keeps retrying the stream you tuned instead. An antenna channel playing through coax
+is the exception: it is always converted, so it fails over with transcoding off too. A new tune still starts on the
 best stream, so a blocked or recently failed stream is skipped then. **Switch** on the Status page still works:
 coax probes the other stream's format first and stays where it is when that format differs from the stream
 playing now (another codec, resolution, frame rate or audio format): the Status page says why, and the picture
@@ -1726,13 +1731,15 @@ checked.
 | Slower than real time for 5 minutes | Switches to the next stream. On HLS that means below 0.75x while the reserve drains; on MPEG-TS, below 0.85x with the reserve nearly empty. A feed that is slow but keeps the reserve up never triggers a switch. |
 | A backup answers busy (429, 503, 509) when coax checks it | Not held against the backup (the provider may still count the stream just left); coax tries the next backup, and asks again a few seconds later if none answered. A backup that is still busy the fourth time in a row is treated as not answering. |
 | No backup on the channel | Keeps retrying the same feed until the provider comes back. |
+| Signal errors on an antenna channel coax plays | Switches to a backup that sends video. See [HDHomeRun](#hdhomerun). |
 | Sound off its picture with matching timestamps | Not detected. Use **Switch** and **Disable** on the Status page. |
 
 - **Order.** Backups are tried by [Smart Standby](#smart-standby) score, least troubled first, with the
   order the channel's streams are saved in breaking ties. A stream that failed recently, on any channel,
   is tried last, both for a new tune and for failover. That includes a stream that died while you watched with
   transcoding off: coax stays on it, but tuning the channel again starts on a backup. Among the rest, HDHomeRun
-  streams come first, then FastChannels, then IPTV, with score and saved order deciding inside each type.
+  streams come first, then FastChannels, then IPTV, with score and saved order deciding inside each type. A game
+  channel keeps its own order instead (see [Sports](#sports)).
   Disabled streams are skipped, and streams Smart Standby has blocked are tried last. A failed feed is left
   alone for 1, 2, 4, 8, then 10 minutes, so a channel whose feeds are all down waits instead of hopping between
   dead feeds.
@@ -1887,21 +1894,26 @@ Each bridge has its own tune limit. Plain FastChannels streams use no bridge slo
 
 ## HDHomeRun
 
-coax can read an HDHomeRun antenna tuner on your network directly, so your local channels come first and FastChannels or IPTV back them up.
+coax can read an HDHomeRun antenna tuner on your network, so your local channels come first and FastChannels or IPTV back them up.
 
 **Add it.** On Providers, press *Add provider*, choose *HDHomeRun* and enter the tuner's address, for example `http://192.168.1.50`. coax reads its channel list (`/lineup.json`); copy-protected (DRM) channels are left out. Every channel lands in one group, *HDHomeRun*, already selected. Move the provider to the top with the arrows on its card, so Auto-match puts its streams first.
 
-**Transcoding decides the route.**
+**Channels DVR as the tuner source.** If Channels DVR has the HDHomeRun, leave it there. With Channels DVR set in Settings, coax keeps one managed provider, *Channels DVR tuners*, with the channels of its tuners (hidden and disabled ones skipped), usable as sports sources and backups like any tuner. It follows the DVR URL; delete it to stop (it is not created again while its fixed id is gone or taken by another provider). If you also added the tuner directly, coax uses the path through Channels DVR for every channel both have, and the direct provider's card reads *Used through Channels DVR* (coax learns which tuner it is when it reads the direct provider, at the next start if it has not yet). Turn Channels DVR off and the direct path is used again. Auto-match treats the two as one stream.
 
-- **Transcoding on (recommended):** coax plays the tuner like any other provider. If the tuner is busy or loses the signal, the channel fails over to its FastChannels or IPTV backup, and the player keeps going because every feed leaves coax in the same format. The tuner sends MPEG-TS while most backups are HLS, which coax plays with its other engine, so this failover starts a new one: the picture stops for a few seconds, then the channel continues from the backup. The output clock carries over, and the HLS backup joins only as far behind live as the viewer was, so nothing already shown is replayed. The same happens the other way, from an HLS stream to an HDHomeRun backup, but there the HLS reserve is not carried over, so the viewer skips forward to the tuner's live picture.
-- **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. In passthrough coax never fails over between streams on its own once a channel is playing, because a switch from the tuner's MPEG-2 to a backup's H.264 mid-stream can freeze the player. The tuner can still play through coax: when its stream is not a channel's main stream (a tune falls back to it when the streams ahead of it are blocked or failing), or when you press *Switch* on the Status page (when the formats match).
-- **Transcode on input (per provider):** every provider can instead carry *Transcode on input* on its card. That provider's streams then play through coax's transcoder (1080p60) even with the global setting off, so an HDHomeRun's MPEG-2 is converted on input: its channels keep failover to their backups and one fixed output format, while every other stream still passes through untouched. The playlist never points at the tuner for such a provider, and the Settings warning stands down for it. No effect while the global setting is on.
+**Who plays the antenna.**
 
-**Its tuners.** An HDHomeRun has two to four tuners. coax reads the count on every refresh (`/discover.json`) and never holds more tunes on the provider than the device has tuners, so a fifth tune falls back to the next stream instead of being refused by the tuner mid-play. If Channels DVR also has the HDHomeRun as its own source, the two share the tuners without seeing each other: remove it from Channels DVR once your channels come from coax, or channels will appear twice and recordings can lose a tuner to a coax tune (and the other way round).
+- **Channels DVR plays its own tuner itself** when the antenna is the stream coax would tune first and Channels DVR has that tuner. coax tries an antenna before FastChannels and IPTV whatever order they are saved in (a game channel keeps its stored order). The playlist coax gives it points at Channels DVR's own stream address, whatever *Transcode* says. The video never passes through coax, so restarting coax does not touch it, and coax cannot fail it over to a backup.
+- **Every other player gets the channel from coax** (coax's own apps, Kodi, Plex, Xtream apps and the `/livetv` playlists, and Channels DVR when it does not have the tuner). coax converts the tuner's MPEG-2 to H.264 whatever *Transcode* says (at the preset in Settings, or `1080p60` when it is off), so it can fail over to a FastChannels or IPTV backup and keep sending the same format. A computer too slow to transcode cannot play the antenna through coax. A session that started on the antenna stays converted after it moves to a backup, so it can still fail over. With *Transcode* off, a channel that started unconverted on another provider's feed does not fail over once it has shown a picture.
+
+A failover between the tuner and an HLS backup changes coax's stream engine, so the picture stops for a few seconds. The output clock carries over. From the tuner to HLS, the backup joins only as far behind live as the viewer was, so nothing is replayed. From HLS to the tuner, the reserve is lost and the viewer skips forward to live.
+
+**Signal.** The Status card of an antenna channel shows *Signal* and *Quality* with *No errors*, or a *Signal errors* badge. Where Channels DVR plays its own tuner, the card shows what Channels DVR reports, if it reports it. Each tuner provider's card has an *Antenna signal* list: per channel, the strength and quality last read from a directly added tuner, and the lowest and average quality and share of time with errors over 7 days. The 7-day figures are collected only while coax plays the channel.
+
+**Signal errors** move a viewer who is watching through coax to another stream of the channel. coax first checks that the backup is sending video (on a free connection); if none is, the viewer stays and coax waits a minute before acting again. Low strength or quality alone never switches, and a stream you picked with *Switch* is left alone. To [Smart Standby](#smart-standby) it counts as a stream that stopped working, so the third time in 6 hours blocks the antenna for that channel.
+
+**Its tuners.** An HDHomeRun has two to four tuners. For a directly added tuner, coax reads the count on every refresh (`/discover.json`) and never holds more tunes on the provider than the device has tuners, so a fifth tune falls back to the next stream.
 
 **Its guide.** The tuner gives channel names and numbers only, no guide ids. Auto-match finds the Gracenote station by call sign (WABC-DT, for example), which works well for local stations.
-
-**Channels DVR as the tuner source.** If Channels DVR already owns the HDHomeRun, coax can read it through DVR instead of the tuner directly: with Channels DVR enabled, coax sweeps DVR `/devices` for its HDHR tuners and keeps one managed provider (*Channels DVR tuners*) pointing at the DVR. Its usable channels (hidden/disabled subchannels skipped) are sports sources and backups like any tuner, played through DVR's own `/devices/.../stream.mpg`, so the tuner stays DVR's and a coax restart never disturbs someone watching in DVR. The provider is created once and follows the DVR URL; delete it to stop (it is not recreated while the fixed id is gone or taken by another provider).
 
 ## HLS or MPEG-TS
 
@@ -2244,6 +2256,15 @@ There are two controls, and they do different things:
 New game channels group alphabetically by the league label shown in the guide, then by start time.
 Coax leaves gaps for later additions. Existing channels keep their numbers, so a new game can appear
 outside its group if no number fits between the surrounding leagues.
+
+**Which stream a game channel plays.** Your own channels whose guide lists the game (both teams, starting within
+half an hour of it) come first, lowest channel number first, then every other source as backups. A game that is on
+keeps its first stream while that stream is still matched or listed, or is an antenna. A game channel
+tunes and fails over in that order, with blocked and recently failed streams last. The guide read is Channels DVR's,
+and a channel's XMLTV listing; without Channels DVR, only XMLTV channels can come first. 4K and disabled streams
+are left out. So is a station picked only because its network has the game, when its guide shows another game or
+another show at that time: Fox can have three games at once, and your Fox station has one of them. If the first of
+these streams is an antenna that Channels DVR has, Channels DVR plays its own tuner and the game does not fail over there (see [HDHomeRun](#hdhomerun)).
 
 **What a game channel shows in the guide.** Both the title and subtitle name the teams so you can see the
 matchup in the Channels DVR grid. The game description includes the league. For boxing, MMA and other
@@ -2700,12 +2721,16 @@ Transcoding is what makes coax fully stable, because it is the only way coax can
 - **Keep one audio format,** whatever the provider does with its audio (see *Audio* under [Presets](#presets)).
 - **Refill the reserve on its own** after a long outage (see [Refilling the reserve](#refilling-the-reserve-3-slower)).
 
-Without it, coax never fails over automatically (see [Offline placeholders and failover](#offline-placeholders-and-failover)),
+Without it, coax never fails over automatically, except from an antenna channel, which is always converted (see [Offline placeholders and failover](#offline-placeholders-and-failover)),
 and a drained reserve only comes back on a retune (on MPEG-TS, also through a fresh connection's burst when the
 provider drifts behind).
 
 The costs are GPU time (or CPU time without a GPU), a little picture quality, and a few seconds more delay
 behind live.
+
+**Transcode on input** is a switch on a provider's card: that provider's streams play through the transcoder
+(`1080p60`) with the global setting off, so they keep failover and one output format. It does nothing while the
+global setting is on, and antenna tuners do not have it, because they are always converted.
 
 coax uses the first encoder that works: Intel or AMD graphics through VAAPI, then NVIDIA NVENC, then the CPU.
 The image build fails if its `ffmpeg` lacks `h264_vaapi` or `h264_nvenc`, so both are always present.

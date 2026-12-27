@@ -7,6 +7,7 @@ The data directory defaults to /data; COAX_CONFIG overrides the config path for 
 import importlib
 import logging
 import os
+import re
 import signal
 import sys
 import threading
@@ -86,6 +87,17 @@ def start_live_sync(store, dest, connector, prog_sync=None):
         return None
 
 
+def dvr_tuner_of(cfg, channel_id):
+    """The tuner channel Channels DVR plays itself for its playlist channel "coax-<id>" or "coax-game-<n>", or ""."""
+    from app import hub
+    from app.guide import output
+    m = re.fullmatch(r"coax-(game-)?(\d+)", channel_id)    # another source's ids are its own
+    if not m:
+        return ""
+    ch = hub.channel_of(cfg, **({"uuid": "game-" + m[2]} if m[1] else {"id": m[2]}))
+    return output.direct_tuner(cfg, ch) if ch else ""
+
+
 def start_dvrmon(store, data_dir):
     """Watch Channels DVR activity, recordings and tuners for the Status page and keep the viewing history. It reads
     the current config on every call, so it follows the Channels DVR URL set or cleared in Settings."""
@@ -94,7 +106,8 @@ def start_dvrmon(store, data_dir):
         mon = importlib.import_module("app.dvrmon").Monitor(
             data_dir, lambda method, path: dvr._call(store.get(), method, path, timeout=5),
             enabled=lambda: bool(((store.get().get("channels_dvr") or {}).get("url") or "").strip()),
-            source=lambda: ((store.get().get("channels_dvr") or {}).get("url") or "").strip())
+            source=lambda: ((store.get().get("channels_dvr") or {}).get("url") or "").strip(),
+            tuner_of=lambda channel_id: dvr_tuner_of(store.get(), channel_id))
         mon.start()
         return mon
     except Exception:  # noqa: BLE001 - coax works without the DVR monitor
@@ -269,6 +282,13 @@ def main(argv=None):
     app.dvr = start_dvr_sync(store, app.lineup_m3u, app.drop_dvr_devices)
     app.dvrmon = start_dvrmon(store, os.path.dirname(os.path.abspath(path)))
     try:
+        app.signals = importlib.import_module("app.tunersignal").start(
+            store, hub.playing if hub else list, hub.signal_trouble if hub else None)
+        if hub is not None:
+            hub.signals = app.signals
+    except Exception:  # noqa: BLE001 - coax streams without signal figures
+        log.exception("the tuner signal reader failed to start")
+    try:
         app.fcsync = importlib.import_module("app.fcsync").FcSync(store).register().start()
     except Exception:  # noqa: BLE001 - coax works without the FastChannels sync
         log.exception("FastChannels sync failed to start")
@@ -392,6 +412,11 @@ def main(argv=None):
                 app.dvrmon.stop()
             except Exception:  # noqa: BLE001
                 log.exception("error stopping the DVR monitor")
+        if app.signals is not None:
+            try:
+                app.signals.stop()
+            except Exception:  # noqa: BLE001
+                log.exception("error stopping the tuner signal reader")
         if hub is not None:
             for name in ("shutdown", "close", "stop"):
                 func = getattr(hub, name, None)

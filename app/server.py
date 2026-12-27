@@ -155,6 +155,16 @@ class CatalogChanged(ApiError):
         super().__init__(409, "the provider's catalog was just refreshed: try again")
 
 
+def address_toward(ip):
+    """The local address a connection to ip would leave from; "" when there is none. A UDP connect sends nothing."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect((ip, 9))
+            return probe.getsockname()[0]
+    except OSError:
+        return ""
+
+
 def lazy(module_name):
     """Import a coax module on first use. Raises ApiError 503 when it is missing or broken."""
     try:
@@ -327,6 +337,7 @@ class App:
         self._watches = None        # see watches
         self.fcsync = None          # app.fcsync.FcSync, set by main (turns FastChannels channels on and off)
         self.dvrmon = None          # app.dvrmon.Monitor, set by main (Channels DVR activity and viewing history)
+        self.signals = None         # app.tunersignal.Signals, set by main (antenna signal figures)
         self.dvr_art = collections.OrderedDict()   # image URL -> (expires, content type, bytes)
         self.dvr_art_lock = threading.Lock()
         self.health = None          # app.feedhealth.FeedHealth, set by main
@@ -3884,6 +3895,10 @@ class Handler(BaseHTTPRequestHandler):
                             "groups": len(entry["group_counts"]), "expires": _expiry(entry["catalog"].get("expires"))}
                            if entry else None)
         view["refresh"] = self.app.refresh_status().get(provider["id"])
+        if provider.get("type") in ("hdhomerun", "dvrhdhr") and self.app.signals is not None:
+            view["signal"] = self.app.signals.provider(provider)
+        if provider.get("type") == "hdhomerun":
+            view["via_dvr"] = provider["id"] in lazy("app.providers.tuners").via_dvr(self.app.store.get())
         if provider.get("type") == "fastchannels":
             fc = lazy("app.providers.fastchannels")
             view["bridges"] = fc.bridge_rows(provider)
@@ -4540,7 +4555,8 @@ class Handler(BaseHTTPRequestHandler):
             relevant = bool({"number", "enabled", "streams", "lineups"} & body.keys())
             orig_clashes, orig_sent, before_games = _sent_baseline(cfg, channel_id, target_lineups, want_sent=relevant)
             was_playable.update((str(r.get("provider")), str(r.get("stream_id")))
-                                for r in channel["streams"] if not r.get("disabled"))
+                                for r in lazy("app.providers.tuners").route(cfg, channel["streams"])
+                                if not r.get("disabled"))
             if "was_streams" in body:
                 # Compare-and-swap for a caller that read the streams it is replacing (the side panel
                 # with each edit, the Streams dialog against the list as opened): if they moved since
@@ -4587,8 +4603,8 @@ class Handler(BaseHTTPRequestHandler):
             return channel
         channel = self.app.store.update(mutate)
         if "streams" in body:
-            still_playable = {(str(r.get("provider")), str(r.get("stream_id")))
-                              for r in channel["streams"] if not r.get("disabled")}
+            route = lazy("app.providers.tuners").route(self.app.store.get(), channel["streams"])
+            still_playable = {(str(r.get("provider")), str(r.get("stream_id"))) for r in route if not r.get("disabled")}
             hub = self.app.hub
             if hub is not None and hasattr(hub, "feed_disabled"):
                 for pid, sid in sorted(was_playable - still_playable):
@@ -5088,21 +5104,28 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body_object()
         pid, sid, off = str(body.get("provider") or ""), str(body.get("stream_id") or ""), bool(body.get("disabled"))
 
+        tuners = lazy("app.providers.tuners")
+        target = [pid, sid]     # the path in use, set under the lock: health and playback know the stream by it
+
         def mutate(cfg):
             channel = find_channel(cfg, channel_id)
-            ref = next((r for r in channel["streams"] if r["provider"] == pid and r["stream_id"] == sid), None)
-            if ref is None:
+            key = tuners.keyer(cfg)
+            target[:] = key({"provider": pid, "stream_id": sid})
+            want = tuple(target)
+            refs = [r for r in channel["streams"] if key(r) == want]    # a tuner channel saved twice: both
+            if not refs:
                 raise bad_request("that stream is not on this channel")
-            if off and not any(not r.get("disabled") for r in channel["streams"] if r is not ref):
+            if off and not any(not r.get("disabled") for r in tuners.route(cfg, channel["streams"]) if key(r) != want):
                 raise bad_request("keep at least one stream of the channel enabled")
             # Disabling the main stream can split a direct-HLS lineup into a source collision
             # (the next enabled stream becomes main): refuse under the lock, flag unchanged.
             lineup_ids = {l["id"] for l in cfg["lineups"] if channel_id in l["channels"]}
             orig_clashes, _orig_sent, before_games = _sent_baseline(cfg, channel_id, lineup_ids, want_sent=False)
-            if off:
-                ref["disabled"] = True
-            else:
-                ref.pop("disabled", None)
+            for ref in refs:
+                if off:
+                    ref["disabled"] = True
+                else:
+                    ref.pop("disabled", None)
             refusal = _resulting_state_refusal(cfg, channel, orig_clashes, lambda lid: False,
                                                before_games=before_games)
             if refusal:
@@ -5119,7 +5142,7 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         if off and hub is not None and hasattr(hub, "feed_disabled"):
             try:
-                switched = hub.feed_disabled(channel_id, pid, sid)
+                switched = hub.feed_disabled(channel_id, *target)
             except Exception as exc:  # noqa: BLE001
                 log.warning("could not move playback off disabled stream %s: %s", sid, exc)
         cfg = self.app.store.get()
@@ -5286,12 +5309,49 @@ class Handler(BaseHTTPRequestHandler):
         """The Status page's Channels DVR section. Asking keeps the device and guide reads on for a while."""
         self._dvrmon("touch")
         snap = self._dvrmon("snapshot")
+        if snap and snap.get("now_playing"):
+            snap["now_playing"] = self._viewer_plays(snap["now_playing"])
         # Which plays are coax channels: Status shows those on the channel's own card.
         for p in (snap or {}).get("now_playing") or []:
             cid = viewers.channel_of(p.get("device_id"), p.get("channel")) if p.get("kind") == "live" else None
             if cid is not None:
                 p["coax_id"] = cid
         return self._named(snap)
+
+    def _viewer_plays(self, plays):
+        """Without coax's and the DVR's own connections to the DVR's stream address: nobody watches those."""
+        match = lazy("app.dvrmon").KEY_STREAM.match
+        direct = [(p, m) for p in plays if str(p.get("key")).startswith("6-stream-") and (m := match(p["key"]))]
+        if not direct:
+            return plays
+        cfg = self.app.store.get()
+        tuner = lazy("app.hdhr")
+        set_to = tuner.dvr_addresses(cfg) or set()
+        dvr = set_to | {"127.0.0.1"}   # the added loopback is never taken for the way coax reaches the DVR
+        host = urllib.parse.urlsplit(((cfg.get("server") or {}).get("base_url") or "").strip()).hostname
+        coax = {address_toward(ip) for ip in set_to} | (tuner._addresses(host) if host else set())
+        dvrs = {str(p.get("id")) for p in cfg.get("providers") or [] if p.get("type") == "dvrhdhr"}
+        hub = self.app.hub
+        drop = [p for p, m in direct if m[3] in dvr or m[3] in coax]
+        # While coax plays a tuner channel through the DVR, exactly one of that channel's connections is its own:
+        # its own address, else Docker's gateway, else one shared with the DVR, else any, so the count stays right.
+        gateways = tuner._gateways()
+        for channel in {sid for pid, sid in (hub.playing() if hub is not None else []) if str(pid) in dvrs}:
+            rows = [(p, m[3]) for p, m in direct if "%s/%s" % (m[1], m[2]) == channel]
+            if rows:
+                pick = min(rows, key=lambda row: 0 if row[1] in coax - dvr else 1 if row[1] in gateways - coax - dvr
+                           else 2 if row[1] in coax else 4 if row[1] in dvr else 3)
+                if pick[1] not in dvr or pick[1] in coax:
+                    drop.append(pick[0])
+        return [p for p in plays if p not in drop]
+
+    def _dvr_plays_itself(self, cfg, session):
+        """True for a session of a channel Channels DVR plays from its own tuner: its plays of that channel are not
+        behind this session, unless the DVR is the session's client."""
+        channel = lazy("app.hub").channel_of(cfg, id=session.get("channel_id"))    # game channels are not in config
+        if not channel or not lazy("app.guide.output").direct_url(cfg, channel):
+            return False
+        return not any(lazy("app.hdhr")._from_dvr(cfg, c.get("ip")) for c in session.get("clients") or [])
 
     def h_dvrmon_stop(self):
         """Stop a session's playback on its Channels app. The browser names the session; coax knows its address."""
@@ -5656,9 +5716,9 @@ class Handler(BaseHTTPRequestHandler):
             if mode == "order":
                 # Reorder the channel's current streams (Status card drag): flags stay as saved, streams not
                 # in the list keep their order after it, and refs no longer on the channel are ignored.
-                rank = {(r["provider"], r["stream_id"]): i for i, r in enumerate(refs)}
-                channel["streams"] = sorted(channel["streams"],
-                                            key=lambda r: rank.get((r["provider"], r["stream_id"]), len(rank)))
+                key = lazy("app.providers.tuners").keyer(cfg)    # a tuner channel saved twice moves as one
+                rank = {key(r): i for i, r in enumerate(refs)}
+                channel["streams"] = sorted(channel["streams"], key=lambda r: rank.get(key(r), len(rank)))
             else:
                 if mode == "replace":
                     channel["streams"] = []
@@ -6748,10 +6808,13 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 try:
                     found = list(call_flexible(suggest, copy.deepcopy(channel), catalogs, limit=1000) or [])
+                    tuners = lazy("app.providers.tuners")
+                    key = tuners.keyer(cfg)    # the other path to a tuner channel it has is no new stream
+                    found = tuners.unique(cfg, found, {key(r) for r in channel["streams"]})
                     fill = getattr(backups, "fill_iptv", None)
                     if fill:
                         off = {str(p["id"]) for p in cfg["providers"] if p.get("enabled", True) is False}
-                        have = [r["provider"] for r in channel["streams"]
+                        have = [r["provider"] for r in tuners.route(cfg, channel["streams"])
                                 if not r.get("disabled") and str(r["provider"]) not in off]
                         found = fill(found, cfg["providers"], channel["name"], have)
                     # FastChannels: the channel's own group, then the order of its Groups dialog. Only the sure
@@ -6897,11 +6960,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("the lineup was switched off: switch it on and match again")
             if target.get("number_lineup") != lineup["number_lineup"]:
                 raise bad_request("the lineup's TV provider changed: match again")
-            taken = {(r["provider"], r["stream_id"]) for ch in c["channels"] for r in ch["streams"]}
+            tuners = lazy("app.providers.tuners")
+            key = tuners.keyer(c)
+            taken = {key(r) for ch in c["channels"] for r in ch["streams"]}
             known = {p["id"] for p in c["providers"]}
             for f in found:
-                picks = [s for s in (f["sure"] or f["doubt"])
-                         if (s["provider"], s["stream_id"]) not in taken | gone and s["provider"] in known]
+                picks = tuners.unique(c, [s for s in (f["sure"] or f["doubt"])
+                                          if (s["provider"], s["stream_id"]) not in gone and s["provider"] in known],
+                                      taken)
                 picks = backups.fill_iptv(picks, c["providers"], f["name"]) if f["sure"] else picks[:1]     # one doubtful stream, the best still free
                 if not picks:
                     continue
@@ -6919,7 +6985,7 @@ class Handler(BaseHTTPRequestHandler):
                     channel["lineup_match"] = True   # Channels page: To review, until switched on or left as is
                 c["channels"].append(channel)
                 self._apply_lineups(c, channel["id"], [lineup_id])
-                taken.update((s["provider"], s["stream_id"]) for s in picks)
+                taken.update(key(s) for s in picks)
                 job["created" if f["sure"] else "off"] += 1
         self.app.store.update(mutate)
         job["missing"] = len(stations) - job["created"] - job["off"]
@@ -7793,7 +7859,11 @@ class Handler(BaseHTTPRequestHandler):
         # The people behind Channels DVR's connection, from its activity (browser watches have no DVR in between).
         watching = viewers.dvr_watchers(cfg, [l["id"] for l in cfg["lineups"]]) if sessions else {}
         for s in sessions:
-            if s.get("kind") != "watch" and watching.get(s.get("channel_id")):
+            if s.get("kind") == "watch":
+                continue
+            if self._dvr_plays_itself(cfg, s):
+                s["direct_play"] = True
+            elif watching.get(s.get("channel_id")):
                 s["watchers"] = [dict(w, **viewers.describe(w["ip"])) for w in watching[s["channel_id"]]]
         direct = self.app.drm.plays()
         for p in direct:
@@ -7918,7 +7988,7 @@ def fallback_stream_urls(cfg, channel):
     except (ApiError, AttributeError):
         return []
     urls = []
-    for ref in channel["streams"]:
+    for ref in lazy("app.providers.tuners").route(cfg, channel["streams"]):
         if ref.get("disabled"):
             continue
         provider = providers.get(ref["provider"])
@@ -7934,8 +8004,7 @@ def fallback_stream_urls(cfg, channel):
 def switched_off(cfg, channel, off):
     """A channel hidden because of the on/off switches: every stream is on a provider switched off, or it is only in
     lineups switched off. off is the set of provider ids switched off."""
-    refs = channel.get("streams") or []
-    if refs and all(str(r.get("provider")) in off for r in refs):
+    if lazy("app.providers.tuners").all_off(cfg, channel.get("streams"), off):
         return True
     return configmod.lineups_off(cfg, channel)
 

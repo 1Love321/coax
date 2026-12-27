@@ -120,7 +120,7 @@ function cardHtml(p) {
       <div class="provider-glyph ${p.type === "m3u" ? "m3u" : ""}">${icon(p.type === "m3u" ? "lineups" : "signal")}</div>
       <div style="flex:1;min-width:0">
         <div class="row row-wrap" style="gap:8px"><span class="provider-title">${esc(p.name)}</span>
-          <span class="badge">${typeLabel}</span><span class="badge">${esc((p.format || "hls").toUpperCase())}</span>${on ? state : `<span class="badge badge-warn"><span class="dot"></span>Off</span>`}${expires}</div>
+          <span class="badge">${typeLabel}</span>${p.via_dvr ? `<span class="badge badge-info">Used through Channels DVR</span>` : ""}<span class="badge">${esc((p.format || "hls").toUpperCase())}</span>${on ? state : `<span class="badge badge-warn"><span class="dot"></span>Off</span>`}${expires}</div>
         <div class="faint small mono ellip" style="margin-top:4px">${esc(redact(host || ""))}</div>
         ${r.state === "error" && r.error ? `<div class="small" style="color:var(--bad);margin-top:6px">${esc(r.error)}</div>` : ""}
         ${fc ? bridges.map((bridge, index) => `<div class="faint small mono ellip" style="margin-top:4px">DRM bridge ${index + 1}, ${fmtInt(Number(bridge.max_streams) || 1)} tune${Number(bridge.max_streams) === 1 ? "" : "s"}: ${esc(bridgeLabel(bridge.url))}</div>`).join("") : ""}
@@ -144,7 +144,23 @@ function cardHtml(p) {
       <div><div class="stat-label">Groups selected</div><div class="stat-value">${(p.groups || []).length}<span class="faint" style="font-size:12px"> / ${fmtInt(cat.groups ?? 0)}</span></div></div>
       <div><div class="stat-label">Catalog</div><div class="stat-value">${fmtInt(cat.streams ?? 0)}</div><div class="faint small">${cat.fetched_at ? `updated ${fmtAgo(cat.fetched_at)}` : "never refreshed"} · every ${esc(p.type === "fastchannels" && p.refresh_hours !== 0 ? 1 : p.refresh_hours ?? 24)} h</div></div>
     </div>
+    ${signalHtml(p.signal)}
   </article>`;
+}
+// What the antenna tuner reports per channel: strength and quality as last read idle, and 7 days of quality readings.
+function signalHtml(signal) {
+  const number = (sid) => sid.split("/").pop();
+  const rows = Object.entries(signal || {}).sort((a, b) => number(a[0]).localeCompare(number(b[0]), undefined, { numeric: true }));
+  if (!rows.length) return "";
+  const tuners = new Set(rows.map(([sid]) => sid.split("/")[0]));   // two tuners can carry one number
+  const line = ([sid, f]) => {
+    const now = [f.strength != null ? `Strength ${f.strength}%` : "", f.quality != null ? `Quality ${f.quality}%` : ""].filter(Boolean).join(" · ");
+    const week = [f.low != null ? `lowest ${f.low}%` : "", f.avg != null ? `average ${f.avg}%` : ""].filter(Boolean).join(", ");
+    const past = [week ? `7-day quality: ${week}` : "", f.errors_pct > 0 ? `errors ${f.errors_pct}% of the time` : ""].filter(Boolean).join(" · ");
+    return `<li><span class="num sig-ch">${esc(number(sid))}${sid.includes("/") && tuners.size > 1 ? ` <span class="faint">${esc(sid.split("/")[0])}</span>` : ""}</span><span class="sig-name ellip">${esc(f.name || "")}</span><span class="num sig-now">${esc(now)}</span><span class="faint num sig-past">${esc(past)}</span></li>`;
+  };
+  return `<details class="events provider-signal"><summary><span>Antenna signal</span><span class="faint small">${fmtInt(rows.length)} channel${rows.length === 1 ? "" : "s"}</span></summary>
+    <ol>${rows.map(line).join("")}</ol></details>`;
 }
 // The host line: scheme and host only. Path-form logins (/user/pass/…) and token-like query params never
 // reach the DOM (Dec 2026 review: the old query-only mask left M3U/Xtream path credentials in the card).
@@ -278,7 +294,7 @@ function editModal(p) {
         <button type="button" class="seg-accent" data-type="hdhomerun" aria-pressed="${d.type === "hdhomerun"}">HDHomeRun</button></div></div>
       <div class="form-grid">
         <div class="field"><label for="fName">Name</label><input class="input" id="fName" value="${esc(d.name)}" placeholder="My provider" required autofocus></div>
-        <div class="field" data-xf data-need="admin"><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${serverHint(d.type)}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span><span class="hint" data-hd>The address of your HDHomeRun tuner on your network. coax reads its channels; with transcoding off Channels DVR plays them straight from the tuner, with transcoding on coax plays them with failover to your other providers.</span></div>
+        <div class="field" data-xf data-need="admin"><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${serverHint(d.type)}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span><span class="hint" data-hd>The address of your HDHomeRun tuner on your network. coax reads its channels. Channels DVR plays its own tuner itself; every other player gets the channel from coax, converted to H.264, with failover.</span></div>
         <div class="stack" style="grid-column:1/-1" data-fc data-need="admin">
           <div class="row row-wrap"><strong>DRM bridges</strong>
             <button type="button" class="btn btn-sm" data-add-bridge>Add bridge</button></div>
@@ -291,7 +307,7 @@ function editModal(p) {
         <div class="field" data-nofc><label for="fMax">Total stream limit</label><input class="input mono" type="number" min="0" id="fMax" value="${esc(d.max_streams ?? 0)}"><span class="hint">Most streams this provider allows at once across all its lines. 0 means only the per-line limits apply.</span></div>
         <div class="field"><label for="fRefresh">Refresh every (hours)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fRefresh" type="number" min="0" max="720" value="${esc(d.refresh_hours ?? 24)}"><span class="hint">0 means refresh only when you press Refresh.</span></div>
         <div class="field full">${switchHtml("", d.auto_add, "Automatically add new streams in selected groups as disabled channels", 'id="fAuto"')}</div>
-        <div class="field full"><span data-tcinput>${switchHtml("", d.transcode_input === true, "Transcode on input", 'id="fTcInput"')}</span><span class="hint">Play this provider's streams through transcoding (1080p60) even when Settings &gt; Transcode is off, so they keep failover and a fixed output format. For an HDHomeRun (MPEG-2) with transcoding off elsewhere. No effect while the global setting is on.</span></div>
+        <div class="field full" data-tcfield><span data-tcinput>${switchHtml("", d.transcode_input === true, "Transcode on input", 'id="fTcInput"')}</span><span class="hint">Play this provider's streams through transcoding (1080p60) even when Settings &gt; Transcode is off, so they keep failover and a fixed output format. No effect while the global setting is on.</span></div>
       </div>
       <hr class="divider" style="margin:4px 0" data-lines>
       <div class="row" data-lines><div><div style="font-weight:620">Lines</div>${p?.logins_hidden ? `<div class="faint small">Only an admin sees and changes the logins and addresses.</div>` : ""}<div class="faint small" data-x>Separate logins on the same service. Each adds its own connection slots.</div><div class="faint small" data-m>Optional URL rewrite per line (regex search and replace). 0 max streams means unlimited.</div></div><span class="spacer"></span><button type="button" class="btn btn-sm" data-addline data-need="admin">${icon("plus")}Add line</button></div>
@@ -305,6 +321,8 @@ function editModal(p) {
     $$("[data-xf]", el).forEach((x) => (x.style.display = d.type === "m3u" ? "none" : ""));
     $$("[data-fc]", el).forEach((x) => (x.style.display = d.type === "fastchannels" ? "" : "none"));
     $$("[data-hd]", el).forEach((x) => (x.style.display = d.type === "hdhomerun" ? "" : "none"));
+    // an antenna (MPEG-2) is always transcoded
+    $("[data-tcfield]", el).style.display = d.type === "hdhomerun" || d.type === "dvrhdhr" ? "none" : "";
     $$("[data-nofc], [data-lines]", el).forEach((x) => (x.style.display = ADDRESS_ONLY.includes(d.type) ? "none" : ""));
     $("#fServer", el).placeholder = serverHint(d.type);
     $$("[data-m]", el).forEach((x) => (x.style.display = d.type === "m3u" ? "" : "none"));

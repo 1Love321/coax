@@ -259,13 +259,19 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **Smart Standby rules:** the user picks the streams, coax picks the order. Act only on real trouble; what
   the reserve absorbs is ignored. Block for long periods (12 h, 24 h, 3 days), never delete. Only a proven
   stream (10 clean minutes) becomes main. Move once, never rubber-band. Notifications go to the bell with Undo.
-- **Provider priority is the order of the Providers page** (Dec 9). Auto-match saves backups in that order (your own
+- **Provider priority is the order of the Providers page** (Dec 9; game channels excepted, Dec 26, 2026). A game
+  channel plays the user's own channels that list the game, lowest number first, then the other sources, and tunes and
+  fails over in that stored order. A game that is on keeps its first stream (while it is still matched or listed, or
+  is a tuner). Elsewhere Auto-match saves backups in the Providers order (your own
   order still wins), and a main stream from the channel's top-priority provider is never moved below a
   lower-priority provider's stream; only a proven stream of the same provider may take its place.
-- **HDHomeRun as a provider: transcoding decides the route** (Dec 9). Transcoding on, coax plays the tuner and fails
-  over to other providers by starting the other engine; transcoding off, the M3U points straight at the tuner and
-  there is no failover (Settings > Transcode warns). No passthrough switch from the tuner's MPEG-2 to H.264
-  mid-stream (it can freeze the player).
+- **Antenna: Channels DVR plays its own tuner; everyone else plays through coax** (Dec 26, 2026, replacing Dec 9's
+  "transcoding decides the route"). A tuner Channels DVR has, when it is the stream the hub would tune, goes to it as
+  its own address, so a coax restart should not touch it, and there is no failover there (accepted). Checked
+  live Dec 26: Channels DVR plays and records its own address from a playlist, connecting to itself for it, so its
+  activity lists one connection more than there are viewers (`dvrmon._drop_own`). Through coax the antenna is always transcoded from MPEG-2,
+  whatever Transcode says, and can fail over. Still no passthrough switch from MPEG-2 to H.264 mid-stream (it can
+  freeze the player).
 - **coax never answers the HDHomeRun search of the Channels DVR set in Settings** (Dec 9): it has coax by M3U, and a
   tuner source would list every channel twice.
 - **A renumber is fixed with a whole-guide refresh, never by removing and re-adding the source** (Dec 9). Channels
@@ -280,7 +286,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **Switching is a last resort:** stay on a slow or briefly stalled feed to keep the viewer's place; switch on a
   placeholder, a dead feed (before the reserve runs out), a stuck download, audio and video timestamps more
   than 3 s apart, or a feed that stays far below real time for minutes (HLS below 0.75x while the reserve
-  drains, TS below 0.85x with the reserve nearly empty, 5 minutes).
+  drains, TS below 0.85x with the reserve nearly empty, 5 minutes). Antenna signal errors are one more trigger
+  (Dec 26, 2026): errors only, never strength or quality, only to a backup checked to send video, and never off a
+  stream picked with Switch.
 - **Auto-match:** backups come only from the provider's selected groups (searching the whole catalog once
   matched a Polish Comedy Central), and the Gracenote region (Settings > Auto-match region) decides which
   stations are trusted. Unmatched channels stay listed ("Everything has to be matched").
@@ -411,7 +419,11 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **HDHomeRun:** discovery on UDP 65001 and SSDP UDP 1900 (Linux only, through the discovery compose files);
   TunerCount sums each provider switched on (its line limits, capped by its total stream limit), 10 when a
   provider has no limit at all (FastChannels always). As a provider: `/lineup.json`,
-  plays from `:5004/auto/v<channel>`, DRM channels left out, two to four tuners not counted by coax.
+  plays from `:5004/auto/v<channel>`, DRM channels left out; coax holds no more tunes than its `TunerCount`.
+- **Antenna signal** (the maintainer's tuner and DVR, Dec 26, 2026): one channel ran 63 to 81% signal quality with
+  100% symbol quality, so low quality is not trouble; another averaged 99% symbol quality with a moment at 0%. The
+  DVR's `signal.count` rose by 2 or 3 between reads 5 s apart, so an unchanged answer is stale. Starting thresholds,
+  never seen against real trouble: symbol under 90 three readings running, 0 twice, or recent errors 20+ twice.
 - **coax engine constants:** HLS reserve about 56 s plus a 4 s player lead; TS reserve about 20 s, lead 3 s;
   5 s head start per joining device; keepalive after 2 s (HLS) / 3 s (TS); no new video 60 s hands off (sooner
   near an empty reserve); A/V timestamp hold 3 s; refill 3% below half reserve (after 75 s HLS / 60 s TS, not
@@ -701,6 +713,24 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - an unreadable FastChannels state answers 410;
   - the owner is the account name (accounts have no id); with sign-in at home off, a request at home without a device
     token is an admin and can record, list, play and delete every recording.
+- Antenna routing, signal and game order (Dec 26, 2026): tested offline only. Not run:
+  - with a real tuner playing through coax, or against real signal trouble;
+  - a coax restart while Channels DVR plays its own tuner address (a one-channel test source played and recorded
+    60 s of it on Dec 26, signal figures included, without coax in the path; coax's own playlist was not used);
+  - whether `signal.count` keeps rising with no lock (if not, a
+    total loss gives no switch through the DVR; the frozen-engine path still applies), and its answer when all tuners
+    are busy;
+  - the GPU paths, and a player across the switch.
+- Antenna known limits:
+  - a tuner stream that answers an HTTP error before video is never charged to Smart Standby, a channel that always
+    fails that way included;
+  - a block or score is kept under the path in use, so it lapses when the path changes;
+  - a one-connection line the session itself still holds is not checked before a signal switch; a tune wanting the
+    line being checked can be refused for up to 10 s;
+  - the direct-to-DVR routing starts once the direct tuner's catalog has been read (at startup for one saved without
+    its device id);
+  - idle per-channel figures are read only from a directly added tuner; the 7-day history only while coax plays;
+  - with two sessions on a channel, a backup that dies on the ordinary stuck path waits for the retunes.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real

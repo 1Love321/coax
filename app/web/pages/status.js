@@ -110,25 +110,40 @@ async function poll() {
 }
 const kpi = (label, value, ic, sub) => `<div class="card kpi"><div class="kpi-icon">${icon(ic)}</div><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="faint small">${esc(sub)}</div></div>`;
 
+// The antenna channel a live DVR play is on, as coax names that tuner stream; "" when it is on no source.
+function tunerKey(d) { return d.kind === "live" && d.device_id && d.channel ? `${d.device_id}/${d.channel}` : ""; }
 // Each session with the Channels DVR plays of its channel (the first instance takes them: the DVR does not say which
 // of two it reads), and the plays no card takes: recordings, videos, channels coax is not serving.
 function joinPlays(sessions, dvr) {
   const left = new Set(dvr);
   const mine = sessions.map((x) => {
-    const p = x.kind === "watch" ? [] : [...left].filter((d) => d.kind === "live" && d.coax_id === x.channel_id);
+    const on = x.feeds?.find((s) => s.playing)?.stream_id || x.stream_id;   // stream_id stays at the tuned one
+    const p = [...left].filter((d) => d.coax_id != null
+      ? x.kind !== "watch" && d.kind === "live" && d.coax_id === x.channel_id
+      : tunerKey(d) !== "" && tunerKey(d) === on);
     p.forEach((d) => left.delete(d));
     return p;
   });
   return { mine, left: [...left] };
 }
+// The plays left over, those on one channel together.
+function groupPlays(left) {
+  const groups = new Map();
+  for (const d of left) {
+    const key = tunerKey(d) || d.key;
+    groups.set(key, [...(groups.get(key) || []), d]);
+  }
+  return [...groups.values()];
+}
 // Everyone watching: the rows on each channel's cards (once per channel, however many instances stream it), the
 // Channels DVR plays with a card of their own, and direct (DRM) plays.
 function countViewers(sessions, plays, dvr) {
-  const { mine, left } = joinPlays(sessions, dvr), seen = new Set();
-  return sessions.reduce((a, x, i) => {
-    if (seen.has(x.channel_id)) return a;
-    seen.add(x.channel_id);
-    return a + viewerRows(x, mine[i]).length;
+  const { mine, left } = joinPlays(sessions, dvr), channels = new Map();
+  sessions.forEach((x, i) => channels.set(x.channel_id, [...(channels.get(x.channel_id) || []), i]));
+  return [...channels.values()].reduce((a, at) => {
+    // Every instance is judged by all the channel's plays; a play or a named watcher counts once between them.
+    const joined = at.flatMap((i) => mine[i]);
+    return a + new Set(at.flatMap((i) => viewerRows(sessions[i], joined).map(({ c, d }) => d || c.name || c))).size;
   }, left.length + plays.length);
 }
 function drawSessions(sessions, direct = []) {
@@ -144,7 +159,7 @@ function drawSessions(sessions, direct = []) {
   const cards = [
     ...direct.map((x) => [`drm~${x.key}`, "play-card", drmCardInner(x)]),
     ...sessions.map((x, i) => { const key = skey(x); return [key, "", cardInner(x, key, mine[i])]; }),
-    ...left.map((x) => [`dvr~${x.key}`, "dvr-card", dvrInner(x)]),
+    ...groupPlays(left).map((g) => [`dvr~${tunerKey(g[0]) || g[0].key}`, "dvr-card", dvrInner(g)]),
   ];
   const keep = new Set();
   for (const [key, cls, inner] of cards) {
@@ -243,7 +258,8 @@ function viewerRows(x, plays) {
     return { c, d };
   });
   // Channels DVR's own connection says nothing once its plays name the people behind it.
-  const named = x.watchers?.length || !plays.length ? rows : [];
+  // A tuner play is not behind those connections, nor is any play of a channel the DVR plays itself (direct_play).
+  const named = x.direct_play || x.watchers?.length || !plays.some((d) => d.coax_id != null) ? rows : [];
   return [...named, ...[...left].map((d) => ({ c: { name: d.client, device: d.device, platform: d.platform, ip: d.ip }, d }))];
 }
 function viewerHtml({ c, d }) {
@@ -263,10 +279,13 @@ function cardInner(x, key, plays = []) {
     const state = (x.state || "live").toLowerCase();
     const d = plays[0];
     const name = x.channel || `Channel ${x.channel_id}`;
-    const via = [x.provider || x.provider_id || "", x.line || ""];
+    // FastChannels is named by the source playing (NFL, Fubo TV), not by its line. "Default" is coax's own line name.
+    const source = x.provider_type === "fastchannels" && (x.feeds || []).find((s) => s.playing)?.group;
+    const via = [x.provider || x.provider_id || "", source || (x.line !== "Default" && x.line) || ""];
+    const signal = x.signal || plays.find((p) => p.signal)?.signal;
     return `<div class="head">${d && d.art ? dvrArt(d) : logo(x.logo, x.channel)}<div style="min-width:0;flex:1"><div class="title${d ? " two" : ""}"${d ? ` data-pop="${esc(d.show || d.title || name)}"` : ""}>${esc(d ? d.show || d.title || name : name)}</div>
         ${d && epLine(d) ? `<div class="faint small ellip">${esc(epLine(d))}</div>` : ""}
-        <div class="faint small ellip">${(d ? [d.channel, name, ...via] : via).filter(Boolean).map(esc).join(" · ")}</div></div>
+        <div class="faint small ellip">${(d ? [d.channel, name === (d.show || d.title) ? "" : name, ...via] : via).filter(Boolean).map(esc).join(" · ")}</div></div>
         ${state === "live" || state === "running" ? `<span class="live-pill">LIVE</span>` : `<span class="badge badge-warn">${esc(state)}</span>`}</div>
       ${d ? progressHtml(d) : ""}
       ${spark(h, key)}
@@ -276,7 +295,7 @@ function cardInner(x, key, plays = []) {
         <div><div class="stat-label">Uptime</div><div class="stat-value">${fmtDuration(x.uptime)}</div></div>
       </div>
       ${viewers.length ? `<div class="viewer-list">${viewers.map(viewerHtml).join("")}</div>` : ""}
-      <div class="row row-wrap" style="gap:6px">${tcBadge(x)}${speedBadge(x)}${feedBadge(x)}${x.degraded ? `<span class="badge badge-warn" title="The last 10 minutes had repeated failovers or long gaps without video. coax is still recovering it on its own."><span class="dot"></span>Unsteady feed</span>` : ""}</div>
+      <div class="row row-wrap" style="gap:6px">${signalBadge(signal)}${tcBadge(x)}${speedBadge(x)}${feedBadge(x)}${x.degraded ? `<span class="badge badge-warn" title="The last 10 minutes had repeated failovers or long gaps without video. coax is still recovering it on its own."><span class="dot"></span>Unsteady feed</span>` : ""}</div>
       ${gameHtml(x)}
       ${fmtHtml(x)}
       ${feedsHtml(x)}
@@ -544,17 +563,26 @@ function progressHtml(x) {
   const bar = dur ? `<div class="meter fill" role="progressbar" aria-label="${x.kind === "live" ? "Program progress" : "Playback position"}" aria-valuemin="0" aria-valuemax="${Math.round(dur)}" aria-valuenow="${Math.round(pos)}"><span style="width:${(pos / dur * 100).toFixed(1)}%"></span></div>` : "";
   return `<div class="dvr-dyn">${bar}<span class="faint small num">${clock(pos)}${dur ? ` / ${clock(dur)}` : ""}${x.kind === "live" ? " of this program" : ""}</span></div>`;
 }
-// A play Channels DVR has that is no coax session: a recording, a video, another source's channel.
-function dvrInner(x) {
+// Antenna reception as the tuner reports it; errors are what matters, strength and quality are only figures.
+function signalBadge(s, why = "The antenna tuner reports reception errors") {
+  if (!s) return "";
+  if (s.symbol < 90 || s.recent_err >= 20) return `<span class="badge badge-warn" title="${esc(why)}"><span class="dot"></span>Signal errors</span>`;
+  return `<span class="badge" title="Reception at the antenna tuner">Signal ${esc(s.strength)}% · Quality ${esc(s.quality)}% · No errors</span>`;
+}
+// What Channels DVR plays that is no coax session: a recording, a video, another source's channel. Several viewers of
+// one channel share the card.
+function dvrInner(plays) {
+  const x = plays[0], many = plays.length > 1;
+  const signal = signalBadge(plays.find((p) => p.signal)?.signal, "Channels DVR plays this antenna channel itself, so coax cannot switch it.");
   const name = x.show || x.title || "Unknown", ep = epLine(x);
   const ch = x.channel ? `${logo(art(x.logo), x.channel_name || x.channel, "logo-sm")}<span class="ellip">${esc(x.channel)}${x.channel_name ? ` · ${esc(x.channel_name)}` : ""}</span>` : "";
-  const badges = playBadges(x), stop = dvrStopButton(x);
+  const badges = many ? signal : signal + playBadges(x), stop = many ? "" : dvrStopButton(x);
   return `<div class="head">${dvrArt(x)}
       <div style="min-width:0;flex:1"><div class="title" data-pop="${esc(name)}"${ep ? ` data-pop-sub="${esc(ep)}"` : ""}>${esc(name)}</div>
       ${ep ? `<div class="faint small ellip">${esc(ep)}</div>` : ""}${ch ? `<div class="dvr-ch faint small">${ch}</div>` : ""}</div>
       ${x.kind === "live" ? `<span class="live-pill">LIVE</span>` : `<span class="badge">${esc(KIND[x.kind] || x.kind)}</span>`}</div>
-    <div class="dvr-dev">${brandIcon(x.brand)}<b class="ellip">${esc(x.client || "Unknown device")}</b>${x.device || x.platform ? `<span class="faint small ellip">${esc([x.device, x.platform].filter(Boolean).join(" · "))}</span>` : ""}</div>
-    ${progressHtml(x)}${badges || stop ? `<div class="row row-wrap" style="gap:6px">${badges}${stop ? `<span style="margin-left:auto">${stop}</span>` : ""}</div>` : ""}`;
+    ${many ? "" : `<div class="dvr-dev">${brandIcon(x.brand)}<b class="ellip">${esc(x.client || "Unknown device")}</b>${x.device || x.platform ? `<span class="faint small ellip">${esc([x.device, x.platform].filter(Boolean).join(" · "))}</span>` : ""}</div>`}
+    ${progressHtml(x)}${many ? `<div><div class="stat-label">${plays.length} viewers</div><div class="viewer-list">${plays.map((d) => viewerHtml({ c: { name: d.client || "Unknown device", device: d.device, platform: d.platform, ip: d.ip }, d })).join("")}</div></div>` : ""}${badges || stop ? `<div class="row row-wrap" style="gap:6px">${badges}${stop ? `<span style="margin-left:auto">${stop}</span>` : ""}</div>` : ""}`;
 }
 function dvrWhen(t) {
   const d = new Date(t * 1000), time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

@@ -80,6 +80,7 @@ def resolve(ip):
 
 DVR_TTL = 10.0                # the activity is read at most this often, and only while Status is open
 DVR_MAP_TTL = 300.0           # the DVR's channel numbers for coax's sources
+DVR_MAP_RETRY = 30.0          # read again this soon for a watched number the map lacks
 DVR_FAIL = 60.0               # after a failed read the next one waits this long (a hung DVR is not polled every TTL)
 # "Watching ch7.1 from Den (Remux Running: 5s): ..." and, for an M3U source, "Watching ch4001 ESPN 2 from Den: buf=0%"
 WATCHING = re.compile(r"^Watching ch\S+.*? from .")
@@ -107,10 +108,24 @@ def dvr_watchers(cfg, lineup_ids, start=None):
     return _dvr["watchers"]
 
 
+_games = {}                     # game-<n> -> the channel id it last had
+
+
 def channel_of(device_id, number):
     """The coax channel id behind the DVR's channel `number` on source `device_id`, or None (not coax's, or not
     read yet: dvr_watchers fills the map while Status has a session)."""
-    return (_dvr["maps"].get(device_id) or {}).get(str(number))
+    return _channel_id((_dvr["maps"].get(device_id) or {}).get(str(number)))
+
+
+def _channel_id(mapped):
+    """A game channel is mapped by its number (game-<n>), which later games reuse: its channel id is read at each use."""
+    if not isinstance(mapped, str):
+        return mapped
+    from app.sports import channels as sportchannels
+    ch = sportchannels.find(uuid=mapped)
+    if ch:
+        _games[mapped] = ch["id"]
+    return _games.get(mapped)     # a game past its end is still being watched by whoever has it open
 
 
 def _dvr_start(cfg, devices):
@@ -125,9 +140,14 @@ def dvr_read(cfg, devices, call=None):
         streams = [s for s in (call("/dvr/activity") or {}).get("streams") or []
                    if (s.get("tuner") or {}).get("device_id") in devices and WATCHING.match(s.get("activity") or "")]
         if streams:
-            if time.time() - _dvr["maps_at"] >= DVR_MAP_TTL:
-                _dvr["maps"] = {d: {str(c.get("GuideNumber")): int(c["ID"][5:]) for c in call("/devices/%s/channels" % d) or []
-                                    if re.fullmatch(r"coax-\d+", str(c.get("ID") or ""))} for d in devices}
+            # A watched number the map lacks is a channel added since it was read (a game goes up during the day).
+            age = time.time() - _dvr["maps_at"]
+            if age >= DVR_MAP_TTL or age >= DVR_MAP_RETRY and any(
+                    str(s["tuner"].get("channel")) not in _dvr["maps"].get(s["tuner"]["device_id"], {}) for s in streams):
+                # Over the old map: a game gone from the DVR's list at its end can still be playing.
+                _dvr["maps"] = {d: _dvr["maps"].get(d, {}) | {str(c.get("GuideNumber")): int(m[2]) if not m[1] else "game-" + m[2]
+                                    for c in call("/devices/%s/channels" % d) or []
+                                    if (m := re.fullmatch(r"coax-(game-)?(\d+)", str(c.get("ID") or "")))} for d in devices}
                 _dvr["maps_at"] = time.time()
             found = watchers_from(streams, call("/dvr/clients/info") or [], _dvr["maps"])
     except Exception as exc:  # noqa: BLE001 - Status shows the DVR's own connection when this fails
@@ -165,7 +185,7 @@ def watchers_from(streams, clients, maps):
     out = {}
     for s in streams:
         tuner = s["tuner"]
-        cid = (maps.get(tuner.get("device_id")) or {}).get(str(tuner.get("channel")))
+        cid = _channel_id((maps.get(tuner.get("device_id")) or {}).get(str(tuner.get("channel"))))
         # The viewer follows the last " from " (a channel's name can hold one too). A client's own name can end in
         # "(2)": take the longest known client the text names there, else the text up to " (" or ": ". A player that
         # is no Channels client is an address.

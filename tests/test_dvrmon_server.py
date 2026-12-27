@@ -7,8 +7,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
 from app import auth
+from app import server as servermod
 from app import channels_dvr
 from app import dvrmon
+from app import hdhr  # noqa: F401 - loaded before ApiTestCase puts its stub providers in sys.modules
 from app import viewers
 from tests.test_dvrmon import NOW, PATHS, fixture
 from tests.test_server_api import ApiTestCase
@@ -85,6 +87,17 @@ class DvrMonitorRoutes(ApiTestCase):
         self.mon.touch()
         self.mon.poll()
 
+    def test_provider_answer_has_the_signal_figures_of_a_tuner(self):
+        self.store.update(lambda cfg: cfg.setdefault("providers", []).append(
+            {"id": "t1", "type": "hdhomerun", "name": "Antenna", "server": "http://127.0.0.1:1",
+             "lines": [{"id": "l1", "name": "Tuner", "max_streams": 0}]}))
+        self.app.signals = mock.Mock(provider=lambda pid: {"2.1": {"strength": 100, "quality": 73}})
+        status, data, _ = self.request("GET", "/api/providers/t1")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["signal"], {"2.1": {"strength": 100, "quality": 73}})
+        self.app.signals = None
+        self.assertNotIn("signal", self.request("GET", "/api/providers/t1")[1])
+
     def test_monitor_snapshot_touches(self):
         self.mon._touched = float("-inf")
         status, data, _ = self.request("GET", "/api/dvr/monitor")
@@ -101,6 +114,70 @@ class DvrMonitorRoutes(ApiTestCase):
                 mock.patch.dict(viewers._dvr, maps=maps):
             body = self.request("GET", "/api/dvr/monitor")[1]
         self.assertEqual([p.get("coax_id") for p in body["now_playing"]], [12, None])
+
+    def test_coax_and_dvr_connections_to_the_stream_address_are_not_viewers(self):
+        self.store.update(lambda cfg: (
+            cfg.setdefault("server", {}).__setitem__("base_url", "http://192.168.1.20:7780"),
+            cfg.setdefault("channels_dvr", {}).__setitem__("url", "http://192.168.1.10:8089"),
+            cfg.setdefault("providers", []).append({"id": "d1", "type": "dvrhdhr", "name": "DVR tuners",
+                                                    "server": "http://192.168.1.10:8089",
+                                                    "lines": [{"id": "l1", "name": "Tuner", "max_streams": 0}]})))
+
+        def shown(keys, playing=()):
+            plays = [{"kind": "live", "key": k} for k in keys]
+            self.app.hub = mock.Mock(playing=lambda: list(playing))
+            with mock.patch.object(self.app.dvrmon, "snapshot", return_value={"now_playing": plays}):
+                return [p["key"] for p in self.request("GET", "/api/dvr/monitor")[1]["now_playing"]]
+
+        key = "6-stream-107AD491-11.1-%s"
+        coax, dvr, other, gateway = (key % ip for ip in ("192.168.1.20", "192.168.1.10", "192.168.1.55", "172.18.0.1"))
+        app = "3-stream-107AD491-11.1-192.168.1.20"   # a Channels app, not a plain connection
+        on = [("d1", "107AD491/11.1")]
+        self.assertEqual(shown([coax, dvr, other, app]), [other, app])
+        self.assertEqual(shown([gateway], on), [])
+        self.assertEqual(shown([gateway, other], on), [other])
+        self.assertEqual(shown([coax, other], on), [other])              # coax's is already out: nothing more
+        self.assertEqual(shown([other]), [other])                        # nothing plays through coax
+        self.assertEqual(shown([other], [("d1", "107AD491/2.1")]), [other])
+        self.assertEqual(shown([other], [("x", "107AD491/11.1")]), [other])
+
+    def viewer_keys(self, keys, playing, base="http://192.168.1.20:7780", url="http://192.168.1.10:8089",
+                    toward="172.18.0.2", gateways=("172.18.0.1",)):
+        self.store.update(lambda cfg: (
+            cfg.setdefault("server", {}).__setitem__("base_url", base),
+            cfg.setdefault("channels_dvr", {}).__setitem__("url", url),
+            cfg.__setitem__("providers", [{"id": "d1", "type": "dvrhdhr", "name": "DVR tuners", "server": url,
+                                           "lines": [{"id": "l1", "name": "Tuner", "max_streams": 0}]}])))
+        self.app.hub = mock.Mock(playing=lambda: list(playing))
+        plays = [{"kind": "live", "key": "6-stream-107AD491-11.1-" + ip} for ip in keys]
+        with mock.patch.object(servermod, "address_toward", lambda ip: ip if ip == "127.0.0.1" else toward), \
+                mock.patch.object(hdhr, "_gateways", lambda: set(gateways)), \
+                mock.patch.object(self.app.dvrmon, "snapshot", return_value={"now_playing": plays}):
+            body = self.request("GET", "/api/dvr/monitor")[1]
+        return [p["key"].rsplit("-", 1)[1] for p in body["now_playing"]]
+
+    def test_which_connection_is_coaxs_does_not_depend_on_the_order(self):
+        on = [("d1", "107AD491/11.1")]
+        other, gateway, own, dvr = "192.168.1.55", "172.18.0.1", "172.18.0.2", "192.168.1.10"
+        for keys in ([other, gateway], [gateway, other]):
+            self.assertEqual(self.viewer_keys(keys, on), [other], keys)
+        for keys in ([other, own], [own, other], [gateway, own]):     # coax's container address beats a gateway
+            self.assertEqual(self.viewer_keys(keys, on), [k for k in keys if k != own], keys)
+        self.assertEqual(self.viewer_keys([own], []), [])
+        self.assertEqual(self.viewer_keys([other], on), [])           # nothing matches: one, so the count is right
+        # the DVR's own connection is left out without using up coax's one
+        for keys in ([dvr, gateway], [gateway, dvr], ["127.0.0.1", gateway]):
+            self.assertEqual(self.viewer_keys(keys, on), [], keys)
+        # loopback is the DVR's, not coax's, unless the DVR is set at loopback and the two share it
+        self.assertEqual(self.viewer_keys(["127.0.0.1", other], on), [])
+        self.assertEqual(self.viewer_keys(["127.0.0.1", other], on, url="http://127.0.0.1:8089"), [other])
+        # coax and the DVR on one address (host network): that one is coax's
+        self.assertEqual(self.viewer_keys([dvr, other], on, toward=dvr), [other])
+
+    def test_an_unresolved_base_url_is_not_reported_as_the_dvr(self):
+        with mock.patch.object(hdhr.log, "warning") as warned:
+            self.viewer_keys(["192.168.1.55"], [], base="http://coax.invalid:7780")
+        warned.assert_not_called()
 
     def test_a_real_read_joins_its_coax_play_and_names_the_viewer_the_same(self):
         maps = {"M3U-coaxmain": {"63": 12}}   # what viewers.dvr_read builds from the source's channel list

@@ -27,6 +27,8 @@ from app.channels_dvr import DvrError
 # Imported before any test puts its stub catalog in sys.modules: schedule takes atomic_write_json from the real one.
 from app.guide import schedule
 from app.guide import output as real_output
+from app.providers import catalog as real_catalog, tuners  # noqa: F401 - loaded before make_stubs hides the package
+from app import hdhr  # noqa: F401 - the same
 from app.guide.gracenote import explicit_callsign as _real_explicit_callsign
 
 STUB_NAMES = ("app.providers.catalog", "app.providers.scheduler", "app.guide.output", "app.guide.gracenote",
@@ -85,6 +87,7 @@ def make_stubs(data_dir):
     output.listed_channels = real_output.listed_channels
     output.games = real_output.games
     output.remember_tv_groups = real_output.remember_tv_groups
+    output.direct_url = real_output.direct_url
     output.m3u = lambda cfg, lineup, *a, **k: "#EXTM3U\n" + "".join(
         "#EXTINF:-1,%s\n%s/stream/%s.ts\n" % (c["name"], cfg["server"]["base_url"], c["uuid"])
         for c in cfg["channels"] if c["id"] in next(l for l in cfg["lineups"] if l["id"] == lineup)["channels"])
@@ -1102,6 +1105,26 @@ class StatusAndLog(ApiTestCase):
         self.assertEqual(clients[0]["connected"], 5)
         self.assertNotIn("host", clients[1])                  # not looked up yet: shown bare
 
+    def test_status_keeps_an_apps_own_row_on_a_channel_the_dvr_plays_itself(self):
+        cfg = {"channels_dvr": {"url": "http://192.168.1.10:8089"}, "lineups": [{"id": "main"}],
+               "providers": [{"id": "d1", "type": "dvrhdhr", "server": "http://192.168.1.10:8089"}],
+               "channels": [{"id": 1, "enabled": True, "streams": [{"provider": "d1", "stream_id": "107AD491/11.1"}]},
+                            {"id": 2, "enabled": True, "streams": [{"provider": "p1", "stream_id": "5"}]}]}
+        real = self.app.store.get()
+        self.app.store.get = lambda: dict(real, **cfg)
+        session = lambda cid, ip: {"channel_id": cid, "channel": "One", "clients": [{"ip": ip}]}
+        self.hub.status = lambda: [session(1, "192.168.1.30"), session(2, "192.168.1.31"), session(1, "192.168.1.10")]
+        den = {"name": "Den", "ip": "192.168.1.40", "device": "", "platform": ""}
+        with unittest.mock.patch.object(servermod.viewers, "dvr_watchers", return_value={1: [den], 2: [den]}), \
+                unittest.mock.patch.object(servermod.viewers, "describe", return_value={}), \
+                unittest.mock.patch.object(servermod, "line_usage", return_value=[]):
+            status, st, _ = self.request("GET", "/api/status")
+        self.assertEqual(status, 200, st)
+        app, plain, dvr = st["sessions"]
+        self.assertEqual((app.get("direct_play"), app.get("watchers")), (True, None))
+        self.assertEqual((plain.get("direct_play"), plain["watchers"]), (None, [den]))   # not a tuner: as before
+        self.assertEqual((dvr.get("direct_play"), dvr["watchers"]), (None, [den]))       # the DVR is the client
+
     def test_status_lines_and_log(self):
         self.add_provider()
         status, st, _ = self.request("GET", "/api/status")
@@ -1869,6 +1892,121 @@ class DvrLazyInitTests(ApiTestCase):
         self.assertEqual(len(made), 1, "exactly one syncer must be constructed")
         self.assertTrue(all(s is made[0] for s in results))
         self.assertIs(self.app.dvr, made[0])
+
+
+class TunerPairRoutes(ApiTestCase):
+    """Status edits arrive with the path in use (Channels DVR) and go to the refs as saved."""
+
+    DIRECT, THROUGH, IPTV = ("p1", "11.1"), ("dvr-hdhr", "107AD491/11.1"), ("p3", "a")
+
+    def setUp(self):
+        super().setUp()
+        catalog = real_catalog
+        patch = unittest.mock.patch.object(catalog, "DATA_DIR", self.dir)
+        patch.start()
+        self.addCleanup(patch.stop)
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"device_id": "107AD491", "streams": [{"stream_id": "11.1"}]})
+        catalog.atomic_write_json(catalog.cache_path("dvr-hdhr"), {"streams": [{"stream_id": "107AD491/11.1"}]})
+
+        def mutate(cfg):
+            cfg["channels_dvr"].update(url="http://dvr:8089", enabled=True)
+            for pid, kind in (("p1", "hdhomerun"), ("dvr-hdhr", "dvrhdhr"), ("p3", "xtream")):
+                cfg["providers"].append(dict(configmod.default_provider(), id=pid, name=pid, type=kind,
+                                             server="http://h", lines=[{"id": "l1", "name": "1", "max_streams": 0,
+                                                                        "username": "u", "password": "p"}]))
+            for streams in ([self.DIRECT, self.IPTV], [self.DIRECT, self.THROUGH, self.IPTV]):
+                ch = configmod.new_channel(cfg, {"name": "WNBC"})
+                ch["streams"] = [{"provider": p, "stream_id": s} for p, s in streams]
+                cfg["channels"].append(ch)
+        self.store.update(mutate)
+        self.direct_only, self.both = [c["id"] for c in self.store.get()["channels"]]
+
+    def saved(self, cid):
+        ch = next(c for c in self.store.get()["channels"] if c["id"] == cid)
+        return [((r["provider"], r["stream_id"]), bool(r.get("disabled"))) for r in ch["streams"]]
+
+    def feed(self, cid, ref, disabled):
+        return self.request("POST", "/api/channels/%d/feed" % cid,
+                            {"provider": ref[0], "stream_id": ref[1], "disabled": disabled})
+
+    def test_disable_and_enable_reach_every_saved_ref_of_the_tuner(self):
+        for cid in (self.direct_only, self.both):
+            status, data, _ = self.feed(cid, self.THROUGH, True)
+            self.assertEqual(status, 200, data)
+            self.assertEqual([off for ref, off in self.saved(cid) if ref != self.IPTV], [True] * (len(self.saved(cid)) - 1))
+            status, data, _ = self.feed(cid, self.IPTV, True)
+            self.assertEqual(status, 400, data)   # the pair was the only other stream
+            status, data, _ = self.feed(cid, self.THROUGH, False)
+            self.assertEqual(status, 200, data)
+            self.assertFalse(any(off for _ref, off in self.saved(cid)))
+
+    def test_a_drag_moves_the_saved_refs_of_the_tuner_together(self):
+        for cid in (self.direct_only, self.both):
+            before = [ref for ref, _off in self.saved(cid)]
+            status, data, _ = self.request("POST", "/api/channels/%d/streams" % cid, {
+                "mode": "order", "streams": [{"provider": p, "stream_id": s} for p, s in (self.IPTV, self.THROUGH)]})
+            self.assertEqual(status, 200, data)
+            self.assertEqual([ref for ref, _off in self.saved(cid)], [self.IPTV] + before[:-1])
+
+
+    def test_automatch_counts_the_tuner_saved_twice_as_one_feed_and_offers_no_twin(self):
+        def add(cfg):
+            for streams in ([self.DIRECT, self.THROUGH], [self.DIRECT]):
+                ch = configmod.new_channel(cfg, {"name": "WNBC"})
+                ch["streams"] = [{"provider": p, "stream_id": s} for p, s in streams]
+                cfg["channels"].append(ch)
+        self.store.update(add)
+        ids = [c["id"] for c in self.store.get()["channels"]][-2:]
+        catalogs = sys.modules["app.providers.catalog"]
+        real_catalog.atomic_write_json(catalogs.cache_path("p3"), {"streams": [{"stream_id": "a", "name": "WNBC"}]})
+        iptv = {"provider": "p3", "stream_id": "a", "name": "WNBC", "score": 1.0, "sure": True}
+        twin = {"provider": "dvr-hdhr", "stream_id": "107AD491/11.1", "name": "WNBC", "score": 1.0, "sure": True}
+        from app import backups
+        answers = {ids[0]: [iptv], ids[1]: [twin, iptv]}
+        with unittest.mock.patch.dict(sys.modules, {"app.backups": backups}), \
+                unittest.mock.patch.object(backups, "suggest", lambda ch, catalogs, **kw: answers[ch["id"]]):
+            status, result = self.automatch(ids)
+        self.assertEqual(status, 200, result)
+        for cid in ids:
+            self.assertEqual([r["provider"] for r in result[str(cid)]["backups"]], ["p3"], result[str(cid)])
+
+    def test_tv_lineup_match_offers_no_twin_of_a_tuner_a_channel_has(self):
+        def add(cfg):
+            cfg["channels"] = cfg["channels"][:0]
+            ch = configmod.new_channel(cfg, {"name": "Other"})
+            ch["streams"] = [dict(zip(("provider", "stream_id"), self.DIRECT))]
+            cfg["channels"].append(ch)
+            cfg["lineups"] = [{"id": "tv", "name": "TV", "number_lineup": "USA-X", "channels": []}]
+            for p in cfg["providers"]:
+                p["groups"] = ["G"]
+        self.store.update(add)
+        for pid, sid in (self.DIRECT, self.THROUGH, self.IPTV):
+            real_catalog.atomic_write_json(real_catalog.cache_path(pid), dict(
+                {"streams": [{"stream_id": sid, "name": "WNBC", "group": "G"}]},
+                **({"device_id": "107AD491"} if pid == "p1" else {})))
+        gracenote = sys.modules["app.guide.gracenote"]
+        gracenote.lineup_numbers = lambda *a: {"stations": {"1": "4"}}
+        gracenote.regions_of = lambda cfg: []
+        gracenote.cached_matcher = lambda regions: object()
+        gracenote.number_for = gracenote.number_by_name = lambda *a: ""
+        gracenote.lineup_stations = lambda *a: [{"number": "4", "name": "WNBC", "ids": [("1", "WNBC")]}]
+        picks = [{"provider": p, "stream_id": s, "name": "WNBC", "score": 1.0} for p, s in (self.THROUGH, self.IPTV)]
+        found = [{"name": "WNBC", "sure": picks, "doubt": [], "station_id": "1", "call_sign": "WNBC",
+                  "ids": [("1", "WNBC")], "pacific": set(), "east": "1"}]
+        from app import backups
+        with unittest.mock.patch.dict(sys.modules, {"app.backups": backups}), \
+                unittest.mock.patch.object(backups, "for_lineup", lambda *a, **kw: found):
+            status, data, _ = self.request("POST", "/api/lineups/tv/match")
+            self.assertEqual(status, 200, data)
+            for _ in range(200):
+                status, job, _ = self.request("GET", "/api/lineups/tv/match")
+                if job["state"] != "running":
+                    break
+                time.sleep(0.05)
+        self.assertEqual((job["state"], job["created"]), ("done", 1), job)
+        new = self.store.get()["channels"][-1]
+        self.assertEqual([r["provider"] for r in new["streams"]], ["p3"])
 
 
 class InEventGroupTests(unittest.TestCase):

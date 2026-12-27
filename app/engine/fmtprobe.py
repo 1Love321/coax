@@ -48,8 +48,8 @@ def summarize(streams, nbytes, dur):
     return out
 
 
-def describe(ff, data, dur):
+def describe(ff, data, dur, timeout=30):
     probe = ff[:-6] + "ffprobe" if ff.endswith("ffmpeg") else "ffprobe"
     r = subprocess.run([probe, "-v", "quiet", "-show_streams", "-of", "json", "-i", "pipe:0"], input=data,
-                       capture_output=True, timeout=30)
+                       capture_output=True, timeout=timeout)
     return summarize(json.loads(r.stdout or b"{}").get("streams") or [], len(data), dur)
