@@ -15,6 +15,7 @@ from app import auth
 from app import drmrelay
 from app import egress
 from app import renditions
+from app import report
 from app import viewers
 from app.providers import fastchannels
 from app.providers import net
@@ -99,6 +100,8 @@ class RelayTests(RelayCase):
                 ("manifest ready for", ""), ("certificate ready for", ""), ("license ready for", ""),
                 *[("license failed for", ": license: FastChannels answered HTTP 403")] * 2,
                 ("certificate failed for", ": certificate: FastChannels answered HTTP 503"))])
+        cleaned = [report.scrubber(self.store.get())(r.getMessage()) for r in logs.records]
+        self.assertEqual(["> (app)" in line and "Den" not in line for line in cleaned], [True] * len(cleaned), cleaned)   # not whose device
 
     def test_the_manifest_address_as_json(self):
         """For a page's own code, which cannot read where a redirect leads."""
