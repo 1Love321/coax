@@ -27,6 +27,7 @@ import time
 import urllib.parse
 import urllib.request
 import zoneinfo
+from xml.etree import ElementTree
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from app import access as accessmod
@@ -1777,6 +1778,38 @@ class Handler(BaseHTTPRequestHandler):
         elif game:
             self._need_channel(lazy("app.pvr").GAME_UID_BASE + int(game.group(1)))
 
+    def _shared_config(self, cfg):
+        """cfg with only the channels this request may see and the lineups it may list, for a page that reads a
+        config; cfg itself without a filter."""
+        allowed = self._allowed(cfg)
+        if allowed is None:
+            return cfg
+        listed = self._shared(cfg)[1]
+        return dict(cfg, channels=[c for c in cfg.get("channels") or [] if str(c.get("id")) in allowed],
+                    lineups=[dict(lu, channels=[c for c in lu.get("channels") or [] if str(c) in allowed])
+                             for lu in cfg.get("lineups") or [] if lu.get("id") in listed])
+
+    def _guide_keep(self):
+        """None without a filter, else whether a Guide row is this request's. A provider's stream and a Channels DVR
+        channel are no channel of coax's, so they are a manager's only; a cut channel is nobody's."""
+        allowed = self._allowed()
+        if allowed is None:
+            return None
+        manager = authmod.role_at_least(self.role, "manager")
+        return lambda row: (manager or row.kind == "coax") and (row.channel_id is None or str(row.channel_id) in allowed)
+
+    def _need_row(self, key):
+        """403 for a Guide row that is not this request's. An unknown row is left to the handler's own answer."""
+        keep = self._guide_keep()
+        row = keep and self.app.browser.row(key)
+        if row is not None and keep and not keep(row):
+            raise ApiError(403, "This channel is not shared with you.")
+
+    def _need_guide_stream(self):
+        """_need_row for the Add dialog's stream. A manager's tools name channels anyway."""
+        if not authmod.role_at_least(self.role, "manager"):
+            self._need_row("s:%s/%s" % (self.query.get("provider"), self.query.get("stream_id")))
+
     def _set_account(self, account, profile_id=None):
         """The request is this user's, on this profile (the owner one for None)."""
         self.account, self.user = account, account["name"]
@@ -3224,9 +3257,19 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
 
+    def _shared_tvg_ids(self, cfg, lineup_id):
+        """The tvg-ids of the lineup's channels that are this request's, None without a filter; 404 for a lineup
+        that is unknown or not shared."""
+        _lineup, keep = self._client_lineup(cfg, lineup_id)
+        if not self._filtered():
+            return None
+        output, pvr = lazy("app.guide.output"), lazy("app.pvr")
+        return {output.tvg_id(ch) for ch, _number, _name in output.numbered(cfg, lineup_id)
+                if keep(pvr.channel_uid(ch, output))}
+
     def h_livetv_xmltv(self, lineup_id):
         cfg = self.app.store.get()
-        find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        keep = self._shared_tvg_ids(cfg, lineup_id)   # 404 for unknown lineup
         _livetv = lazy("app.guide.livetv")
         if self.command == "HEAD":
             # M2: a HEAD must never trigger generation (ensure() generates synchronously on a cold
@@ -3248,6 +3291,13 @@ class Handler(BaseHTTPRequestHandler):
             body = b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n'
             return self._send_bytes(200, body, "application/xml; charset=utf-8", {"Cache-Control": "no-cache"})
         with handle:
+            if keep is not None:
+                tv = ElementTree.parse(handle).getroot()
+                for elem in list(tv):
+                    if elem.get("id" if elem.tag == "channel" else "channel") not in keep:
+                        tv.remove(elem)
+                body = ElementTree.tostring(tv, encoding="utf-8", xml_declaration=True)
+                return self._send_bytes(200, body, "application/xml; charset=utf-8", {"Cache-Control": "no-cache"})
             self._stream_socket()
             self.send_response(200)
             self.send_header("Content-Type", "application/xml; charset=utf-8")
@@ -3264,12 +3314,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_livetv_m3u(self, lineup_id):
         cfg = self.app.store.get()
-        find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        keep = self._shared_tvg_ids(cfg, lineup_id)   # 404 for unknown lineup
         if not (cfg["server"].get("base_url") or "").strip():
             raise ApiError(409, "Set the Base URL in coax Settings first")
         if self.command != "HEAD":   # M2: a HEAD must not trigger generation (see h_livetv_xmltv)
             lazy("app.guide.livetv").ensure(lineup_id, cfg, self.app.browser, get_cfg=self.app.store.get)
         text = self.app.lineup_m3u(cfg, lineup_id, livetv=True)
+        if keep is not None:
+            head, *entries = text.split("#EXTINF")
+            found = ((re.search(' tvg-id="([^"]*)"', entry), entry) for entry in entries)
+            text = head + "".join("#EXTINF" + entry for tvg, entry in found if tvg and tvg.group(1) in keep)
         self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
 
     def _stream_socket(self):
@@ -6440,10 +6494,10 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ the Guide page
     # The GET routes read the config, the cached catalogs and the guide indexes: no request is made, nothing changes.
     def h_guide(self):
-        return self.app.browser.info()
+        return self.app.browser.info(self._guide_keep())
 
     def h_guide_sources(self):
-        return lazy("app.guide.sources").summary(self.app.store.get())
+        return lazy("app.guide.sources").summary(self._shared_config(self.app.store.get()))
 
     def h_sports(self):
         """The Sports page's tree: sport, country, league or cup, with the index's refresh status."""
@@ -6867,7 +6921,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_guide_plex(self):
         """The Plex guide (Settings > Guide): whether it can work and which channels have a Plex station."""
-        return lazy("app.guide.plexjob").status(self.app.store.get())
+        return lazy("app.guide.plexjob").status(self._shared_config(self.app.store.get()))
 
     def _guide_filters(self):
         q = self.query
@@ -6885,7 +6939,8 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("quality must be one of %s" % ", ".join(browse.QUALITIES))
         return browse.Filters(
             source=q.get("source") or "", collection=q.get("collection") or "", groups=frozenset(groups),
-            quality=quality, **{key: q.get(key) in ("1", "true") for key in ("favorites", "all_groups")})
+            quality=quality, keep=self._guide_keep(),
+            **{key: q.get(key) in ("1", "true") for key in ("favorites", "all_groups")})
 
     def _guide_page(self):
         return (parse_int(self.query.get("offset"), "offset", 0, 0),
@@ -6922,6 +6977,7 @@ class Handler(BaseHTTPRequestHandler):
         """The Watch dialog's header and what the row can play."""
         if not self.query.get("row"):
             raise bad_request("row is required")
+        self._need_row(self.query["row"])
         info = self.app.browser.watch_info(self.query["row"])
         if info is None:
             raise not_found("this row is no longer in the guide")
@@ -6942,6 +6998,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not all(given) or ident:
                     raise bad_request("a feed is provider and stream_id, or device and number")
                 ident = dict(zip(pair, given))
+        self._need_row(row)   # before the feed: GET, HEAD and the .m3u all come through here
         target = self.app.browser.watch_target(row, feed, ident)
         if target is None:
             raise ApiError(404, "unknown row or feed", {"reason": "cannot_play"})
@@ -7088,6 +7145,7 @@ class Handler(BaseHTTPRequestHandler):
         return [l for l in cfg["lineups"] if l.get("enabled", True) is not False]
 
     def h_guide_add_options(self):
+        self._need_guide_stream()
         cfg, row = self.app.store.get(), self._guide_stream(self.query)
         _entry, fields, event, choices = self._guide_new_channel(cfg, row)
         # coax also writes an event guide for a channel without one whose stream's name is an event.
@@ -7144,6 +7202,7 @@ class Handler(BaseHTTPRequestHandler):
         return view
 
     def h_guide_backup_targets(self):
+        self._need_guide_stream()
         return {"channels": self.app.browser.backup_targets(self._guide_stream(self.query))}
 
     # ------------------------------------------------------------ guide
