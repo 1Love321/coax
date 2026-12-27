@@ -151,7 +151,9 @@ FastChannels networks have no guide data (Fubo's CBS row: 0 programs).
    AS Roma") and IPTV event slots, matched with the existing slot-name parsing (`events.parse`) and `_same_game`.
 3. **Guide programs.** Any stream whose guide shows the two teams within the window, through the guide index.
 
-**Order:** provider priority (the Providers page order; the maintainer's is FastChannels, HDHomeRun, IPTV),
+**Order** (changed Dec 27, 2026): the user's own channels whose guide lists the game, then streams confirmed by a
+dated name or a guide program, then network and package guesses; within each, provider priority (the Providers
+page order; the maintainer's is FastChannels, HDHomeRun, IPTV),
 then a channel of the game's network before an event slot, then the user's audio language (Spanish and English
 feeds of the same match).
 

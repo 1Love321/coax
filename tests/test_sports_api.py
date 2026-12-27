@@ -122,6 +122,16 @@ class SportsApiCase(SportsBase):
         names = [x["name"] for c in sport["countries"] for x in c["leagues"]]
         self.assertEqual(names, ["English FA Cup", "English Premier League"])
 
+    def test_watch_is_what_the_game_channel_starts_on(self):
+        self.seed()
+        key = self.get("/api/sports")["sports"][0]["countries"][0]["leagues"][1]["key"]
+        gid = self.get("/api/sports/league", key=key)["games"][0]["key"]
+        with mock.patch("app.sports.channels.first_streams", return_value={gid: {"provider": "p5", "stream_id": "2.1"}}):
+            league = self.get("/api/sports/league", key=key)["games"]
+            day = self.get("/api/sports/day", date=datetime.datetime.fromtimestamp(self.now + 2 * H, datetime.timezone.utc).date().isoformat(), sport=SOCCER)["leagues"]
+        shown = [g["watch"]["stream_id"] for g in league + [g for lg in day for g in lg["games"]] if g["key"] == gid]
+        self.assertEqual(shown, ["2.1", "2.1"])
+
     def test_league_games_carry_only_safe_sources(self):
         self.seed()
         key = self.get("/api/sports")["sports"][0]["countries"][0]["leagues"][1]["key"]
@@ -172,6 +182,11 @@ class SportsApiCase(SportsBase):
         self.assertEqual(pick(src("1", "US: FOX 4K"), src("2", "US: FOX HD")), "2")
         old = servermod.sports_game({**base, "sources": [src("1", "US: FOX UHD"), src("2", "Sky Ultra HD 1")]})
         self.assertIsNone(old["watch"])
+        lead = servermod.sports_game({**base, "sources": [src("1", "FOX"), src("2", "FOX 5")]},
+                                     first={"provider": src("2", "")["provider"], "stream_id": "2"})
+        self.assertEqual((lead["watch"]["stream_id"], [s["name"] for s in lead["sources"]]), ("2", ["FOX 5", "FOX"]))
+        first = servermod.sports_game({**base, "sources": [src("1", "FOX")]}, first={"provider": "p5", "stream_id": "107/2.1"})
+        self.assertEqual(first["watch"], {"row": "s:p5/107/2.1", "provider": "p5", "stream_id": "107/2.1"})
         self.assertIsNone(old["badge"])
         self.assertEqual(old["sources"], [])
         self.assertEqual(pick(src("3", "Peacock 01"), src("4", "FOX")), "3")

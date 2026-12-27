@@ -260,9 +260,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   the reserve absorbs is ignored. Block for long periods (12 h, 24 h, 3 days), never delete. Only a proven
   stream (10 clean minutes) becomes main. Move once, never rubber-band. Notifications go to the bell with Undo.
 - **Provider priority is the order of the Providers page** (Dec 9; game channels excepted, Dec 26, 2026). A game
-  channel plays the user's own channels that list the game, lowest number first, then the other sources, and tunes and
-  fails over in that stored order. A game that is on keeps its first stream (while it is still matched or listed, or
-  is a tuner). Elsewhere Auto-match saves backups in the Providers order (your own
+  channel plays the user's own channels that list the game, lowest number first, then the other sources (those
+  confirmed to have the game before network-name guesses, Dec 27, 2026; the Sports page's sources too), and tunes and fails over in that stored
+  order. A game that is on keeps its first stream (while it is still matched or listed, or is a tuner). Elsewhere Auto-match saves backups in the Providers order (your own
   order still wins), and a main stream from the channel's top-priority provider is never moved below a
   lower-priority provider's stream; only a proven stream of the same provider may take its place.
 - **Antenna: Channels DVR plays its own tuner; everyone else plays through coax** (Dec 26, 2026, replacing Dec 9's
