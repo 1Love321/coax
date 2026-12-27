@@ -1272,8 +1272,9 @@ Stream ids, URLs and credentials never reach the browser.
   No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key.
 - The log has one line for each step of a protected play (`_drm_step`: manifest, certificate, license), with the channel,
   or the id of the recording, and the viewer's address, and why one failed. A request refused before that is known (no such
-  channel or recording, a broken key request) has none. A DASH player's manifest updates are logged only when they fail.
-  What a player asks for every few seconds writes the same failure at most once a minute (`Relay.is_news`).
+  channel or recording, a broken key request) has none. What a player asks for
+  every few seconds (a DASH `manifest update`, a playlist or segment of the `stream` through WARP) is logged only when it
+  fails, the same failure at most once a minute (`Relay.is_news`).
 
 ### Recordings of protected channels (app/recordings/)
 
