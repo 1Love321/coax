@@ -33,7 +33,7 @@ import time
 from app import config as configmod
 from app.guide import events
 
-from . import common, guide
+from . import airs, common, guide
 from .match import is_uhd
 
 log = logging.getLogger("coax.sports.channels")
@@ -138,8 +138,9 @@ def with_stored(games, stored=None):
     return list(games) + missing
 
 
-def _streams(parts, config, fc_catalogs=None, candidates=None):
-    """The parts' sources once each as {provider, stream_id}, in provider priority. Skip even a lone UHD source.
+def _streams(parts, config, fc_catalogs=None, candidates=None, lead=()):
+    """The lead refs (the user's own channels', app.sports.airs) as given, then the parts' sources once each as
+    {provider, stream_id}, in provider priority. Skip even a lone UHD source.
     Such feeds are often refused to the device with an error picture that plays as good video (Fubo's
     "Unable to stream in 4K"), so no failover leaves it, and the tune's provider priority put one first. A stream
     disabled on a config channel is left out (Dec 2026 review): match excludes disabled refs when it runs, but its
@@ -162,7 +163,12 @@ def _streams(parts, config, fc_catalogs=None, candidates=None):
     # review).
     if any(s.get("name") for s in found):
         found.sort(key=lambda s: order.get(str(s.get("provider")), len(order)))
-    refs = [{"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))} for s in found]
+    refs, seen = [], set()
+    for s in [*lead, *found]:
+        k = (str(s.get("provider")), str(s.get("stream_id")))
+        if k not in seen and k not in off:
+            seen.add(k)
+            refs.append({"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))})
     # Keep matched refs for rechecking stored games even after they leave the index.
     if candidates is not None:
         candidates.extend(refs)
@@ -252,6 +258,9 @@ def _plan(config, now, health, games):
     from . import plugins
     info = plugins.enrich(config, [g for members in units.values() for g, _ in members])   # local reads only, never a request
     fc_catalogs = {}
+    airing = airs.channels(config, [g for members in units.values() for g, _ in members])
+    on = {str(p.get("id")) for p in config.get("providers") or [] if p.get("enabled", True) is not False}
+    before = {a.get("game_key"): a for a in stored.values()}
     for key, members in units.items():
         parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
         p = members[0][1]
@@ -280,7 +289,11 @@ def _plan(config, now, health, games):
         if cid is None:
             cid, next_id = next_id, next_id + 1
         candidates = []
-        streams = _streams(parts, config, fc_catalogs, candidates)
+        lead_refs = airs.first(config, list({c["id"]: c for g in parts for c in airing.get(g["key"], [])}.values()))
+        if now >= parts[0]["start"]:    # a game that is on keeps its first stream (its playlist address can depend on it)
+            kept = (before.get(game_key) or {}).get("streams") or []
+            lead_refs = [s for s in kept[:1] if str(s.get("provider")) in on] + lead_refs
+        streams = _streams(parts, config, fc_catalogs, candidates, lead_refs)
         channels[str(number)] = {
             **({"candidates": candidates} if candidates != streams else {}),
             "game_key": game_key, "channel_id": cid, "from": p["from"], "end": end, "by": p["by"], "name": _name(lead, parts),

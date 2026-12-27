@@ -1,0 +1,89 @@
+"""app.sports.airs: which of the user's own channels has a game in its guide."""
+
+import logging
+import tempfile
+import unittest
+from unittest import mock
+
+from app import channels_dvr, guide
+from app import config as configmod
+from app.guide import dvrguide, index
+from app.sports import airs
+
+NOW = 1797012000    # Fri Dec 11, 2026 18:00 UTC
+H = 3600
+GAME = {"key": "g1", "start": NOW + H, "teams": [{"name": "Washington Commanders"}, {"name": "Minnesota Vikings"}]}
+TITLE = "Washington Commanders at Minnesota Vikings"
+
+
+def channel(cid, number, streams, xmltv_id=""):
+    ch = configmod.default_channel()
+    ch.update({"id": cid, "uuid": "u-" + cid, "number": number, "name": "Ch " + cid, "enabled": True,
+               "streams": [{"provider": p, "stream_id": s} for p, s in streams]})
+    ch["guide"]["xmltv_id"] = xmltv_id
+    return ch
+
+
+def config(*channels, url="http://dvr:8089"):
+    return {"channels_dvr": {"url": url},
+            "providers": [{"id": "fc", "type": "fastchannels"}, {"id": "dvr-hdhr", "type": "dvrhdhr"}],
+            "lineups": [{"id": "l1", "channels": [c["id"] for c in channels]}], "channels": list(channels)}
+
+
+class AirsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(guide, "CACHE_DIR", tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.cfg = config(channel("1", "1215", [("fc", "a")]), channel("2", "502", [("dvr-hdhr", "107AD491/2.1")]))
+        self.coax = channels_dvr.device_id("l1") + "/coax-"
+
+    def write(self, source, *programs, program_id="EP1"):
+        """programs: (channel key, title, start)."""
+        with index.Writer(source, now=NOW, origin=dvrguide._origin(self.cfg)) as w:
+            for key, title, start in programs:
+                w.program(key, start, start + 3 * H, title, program_id=program_id)
+            w.commit()
+
+    def ids(self):
+        return {k: [c["id"] for c in chans] for k, chans in airs.channels(self.cfg, [GAME]).items()}
+
+    def test_own_channels_whose_guide_lists_the_game_lowest_number_first(self):
+        self.write("dvr", (self.coax + "1", TITLE, NOW + H), ("107AD491/2.1", TITLE, NOW + H))
+        self.assertEqual(self.ids(), {"g1": ["2", "1"]})
+
+    def test_another_game_on_the_station_does_not_count(self):
+        self.write("dvr", (self.coax + "1", "Chicago Bears at Green Bay Packers", NOW + H))
+        self.assertEqual(self.ids(), {})
+
+    def test_a_dvr_listing_without_a_program_id_does_not_count(self):
+        self.write("dvr", (self.coax + "1", TITLE, NOW + H), program_id="")
+        self.assertEqual(self.ids(), {})
+
+    def test_replay_or_other_time_does_not_count(self):
+        self.write("dvr", (self.coax + "1", TITLE, NOW + 4 * H))
+        self.assertEqual(self.ids(), {})
+
+    def test_without_a_channels_dvr_guide_the_xmltv_listing_counts(self):
+        self.cfg = config(channel("1", "1215", [("fc", "a")], xmltv_id="fox.us"), url="")
+        self.write("xmltv-fc", ("fox.us", TITLE, NOW + H), program_id="")
+        self.assertEqual(self.ids(), {"g1": ["1"]})
+
+    def test_a_channel_switched_off_or_in_no_lineup_does_not_count(self):
+        self.cfg["channels"][0]["enabled"] = False
+        self.cfg["lineups"][0]["channels"] = ["1"]
+        self.write("dvr", (self.coax + "1", TITLE, NOW + H), ("107AD491/2.1", TITLE, NOW + H))
+        self.assertEqual(self.ids(), {})
+
+    def test_a_guide_that_cannot_be_read_logs_once_and_gives_nothing(self):
+        self.write("dvr", (self.coax + "1", TITLE, NOW + H))
+        with mock.patch.object(index.Reader, "search", side_effect=OSError("disk")), \
+                self.assertLogs("coax.sports.airs", logging.ERROR) as logs:
+            self.assertEqual(self.ids(), {})
+        self.assertEqual(len(logs.records), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

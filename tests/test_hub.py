@@ -1167,6 +1167,43 @@ class RankedFailoverTest(unittest.TestCase):
         s.close()
 
 
+class GameOrderTest(unittest.TestCase):
+    def test_a_game_channel_plays_in_its_own_order(self):
+        providers = [dict(provider("p9", 0), type="fastchannels"), dict(provider("p1", 0), type="hdhomerun")]
+        feeds = [("p9", "a"), ("p9", "c"), ("p1", "b")]    # c: the playing stream's group and the worst score
+        cfg = config(providers, [dict(channel(1, feeds), game={"key": "match"}), channel(2, feeds)])
+        for ref in cfg["channels"][0]["streams"][:2]:
+            ref["group"] = "Events"
+        hub, _ = make(cfg)
+
+        class Health:
+            blocked = None
+
+            def is_blocked(self, ch, key):
+                return key == self.blocked
+
+            def rank(self, ch, key):
+                return (0, {"a": 0.0, "c": 9.0, "b": -9.0}[key[1]])   # b scores best
+        hub.health = health = Health()
+        patch = mock.patch("app.providers.stream_format", return_value="hls")    # one engine reaches both
+        patch.start()
+        self.addCleanup(patch.stop)
+        game = hub.open("uuid-1", "ip", "ua")
+        self.addCleanup(game.close)
+        self.assertEqual(game.provider_id, "p9")
+        self.assertEqual(hub.backup_urls(1), ["fake://p9/l1/a", "fake://p9/l1/c", "fake://p1/l1/b"])
+        ordinary = hub.open("uuid-2", "ip", "ua")
+        self.addCleanup(ordinary.close)
+        self.assertEqual(ordinary.provider_id, "p1")
+        self.assertEqual(hub._best_own(cfg["channels"][0], hub._providers(cfg)), ("p9", "a"))
+        health.blocked = ("p9", "a")
+        self.assertEqual(hub._best_own(cfg["channels"][0], hub._providers(cfg)), ("p9", "c"))
+        game.close()
+        again = hub.open("uuid-1", "ip", "ua")
+        self.addCleanup(again.close)
+        self.assertEqual(again.stream_id, "c")
+
+
 class TimelineTest(unittest.TestCase):
     def test_startup_keepalive_and_transcode_not_listed(self):
         h, _ = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]))

@@ -487,7 +487,7 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
         read_guide = guide and (0 <= ahead <= GUIDE_AHEAD or
                                 ((on_program or proven) and ahead < 0 and not game.get("final")
                                  and now.timestamp() < base_end(game)))
-        programs = _guide(guide, streams, game, teams) if read_guide and len(teams) == 2 else []
+        programs = _guide(guide, streams, game) if read_guide and len(teams) == 2 else []
         key = _event_key(game.get("title")) if len(teams) != 2 and game.get("timed", True) else None
         if key:
             # to its expected end even once a source says it is over, a card to its main card
@@ -644,10 +644,13 @@ def _broadcast(game, main, airings):
             return when, stop
 
 
-def _guide(guide, streams, game, teams):
-    """Programs naming both teams that start within 30 min of the game, mapped to the provider's streams by tvg-id.
+def programs_of(reader, channels, game, limit=20):
+    """Programs on these guide channels that name both of the game's teams and start within 30 min of it.
     Ask for each team's longest word or its known alias, at most four pairs. The title or subtitle must
     then give both teams."""
+    teams = _teams(game)
+    if len(teams) != 2:
+        return []
     terms = []
     for team in teams:
         words = _words(team)
@@ -660,21 +663,26 @@ def _guide(guide, streams, game, teams):
         terms.append((word, alias) if alias else (word,))
     queries = [a + " " + b for a in terms[0] for b in terms[1]]
     near = int(common.CLOCK_NEAR.total_seconds())
-    hits = []
-    for pid, reader in guide.items():
-        # The index matches prefixes, so "Man City" can return "Manchester City" a second time.
-        programs = dict.fromkeys(p for query in queries for p in reader.search(
-            query, streams.tvgs.get(pid, []), game["start"] - near, game["start"] + near, 20))
-        for prog in programs:
-            subtitle = getattr(prog, "subtitle", "") or ""
-            label = prog.title + " " + subtitle
-            if abs(prog.start - game["start"]) > near or not _live_program(label):
-                continue
-            sides = _both_women(label, _sides(prog.title) or _sides(subtitle))
-            if not sides or not _same(sides, teams):
-                continue
-            hits += [(rec, prog) for rec in _guide_streams(streams, pid, prog.channel)]
-    return hits
+    # The index matches prefixes, so "Man City" can return "Manchester City" a second time.
+    programs = dict.fromkeys(p for query in queries for p in reader.search(
+        query, channels, game["start"] - near, game["start"] + near, limit))
+    out = []
+    for prog in programs:
+        subtitle = getattr(prog, "subtitle", "") or ""
+        label = prog.title + " " + subtitle
+        if abs(prog.start - game["start"]) > near or not _live_program(label):
+            continue
+        sides = _both_women(label, _sides(prog.title) or _sides(subtitle))
+        if sides and _same(sides, teams):
+            out.append(prog)
+    return out
+
+
+def _guide(guide, streams, game):
+    """programs_of on every provider's guide, mapped to the provider's streams by tvg-id."""
+    return [(rec, prog) for pid, reader in guide.items()
+            for prog in programs_of(reader, streams.tvgs.get(pid, []), game)
+            for rec in _guide_streams(streams, pid, prog.channel)]
 
 
 def _guide_event(guide, streams, key, lo, hi, shows=None):

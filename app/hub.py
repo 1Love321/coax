@@ -296,6 +296,11 @@ def _provider_rank(provider):
     return 2
 
 
+def _stream_rank(channel_cfg, provider):
+    """_provider_rank, except that a game channel plays its streams in their stored order (sports.channels)."""
+    return 0 if channel_cfg.get("game") is not None else _provider_rank(provider)
+
+
 def _int(value, default=0):
     if isinstance(value, bool):
         return default
@@ -1859,7 +1864,7 @@ class Hub:
         cands = sorted(streams,
                        key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
-                                       _provider_rank(sp[1])))
+                                       _stream_rank(channel_cfg, sp[1])))
         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
         if session is None:
@@ -2292,7 +2297,7 @@ class Hub:
             own = mine[0]
             cands = sorted(snap, key=lambda sp: (self._blocked(channel_id, sp),
                                                  self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
-                                                 _provider_rank(sp[1])))
+                                                 _stream_rank(channel_cfg, sp[1])))
             if any(not self._blocked(channel_id, sp) for sp in cands):
                 cands = [sp for sp in cands if not self._blocked(channel_id, sp)]
             playing = (str(own.cur_key[0]), str(own.cur_key[1]))
@@ -2317,12 +2322,14 @@ class Hub:
             # streams of the playing stream's own group (same provider) go after the others, whatever their
             # score: one source's feeds tend to fail together (DAZN UK 08 and 09 dead beside a working DAZN CA).
             if self.health is not None:
-                here = grp.get(playing)
+                game = channel_cfg.get("game") is not None    # its own order also beats the group and the score
+                here = None if game else grp.get(playing)
+                rank = (lambda sp: 0) if game else (lambda sp: self._rank(channel_id, sp))
                 kin = lambda sp: bool(here and here[1]) and \
                     grp.get((str(sp[1].get("id")), str(sp[0].get("stream_id")))) == here   # noqa: E731
                 cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
                                            self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
-                                           _provider_rank(sp[1]), kin(sp), self._rank(channel_id, sp)))
+                                           _stream_rank(channel_cfg, sp[1]), kin(sp), rank(sp)))
             own_ts = str(getattr(own, "fmt", "") or "").lower() == "ts"
             for stream, provider in cands:
                 if not provider.get("enabled", True):
@@ -2723,7 +2730,7 @@ class Hub:
         ranked = sorted(self._candidates(ch, providers),     # own streams only: Switch takes no other
                         key=lambda sp: (self._blocked(ch.get("id"), sp),
                                         self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
-                                        _provider_rank(sp[1])))
+                                        _stream_rank(ch, sp[1])))
         nxt = next(((st, p) for st, p in ranked if p.get("enabled", True)
                     and (str(p.get("id")), str(st.get("stream_id"))) not in skip), None)
         return (str(nxt[1].get("id")), str(nxt[0].get("stream_id"))) if nxt else None

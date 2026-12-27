@@ -1,0 +1,95 @@
+"""Which of the user's own channels has each game in its guide, so a game channel plays those first. The matcher
+cannot prove a tuner stream, and its answer says nothing of the user's channel numbers."""
+
+import logging
+
+from app import channels_dvr
+from app.guide import airings, dvrguide, output, xmltv
+from app.providers import catalog, is_enabled
+
+from . import match
+
+log = logging.getLogger("coax.sports.airs")
+
+LIMIT = 200    # one game can be on many of the user's channels, each in two Channels DVR sources
+
+
+def channels(config, games):
+    """{game key: [channel dict]} of the listed channels whose guide has the game, lowest number first. The Channels
+    DVR guide first, else the channel's XMLTV listing. Never raises: a guide that cannot be read gives {}."""
+    try:
+        return _channels(config, games)
+    except Exception:  # noqa: BLE001 - the games keep their matched streams
+        log.exception("own channels of the games not read from the guide")
+        return {}
+
+
+def _channels(config, games):
+    own = [ch for ch in config.get("channels") or []
+           if ch.get("enabled", True) and not output.source_only(config, ch)]
+    if not own or not games:
+        return {}
+    providers = {str(p.get("id")): p for p in config.get("providers") or []}
+    sources = [channels_dvr.device_id(line.get("id"), part)
+               for line in config.get("lineups") or [] for part in ("ts", "hls")]
+    dvr_keys, xmltv_keys = {}, {}    # guide channel key -> channel ids; provider id -> the same
+    for ch in own:
+        cid = str(ch.get("id"))
+        keys = ["%s/coax-%s" % (device, cid) for device in sources]
+        keys += [str(s.get("stream_id")) for s in ch.get("streams") or []    # a dvrhdhr stream id is its guide key
+                 if not s.get("disabled") and (providers.get(str(s.get("provider"))) or {}).get("type") == "dvrhdhr"]
+        for key in keys:
+            dvr_keys.setdefault(key, set()).add(cid)
+        xid = ((ch.get("guide") or {}).get("xmltv_id") or "").strip()
+        pid = xmltv._channel_provider(ch)
+        if xid and pid:
+            xmltv_keys.setdefault(pid, {}).setdefault(xid, set()).add(cid)
+
+    found = {}    # game key -> channel ids
+    for source, keys, need_id in [(dvrguide.SOURCE, dvr_keys, True)] + [("xmltv-%s" % p, k, False) for p, k in xmltv_keys.items()]:
+        reader = airings._open(config, source)
+        if reader is None:
+            continue
+        with reader:
+            for game in games:
+                for prog in match.programs_of(reader, list(keys), game, LIMIT):
+                    if prog.program_id or not need_id:
+                        found.setdefault(game["key"], set()).update(keys[prog.channel])
+                if reader.damaged:
+                    raise OSError("guide %s is damaged" % source)
+    if not found:
+        return {}    # numbering can ask Channels DVR for a TV lineup: only when something matched
+
+    numbers = {}    # channel id -> (lowest number over the lineups, channel)
+    for line in config.get("lineups") or []:
+        for ch, number, _name in output.numbered(config, line.get("id")):
+            if output.is_game(ch):
+                continue
+            try:
+                num = float(number)
+            except ValueError:
+                continue    # "" or not a number
+            cid = str(ch.get("id"))
+            if cid not in numbers or num < numbers[cid][0]:
+                numbers[cid] = (num, ch)
+    out = {}
+    for key, cids in found.items():
+        hits = sorted((numbers[c] for c in cids if c in numbers), key=lambda hit: (hit[0], str(hit[1].get("id"))))
+        if hits:
+            out[key] = [ch for _num, ch in hits]
+    return out
+
+
+def first(config, chans):
+    """[stream ref] of these channels, in their order: the enabled non-UHD streams of providers switched on."""
+    on = {str(p.get("id")) for p in config.get("providers") or [] if is_enabled(p)}
+    refs = []
+    for ch in chans:
+        for s in ch.get("streams") or []:
+            pid, sid = str(s.get("provider")), s.get("stream_id")
+            if s.get("disabled") or pid not in on or sid in (None, ""):
+                continue
+            # a config ref may have no name or group: the catalog's say too
+            if not (match.is_uhd(s) or match.is_uhd(catalog.find_stream(pid, sid) or {})):
+                refs.append({"provider": s.get("provider"), "stream_id": str(sid)})
+    return refs
