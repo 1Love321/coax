@@ -1,5 +1,6 @@
 """Lineup output for Channels DVR: the M3U playlist and the cached XMLTV file path."""
 
+import copy
 import json
 import logging
 import math
@@ -86,6 +87,32 @@ def ordered_ids(lineup, channels):
         position = {cid: i for i, cid in enumerate(channels)}
         ids.sort(key=lambda cid: position.get(str(cid), 1 << 30))
     return ids
+
+
+def with_provider_numbers(config):
+    """A deep copy with each channel's provider number as _pnum, which ordered_ids sorts a provider-sorted lineup
+    by, for callers without the server: App.provider_num's rule (the number_stream ref else the first stream, its
+    catalog stream's "num"), from the same catalog cache files."""
+    from app.providers import catalog
+    config = copy.deepcopy(config)
+    by_provider = {}
+    for ch in config.get("channels") or []:
+        ref = ch.get("number_stream") or (ch.get("streams") or [None])[0]
+        num = ""
+        if ref:
+            pid = ref.get("provider")
+            if pid not in by_provider:
+                try:
+                    entry = catalog.load(pid)
+                except Exception:  # noqa: BLE001 - no catalog: "" like App.provider_num on a miss
+                    log.exception("catalog of %s unreadable for provider numbers", pid)
+                    entry = None
+                by_provider[pid] = {str(s.get("stream_id")): s
+                                    for s in (entry or {}).get("streams") or [] if isinstance(s, dict)}
+            stream = by_provider[pid].get(ref.get("stream_id"))
+            num = str((stream or {}).get("num") or "")
+        ch["_pnum"] = num
+    return config
 
 
 def off_providers(config):

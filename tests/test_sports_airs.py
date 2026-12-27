@@ -58,6 +58,19 @@ class AirsTest(unittest.TestCase):
         self.write("dvr", (self.coax + "1", TITLE, NOW + H), ("107AD491/2.1", TITLE, NOW + H))
         self.assertEqual(self.ids(), {"g1": ["2", "1"]})
 
+    def test_a_provider_sorted_lineup_numbers_as_its_playlist_does(self):
+        data = tempfile.TemporaryDirectory()
+        self.addCleanup(data.cleanup)
+        patch = mock.patch.object(catalog, "DATA_DIR", data.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for pid, sid, num in (("fc", "a", 20), ("dvr-hdhr", "107AD491/2.1", 10)):
+            catalog.atomic_write_json(catalog.cache_path(pid), {"streams": [{"stream_id": sid, "num": num}]})
+        self.cfg["lineups"][0].update(sort="provider", start_number=100)
+        self.write("dvr", (self.coax + "1", TITLE, NOW + H), ("107AD491/2.1", TITLE, NOW + H))
+        self.assertEqual(self.ids(), {"g1": ["2", "1"]})
+        self.assertNotIn("_pnum", self.cfg["channels"][0])
+
     def test_a_channel_saved_with_the_tuner_is_found_by_the_dvr_guide_key(self):
         data = tempfile.TemporaryDirectory()
         self.addCleanup(data.cleanup)
@@ -96,7 +109,7 @@ class AirsTest(unittest.TestCase):
         self.assertEqual({k: [c["id"] for c in v] for k, v in out.items()}, {"g1": ["2"], "g2": ["2"]})
         self.assertEqual(airs._failing, {"xmltv-fc"})
         os.remove(index.path("xmltv-fc"))
-        self.ids()
+        self.ids()      # only for its side effect: a missing source ends its streak
         self.assertEqual(airs._failing, set())
 
     def test_replay_or_other_time_does_not_count(self):

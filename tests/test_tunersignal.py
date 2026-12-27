@@ -168,7 +168,7 @@ class Poll(Base):
         self.playing = [("dvr", DEV + "/11.1")]
         self.streams = [stream(recent=25)]
         self.poll(0)
-        streams, self.streams = self.streams, None
+        self.streams = None
         for _ in range(60):   # 300 s of a silent DVR
             self.now += 5
             self.poll(0)

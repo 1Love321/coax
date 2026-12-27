@@ -53,7 +53,7 @@ def _channels(config, games):
         try:
             reader = airings._open(config, source)
             hits = {}    # merged only once the whole source was read: a damaged one gives nothing
-            if reader is not None:
+            if reader is not None:    # None: missing or damaged at open, which ends a failure streak
                 with reader:
                     for game in games:
                         for prog in match.programs_of(reader, list(keys), game, LIMIT):
@@ -72,8 +72,12 @@ def _channels(config, games):
         return {}    # numbering can ask Channels DVR for a TV lineup: only when something matched
 
     numbers = {}    # channel id -> (lowest number over the lineups, channel)
+    provided = None
     for line in config.get("lineups") or []:
-        for ch, number, _name in output.numbered(config, line.get("id")):
+        cfg = config
+        if line.get("sort") == "provider":    # the numbers its playlist shows
+            provided = cfg = provided or output.with_provider_numbers(config)
+        for ch, number, _name in output.numbered(cfg, line.get("id")):
             if output.is_game(ch):
                 continue
             try:
