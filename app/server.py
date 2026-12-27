@@ -1718,6 +1718,65 @@ class Handler(BaseHTTPRequestHandler):
             self._set_account(account)
             self.role = account["role"]
 
+    # -- what the request's user may list and play (app/access.py). A request without an account, at home, has no filter.
+
+    def _filtered(self):
+        return self.account is not None and not accessmod.unfiltered(self.account, self.profile)
+
+    def _shared(self, cfg):
+        """(config channel ids, ids of the lineups to list, ids of those with their game channels), or None for no
+        filter. A source-only slot or team channel is shared with nobody who is filtered."""
+        if not self._filtered():
+            return None
+        output = lazy("app.guide.output")
+        hidden = {str(c.get("id")) for c in cfg.get("channels") or [] if output.source_only(cfg, c)}
+        view = dict(cfg, channels=[c for c in cfg.get("channels") or [] if str(c.get("id")) not in hidden],
+                    lineups=[dict(lu, channels=[c for c in lu.get("channels") or [] if str(c) not in hidden])
+                             for lu in cfg.get("lineups") or []])
+        games = {lu.get("id") for lu in cfg.get("lineups") or []
+                 if accessmod.games_shared(self.account, self.profile, lu.get("id")) and output.games(cfg, lu)}
+        return (accessmod.channels(view, self.account, self.profile),
+                accessmod.lineup_ids(view, self.account, self.profile) | games, games)
+
+    def _allowed(self, cfg=None):
+        """The channel uids (pvr.channel_uid, as str) this request may list and play, or None for no filter."""
+        cfg = cfg or self.app.store.get()
+        shared = self._shared(cfg)
+        if shared is None:
+            return None
+        channels, _listed, games = shared
+        output, pvr = lazy("app.guide.output"), lazy("app.pvr")
+        return channels | {str(pvr.channel_uid(ch, output)) for lu in cfg.get("lineups") or [] if lu.get("id") in games
+                           for ch, _number, _name in output.games(cfg, lu)}
+
+    def _need_channel(self, channel_id):
+        """403 unless this request may play the channel with this uid (a config channel's id, a game channel's
+        reserved one). Only that channel is looked at: a player asks this for every segment."""
+        if not self._filtered():
+            return
+        cfg, output, uid = self.app.store.get(), lazy("app.guide.output"), int(channel_id)
+        if uid > lazy("app.pvr").GAME_UID_BASE:   # any game channel: its lineups decide, as output.games does
+            ok = any(accessmod.games_shared(self.account, self.profile, lu.get("id")) and output.carries_games(lu)
+                     and not output.lineup_direct_hls(cfg, lu.get("id")) for lu in cfg.get("lineups") or [])
+        else:
+            ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(uid)), None)
+            ok = ch is not None and accessmod.may_play(cfg, self.account, self.profile, uid) \
+                and not output.source_only(cfg, ch)
+        if not ok:
+            self.close_connection = True   # a body may be left unread
+            raise ApiError(403, "This channel is not shared with you.")
+
+    def _need_stream(self, uuid):
+        """_need_channel for a /stream/ address. An unknown uuid is left to the handler's own answer."""
+        if not self._filtered():
+            return
+        ch = next((c for c in self.app.store.get().get("channels") or [] if str(c.get("uuid")) == uuid), None)
+        game = re.fullmatch(r"game-([0-9]{1,9})", uuid)
+        if ch is not None:
+            self._need_channel(ch["id"])
+        elif game:
+            self._need_channel(lazy("app.pvr").GAME_UID_BASE + int(game.group(1)))
+
     def _set_account(self, account, profile_id=None):
         """The request is this user's, on this profile (the owner one for None)."""
         self.account, self.user = account, account["name"]
@@ -1889,6 +1948,9 @@ class Handler(BaseHTTPRequestHandler):
             pass
         try:
             self._identify()
+            stream = re.fullmatch(MEDIA_PATH, path)
+            if stream:   # every signed-in play, by token, cookie or t=; without an account nothing is held back
+                self._need_stream(stream.group(1))
             # The prefix is checked on the path as the file server will read it, so "/brand/../x" is not open.
             is_open = path in OPEN_PATHS or (path.startswith(OPEN_PREFIXES) and posixpath.normpath(
                 urllib.parse.unquote(path)).startswith(OPEN_PREFIXES))
@@ -2568,7 +2630,21 @@ class Handler(BaseHTTPRequestHandler):
         return {"status": answer} if isinstance(answer, str) else answer
 
     def h_client_lineups(self):
-        return lazy("app.pvr").lineups(self.app.store.get())
+        cfg = self.app.store.get()
+        rows, shared = lazy("app.pvr").lineups(cfg), self._shared(cfg)
+        return rows if shared is None else [row for row in rows if row["id"] in shared[1]]
+
+    def _client_lineup(self, cfg, lineup_id):
+        """(the lineup, what keeps a row by its channel uid). One that is not shared is as unknown as a missing one."""
+        lineup = find_lineup(cfg, lineup_id)
+        shared = self._shared(cfg)
+        if shared is None:
+            return lineup, lambda uid: True
+        channels, listed, games = shared
+        if lineup_id not in listed:
+            raise not_found("unknown lineup %s" % lineup_id)
+        base = lazy("app.pvr").GAME_UID_BASE
+        return lineup, lambda uid: lineup_id in games if uid > base else str(uid) in channels
 
     def _catalog_stream(self, provider_id, stream_id):
         """One catalog stream for app.pvr, from the on-disk catalogs (via CatalogCache): no catalog or a broken one
@@ -2582,7 +2658,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_channels(self, lineup_id):
         cfg = self.app.store.get()
-        lineup = find_lineup(cfg, lineup_id)   # 404 before the 409 of a missing address
+        lineup, keep = self._client_lineup(cfg, lineup_id)   # 404 before the 409 of a missing address
         base = self._xc_base()
         if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
             cfg = self.app.with_provider_numbers(cfg)
@@ -2591,13 +2667,14 @@ class Handler(BaseHTTPRequestHandler):
         served = hub.channel_hls_direct if hub and any(lu.get("direct_hls") for lu in cfg["lineups"]) else None
         if self.app.limit_of(*self._viewer()):
             served = None      # only MPEG-TS can be held to a limit: an app that knows nothing of limits gets it too
-        return self._named(lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
-                                                    output=lazy("app.guide.output"), hls_served=served,
-                                                    warp=self._warp() is not None))
+        rows = lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
+                                        output=lazy("app.guide.output"), hls_served=served,
+                                        warp=self._warp() is not None)
+        return self._named([row for row in rows if keep(row["uid"])])
 
     def h_client_epg(self, lineup_id):
         cfg = self.app.store.get()
-        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        lineup, keep = self._client_lineup(cfg, lineup_id)   # 404 for unknown lineup
         now = int(time.time())
         start = parse_int(self.query.get("start"), "start", default=now - 3 * 3600)
         end = parse_int(self.query.get("end"), "end", default=start + 3 * 86400)
@@ -2614,8 +2691,9 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("unknown lineup %s" % lineup_id)
         if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
             cfg = self.app.with_provider_numbers(cfg)
-        return lazy("app.pvr").epg(cfg, lineup_id, programmes or {}, only_uid=only_uid,
-                                   output=lazy("app.guide.output"), start=start, end=end)
+        rows = lazy("app.pvr").epg(cfg, lineup_id, programmes or {}, only_uid=only_uid,
+                                    output=lazy("app.guide.output"), start=start, end=end)
+        return [row for row in rows if keep(row["channel_uid"])]
 
     def h_client_media_token(self, uid):
         """A t= for the channel's own addresses, HLS or MPEG-TS. No line is tuned."""
@@ -2624,6 +2702,7 @@ class Handler(BaseHTTPRequestHandler):
         found = lazy("app.pvr").listed_channel(self.app.store.get(), int(uid), lazy("app.guide.output"))
         if found is None:
             raise not_found("unknown channel %s" % uid)
+        self._need_channel(uid)
         return {"t": clientapi.mint(self.app.identity["key"], self.device["id"], str(found[0]["uuid"])),
                 "expires_in": clientapi.MEDIA_FOR}
 
@@ -2638,6 +2717,7 @@ class Handler(BaseHTTPRequestHandler):
         found = pvr.listed_channel(cfg, int(uid), lazy("app.guide.output"))
         if found is None:
             raise not_found("unknown channel %s" % uid)
+        self._need_channel(uid)
         sources = [row for row in pvr.drm_sources(cfg, found[0]) if row[2] == system]
         play = (self.user, self.device["id"] if self.device else self.client_address[0], int(uid), system)
         source = self.app.drm.source(play, [row[1] for row in sources], starts)
@@ -2827,6 +2907,7 @@ class Handler(BaseHTTPRequestHandler):
         found = pvr.listed_channel(cfg, uid, lazy("app.guide.output"))
         if found is None:
             raise not_found("unknown channel %s" % uid)
+        self._need_channel(uid)
         channel, name = found
         main = next((row for row in pvr.drm_sources(cfg, channel) if row[0] == 0), None)   # the main stream only
         if main is None:
@@ -3550,11 +3631,16 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- Xtream Codes output (app/xcapi.py)
     def _xc_login(self, username, password):
-        """Check an Xtream Codes login: anything goes on the home network (like every other address there), else it
-        must be an account's app password (Settings > Access), never the account's own: an IPTV app puts its
+        """Check an Xtream Codes login: anything goes on the home network (like every other address there), where an
+        app password says whose grants apply and any other login is the default user's, else it must be an account's app password (Settings > Access), never the account's own: an IPTV app puts its
         password in every URL and saved playlist, and the account's own password can change everything in coax.
         Raises ApiError when it is not."""
         if self.via == "local":
+            name = self.app.users.check_app(username, password)
+            try:
+                self._xc_account(self.app.users.get(name) if name else self.app.users.default())
+            except ValueError:   # users.json cannot be read: home stays as open as it was
+                log.warning("Xtream Codes: the users cannot be read, so no grants apply at home")
             return
         if self.via != "tunnel":   # port 7780 reached from outside: its stream addresses would be the LAN Base URL
             raise ApiError(401, "away from home, Xtream Codes goes through the Cloudflare Tunnel")
@@ -3568,7 +3654,12 @@ class Handler(BaseHTTPRequestHandler):
             self._audit("login_failed", name=self.app.users.find_name(username) or "(unknown)", via_app=True)
             raise ApiError(401, "wrong user name or app password")
         self.app.xc_fails.refund(ip)
-        self._set_account(self.app.users.get(name))   # audit rows name the account
+        self._xc_account(self.app.users.get(name))   # audit rows name the account
+
+    def _xc_account(self, account):
+        if not authmod.role_at_least(account["role"], "viewer"):   # access.py reads an unknown role as unfiltered
+            raise ApiError(403, "your account cannot do this")
+        self._set_account(account)
 
     def _xc_config(self):
         cfg = self.app.store.get()
@@ -3600,9 +3691,9 @@ class Handler(BaseHTTPRequestHandler):
         action = self.query.get("action", "")
         cfg = self._xc_config()
         if action == "get_live_categories":
-            return xc.categories(cfg)
+            return xc.categories(cfg, self._allowed(cfg))
         if action == "get_live_streams":
-            return xc.live_streams(cfg, self.query.get("category_id") or None)
+            return xc.live_streams(cfg, self.query.get("category_id") or None, self._allowed(cfg))
         if action in ("get_short_epg", "get_simple_data_table"):
             return {"epg_listings": []}
         if action:
@@ -3612,11 +3703,14 @@ class Handler(BaseHTTPRequestHandler):
     def h_xc_m3u(self):
         username, password = self.query.get("username", ""), self.query.get("password", "")
         self._xc_login(username, password)
-        text = lazy("app.xcapi").m3u_plus(self._xc_config(), self._xc_base(), username, password)
+        cfg = self._xc_config()
+        text = lazy("app.xcapi").m3u_plus(cfg, self._xc_base(), username, password, self._allowed(cfg))
         self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
 
     def h_xc_xmltv(self):
         self._xc_login(self.query.get("username", ""), self.query.get("password", ""))
+        cfg = self._xc_config()
+        allowed = self._allowed(cfg)
         self.close_connection = True
         self.send_response(200)
         self.send_header("Content-Type", "application/xml; charset=utf-8")
@@ -3624,12 +3718,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD":
-            lazy("app.xcapi").write_xmltv(self._xc_config(), self.wfile.write)
+            lazy("app.xcapi").write_xmltv(cfg, self.wfile.write, allowed)
 
     def h_xc_live(self, username, password, channel_id):
         self._xc_login(urllib.parse.unquote(username), urllib.parse.unquote(password))
-        ch = lazy("app.xcapi").find(self._xc_config(), channel_id)
+        xc, cfg = lazy("app.xcapi"), self._xc_config()
+        ch = xc.find(cfg, channel_id, self._allowed(cfg))
         if ch is None:
+            if xc.find(cfg, channel_id) is not None:
+                raise ApiError(403, "This channel is not shared with you.")
             raise ApiError(404, "no such channel")
         if self.command == "HEAD":
             return self._send_bytes(200, b"", "video/mp2t", head_only=True)

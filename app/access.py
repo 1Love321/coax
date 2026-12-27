@@ -36,6 +36,11 @@ def _ids(lineup):
     return {str(c) for c in lineup.get("channels") or []}
 
 
+def games_shared(user, profile, lineup_id):
+    """Whether the lineup's game channels are this user's: they are in no config, so they go by the lineup alone."""
+    return _every_channel(user, profile) or lineup_id in user["grants"]["lineups"]
+
+
 def channels(cfg, user, profile):
     """The set of channel ids this user and profile may play, or None for no filter."""
     if unfiltered(user, profile):

@@ -1,4 +1,5 @@
 """Requests carry the user record and its open profile, and what they store names users by id."""
+import contextlib
 import json
 import os
 import time
@@ -8,6 +9,7 @@ from unittest import mock
 from app import access as accessmod
 from app import auth
 from app import clientapi
+from tests.test_pvr_api import _channel
 from tests.test_recordings_api import RecordingsCase
 from tests.test_server_api import ApiTestCase
 from tests.test_auth_server import remote
@@ -384,6 +386,136 @@ class RecordingOwnerTests(RecordingsCase):
         status, answer = self.ask("POST", "/recordings", None, {"channel": 3, "end": time.time() + 600})
         self.assertEqual(status, 201, answer)
         self.assertEqual(self.app.recorders.store.get(answer["id"])["owner"], self.app.users.default()["id"])
+
+
+class EnforcementTests(RecordingsCase):
+    """Dana has lineup main (channels 1, 2 cut, 3 from FastChannels) and not lineup other (channel 4)."""
+    NOT_SHARED = (403, {"error": "This channel is not shared with you."})
+    GAME = 1_000_006_000
+
+    def setUp(self):
+        super().setUp()
+        self.users = self.app.users
+        self.users.add("Dana", PASSWORD, "recorder")
+
+        def seed(cfg):
+            cfg["channels"].append(_channel(4, "Cat Courtroom", number="4"))
+            cfg["lineups"][0]["guide"] = "xmltv"
+            cfg["lineups"].append({"id": "other", "name": "Other", "guide": "xmltv", "channels": [4], "enabled": True})
+        self.mutate(seed)
+        self.store_game()
+        self.grant(cut=[2])
+        status, made = self.login("Dana")
+        self.dana, self.device_id = made["token"], made["device_id"]
+
+    def grant(self, lineups=("main",), add=(), cut=()):
+        self.users.set_grants("Dana", {"lineups": lineups if lineups == "all" else list(lineups),
+                                       "add": [str(c) for c in add], "cut": [str(c) for c in cut]})
+
+    def uids(self, lineup="main"):
+        status, rows = self.ask("GET", "/lineups/%s/channels" % lineup, self.dana)
+        self.assertEqual(status, 200, rows)
+        return [row["uid"] for row in rows]
+
+    def listed(self):
+        return [row["id"] for row in self.ask("GET", "/lineups", self.dana)[1]]
+
+    def stream(self, path, token=None, method="GET"):
+        headers = {"Authorization": "Bearer " + token} if token else {}
+        return self.request(method, "/stream/" + path, headers=headers)[0]
+
+    def test_lineups_and_channels_leave_out_what_is_not_shared(self):
+        self.assertEqual(self.listed(), ["main"])
+        self.assertEqual(self.uids(), [1, 3, self.GAME])
+        self.assertEqual(self.ask("GET", "/lineups/other/channels", self.dana), (404, {"error": "unknown lineup other"}))
+
+    def test_a_cut_keeps_the_numbers_of_a_numbered_lineup(self):
+        self.mutate(lambda cfg: cfg["lineups"][0].update(start_number=100))
+        rows = self.ask("GET", "/lineups/main/channels", self.dana)[1]
+        self.assertEqual([row["number"] for row in rows], ["100", "102", "6000"])
+
+    def test_source_only_channels_are_not_shared(self):
+        with mock.patch.object(self.stubs["app.guide.output"], "source_only", lambda cfg, ch: ch["id"] == 1):
+            self.assertNotIn(1, self.uids())
+            self.assertEqual(self.ask("GET", "/channels/1/media-token", self.dana), self.NOT_SHARED)
+            self.assertEqual(self.stream("u1.ts", self.dana), 403)
+
+    def test_epg_of_a_lineup_not_shared_is_404(self):
+        self.assertEqual(self.ask("GET", "/lineups/other/epg", self.dana), (404, {"error": "unknown lineup other"}))
+        self.app._browser = mock.Mock()
+        self.app._browser.programmes.return_value = {
+            cid: [{"start": 1_700_000_000, "stop": 1_700_003_600, "title": "News"}] for cid in (1, 2, 3)}
+        answer = self.ask("GET", "/lineups/main/epg?start=1700000000&end=1700086400", self.dana)[1]
+        self.assertEqual(sorted({row["channel_uid"] for row in answer}), [1, 3])
+
+    def test_media_token_for_a_cut_channel_is_403(self):
+        self.assertEqual(self.ask("GET", "/channels/1/media-token", self.dana)[0], 200)
+        for uid in (2, 4):
+            self.assertEqual(self.ask("GET", "/channels/%d/media-token" % uid, self.dana), self.NOT_SHARED)
+
+    def test_token_minted_before_a_cut_is_refused_at_home_too(self):
+        t = self.ask("GET", "/channels/1/media-token", self.dana)[1]["t"]
+        self.assertEqual(self.stream("u1.ts?t=" + t), 200)   # let in
+        self.grant(cut=[1, 2])
+        for place in (contextlib.nullcontext, remote):
+            with place():
+                for path in ("u1.ts", "u1.m3u8", "u1/variant.m3u8", "u1/seg/1.ts", "u1/init.mp4"):
+                    status, data, _ = self.request("GET", "/stream/%s?t=%s" % (path, t))
+                    self.assertEqual(status, 403, path)
+                    self.assertIn("This channel is not shared with you.", str(data))
+
+    def test_a_device_token_cannot_play_a_cut_channel(self):
+        for place in (contextlib.nullcontext, remote):
+            with place():
+                for method in ("GET", "HEAD"):
+                    for path in ("u2.ts", "u2.m3u8?t=1", "u4.ts"):
+                        self.assertEqual(self.stream(path, self.dana, method), 403, (method, path))
+                self.assertEqual(self.stream("u1.ts", self.dana), 200)
+
+    def test_tokenless_stream_at_home_still_plays(self):
+        for path in ("u2.ts", "u4.ts", "u2.ts?t=junk"):
+            self.assertEqual(self.stream(path), 200, path)
+
+    def test_drm_routes_refuse_a_cut_channel(self):
+        self.assertEqual(self.drm("/3/fairplay/certificate", token=self.dana)[0], 200)
+        self.grant(cut=[3])
+        for path, body in (("manifest", None), ("manifest.mpd", None), ("certificate", None), ("license", b"spc"),
+                           ("warp/manifest", None), ("warp/%s.m3u8" % ("0" * 32), None)):
+            system = "widevine" if path == "manifest.mpd" else "fairplay"
+            path = "/3/fairplay/" + path if path.startswith("warp") else "/3/%s/%s" % (system, path)
+            status, answer, _ = self.drm(path, body, token=self.dana)
+            self.assertEqual((status, json.loads(answer)), self.NOT_SHARED, path)
+
+    def test_recording_start_on_a_cut_channel_is_403_and_old_ones_still_play(self):
+        rec_id = self.started(self.dana)
+        self.poll(rec_id)
+        self.grant(cut=[3])
+        self.assertEqual(self.start(self.dana), self.NOT_SHARED)
+        self.assertEqual([row["id"] for row in self.list(self.dana)], [rec_id])
+        self.assertEqual(self.ask("GET", "/recordings/%s/fairplay/master.m3u8" % rec_id, self.dana)[0], 200)
+
+    def test_game_channel_follows_its_lineups_grant(self):
+        self.assertIn(self.GAME, self.uids())
+        self.assertEqual(self.stream("game-6000.ts", self.dana), 503)   # let in; the stub hub has no such channel
+        self.grant(cut=[1, 2, 3])   # every channel of the lineup cut: the game keeps it listed
+        self.assertEqual((self.listed(), self.uids()), (["main"], [self.GAME]))
+        self.grant("all", cut=[1])
+        self.assertIn(self.GAME, self.uids())
+        self.assertEqual(self.stream("game-6000.ts", self.dana), 503)   # let in; the stub hub has no such channel
+        self.grant([], add=[1])   # main is listed for the added channel only
+        self.assertEqual((self.listed(), self.uids()), (["main"], [1]))
+        self.assertEqual(self.stream("game-6000.ts", self.dana), 403)
+
+    def test_admin_and_all_lineups_see_everything(self):
+        self.grant("all")
+        for path in ("/lineups", "/lineups/main/channels", "/lineups/other/channels", "/lineups/main/epg?start=1&end=9",
+                     "/channels/1/media-token"):
+            home = None if path.endswith("token") else self.ask("GET", path)
+            for token in (self.dana, self.admin):
+                answer = self.ask("GET", path, token)
+                self.assertEqual(answer[0], 200, path)
+                if home:
+                    self.assertEqual(answer, home, path)
 
 
 if __name__ == "__main__":

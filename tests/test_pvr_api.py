@@ -27,7 +27,7 @@ class PvrCase(ApiTestCase):
         # functions so /client/v1 numbers/groups cannot drift from the M3U output.
         stub_output = self.stubs["app.guide.output"]
         for name in ("numbered", "grouped", "listed_channels", "listed", "is_game", "tvg_id",
-                     "lineup_direct_hls", "_hls_main_url", "_channel_hls_served", "games", "carries_games"):
+                     "lineup_direct_hls", "_hls_main_url", "_channel_hls_served", "games", "carries_games", "source_only"):
             if hasattr(real_output, name):
                 setattr(stub_output, name, getattr(real_output, name))
         # The Guide browser is stubbed per test (programmes seam); {} until then.

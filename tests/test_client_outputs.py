@@ -101,6 +101,63 @@ class XcOutputTests(unittest.TestCase):
         self.assertTrue(body.startswith(b"G" * 188))
         self.assertEqual(self.get("/live/u/p/99.ts")[0], 404)
 
+    def dana(self):
+        """(app password, tunnel port) of a viewer with lineup main without channel 2."""
+        self.app.users.add("Keith", "s3cret-pass")
+        self.app.users.add("Dana", "s3cret-pass", "viewer")
+        self.app.users.set_grants("Dana", {"lineups": ["main"], "cut": ["2"]})
+        for lineup, ids in (("main", (1, 2)), ("ev", (3,))):
+            with open(xmltv.guide_path(lineup), "w", encoding="utf-8") as f:
+                f.write(GUIDE % "".join('  <channel id="coax-%d"/>\n' % i for i in ids))
+        tunnel = servermod.make_server(self.app, "127.0.0.1", 0, tunnel=True)
+        threading.Thread(target=tunnel.serve_forever, daemon=True).start()
+        self.addCleanup(tunnel.server_close)
+        self.addCleanup(tunnel.shutdown)
+        self.app.tunnel = mock.Mock()
+        self.app.tunnel.status.return_value = {"url": "https://coax.example.com"}
+        return self.app.users.new_app_password("Dana"), tunnel.server_address[1]
+
+    def fetch(self, port, path):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        self.addCleanup(conn.close)
+        conn.request("GET", path)
+        res = conn.getresponse()
+        return res.status, res.read().decode("utf-8", "replace")
+
+    def test_xtream_lists_and_live_follow_the_app_passwords_user(self):
+        password, tunnel = self.dana()
+        query = "?username=Dana&password=" + password
+        for port in (self.httpd.server_address[1], tunnel):
+            api = "/player_api.php" + query + "&action="
+            self.assertEqual([s["stream_id"] for s in json.loads(self.fetch(port, api + "get_live_streams")[1])], [1])
+            self.assertEqual([c["category_name"] for c in json.loads(self.fetch(port, api + "get_live_categories")[1])],
+                             ["News"])
+            m3u = self.fetch(port, "/get.php" + query)[1]
+            self.assertEqual((m3u.count("#EXTINF"), "/1.ts" in m3u), (1, True))
+            guide_text = self.fetch(port, "/xmltv.php" + query)[1]
+            self.assertEqual((guide_text.count("<channel "), 'id="coax-1"' in guide_text), (1, True))
+            live = "/live/Dana/%s/" % password
+            self.assertEqual(self.fetch(port, live + "1.ts")[0], 200)
+            for cid in (2, 3):
+                status, body = self.fetch(port, live + "%d.ts" % cid)
+                self.assertEqual((status, "This channel is not shared with you." in body), (403, True), cid)
+            self.assertEqual(self.fetch(port, live + "99.ts")[0], 404)
+
+    def test_xtream_home_login_without_app_password_is_the_default_user(self):
+        from app import audit
+        self.dana()
+        default = self.app.users.default()["id"]
+        self.app.users.set_role(default, "viewer")
+        self.app.users.set_grants(default, {"lineups": ["ev"]})
+        before = len(audit.read(self.store.data_dir))
+        for query in ("?username=u&password=p", "?username=Dana&password=wrong"):
+            status, streams = self.get("/player_api.php" + query + "&action=get_live_streams")
+            self.assertEqual((status, [s["stream_id"] for s in streams]), (200, [2, 3]))
+        self.assertEqual(self.get("/live/u/p/1.ts")[0], 403)
+        self.assertEqual(self.get("/live/u/p/3.ts")[0], 200)
+        self.assertEqual(len(audit.read(self.store.data_dir)), before)
+        self.assertEqual(self.app.xc_fails.fails, {})
+
     def test_remote_needs_app_password(self):
         from app import audit
         self.app.users.add("Keith", "s3cret-pass")
