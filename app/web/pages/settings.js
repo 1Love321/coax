@@ -1862,7 +1862,7 @@ function mailForm(m, to) {
     <div id="mlResult" class="faint small" role="status"></div>`;
 }
 
-// What a save sends: a blank password keeps the saved one, and the switch goes only when it was changed.
+// What a save sends: a blank password keeps the saved one while host, port and user name are unchanged, and the switch goes only when it was changed.
 function mailBody(f, saved) {
   const user = f.user.trim();
   return { host: f.host.trim(), port: Number(f.port) || 587, user, sender: f.sender.trim(),

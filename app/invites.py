@@ -19,7 +19,7 @@ CODE_SENDS = 3   # in an hour, per invite
 
 
 class WrongCode(ValueError):
-    """The mailed code is not right. A ValueError, so take() keeps the invite."""
+    """The mailed code is not right."""
 
 
 def _key(code):
