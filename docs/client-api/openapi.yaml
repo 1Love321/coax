@@ -1115,7 +1115,8 @@ components:
             There for an antenna channel: the same channel as the antenna sends it, MPEG-2 (often interlaced) with its own
             sound, always MPEG-TS, with the same token as `url`. It already has a query, so add a `t=` with `&`. An app that
             decodes MPEG-2 tries it first; when it cannot play it, it closes it and opens `url`, which coax converts to
-            H.264. Not for a choice of quality: that is `limit_url`. A quality limit of the server converts this one too.
+            H.264. When coax plays another stream of the channel instead, its tuner being busy for one, this is that stream.
+            Not for a choice of quality: that is `limit_url`. A quality limit of the server converts this one too.
         is_realtime: {type: boolean}
     Limit:
       description: Null for no limit. Else one of the two.
