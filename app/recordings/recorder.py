@@ -623,8 +623,8 @@ class Recorders:
         return self._fetch(url, provider, binary)
 
     def start(self, owner, channel, provider, entry, stream_id, end, program=None):
-        """(the recording, whether it is a new one), or Refused. The same program again is the recording there is, with
-        the later end; another program on a stream being recorded is a new one on the same reader."""
+        """(the recording, whether it is a new one), or Refused. The same program of the same channel again is
+        the recording there is, with the later end; any other on a stream being recorded is a new one on the same reader."""
         wanted = (provider["id"], str(stream_id))
         if not self.store.usable():
             raise Refused(NO_FOLDER)
@@ -668,7 +668,7 @@ class Recorders:
         with reader.lock:
             for member in reader.members:
                 rec = found.get(member.id)
-                if rec and _show(rec.get("program")) == _show(program):
+                if rec and rec["channel"]["uid"] == channel["uid"] and _show(rec.get("program")) == _show(program):
                     if end > rec["end"]:
                         rec = self.store.update(rec["id"], end=end)
                         member.end = end

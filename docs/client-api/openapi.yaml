@@ -818,7 +818,7 @@ paths:
     post:
       summary: Record a protected channel from now on.
       description: |
-        A program that is being recorded already, by anyone, is not recorded twice: the answer is that recording (200), its
+        A program that is being recorded already on that channel, by anyone, is not recorded twice: the answer is that recording (200), its
         `end` moved to the later of the two, and it stays its owner's. Another program on a channel being recorded is a
         recording of its own.
       requestBody:

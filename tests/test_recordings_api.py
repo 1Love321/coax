@@ -307,6 +307,24 @@ class StartTests(RecordingsCase):
         self.assertEqual({row["id"]: (row["title"], row["mine"], row["playable"]["widevine"]) for row in self.list()},
                          {first: ("News", True, True), second: ("Trash Talk", False, True)})
 
+    def test_the_same_program_on_another_channel_of_the_stream(self):
+        """Never an answer with another channel's recording, which the caller may not even see."""
+        def second(cfg):
+            cfg["channels"].append(dict(cfg["channels"][-1], id=77, uuid="u77", name="Cat Courtroom", number="77"))
+            cfg["lineups"][0]["channels"].append(77)
+        self.mutate(second)
+        on = self.app._browser.programmes.return_value
+        on[77] = on[3]
+        self.app.users.update("Rae", grants={"lineups": "all", "add": [], "cut": ["3"]})
+        theirs = self.started()
+        self.poll(theirs)
+        end, asked = self.app.recorders.store.get(theirs)["end"], len(self.source.requests)
+        status, answer = self.start(self.rae, channel=77, seconds=900)
+        self.assertEqual((status, answer["channel"], answer["title"]), (201, {"uid": 77, "name": "Cat Courtroom"}, "News"))
+        self.assertEqual([row["id"] for row in self.list(self.rae)], [answer["id"]])
+        self.assertEqual((self.app.recorders.store.get(theirs)["end"], len(self.source.requests)), (end, asked))
+        self.assertIs(reader_of(self.app.recorders, theirs), reader_of(self.app.recorders, answer["id"]))
+
     def test_a_channel_without_a_shared_copy(self):
         self.resolve(WIDEVINE)
         self.assertEqual(self.start(), (409, {"error": "this channel has no copy that plays on every device yet"}))

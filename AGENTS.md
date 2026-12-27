@@ -1233,8 +1233,8 @@ Stream ids, URLs and credentials never reach the browser.
   every track's playlist (each quality level, and each audio track with a playlist of its own) has both a FairPlay and
   a Widevine key on fMP4; a quality level needs at least one protected segment, and a playlist that lists nothing yet
   is no copy. Else 409 with the reason. A stream that is being
-  recorded is not asked for again, whoever starts: the same program (equal `program.start`, or both without one) is the
-  recording there is, with the later of the two ends and its owner (200, not 201), and another program is a new recording
+  recorded is not asked for again, whoever starts: the same program (the same channel, and equal `program.start` or both without one) is the
+  recording there is, with the later of the two ends and its owner (200, not 201), and another program or channel is a new recording
   on the running reader. Two starts at once for one stream wait for each other.
 - One reader per recorded stream (`Recorders._running`, by provider and stream id) feeds every recording of it
   (`_Reader.members`). Each recording has its own folder, rows and `recording.json`: a segment is fetched once, written for the
