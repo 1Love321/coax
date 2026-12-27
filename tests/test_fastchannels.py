@@ -85,6 +85,22 @@ class ProviderTypeTests(ApiTestCase):
                         [dict(rows[0], max_streams=True)], [dict(rows[1], max_streams=101)]):
             self.assertEqual(self.request("PUT", path, {"bridges": invalid})[0], 400)
 
+    def test_another_server_drops_the_spare_routes_and_a_new_route_lifts_the_drm_block(self):
+        from app.feedhealth import FeedHealth
+        old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir
+        self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)
+        created = self.request("POST", "/api/providers", dict(FC, bridges=[{"url": "http://wv/channels.m3u8"}]))[1]
+        pid = created["id"]
+        self.addCleanup(fastchannels.forget_bridged, pid)
+        health = self.app.health = FeedHealth(self.store, self.dir)
+        for sid in ("1", "2"):
+            health._rec(5, (pid, sid))["blocks"].append([time.time(), time.time() + 3600, "drm"])
+        self.app.on_refresh(created, {"new_bridged": {"1"}})
+        self.assertEqual([health.is_blocked(5, (pid, sid)) for sid in ("1", "2")], [False, True])
+        fastchannels.publish_routes(pid, {"bridged": {}, "bridge_lines": {}, "bridge_spare": {"3": ["http://wv/c", "bridge"]}})
+        self.assertEqual(self.request("PUT", "/api/providers/" + pid, {"server": "http://other.local:5523"})[0], 200)
+        self.assertEqual(fastchannels.load_state(pid)["bridge_spare"], {})
+
     def test_bridge_edits_preserve_ids_routes_and_pending_refresh(self):
         old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir
         self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)
@@ -100,7 +116,9 @@ class ProviderTypeTests(ApiTestCase):
         duplicate = {"url": "http://WV:80/channels.m3u8"}
         self.assertEqual(self.request("PUT", path, {"bridges": [a, duplicate]})[0], 400)
         fastchannels.publish_routes(pid, {"bridged": {"1": "http://wv/a", "2": "http://fc/b"},
-                                          "bridge_lines": {"1": "bridge", "2": "bridge-2"}})
+                                          "bridge_lines": {"1": "bridge", "2": "bridge-2"},
+                                          "bridge_spare": {"3": ["http://wv/c", "bridge"], "4": ["http://fc/d", "bridge-2"]}})
+        spare = lambda: sorted(fastchannels.load_state(pid)["bridge_spare"])  # noqa: E731
 
         def edit(rows):
             status, data, _ = self.request("PUT", path, {"bridges": rows})
@@ -114,13 +132,16 @@ class ProviderTypeTests(ApiTestCase):
         self.assertEqual(providers.stream_format(moved, {"stream_id": "2"}), "ts")
         self.assertEqual([l["id"] for l in moved["lines"][1:]], ["bridge-2", "bridge"])
         self.assertEqual(len(fastchannels.bridged(moved)), 2)
+        self.assertEqual(spare(), ["3", "4"])
         self.app.refreshing.add(pid)
         kept = edit([b])
         self.assertIn(pid, self.app.refresh_pending)
         self.assertEqual(kept["lines"][1]["id"], "bridge-2")
+        self.assertEqual(spare(), ["4"])                     # the removed bridge's are gone
         fastchannels.forget_bridged(pid)
         self.assertEqual(fastchannels.bridged(kept), {"2": "http://fc/b"})
         added = edit([b, {"url": "http://third/playlist"}])
+        self.assertEqual(spare(), ["4"])
         self.assertEqual(added["lines"][2]["id"], "bridge-3")
         edit([b])
         replacement = edit([b, {"url": "http://fourth/playlist"}])
@@ -474,7 +495,7 @@ class CatalogTests(unittest.TestCase):
         self.provider["lines"][-1].update(playlist=True, server="https://example.org/private-path?sig=private-key")
         error = net.requests.ConnectionError("failed /private-path?sig=private-key")
         with patch.object(net.requests, "get", side_effect=error), self.assertLogs("coax.providers") as logs:
-            _, _, _, message = fastchannels._routes(self.provider, [], fastchannels.load_state("p9"), {})
+            *_, message = fastchannels._routes(self.provider, [], fastchannels.load_state("p9"), {})
         self.assertIn("ConnectionError", message)
         self.assertNotIn("private-", message + "".join(logs.output))
 
@@ -664,6 +685,65 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             fastchannels.stream_url(self.provider, self.streams()["A&E"]["stream_id"], bridge)
         self.assertEqual(fastchannels.load_state("p9")["bridged"], {sid: tv["url"]})
+
+    def test_an_unflagged_channel_the_bridge_lists_moves_there_once_found_drm(self):
+        # FC misses some of Fubo's DRM, and the bridge lists Fubo's clear channels too: only the engine can tell.
+        self.with_bridge(None)
+        self.serve_pages()
+        ae = next(c for c in fastchannels.list_channels(self.provider) if c["name"] == "A&E")
+        sid, url = str(ae["id"]), "http://wvb.local:8765/fc/fubo/1/playlist.m3u8"
+        listed = '#EXTM3U\n#EXTINF:-1 tvg-chno="%s" tvg-name="A&E",A&E\n%s\n' % (ae["number"], url)
+        self.fake.set("/wvb/channels.m3u8", (200, {}, listed.encode()))
+        self.assertNotEqual(self.streams()["A&E"]["url"], url)            # not known as DRM: the plain route
+        self.assertNotIn(sid, fastchannels.bridged(self.provider))
+        self.assertTrue(fastchannels.mark_drm(self.provider, sid))
+        self.assertEqual(fastchannels.stream_url(self.provider, sid, self.provider["lines"][1]), url)   # at once
+        self.assertEqual(fastchannels.load_state("p9")["bridge_spare"], {})
+        ae = self.streams()["A&E"]                                        # and after the next refresh
+        self.assertEqual((ae["url"], ae["fc_state"]), (url, ""))
+        self.serve_pages()
+        with patch.object(fastchannels, "list_channels", return_value=[   # FC flags it itself later, with no bridge
+                dict(c, disable_reason="DRM:FairPlay") if str(c["id"]) == sid else c
+                for c in fastchannels.list_channels(self.provider)]):
+            self.assertEqual(self.streams()["A&E"]["url"], url)
+            state = fastchannels.load_state("p9")
+            marks, state["drm"] = state["drm"], {}
+            fastchannels.save_state("p9", state)
+            self.assertEqual(self.streams()["A&E"]["url"], url)           # also once coax's own mark lapsed
+            fastchannels.save_state("p9", dict(fastchannels.load_state("p9"), drm=marks))
+        # A refresh names the streams new at a bridge, once (their DRM blocks are lifted then).
+        fastchannels.publish_routes("p9", {"bridged": {}, "bridge_lines": {}, "bridge_spare": {}})
+        for new in ({sid}, None):
+            self.serve_pages()
+            self.assertEqual(catalog.refresh(self.provider).get("new_bridged"), new)
+        # A refresh that read the marks before this one was set keeps the route: published after it, or its rows read before.
+        fastchannels.publish_routes("p9", {"bridged": {}, "bridge_lines": {}, "bridge_spare": {sid: [url, "bridge"]},
+                                           "plain_guide": True})
+        self.assertEqual(fastchannels.bridged(self.provider), {sid: url})
+        self.assertIs(fastchannels.load_state("p9")["plain_guide"], True)     # what else the refresh found is kept
+        self.assertEqual(fastchannels.load_state("p9")["bridge_spare"], {})
+        self.serve_pages()
+        with patch.object(fastchannels, "list_channels", return_value=[
+                {k: v for k, v in c.items() if k != "disable_reason"} if str(c["id"]) == sid else c
+                for c in fastchannels.list_channels(self.provider)]):
+            self.assertEqual(self.streams()["A&E"]["url"], url)
+        self.assertEqual(fastchannels.bridged(self.provider), {sid: url})
+        # Unblock (of any block) does not send it back to the address that is DRM.
+        self.assertFalse(fastchannels.unmark_drm(self.provider, sid))
+        self.assertEqual(self.streams()["A&E"]["url"], url)
+        # Once the mark lapses it is spare again; a bridge that stops answering keeps the spare addresses too.
+        state = fastchannels.load_state("p9")
+        state["drm"][sid] -= fastchannels.DRM_FOR + 1
+        fastchannels.save_state("p9", state)
+        self.streams()
+        for answer in ((404, {}, b""), (200, {}, b"#EXTM3U\n")):
+            self.fake.set("/wvb/channels.m3u8", answer)
+            with self.assertLogs("coax.providers", "WARNING"):
+                self.streams()
+            self.assertEqual(fastchannels.load_state("p9")["bridge_spare"], {sid: [url, "bridge"]})
+        # Without the bridge there is nothing to move to.
+        self.provider["lines"][1]["enabled"] = False
+        self.assertFalse(fastchannels.mark_drm(self.provider, sid))
 
     def test_a_bridged_channel_takes_fcs_own_guide_id_before_the_bridges(self):
         self.with_bridge(self.BRIDGE_M3U)
@@ -1547,7 +1627,7 @@ class DrmMarkTests(unittest.TestCase):
         self.channels(1, 2)
         seen = fastchannels.unmarks(self.provider, "1")          # the engine found it DRM
         fastchannels.unmark_drm(self.provider, "1")              # the user unblocked before the mark was written
-        fastchannels.mark_drm(self.provider, "1", seen)
+        self.assertIsNone(fastchannels.mark_drm(self.provider, "1", seen))   # no "no bridge plays it": not blocked again
         self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), set())
         fastchannels.mark_drm(self.provider, "1", fastchannels.unmarks(self.provider, "1"))   # found again: kept
         self.assertEqual(fastchannels.drm_marks(fastchannels.load_state("p9")), {"1"})

@@ -139,10 +139,10 @@ class PvrChannelsCase(PvrCase):
         self.add_fc_provider_with_catalog([{"stream_id": "9", "fc_state": "DRM via bridge",
                                             "drm": fastchannels._catalog_drm("https://fc.example", entry)}])
 
-    def bridge_fc(self):
+    def bridge_fc(self, **routes):
+        routes = routes or {"bridged": {"9": "https://bridge.example/9.m3u8"}, "bridge_lines": {"9": "bridge"}}
         with fastchannels.state_lock("fc1"):
-            fastchannels.save_state("fc1", dict(fastchannels.load_state("fc1"), bridged={"9": "https://bridge.example/9.m3u8"},
-                                                bridge_lines={"9": "bridge"}))
+            fastchannels.save_state("fc1", dict(fastchannels.load_state("fc1"), **routes))
         fastchannels.forget_bridged("fc1")
         self.addCleanup(fastchannels.forget_bridged, "fc1")
         line = dict(configmod.default_line(), id="bridge", server="https://bridge.example")
@@ -976,15 +976,35 @@ class PvrStreamsTests(PvrChannelsCase):
             self.resolve_fc(**entry)
             self.assertEqual(self.kinds(), [("dash", "widevine")], entry)
 
-    def test_a_main_stream_coax_can_play_comes_first(self):
+    def test_a_bridged_stream_goes_to_the_player_as_drm_first_and_clear_after(self):
         self.resolve_fc()
         self.add_fc_channel_ref()
         self.assertEqual(self.kinds(), [("hls", "widevine")])
         self.bridge_fc()   # encrypted at its source, clear over the bridge
-        self.assertEqual(self.kinds(), [("ts", None), ("hls", "widevine")])
-        self.assertEqual(self.fc()["streams"][0], self.CLEAR)
+        self.assertEqual(self.kinds(), [("hls", "widevine"), ("ts", None)])
+        self.assertEqual(self.fc()["streams"][1], self.CLEAR)
         self.resolve_fc(license_type="")
         self.assertEqual(self.fc()["streams"], [self.CLEAR])
+
+    def test_a_stream_a_bridge_lists_has_the_clear_entry_before_coax_finds_its_drm(self):
+        self.resolve_fc()                 # FastChannels gives a license address but no DRM flag
+        self.add_fc_channel_ref()
+        self.bridge_fc(bridge_spare={"9": ["https://bridge.example/9.m3u8", "bridge"]})
+        self.assertEqual(self.kinds(), [("hls", "widevine"), ("ts", None)])
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["lines"][-1].update(enabled=False))
+        self.assertEqual(self.kinds(), [("hls", "widevine")])
+
+    def test_warp_first_keeps_the_bridges_clear_entry_last(self):
+        self.resolve_fc(**dict(FAIRPLAY, license_type="fairplay"))
+        self.add_fc_channel_ref()
+        self.bridge_fc()
+        cfg = self.store.get()
+        channel = cfg["channels"][-1]
+        for first, want in ((False, ["direct", "warp", "clear"]), (True, ["warp", "direct", "clear"])):
+            streams = pvr.stream_descs(cfg, cfg["lineups"][0]["id"], channel, "http://coax:7780", warp=True, warp_first=first)
+            names = ["clear" if "drm" not in d else "warp" if "/warp/" in d["drm"]["manifest_url"] else "direct"
+                     for d in streams if d.get("drm", {}).get("type") != "widevine"]
+            self.assertEqual(names, want)
 
     def test_the_order_follows_the_channels_streams(self):
         self.resolve_fc()

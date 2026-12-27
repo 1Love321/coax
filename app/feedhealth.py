@@ -41,7 +41,7 @@ log = logging.getLogger("coax.health")
 HOUR = 3600
 DAY = 24 * HOUR
 WEEK = 7 * DAY
-INSTANT = {"desync", "placeholder", "drm"}
+INSTANT = {"desync", "placeholder", "drm", "bridge_drm"}
 REPEATED = {"frozen", "novideo"}
 REPEAT_COUNT = 3
 REPEAT_WINDOW = HOUR
@@ -55,7 +55,8 @@ MAX_NOTES = 200
 
 TEXT = {"desync": "its audio was out of sync with the video",
         "placeholder": "the provider showed an offline screen instead of the channel",
-        "drm": "it is DRM-protected, which coax cannot play",
+        "drm": "it is DRM-protected, and coax has no way to play it",
+        "bridge_drm": "the DRM bridge sends it still DRM-protected",
         "dead": "it stopped working 3 times in 6 hours while another stream was working",
         "frozen": "it froze 3 times in an hour", "novideo": "it sent no video 3 times in an hour"}
 
@@ -211,6 +212,26 @@ class FeedHealth:
             self._forgive(ch, key, rec)
             self._persist(now)
             return True
+
+    def lift_drm(self, provider_id, sids, now=None):
+        """A DRM bridge plays these streams from now on: end the blocks they got because none did, and no others
+        (one for what a bridge itself sends is "bridge_drm"). Their DRM no longer counts in their rank either."""
+        now = now or time.time()
+        with self.lock:
+            lifted = False
+            for k, rec in self.feeds.items():
+                ch, pid, sid = k.split("|", 2)
+                if pid != str(provider_id) or sid not in sids:
+                    continue
+                for b in rec.get("blocks", []):
+                    if b[2] == "drm" and b[1] > now:
+                        b[1], lifted = now, True
+                        log.info("health: stream %s of channel %s is no longer blocked: a DRM bridge plays it", sid, ch)
+                ev = [e for e in rec.get("ev", []) if e[1] != "drm"]
+                if len(ev) != len(rec.get("ev", [])):
+                    rec["ev"], lifted = ev, True
+            if lifted:
+                self._persist(now)
 
     def _forgive(self, ch, key, rec):
         """Clear a stream's strikes (unblocked or undone by hand), including the confirmed deaths that would
@@ -382,7 +403,7 @@ class FeedHealth:
                            {"order": [list(k) for k in keys], "after": [list(k) for k in order], "block": None}, now)
         deferred.append(promote_write)
 
-    RANK_W = {"desync": 100.0, "drm": 100.0, "placeholder": 20.0, "dead": 10.0, "novideo": 8.0, "frozen": 5.0,
+    RANK_W = {"desync": 100.0, "drm": 100.0, "bridge_drm": 100.0, "placeholder": 20.0, "dead": 10.0, "novideo": 8.0, "frozen": 5.0,
               "avsplit": 1.0, "stall": 0.5, "keepalive": 0.5}
 
     def rank(self, ch, key, now=None):

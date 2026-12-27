@@ -190,11 +190,12 @@ def refresh(provider, get_config=None):
             catalog["expires"] = expires   # Xtream plan expiry (Unix time)
         if fresh.get("source_errors"):
             catalog["source_errors"] = fresh["source_errors"]   # FastChannels' last error with a source, by group
+        new_routes = set()
         if pending:
             with publication_lock:
                 _check_fastchannels_settings(provider, get_config)
-                fastchannels.publish_routes(provider_id, pending,
-                                            lambda: atomic_write_json(cache_path(provider_id), catalog))
+                new_routes = fastchannels.publish_routes(provider_id, pending,
+                                                         lambda: atomic_write_json(cache_path(provider_id), catalog))
         else:
             atomic_write_json(cache_path(provider_id), catalog)
 
@@ -204,6 +205,8 @@ def refresh(provider, get_config=None):
              len(report["added"]), len(report["removed"]), report["updated"])
     result = dict(catalog)
     result.update(report)
+    if new_routes:
+        result["new_bridged"] = new_routes   # their DRM blocks are lifted (App.on_refresh)
     return result
 
 

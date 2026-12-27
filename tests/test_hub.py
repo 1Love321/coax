@@ -2139,7 +2139,7 @@ class PlaceholderBlameTest(unittest.TestCase):
 
 
 class DrmBlameTest(unittest.TestCase):
-    def test_drm_blocks_the_stream_the_engine_names_and_marks_it_on_fastchannels(self):
+    def test_drm_blames_the_stream_the_engine_names(self):
         h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])]))
         seen, marked = [], []
 
@@ -2156,7 +2156,7 @@ class DrmBlameTest(unittest.TestCase):
             def rank(self, *a):
                 return (0, 0.0)
         h.health = Health()
-        h._mark_drm = marked.append
+        h._mark_drm = lambda key, ch: bool(marked.append(key))   # False: not FastChannels', so the caller blocks it
         s = h.open("uuid-1", "ip", "ua")
         h.backup_urls(1)
         ref_b = sorted(hubmod.url_refs("fake://p1/l1/b"))[0]
@@ -2208,6 +2208,8 @@ class DrmBlameTest(unittest.TestCase):
         import threading
         from unittest import mock
         h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a")])]))
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
         cfg = h._config()
         h._config = lambda: cfg
         threads, done = [], threading.Event()
@@ -2216,11 +2218,11 @@ class DrmBlameTest(unittest.TestCase):
             threads.append((threading.current_thread() is threading.main_thread(), fc_id))
             done.set()
         with mock.patch("app.providers.fastchannels.mark_drm", side_effect=mark):
-            h._mark_drm(("p1", "a"))
-            h._mark_drm(None)
+            h._mark_drm(("p1", "a"), s)
+            h._mark_drm(None, s)
             self.assertFalse(done.wait(0.3))
             cfg["providers"][0]["type"] = "fastchannels"
-            h._mark_drm(("p1", "a"))
+            h._mark_drm(("p1", "a"), s)
             self.assertTrue(done.wait(5))
         self.assertEqual(threads, [(False, "a")])   # not on the caller's (the engine log's) thread
 
@@ -2228,6 +2230,8 @@ class DrmBlameTest(unittest.TestCase):
         import threading
         from unittest import mock
         h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a")])]))
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
         cfg = h._config()
         cfg["providers"][0]["type"] = "fastchannels"
         h._config = lambda: cfg
@@ -2238,13 +2242,45 @@ class DrmBlameTest(unittest.TestCase):
             raise OSError("disk full")
         with mock.patch("app.providers.fastchannels.mark_drm", side_effect=boom), \
                 self.assertLogs("coax.hub", "ERROR") as logs:
-            h._mark_drm(("p1", "a"))
+            h._mark_drm(("p1", "a"), s)
             self.assertTrue(done.wait(5))
             for _ in range(50):
                 if logs.output:
                     break
                 threading.Event().wait(0.05)
         self.assertIn("could not mark stream", logs.output[0])
+
+    def test_drm_from_the_bridge_itself_is_blocked(self):
+        cfg = config([provider("p1", 0)], [channel(1, [("p1", "a")])])
+        cfg["providers"][0]["lines"][0]["id"] = "bridge-2"
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        calls, marked = [], []
+        h._health = lambda *a: calls.append(a)
+        h._mark_drm = lambda *a: marked.append(a) or True
+        s._watch("[hlsloop stream] stream is DRM-protected (SAMPLE-AES), which coax cannot decrypt [ref %s]"
+                 % next(r for r, hit in h._refs.items() if hit[2] == "a"))
+        self.assertEqual((calls, marked), ([("problem", 1, ("p1", "a"), "bridge_drm")], []))
+        s.close()
+
+    def test_drm_a_bridge_plays_is_not_blocked(self):
+        from unittest import mock
+        h, _ = make(config([provider("p1", 0)], [channel(1, [("p1", "a")])]))
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        cfg = h._config()
+        cfg["providers"][0]["type"] = "fastchannels"
+        h._config = lambda: cfg
+        for answer, blocked in ((True, [("lift_drm", "p1", {"a"})]), (None, []), (False, [("problem", 1, ("p1", "a"), "drm")]),
+                                (OSError("disk full"), [("problem", 1, ("p1", "a"), "drm")])):
+            calls = []
+            h._health = lambda *a: calls.append(a)
+            with mock.patch("app.providers.fastchannels.mark_drm", side_effect=[answer]):
+                self.assertTrue(h._mark_drm(("p1", "a"), s))
+                s.drm_mark.join(5)
+            self.assertEqual(calls, blocked)
+        self.assertEqual([e["text"] for e in s.events if e["kind"] == "drm"],
+                         ["Stream a plays through the DRM bridge from now on"])
 
 
 class DisabledStreamTest(unittest.TestCase):
@@ -2531,6 +2567,120 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.assertEqual(h.busy_lines("p9"), {"bridge-2"})
         self.assertFalse(h._is_bad("p9", "x"))
 
+    def test_an_only_stream_found_drm_moves_to_an_mpeg_ts_bridge_at_once(self):
+        self.only_stream_found_drm(stuck_first=False)
+
+    def test_an_engine_stuck_before_it_found_the_drm_moves_too(self):
+        self.only_stream_found_drm(stuck_first=True)
+
+    def only_stream_found_drm(self, stuck_first):
+        import tempfile
+        from unittest import mock
+        fc, url, engine = self.fastchannels, "http://bridge.local:8765/a.ts", EngineCommand()
+        h = hubmod.Hub(lambda: self.cfg, engine_command=engine)
+        save = fc.save_state
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(fc.catalog, "data_dir", return_value=tmp):
+            fc.save_state("p9", {"resolved": {"a": {"play_url": "/plain/a.m3u8"}}, "bridge_spare": {"a": [url, "bridge"]}})
+            s = h.open("uuid-3", "ip", "ua")
+            self.addCleanup(s.close)
+            self.assertEqual((s.line_id, s.fmt), ("l1", "hls"))
+            reader = Reader(s)
+            reader.start()
+            self.addCleanup(reader.stop)
+            self.assertTrue(wait_for(lambda: s.proc is not None))
+            ref = next(r for r, hit in h._refs.items() if hit[2] == "a")
+            # The engine logs both at once and the second one only once: a slow disk under the mark must not lose it.
+            with mock.patch.object(fc, "save_state", side_effect=lambda *a: (time.sleep(0.3), save(*a))):
+                stuck = "[hlsloop stream] %s; no backup stream on this channel, so staying on this feed"
+                if stuck_first:   # and it says so once per stall
+                    s._watch(stuck % "empty playlist")
+                    self.assertTrue(wait_for(lambda: not s.auto_switching))
+                s._watch("[hlsloop stream] stream is DRM-protected (SAMPLE-AES), which coax cannot decrypt [ref %s]" % ref)
+                if not stuck_first:
+                    s._watch(stuck % "this feed needs a DRM license")
+                self.assertTrue(wait_for(lambda: (s.line_id, s.fmt) == ("bridge", "ts")))
+                self.assertTrue(wait_for(lambda: engine.count() == 2))
+            self.assertEqual(engine.calls[-1][:2], ("ts", url))
+
+    def moved_to_an_hls_bridge(self, backup=False, had_video=False, cap=0):
+        engine = EngineCommand()
+        self.cfg["providers"][0]["max_streams"] = cap
+        if backup:   # one only a new engine can play
+            self.cfg["channels"][2]["streams"].append({"provider": "p9", "stream_id": "x"})
+            self.fastchannels._bridged["p9"]["x"] = "http://second/x.ts"
+            self.fastchannels._bridged["p9"].owners["x"] = "bridge-2"
+            lines = self.cfg["providers"][0]["lines"]
+            lines.append(dict(lines[-1], id="bridge-2", server="http://second"))
+        h = hubmod.Hub(lambda: self.cfg, engine_command=engine, stream_url=lambda p, l, sid:
+                       self.fastchannels.bridged(p).get(sid) or "http://fc/plain/%s.m3u8" % sid)
+        s = h.open("uuid-3", "ip", "ua")
+        self.addCleanup(s.close)
+        reader = Reader(s)
+        reader.start()
+        self.addCleanup(reader.stop)
+        self.assertTrue(wait_for(lambda: s.proc is not None))
+        self.assertEqual((s.line_id, s.fmt), ("l1", "hls"))
+        s.had_video = had_video
+        routes = self.fastchannels._bridged["p9"]
+        self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(
+            {**routes, "a": "http://bridge.local:8765/fc/s/a/playlist.m3u8"}, {**routes.owners, "a": "bridge"})
+        with mock.patch.object(h, "_health") as health:
+            h._engine_stuck(s, charge=True)
+            self.assertTrue(wait_for(lambda: not s.auto_switching))
+        health.assert_not_called()                       # it did not fail: it moved
+        self.assertFalse(h._is_bad("p9", "a"))
+        self.assertEqual(s.cur_key, ("p9", "a"))
+        return h, s
+
+    def test_a_stream_moved_to_an_hls_bridge_is_not_left_for_a_backup(self):
+        _, s = self.moved_to_an_hls_bridge(backup=True)
+        self.assertEqual((s.line_id, s.fmt), ("bridge", "hls"))
+
+    def test_a_playing_engine_takes_the_hls_bridge_itself(self):
+        h, s = self.moved_to_an_hls_bridge(backup=True, had_video=True)
+        self.assertEqual(s.line_id, "l1")                # its engine and reserve are kept, and it is offered the bridge
+        self.assertEqual(h.backup_urls(3)[0], "http://bridge.local:8765/fc/s/a/playlist.m3u8")
+        h.health = mock.Mock(**{"is_blocked.return_value": False, "rank.return_value": (0, 0.0)})   # the playing stream first
+        h._engine_stuck(s)
+        self.assertTrue(wait_for(lambda: not s.auto_switching))
+        self.assertEqual(s.cur_key, ("p9", "a"))
+        with h._lock:
+            h._mark_bad_locked(("p9", "a"))              # the bridge does not answer either
+        h._engine_stuck(s)
+        self.assertTrue(wait_for(lambda: s.cur_key == ("p9", "x")))
+        self.assertEqual((s.line_id, s.fmt), ("bridge-2", "ts"))
+
+    def test_the_session_at_the_provider_limit_gives_its_own_slot_for_the_hls_bridge(self):
+        for had_video in (False, True):
+            with self.subTest(had_video=had_video):
+                self.fastchannels._bridged["p9"].pop("a", None)
+                h, s = self.moved_to_an_hls_bridge(cap=1, had_video=had_video)
+                self.assertEqual((s.line_id, h.busy_lines("p9")), ("bridge", {"bridge"}))
+                s.close()
+
+    def test_an_engine_that_found_a_backup_is_left_on_it(self):
+        from unittest import mock
+        h, session, _ = self.changed_transport(backup=True)
+        stuck, backup = session.cur_key, ("p9", "y")
+        gate = threading.Event()
+        session.drm_mark = threading.Thread(target=gate.wait, args=(5,), daemon=True)
+        session.drm_mark.start()
+        with mock.patch.object(h, "switch") as switch:
+            h._engine_stuck(session)          # waits for the mark
+            session.cur_key = backup          # and the engine moves meanwhile
+            gate.set()
+            self.assertTrue(wait_for(lambda: not session.auto_switching))
+            switch.assert_not_called()
+        session.stuck_on = stuck              # stuck on it once, but it plays the backup now
+        with mock.patch.object(h, "_engine_stuck") as again, mock.patch.object(self.fastchannels, "mark_drm", return_value=True):
+            self.assertTrue(h._mark_drm(stuck, session))
+            session.drm_mark.join(5)
+            again.assert_not_called()
+            session.cur_key = stuck
+            h._mark_drm(stuck, session)
+            session.drm_mark.join(5)
+            again.assert_called_once_with(session)
+
     def test_changed_transport_cannot_replace_another_sessions_slot(self):
         self.cfg["providers"][0]["max_streams"] = 2
         h, session, _ = self.changed_transport()
@@ -2642,6 +2792,22 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         plain = self.h.open("uuid-4", "ip", "ua")
         self.addCleanup(plain.close)
         self.assertEqual([url for url, _ in self.h.backup_streams(4)], ["fake://p9/l1/a"])
+
+    def test_a_running_engine_gets_the_bridge_address_of_a_stream_found_drm(self):
+        import tempfile
+        from unittest import mock
+        fc, url = self.fastchannels, "http://bridge.local:8765/fc/s/a/playlist.m3u8"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(fc.catalog, "data_dir", return_value=tmp), \
+                mock.patch.object(self.h, "_stream_url", side_effect=lambda p, l, sid: fc.bridged(p).get(sid) or "http://fc/plain/" + sid):
+            fc.save_state("p9", {"bridge_spare": {"a": [url, "bridge"]}})
+            s = self.h.open("uuid-3", "ip", "ua")     # its only stream
+            self.addCleanup(s.close)
+            self.assertEqual((s.line_id, self.h.backup_urls(3)), ("l1", ["http://fc/plain/a"]))
+            self.assertTrue(fc.mark_drm(self.cfg["providers"][0], "a"))
+            self.assertEqual(self.h.backup_urls(3), [url])
+            s._watch("[hlsloop stream] this feed needs a DRM license; switching to stream 1 of 1 [ref %s]"
+                     % sorted(hubmod.url_refs(url))[0])
+            self.assertEqual((s.cur_key, s.extra_slots), (("p9", "a"), [("p9", "bridge")]))
 
     def test_bridged_channels_take_the_bridge_line_up_to_its_tune_count(self):
         s = self.h.open("uuid-1", "ip", "ua")
@@ -2916,7 +3082,7 @@ class HlsServingTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: session.proc is not None, 5))
         # The watcher notices the exit and closes the session: slot freed for a re-tune.
         self.assertTrue(wait_for(lambda: session.closed, 10))
-        self.assertEqual(h.status(), [])
+        self.assertTrue(wait_for(lambda: h.status() == []))   # freed once the engine is dead, just after closed is set
         self.assertEqual(sum(l["used"] for l in h.line_status()), 0)
 
     def test_a_hand_switch_restarts_the_engine_of_a_serving_session(self):

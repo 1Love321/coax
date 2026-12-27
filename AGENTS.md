@@ -537,9 +537,11 @@ Keeps each channel's saved stream order stable and good, acting only on real tro
 - `problem(ch, key, kind)`: `placeholder` blocks at once (`INSTANT`; HLS emits it only after a 60 s ended
   playlist, TS on a `black.*` redirect); `desync` is also in `INSTANT`, `TEXT` and `RANK_W` but nothing
   produces it since 1.0.5-3; `drm` (hlsloop `drm_key`: most segments of a playlist read have a key that is not
-  plain AES-128; logged once per stream with its ref, and the hub blames only a ref it knows) blocks at once, and on
-  FastChannels the hub also calls `fastchannels.mark_drm` off the log thread (a week, cleared by `_forgive` on
-  Unblock or Undo of a live block; `list_channels` reports it as FC's own DRM flag from the next catalog refresh);
+  plain AES-128; logged once per stream with its ref, and the hub blames only a ref it knows) blocks at once. On
+  FastChannels the hub first calls `fastchannels.mark_drm` off the log thread: a stream a DRM bridge lists though FC does
+  not flag it (`bridge_spare` in the state) moves to that bridge and is not blocked. The mark lasts a week, and `_forgive`
+  (Unblock or Undo of a live block) clears it unless the stream is at a bridge; a refresh that first finds a bridge route
+  (`new_bridged`) ends the stream's `drm` block (`lift_drm`), and so does the mark's own move; DRM a bridge itself sends blocks as `bridge_drm`, which neither ends; `list_channels` reports it as FC's own DRM flag;
   `handoff` leaves out streams found DRM in the last `DRM_REST` (10 min) on every path (`not_drm`, `drms`); `frozen`/`novideo` (the hub's own restarts) are recorded
   for ranking only and never block on their own (since 1.0.4-1); `dead` (a stream failed and another took over,
   confirmed by `switched()`) blocks on the 3rd within 6 hours. Absorbed problems (stalls, keepalive) are never
@@ -1072,7 +1074,8 @@ Stream ids, URLs and credentials never reach the browser.
   (`app.pin_fails`, by address, by the account a device came from and by profile) and link starts (`app.link_starts`) have limits of their own.
 - `pvr.stream_descs` makes a channel's `streams`, in the order of the channel's streams, the main one first: coax's
   clear stream (`hls` when `hub.channel_hls_direct`, else `ts`) at the place of the first one coax can play, FairPlay and
-  Widevine each at the place of the first FastChannels stream that has it (only what `drmrelay.addresses` accepts, so the
+  Widevine each at the place of the first FastChannels stream that has it, before the clear one of the same (bridged)
+  stream (only what `drmrelay.addresses` accepts, so the
   relay answers every address named). The address does not name the stream, so `Relay.source` keeps the one a play started
   with (in memory, 24 hours after its last question): keys of another stream fit nothing. An encrypted
   channel nothing can play has `[]`. The channel list never names the source's addresses or headers; `/client/v1`
