@@ -57,13 +57,20 @@ class UsersServerTests(ApiTestCase):
             self.users.set_blocked("Sam", True)
             self.assertIsNone(self.request("GET", "/api/auth/me", headers=cookie)[1]["user"])
 
-    def test_blocked_user_media_address_is_refused(self):
+    def test_a_device_that_survived_a_block_is_refused_its_media_address(self):
         device_id, _ = self.app.devices.create(self.sam, "TV", "tv", "viewer")
         t = clientapi.mint(self.app.identity["key"], device_id, "abc")
         self.users.set_blocked("Sam", True)
         status, data, _ = self.request("GET", "/stream/abc.m3u8?t=" + t)
         self.assertEqual(status, 403)
         self.assertIn("This channel is not shared with you.", str(data))
+
+    def test_blocking_through_the_web_route_ends_the_media_address_away_from_home(self):
+        device_id, _ = self.app.devices.create(self.sam, "TV", "tv", "viewer")
+        t = clientapi.mint(self.app.identity["key"], device_id, "abc")
+        self.assertEqual(self.request("PUT", "/api/users/" + self.sam, {"blocked": True})[0], 200)
+        with remote():
+            self.assertEqual(self.request("GET", "/stream/abc.m3u8?t=" + t)[0], 401)
 
     def test_profile_ceiling_lowers_the_device(self):
         token = self.login()

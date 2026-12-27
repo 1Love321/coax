@@ -820,7 +820,7 @@ class Devices:
 
     def create(self, user, name, kind, cap, linked_by=None, pin=None, top=None, profile=None):
         """(device id, token). The token is returned this once. linked_by: the account it ends with too, user's own by
-        default. profile: the id of the profile open on it. pin: as for set_user; top: the most it can do while that PIN
+        default. profile: the id of the profile open on it. pin: as for set_profile; top: the most it can do while that PIN
         lifts it, None for its account's role."""
         name = self.check(name, kind)
         Users._check_role(cap)
@@ -865,12 +865,9 @@ class Devices:
                 _save(self.path, self.items)
             return bool(found)
 
-    def set_user(self, device_id, user, pin=None, profile=None):
-        """pin: Users.pin_mark() of the PIN the profile was opened with. While it is the profile's, the cap does not hold."""
-        return self._set(device_id, user=user, pin=pin, top=None, profile=profile)
-
     def set_profile(self, device_id, profile, pin=None):
-        """Open another profile of the device's user. pin: as for set_user."""
+        """Open another profile of the device's user. pin: Users.pin_mark() of the PIN the profile was opened with: while
+        it is the profile's, the cap does not hold."""
         return self._set(device_id, profile=profile, pin=pin, top=None)
 
     def rename(self, device_id, name):

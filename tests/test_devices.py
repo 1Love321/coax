@@ -55,10 +55,10 @@ class DeviceStoreTests(unittest.TestCase):
         two, t2 = self.devices.create("Sam", "Two", "tv", "viewer")
         _, t3 = self.devices.create("Keith", "Three", "app", "admin")
         self.assertTrue(self.devices.rename(one, "Uno"))
-        self.assertTrue(self.devices.set_user(one, "Keith"))
+        self.assertTrue(self.devices._set(one, user="Keith"))
         with self.assertRaises(ValueError):
             self.devices.rename(one, " ")
-        for missing in (self.devices.rename("nope", "x"), self.devices.set_user("nope", "x"), self.devices.revoke("nope")):
+        for missing in (self.devices.rename("nope", "x"), self.devices.set_profile("nope", "p"), self.devices.revoke("nope")):
             self.assertFalse(missing)
         self.devices = auth.Devices(self.dir)
         self.assertEqual((self.devices.lookup(t1)["name"], self.devices.lookup(t1)["user"]), ("Uno", "Keith"))
