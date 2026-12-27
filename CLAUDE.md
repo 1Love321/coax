@@ -756,6 +756,12 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a filtered viewer loses the Guide page's provider search;
   - a switched device the migration moved back needs a re-link to regain its role;
   - non-admins miss older recordings until their owners are moved.
+  - a restore that takes a lineup away drops its grants, and restoring the newer backup does not bring them back;
+  - lowering the default user to viewer lets a viewer TV on it change its profiles and PINs (its role then equals
+    the account's);
+  - a restore signs out the default user's browser sessions and the devices on its other profiles;
+  - the owner pass runs at every start, and a damaged `recording.json` logs an error each time;
+  - a tick taken back cancels even when another admin saved the same change meanwhile.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real
