@@ -28,13 +28,29 @@ class AccessTest(unittest.TestCase):
     def test_admin_ignores_grants(self):
         for role in ("admin", "manager"):
             u = user(role, [], cut=["1"])
-            self.assertIsNone(access.channels(CFG, u, profile(cut=["2"])))
+            self.assertIsNone(access.channels(CFG, u, profile()))
             self.assertIsNone(access.lineup_ids(CFG, u, None))
             self.assertTrue(access.may_play(CFG, u, None, "3"))
 
     def test_profile_role_ceiling_binds_an_admin_to_the_grants(self):
         u = user("admin")
-        self.assertEqual(access.channels(CFG, u, profile("viewer", ["2"])), {"1", "4"})
+        self.assertEqual(access.channels(CFG, u, profile("viewer", ["2"])), {"1", "3", "4"})
+
+    def test_a_profile_cut_holds_for_an_admin(self):
+        cfg = dict(CFG, channels=CFG["channels"] + [{"id": 5}])   # 5 is in no lineup
+        for role in ("admin", "manager"):
+            u, p = user(role, [], cut=["4"]), profile(cut=["2"])
+            self.assertFalse(access.unfiltered(u, p))
+            self.assertFalse(access.may_play(cfg, u, p, "2"))
+            for cid in ("1", "4", "5"):   # the user's grants do not bind an admin
+                self.assertTrue(access.may_play(cfg, u, p, cid))
+            self.assertEqual(access.lineup_ids(cfg, u, p), {"A", "C"})
+            self.assertEqual(access.lineup_ids(cfg, u, profile(cut=["1", "2"])), {"C"})
+
+    def test_a_viewer_with_all_loses_only_the_profile_cut(self):
+        cfg = dict(CFG, channels=CFG["channels"] + [{"id": 5}])
+        self.assertEqual(access.channels(cfg, user(), profile(cut=["2"])), {"1", "3", "4", "5"})
+        self.assertEqual(access.channels(cfg, user(cut=["4"]), profile(cut=["2"])), {"1", "3", "5"})
 
     def test_granted_lineup_minus_cut(self):
         u = user(lineups=["A"], cut=["2"])
@@ -62,7 +78,7 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(access.channels(CFG, u, profile(cut=["1", "4"])), {"2"})
         everything = user()
         self.assertFalse(access.unfiltered(everything, profile(cut=["1"])))
-        self.assertEqual(access.channels(CFG, everything, profile(cut=["1"])), {"2", "4"})
+        self.assertEqual(access.channels(CFG, everything, profile(cut=["1"])), {"2", "3", "4"})
 
     def test_deleted_lineup_and_channel_ids_are_ignored(self):
         u = user(lineups=["A", "Z"], cut=["88"])

@@ -3,13 +3,22 @@
 from app.auth import lower_role, role_at_least
 
 
-def unfiltered(user, profile):
-    """True when nothing is held back: a manager or admin (on a profile that does not lower that), or all lineups
-    with nothing cut."""
+def _manager(user, profile):
     ceiling = (profile or {}).get("role")
-    if role_at_least(lower_role(user["role"], ceiling) if ceiling else user["role"], "manager"):
-        return True
-    return user["grants"]["lineups"] == "all" and not user["grants"]["cut"] and not (profile or {}).get("cut")
+    return role_at_least(lower_role(user["role"], ceiling) if ceiling else user["role"], "manager")
+
+
+def unfiltered(user, profile):
+    """True when nothing is held back: no profile cut, and a manager or admin (on a profile that does not lower
+    that) or all lineups with nothing cut."""
+    if (profile or {}).get("cut"):
+        return False
+    return _manager(user, profile) or (user["grants"]["lineups"] == "all" and not user["grants"]["cut"])
+
+
+def _only_cuts(user, profile):
+    """True when a profile's cuts are taken from every channel, not from granted lineups."""
+    return bool((profile or {}).get("cut")) and (_manager(user, profile) or user["grants"]["lineups"] == "all")
 
 
 def _permitted(cfg, user, profile):
@@ -32,6 +41,11 @@ def channels(cfg, user, profile):
     """The set of channel ids this user and profile may play, or None for no filter."""
     if unfiltered(user, profile):
         return None
+    if _only_cuts(user, profile):
+        cut = {str(c) for c in profile["cut"]}
+        if not _manager(user, profile):
+            cut |= {str(c) for c in user["grants"]["cut"]}
+        return {str(c["id"]) for c in cfg.get("channels") or []} - cut
     granted, others, added, cut = _permitted(cfg, user, profile)
     out = set().union(*map(_ids, granted)) - cut
     return out | (added & set().union(*map(_ids, granted + others)))
@@ -47,6 +61,10 @@ def lineup_ids(cfg, user, profile):
     granted one lists it: the first that does."""
     if unfiltered(user, profile):
         return None
+    if _only_cuts(user, profile):   # "all" or a manager: granted is every switched-on lineup
+        allowed = channels(cfg, user, profile)
+        return {lineup.get("id") for lineup in cfg.get("lineups") or []
+                if lineup.get("enabled", True) is not False and _ids(lineup) & allowed}
     granted, others, added, cut = _permitted(cfg, user, profile)
     out = {lineup.get("id") for lineup in granted if _ids(lineup) - cut}
     added -= set().union(*map(_ids, granted))
