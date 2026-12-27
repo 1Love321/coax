@@ -13,6 +13,7 @@ class ViewerTests(unittest.TestCase):
     def setUp(self):
         viewers._known.clear()
         viewers._busy.clear()
+        viewers._games.clear()
         viewers._dvr.update(at=0.0, busy=False, watchers={}, maps={}, maps_at=0.0, failed_at=0.0, down=False)
 
     def test_describe_never_waits_and_answers_once_resolved(self):
@@ -29,6 +30,32 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(viewers.describe("192.168.1.20", start=started.append),
                          {"host": "appletv.lan", "location": None})
         self.assertEqual(started, ["192.168.1.20"])
+
+    def test_a_game_channel_is_matched_to_the_live_games_channel_id(self):
+        answers = {"/dvr/activity": {"streams": [{"activity": "Watching ch6178 from Den", "tuner": {"device_id": "M3U-coaxmain", "channel": "6178"}}]},
+                   "/devices/M3U-coaxmain/channels": [{"ID": "coax-game-6178", "GuideNumber": "6178"}], "/dvr/clients/info": []}
+        with mock.patch("app.sports.channels.find", return_value={"id": "900000360"}) as find:
+            self.assertEqual(list(viewers.dvr_read({}, ["M3U-coaxmain"], call=answers.__getitem__)), ["900000360"])
+            self.assertEqual(viewers.channel_of("M3U-coaxmain", "6178"), "900000360")
+        find.assert_called_with(uuid="game-6178")
+        # Over, and gone from the DVR's list: whoever still watches it stays on its card.
+        answers["/devices/M3U-coaxmain/channels"] = []
+        viewers._dvr["maps_at"] = 0.0
+        with mock.patch("app.sports.channels.find", return_value=None):
+            self.assertEqual(list(viewers.dvr_read({}, ["M3U-coaxmain"], call=answers.__getitem__)), ["900000360"])
+
+    def test_a_number_the_map_lacks_is_read_again_but_not_every_pass(self):
+        reads = []
+
+        def call(path):
+            if path.startswith("/devices"):
+                reads.append(path)
+                return []
+            return [] if "clients" in path else {"streams": [{"activity": "Watching ch9 from Den", "tuner": {"device_id": "M3U-coaxmain", "channel": "9"}}]}
+        for now in (1000.0, 1010.0, 1031.0):
+            with mock.patch.object(viewers.time, "time", return_value=now):
+                viewers.dvr_read({}, ["M3U-coaxmain"], call=call)
+        self.assertEqual(len(reads), 2)
 
     def test_dvr_watchers_are_matched_by_the_dvrs_own_numbers_and_never_waited_for(self):
         cfg = {"channels_dvr": {"url": "http://dvr"}}

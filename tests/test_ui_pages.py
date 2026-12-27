@@ -199,6 +199,23 @@ class UiPageTests(unittest.TestCase):
         self.assertIn("AppleTV14,1 · tvOS 27", named)
         self.assertNotIn("10.9.9.9", named)
 
+    def test_card_names_the_fastchannels_source_and_never_the_default_line(self):
+        js = source("status.js")
+        card = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in ("viewerRows", "cardInner"))
+        stubs = ("const history = new Map(); const esc = (s) => String(s); const epLine = () => ''; const viewerHtml = () => '';"
+                 + "".join("const %s = () => '';" % n for n in (
+                     "spark", "fmtRate", "fmtDuration", "fmtBytes", "stopChannelButton", "logo", "tcBadge", "speedBadge",
+                     "feedBadge", "fmtHtml", "gameHtml", "feedsHtml", "eventsHtml", "progressHtml", "dvrArt")))
+        feeds = [{"group": "Fubo TV"}, {"group": "NFL", "playing": True}]
+        fc = {"channel": "NFL Network", "provider": "FastChannels", "provider_type": "fastchannels", "line": "Default", "feeds": feeds}
+        iptv = {"channel": "ESPN", "provider": "Panel", "provider_type": "xtream", "line": "Default", "feeds": feeds}
+        game = {"channel": "A v B", "provider": "FastChannels", "provider_type": "fastchannels", "line": "DRM bridge 1", "feeds": feeds}
+        got = run(stubs + card + "console.log(JSON.stringify([cardInner(%s, 'k'), cardInner(%s, 'k'), cardInner(%s, 'k', [%s])]))"
+                  % (json.dumps(fc), json.dumps(iptv), json.dumps(game), json.dumps({"channel": "6178", "show": "A v B"})))
+        self.assertIn(">FastChannels · NFL<", got[0])
+        self.assertIn(">Panel<", got[1])
+        self.assertIn(">6178 · FastChannels · NFL<", got[2])      # the title already says the game
+
     def test_channels_dvr_plays_go_on_their_channels_card(self):
         js = source("status.js")
         fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)

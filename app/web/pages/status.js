@@ -307,10 +307,12 @@ function cardInner(x, key, plays = []) {
     const state = (x.state || "live").toLowerCase();
     const d = plays[0];
     const name = x.channel || `Channel ${x.channel_id}`;
-    const via = [x.provider || x.provider_id || "", x.line || ""];
+    // FastChannels is named by the source playing (NFL, Fubo TV), not by its line. "Default" is coax's own line name.
+    const source = x.provider_type === "fastchannels" && (x.feeds || []).find((s) => s.playing)?.group;
+    const via = [x.provider || x.provider_id || "", source || (x.line !== "Default" && x.line) || ""];
     return `<div class="head">${d && d.art ? dvrArt(d) : logo(x.logo, x.channel)}<div style="min-width:0;flex:1"><div class="title${d ? " two" : ""}"${d ? ` data-pop="${esc(d.show || d.title || name)}"` : ""}>${esc(d ? d.show || d.title || name : name)}</div>
         ${d && epLine(d) ? `<div class="faint small ellip">${esc(epLine(d))}</div>` : ""}
-        <div class="faint small ellip">${(d ? [d.channel, name, ...via] : via).filter(Boolean).map(esc).join(" · ")}</div></div>
+        <div class="faint small ellip">${(d ? [d.channel, name === (d.show || d.title) ? "" : name, ...via] : via).filter(Boolean).map(esc).join(" · ")}</div></div>
         ${state === "live" || state === "running" ? `<span class="live-pill">LIVE</span>` : `<span class="badge badge-warn">${esc(state)}</span>`}</div>
       ${d ? progressHtml(d) : ""}
       ${spark(h, key)}

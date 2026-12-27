@@ -333,6 +333,7 @@ class Session:
         self.game = channel_cfg.get("game")     # a game channel's game, kept for the Status card after it ends
         self.provider_id = provider.get("id")
         self.provider_name = provider.get("name") or provider.get("id")
+        self.provider_type = provider.get("type")
         self.line_id = line.get("id")
         self.line_name = line.get("name") or line.get("id")
         self.stream_id = str(stream.get("stream_id"))
@@ -2739,6 +2740,7 @@ class Hub:
             out.append({
                 "channel_id": s.channel_id, "uuid": s.uuid, "instance": s.instance, "channel": s.name, "state": "running",
                 "provider_id": s.provider_id, "provider": s.provider_name,
+                "provider_type": getattr(s, "provider_type", None),
                 "egress": getattr(s, "egress_name", "direct"),
                 "line_id": s.line_id, "line": s.line_name, "stream_id": s.stream_id,
                 "uptime": round(now - s.started_at, 1), "bytes": s.bytes_out,
