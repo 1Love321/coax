@@ -640,7 +640,7 @@ class ProfileTests(ClientApiCase):
         self.assertEqual([users.check_pin(n, p) for n, p in (("SAM", "0123"), ("Sam", "123"), ("Sam", 123), ("nobody", "0123"))],
                          [True, False, False, False])
         with open(users.path) as handle:
-            stored = next(u for u in json.load(handle) if u["name"] == "Sam")["pin"]
+            stored = next(u for u in json.load(handle) if u["name"] == "Sam")["profiles"][0]["pin"]
         self.assertTrue(stored.startswith("scrypt$"))
         users.clear_pin("Sam")
         self.assertFalse(users.check_pin("Sam", "0123"))
@@ -661,7 +661,7 @@ class ProfileTests(ClientApiCase):
         self.assertEqual(put("Sam/role", {"role": "recorder"})[0], 200)
         with open(self.app.users.path) as handle:
             users = json.load(handle)
-        next(u for u in users if u["name"] == "Rae").pop("pin_digits")   # a length coax does not know
+        next(u for u in users if u["name"] == "Rae")["profiles"][0].pop("pin_digits")   # a length coax does not know
         with open(self.app.users.path, "w") as handle:
             json.dump(users, handle)
         self.assertEqual(put("Rae/role", {"role": "admin"})[0], 400)

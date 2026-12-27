@@ -103,28 +103,126 @@ class Users:
         self.lock = threading.Lock()
 
     def _all(self):
+        """Every user, the default one included (it has no password)."""
         data = _load(self.path, [])
-        return [u for u in data if isinstance(u, dict) and u.get("name") and u.get("hash")] if isinstance(data, list) else []
+        return [u for u in data if isinstance(u, dict) and u.get("name")
+                and (u.get("hash") or u.get("default"))] if isinstance(data, list) else []
 
-    def _find(self, users, name):
-        key = str(name or "").strip().casefold()
-        return next((u for u in users if u["name"].casefold() == key), None)
+    def _accounts(self):
+        """The users that can sign in: every one but the default user."""
+        return [u for u in self._all() if not u.get("default")]
+
+    def _find(self, users, key):
+        """The user with this id, else with this name whatever the case."""
+        key = str(key or "").strip()
+        found = next((u for u in users if key and u.get("id") == key), None)
+        return found or next((u for u in users if u["name"].casefold() == key.casefold()), None)
+
+    def _need(self, users, key):
+        user = self._find(users, key)
+        if not user:
+            raise ValueError("There is no account named %s." % key)
+        return user
+
+    @staticmethod
+    def _new_id(prefix, taken):
+        while True:
+            new = prefix + secrets.token_hex(4)
+            if new not in taken:
+                return new
+
+    @staticmethod
+    def _new_profile(pid, name, owner=False):
+        return {"id": pid, "name": name, "owner": owner, "role": None, "cut": []}
+
+    def _profiles(self, user):
+        """The user's profiles. A record from before profiles has one, its owner, holding the user's PIN."""
+        if not user.get("profiles"):
+            owner = self._new_profile(None, user["name"], True)
+            owner.update(pin=user.pop("pin", None), pin_digits=user.pop("pin_digits", 0))
+            user["profiles"] = [owner]
+        return user["profiles"]
+
+    def _find_profile(self, user, pid):
+        """The profile with this id, the owner profile for None, else None."""
+        return next((p for p in self._profiles(user) if (p.get("owner") if pid is None else p.get("id") == pid)), None)
+
+    def _need_profile(self, user, pid):
+        profile = self._find_profile(user, pid)
+        if not profile:
+            raise ValueError("There is no such profile.")
+        return profile
 
     def list(self):
-        return [u["name"] for u in self._all()]
+        return [u["name"] for u in self._accounts()]
 
     @staticmethod
     def _role(user):
         return user.get("role", "admin")   # accounts from before roles have none
 
-    def role(self, name):
+    def role(self, key):
         """The account's role, or None when there is no such account."""
-        user = self._find(self._all(), name)
+        user = self._find(self._all(), key)
         return self._role(user) if user else None
 
+    @staticmethod
+    def _shape_profile(profile):
+        return {"id": profile.get("id"), "name": profile["name"], "owner": bool(profile.get("owner")),
+                "pin": bool(profile.get("pin")), "role": profile.get("role"), "cut": list(profile.get("cut") or [])}
+
+    def _shape(self, user):
+        """What callers see of a user: never a hash. pin: the owner profile has one."""
+        profiles = [self._shape_profile(p) for p in self._profiles(user)]
+        grants = user.get("grants") or {}
+        return {"id": user.get("id"), "name": user["name"], "role": self._role(user), "email": user.get("email") or "",
+                "default": bool(user.get("default")), "blocked": bool(user.get("blocked")), "app": bool(user.get("app")),
+                "pin": any(p["pin"] for p in profiles if p["owner"]),
+                "grants": {"lineups": grants.get("lineups", "all"), "add": list(grants.get("add") or []),
+                           "cut": list(grants.get("cut") or [])},
+                "profiles": profiles}
+
+    def get(self, key):
+        user = self._find(self._all(), key)
+        return self._shape(user) if user else None
+
     def detail(self):
-        return [{"name": u["name"], "role": self._role(u), "app": bool(u.get("app")), "pin": bool(u.get("pin"))}
-                for u in self._all()]
+        return [self._shape(u) for u in sorted(self._all(), key=lambda u: not u.get("default"))]
+
+    def id_of(self, key):
+        user = self._find(self._all(), key)
+        return user.get("id") if user else None
+
+    def profile(self, key, pid):
+        """The profile, the owner profile when pid is None or unknown, None without such a user."""
+        user = self._find(self._all(), key)
+        if not user:
+            return None
+        return self._shape_profile(self._find_profile(user, pid) or self._find_profile(user, None))
+
+    def _new_user(self, users, name, role, **extra):
+        ids = {u.get("id") for u in users}
+        pids = {p.get("id") for u in users for p in u.get("profiles") or []}
+        return dict({"id": self._new_id("u_", ids), "name": name, "role": role, "default": False, "blocked": False,
+                     "grants": {"lineups": "all", "add": [], "cut": []},
+                     "profiles": [self._new_profile(self._new_id("p_", pids), name, True)]}, **extra)
+
+    def default(self):
+        """The user that requests at home without a sign-in belong to, made the first time it is asked for."""
+        with self.lock:
+            users = self._all()
+            user = next((u for u in users if u.get("default")), None)
+            if not user:
+                if not any(not u.get("default") for u in users) and not self.none_made():
+                    raise ValueError(UNREADABLE)
+                name, n = "default", 1
+                while self._find(users, name):   # an account already has the name
+                    n += 1
+                    name = "default %d" % n
+                user = self._new_user(users, name, "admin", default=True)
+                user["profiles"][0]["name"] = "default"
+                users.append(user)
+                _save(self.path, users)
+        return self._shape(user)
 
     @staticmethod
     def _check_role(role):
@@ -132,19 +230,20 @@ class Users:
             raise ValueError("A role is one of %s." % ", ".join(ROLES))
 
     def _keep_an_admin(self, users, user):
-        """Called before user is deleted or loses the admin role."""
-        if [u for u in users if self._role(u) == "admin"] == [user]:
+        """Called before user is deleted, blocked or loses the admin role."""
+        if [u for u in users if self._role(u) == "admin" and not u.get("default") and not u.get("blocked")] == [user]:
             raise ValueError("%s is the only admin: make another account an admin first." % user["name"])
 
     def empty(self):
-        return not self._all()
+        return not self._accounts()
 
     def none_made(self):
         """True when no account was ever made or the file is gone. False for one that cannot be read, which empty() calls
         empty too."""
         try:
             with open(self.path) as handle:
-                return json.load(handle) == []
+                data = json.load(handle)
+            return isinstance(data, list) and all(isinstance(u, dict) and u.get("default") is True for u in data)
         except FileNotFoundError:
             return True
         except (OSError, ValueError):
@@ -155,30 +254,141 @@ class Users:
         if not isinstance(password, str) or len(password) < MIN_PASSWORD:
             raise ValueError("Passwords need at least %d characters." % MIN_PASSWORD)
 
-    def add(self, name, password, role="admin"):
+    @staticmethod
+    def _check_name(name, what="user"):
         name = str(name or "").strip()
         if not name or len(name) > 64:
-            raise ValueError("A user name needs 1 to 64 characters.")
+            raise ValueError("A %s name needs 1 to 64 characters." % what)
+        return name
+
+    def _check_free(self, users, name, user=None):
+        """Refuses a name that another user has, as a name or as an id (in any case, so a lookup is never unsure)."""
+        key = name.casefold()
+        if any(u is not user and key in (u["name"].casefold(), u.get("id")) for u in users):
+            raise ValueError("There is already an account named %s." % name)
+
+    def add(self, name, password, role="admin"):
+        name = self._check_name(name)
         self._check_password(password)
         self._check_role(role)
         with self.lock:
             users = self._all()
-            if not users and not self.none_made():
+            first = not any(not u.get("default") for u in users)
+            if first and not self.none_made():
                 raise ValueError(UNREADABLE)   # saving would replace every account in it
-            if self._find(users, name):
-                raise ValueError("There is already an account named %s." % name)
-            if not users and role != "admin":
+            self._check_free(users, name)
+            if first and role != "admin":
                 raise ValueError("The first account must be an admin.")
-            users.append({"name": name, "hash": hash_password(password), "role": role})
+            users.append(self._new_user(users, name, role, hash=hash_password(password)))
             _save(self.path, users)
+
+    def rename(self, key, name):
+        name = self._check_name(name)
+        with self.lock:
+            users = self._all()
+            user = self._need(users, key)
+            self._check_free(users, name, user)
+            user["name"] = name
+            _save(self.path, users)
+        return name
+
+    def set_grants(self, key, grants):
+        lineups = grants.get("lineups") if isinstance(grants, dict) else None
+        if lineups is None:   # never read as "all": that would widen what the user sees
+            raise ValueError("Grants need the lineups: all, or a list.")
+        clean = {"lineups": lineups if lineups == "all" else self._ids(lineups),
+                 "add": self._ids(grants.get("add", [])), "cut": self._ids(grants.get("cut", []))}
+        with self.lock:
+            users = self._all()
+            user = self._need(users, key)
+            user["grants"] = clean
+            _save(self.path, users)
+        return user["name"]
+
+    @staticmethod
+    def _ids(value):
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ValueError("A list of ids is expected.")
+        return list(value)
+
+    def set_blocked(self, key, blocked):
+        """A blocked user cannot sign in; nothing is deleted."""
+        with self.lock:
+            users = self._all()
+            user = self._need(users, key)
+            if blocked:
+                if user.get("default"):
+                    raise ValueError("The default user cannot be blocked.")
+                self._keep_an_admin(users, user)
+            user["blocked"] = bool(blocked)
+            _save(self.path, users)
+        return user["name"]
+
+    def add_profile(self, key, name):
+        name = self._check_name(name, "profile")
+        with self.lock:
+            users = self._all()
+            user = self._need(users, key)
+            profiles = self._profiles(user)
+            self._check_profile_name(profiles, name)
+            pid = self._new_id("p_", {p.get("id") for u in users for p in u.get("profiles") or []})
+            profiles.append(self._new_profile(pid, name))
+            _save(self.path, users)
+        return pid
+
+    @staticmethod
+    def _check_profile_name(profiles, name, profile=None):
+        if any(p is not profile and p["name"].casefold() == name.casefold() for p in profiles):
+            raise ValueError("There is already a profile named %s." % name)
+
+    def set_profile(self, key, pid, **fields):
+        """Change any of name, role (a ceiling below the user's role, or None) and cut. Other fields are ignored."""
+        with self.lock:
+            users = self._all()
+            user = self._need(users, key)
+            profile = self._need_profile(user, pid)
+            if "name" in fields:
+                name = self._check_name(fields["name"], "profile")
+                self._check_profile_name(self._profiles(user), name, profile)
+                profile["name"] = name
+            if "cut" in fields:
+                profile["cut"] = self._ids(fields["cut"])
+            if "role" in fields:
+                role = fields["role"]
+                if role is not None:
+                    self._check_role(role)
+                    if profile.get("owner"):
+                        raise ValueError("The main profile always has the account's role.")
+                    if role_at_least(role, self._role(user)):
+                        raise ValueError("A profile's role is below the account's role.")
+                self._check_pin_length(profile, role or self._role(user))
+                profile["role"] = role
+            _save(self.path, users)
+
+    def delete_profile(self, key, pid):
+        with self.lock:
+            users = self._all()
+            user = self._need(users, key)
+            profile = self._need_profile(user, pid)
+            if profile.get("owner"):
+                raise ValueError("The main profile cannot be deleted.")
+            self._profiles(user).remove(profile)
+            _save(self.path, users)
+
+    @staticmethod
+    def _check_pin_length(profile, role):
+        """Called before the profile gets this effective role."""
+        if profile.get("pin") and role_at_least(role, "manager") and profile.get("pin_digits", 0) < LONG_PIN:
+            raise ValueError("%s's PIN is too short for a %s: set one of at least %d digits or remove it, then change the "
+                             "role." % (profile["name"], role, LONG_PIN))
 
     def set_password(self, name, password):
         self._check_password(password)
         with self.lock:
             users = self._all()
-            user = self._find(users, name)
-            if not user:
-                raise ValueError("There is no account named %s." % name)
+            user = self._need(users, name)
+            if user.get("default"):
+                raise ValueError("The default user cannot sign in, so it has no password.")
             user["hash"] = hash_password(password)
             _save(self.path, users)
         return user["name"]
@@ -190,7 +400,7 @@ class Users:
         still works for another try."""
         self._check_password(password)
         user = self._find(self._all(), name)
-        if not user or not verify_password(str(current or ""), user["hash"]):
+        if not user or not verify_password(str(current or ""), user.get("hash")):
             return None
         fresh = hash_password(password)
         revoke()
@@ -209,7 +419,7 @@ class Users:
         with self.lock:
             users = self._all()
             user = self._find(users, name)
-            if not user or user["hash"] != old:
+            if not user or user.get("hash") != old:
                 return None
             user["hash"] = new
             _save(self.path, users)
@@ -228,9 +438,7 @@ class Users:
             raise ValueError("That is not an email address.")
         with self.lock:
             users = self._all()
-            user = self._find(users, name)
-            if not user:
-                raise ValueError("There is no account named %s." % name)
+            user = self._need(users, name)
             user["email"] = email
             _save(self.path, users)
         return email
@@ -239,14 +447,11 @@ class Users:
         self._check_role(role)
         with self.lock:
             users = self._all()
-            user = self._find(users, name)
-            if not user:
-                raise ValueError("There is no account named %s." % name)
+            user = self._need(users, name)
             if role != "admin":
                 self._keep_an_admin(users, user)
-            if user.get("pin") and role_at_least(role, "manager") and user.get("pin_digits", 0) < LONG_PIN:
-                raise ValueError("%s's PIN is too short for a %s: set one of at least %d digits or remove it, then change the "
-                                 "role." % (user["name"], role, LONG_PIN))
+            for profile in self._profiles(user):   # a ceiling stays, so a later promotion does not lift it
+                self._check_pin_length(profile, lower_role(role, profile.get("role") or role))
             user["role"] = role
             _save(self.path, users)
         return user["name"]
@@ -254,45 +459,48 @@ class Users:
     def delete(self, name):
         with self.lock:
             users = self._all()
-            user = self._find(users, name)
-            if not user:
-                raise ValueError("There is no account named %s." % name)
-            if len(users) > 1:   # the last account may go: without any, home is open and nobody signs in
+            user = self._need(users, name)
+            if user.get("default"):
+                raise ValueError("The default user cannot be deleted.")
+            if sum(not u.get("default") for u in users) > 1:   # the last account may go: without any, home is open
                 self._keep_an_admin(users, user)
             users.remove(user)
             _save(self.path, users)
         return user["name"]
 
-    def _store_pin(self, name, pin, digits=0):
+    def _store_pin(self, name, pid, pin, digits=0):
         with self.lock:
             users = self._all()
-            user = self._find(users, name)
-            if not user:
-                raise ValueError("There is no account named %s." % name)
-            if pin and digits < LONG_PIN and role_at_least(self._role(user), "manager"):
+            user = self._need(users, name)
+            profile = self._need_profile(user, pid)
+            if pin and digits < LONG_PIN and role_at_least(profile.get("role") or self._role(user), "manager"):
                 raise ValueError("A PIN of a manager or an admin is %d to 8 digits." % LONG_PIN)
-            user["pin"], user["pin_digits"] = pin, digits   # the length, for a later role change (set_role)
+            profile["pin"], profile["pin_digits"] = pin, digits   # the length, for a later role change
             _save(self.path, users)
         return user["name"]
 
-    def set_pin(self, name, pin):
-        """The profile's PIN, asked for when a device switches to it. It never signs in to coax."""
+    def set_pin(self, name, pin, profile=None):
+        """The profile's PIN (the owner profile's without one named), asked for when a device switches to it. It never
+        signs in to coax."""
         if not isinstance(pin, str) or not re.fullmatch("[0-9]{4,8}", pin):
             raise ValueError("A PIN is 4 to 8 digits.")
-        return self._store_pin(name, hash_password(pin), len(pin))
+        return self._store_pin(name, profile, hash_password(pin), len(pin))
 
-    def clear_pin(self, name):
-        return self._store_pin(name, None)
+    def clear_pin(self, name, profile=None):
+        return self._store_pin(name, profile, None)
 
-    def check_pin(self, name, pin):
-        """True when the account has a PIN and this is it."""
+    def _pin_of(self, name, pid):
         user = self._find(self._all(), name)
-        return bool(user and isinstance(pin, str)) and verify_password(pin, user.get("pin"))
+        found = self._find_profile(user, pid) if user else None
+        return found.get("pin") if found else None
 
-    def pin_mark(self, name):
+    def check_pin(self, name, pin, profile=None):
+        """True when the profile has a PIN and this is it."""
+        return isinstance(pin, str) and verify_password(pin, self._pin_of(name, profile))
+
+    def pin_mark(self, name, profile=None):
         """What a device keeps of the PIN it was opened with: another one once the PIN changes, None without a PIN."""
-        user = self._find(self._all(), name)
-        pin = user.get("pin") if user else None
+        pin = self._pin_of(name, profile)
         return hashlib.sha256(pin.encode("utf-8")).hexdigest() if pin else None
 
     def apps(self):
@@ -306,9 +514,9 @@ class Users:
         password = "".join(secrets.choice(APP_ALPHABET) for _ in range(APP_LENGTH))
         with self.lock:
             users = self._all()
-            user = self._find(users, name)
-            if not user:
-                raise ValueError("There is no account named %s." % name)
+            user = self._need(users, name)
+            if user.get("default"):
+                raise ValueError("The default user cannot sign in, so it has no app password.")
             user["app"] = hashlib.sha256(password.encode("utf-8")).hexdigest()
             _save(self.path, users)
         return password
@@ -316,9 +524,7 @@ class Users:
     def revoke_app_password(self, name):
         with self.lock:
             users = self._all()
-            user = self._find(users, name)
-            if not user:
-                raise ValueError("There is no account named %s." % name)
+            user = self._need(users, name)
             user.pop("app", None)
             _save(self.path, users)
         return user["name"]
@@ -327,13 +533,19 @@ class Users:
         """The stored name when password is the account's app password, else None."""
         user = self._find(self._all(), name)
         got = hashlib.sha256(str(password or "").encode("utf-8")).hexdigest()
-        return user["name"] if user and user.get("app") and hmac.compare_digest(got, user["app"]) else None
+        ok = user and not user.get("blocked") and user.get("app") and hmac.compare_digest(got, user["app"])
+        return user["name"] if ok else None
+
+    def _verify(self, name, password):
+        """The user when the password is right and it may sign in, else None. Always costs one scrypt."""
+        user = self._find(self._all(), name)
+        ok = verify_password(str(password or ""), (user or {}).get("hash") or _DUMMY)
+        return user if ok and user and user.get("hash") and not user.get("blocked") else None
 
     def check(self, name, password):
         """The account's stored name when the password is right, else None."""
-        user = self._find(self._all(), name)
-        ok = verify_password(str(password or ""), user["hash"] if user else _DUMMY)
-        return user["name"] if user and ok else None
+        user = self._verify(name, password)
+        return user["name"] if user else None
 
     def find_name(self, name):
         user = self._find(self._all(), name)
@@ -341,14 +553,14 @@ class Users:
 
     def login(self, name, password, create):
         """(stored name, create(name)) when the password is right, else (None, None). The slow check runs outside
-        the lock; the session is made under it only if the password is still the one checked, so a password change
-        or delete that lands meanwhile leaves no session behind."""
-        user = self._find(self._all(), name)
-        if not verify_password(str(password or ""), user["hash"] if user else _DUMMY) or not user:
+        the lock; the session is made under it only if the password is still the one checked, so a password change,
+        block or delete that lands meanwhile leaves no session behind."""
+        user = self._verify(name, password)
+        if not user:
             return None, None
         with self.lock:
             now = self._find(self._all(), user["name"])
-            if not now or now["hash"] != user["hash"]:
+            if not now or now.get("hash") != user["hash"] or now.get("blocked"):
                 return None, None
             return now["name"], create(now["name"])
 

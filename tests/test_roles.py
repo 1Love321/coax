@@ -107,8 +107,9 @@ class UserRoleTests(unittest.TestCase):
         self.users.add("Keith", "s3cret-pass")
         self.users.add("Sam", "other-pass", "viewer")
         self.users.new_app_password("Sam")
-        self.assertEqual(self.users.detail(), [{"name": "Keith", "role": "admin", "app": False, "pin": False},
-                                               {"name": "Sam", "role": "viewer", "app": True, "pin": False}])
+        self.assertEqual([(u["name"], u["role"], u["app"], u["pin"]) for u in self.users.detail()],
+                         [("Keith", "admin", False, False), ("Sam", "viewer", True, False)])
+        self.assertNotIn("scrypt", json.dumps(self.users.detail()))
 
 
 # The spec's role table (docs/superpowers/specs/2026-12-22-coax-clients-design.md, Roles): the least role, then requests.
