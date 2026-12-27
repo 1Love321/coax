@@ -1,6 +1,6 @@
 # Full HDHomeRun support: design
 
-Dec 26, 2026. Status: approved by the maintainer and built (Dec 26). Tested offline only; the Channels DVR check in part 2 is still open.
+Dec 26, 2026. Status: approved by the maintainer and built (Dec 26). Tested offline, except the Channels DVR check in part 2, which passed live.
 
 ## Why
 
@@ -79,10 +79,11 @@ address from a playlist.
   it gets the tuner's today; the page that shows that address says it is for Channels DVR and points to `/livetv`.
 - In a lineup split into HLS and MPEG-TS sources, antenna channels are in the MPEG-TS one, as now.
 
-**Still to check (it was deferred until after the build):** Channels DVR plays its own address from an M3U source, for a viewer
-and for a recording. If it does not, the tuner's own address (`:5004/auto/v<number>`, what coax gave before) takes its place: it
-survives a coax restart too, but uses a tuner Channels DVR does not count. The same check records what `/dvr/activity`
-lists for such a play: Channels DVR's own connection, or coax's, may show up as a second viewer.
+**Checked live on Dec 26, 2026:** a temporary one-channel M3U source at Channels DVR's own `stream.mpg` played for 60 s (first
+byte after 0.5 s, 1080i MPEG-2 with its AC-3 sound) and recorded for 60 s (59.7 s, complete). `/dvr/activity` lists two
+connections: the viewer or the recording on the playlist channel, without signal figures, and Channels DVR's own connection to
+the tuner channel, from its Docker gateway, with them. coax leaves the second one out of the viewers and the history and shows its signal
+on the first (`dvrmon._drop_own`).
 
 ### 3. Failover for antenna streams through coax
 

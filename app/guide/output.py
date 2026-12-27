@@ -696,12 +696,22 @@ def direct_url(config, ch):
 
     Channels DVR then plays its tuner itself, whatever Transcode says, and the video never passes through coax; the
     price is no failover to the channel's backups. Only /output/m3u, the playlist Channels DVR reads, uses it."""
+    return _no_surrogates(_direct(config, ch)[0])
+
+
+def direct_tuner(config, ch):
+    """The tuner channel ("<device>/<number>") behind direct_url, "" when the channel plays through coax."""
+    return _direct(config, ch)[1]
+
+
+def _direct(config, ch):
     from app.providers import tuners
     on = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     main = min((s for s in tuners.route(config, ch.get("streams"))
                 if not s.get("disabled") and s.get("provider") in on and s.get("stream_id") not in (None, "")),
                key=lambda s: tuners.stream_rank(ch, on[s["provider"]]), default=None)
-    return _no_surrogates(tuners.dvr_url(config, main)) if main else ""
+    url = tuners.dvr_url(config, main) if main else ""
+    return url, str(main["stream_id"]) if url else ""
 
 
 def _hls_main_url(config, ch):

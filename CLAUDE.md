@@ -291,8 +291,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   lower-priority provider's stream; only a proven stream of the same provider may take its place.
 - **Antenna: Channels DVR plays its own tuner; everyone else plays through coax** (Dec 26, 2026, replacing Dec 9's
   "transcoding decides the route"). A tuner Channels DVR has, when it is the stream the hub would tune, goes to it as
-  its own address, so a coax restart should not touch it, and there is no failover there (accepted). That Channels
-  DVR plays that address from coax's playlist is still to be checked live. Through coax the antenna is always transcoded from MPEG-2,
+  its own address, so a coax restart should not touch it, and there is no failover there (accepted). Checked
+  live Dec 26: Channels DVR plays and records its own address from a playlist, connecting to itself for it, so its
+  activity lists one connection more than there are viewers (`dvrmon._drop_own`). Through coax the antenna is always transcoded from MPEG-2,
   whatever Transcode says, and can fail over. Still no passthrough switch from MPEG-2 to H.264 mid-stream (it can
   freeze the player).
 - **coax never answers the HDHomeRun search of the Channels DVR set in Settings** (Dec 9): it has coax by M3U, and a
@@ -748,9 +749,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     token is an admin and can record, list, play and delete every recording.
 - Antenna routing, signal and game order (Dec 26, 2026): tested offline only. Not run:
   - with a real tuner playing through coax, or against real signal trouble;
-  - Channels DVR playing and recording its own tuner address from an M3U source (the check the design puts first),
-    and a coax restart during both;
-  - whether it reports `tuner.signal` for such a play, whether `signal.count` keeps rising with no lock (if not, a
+  - a coax restart while Channels DVR plays its own tuner address (a one-channel test source played and recorded
+    60 s of it on Dec 26, signal figures included, without coax in the path; coax's own playlist was not used);
+  - whether `signal.count` keeps rising with no lock (if not, a
     total loss gives no switch through the DVR; the frozen-engine path still applies), and its answer when all tuners
     are busy;
   - the GPU paths, and a player across the switch.

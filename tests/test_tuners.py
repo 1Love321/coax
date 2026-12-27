@@ -179,6 +179,20 @@ class StatusTests(Catalogs):
             self.assertTrue(server.Handler._dvr_plays_itself(None, cfg, session))
 
 
+    def test_the_monitor_learns_which_playlist_channels_the_dvr_feeds_itself(self):
+        from app import main
+        cfg = config([DIRECT])
+        cid = cfg["channels"][0]["id"]
+        game = {"id": "g1", "game": {"key": "g1"}, "game_number": 6000, "streams": [ref(*DIRECT)]}
+        with mock.patch.object(channels, "find", side_effect=lambda *_a, uuid=None, **_k: game if uuid == "game-6000" else None):
+            for name in ("coax-%s" % cid, "coax-game-6000"):
+                self.assertEqual(main.dvr_tuner_of(cfg, name), DEV + "/11.1", name)
+            for name in ("coax-999", "coax-game-6001", "espn.us"):
+                self.assertEqual(main.dvr_tuner_of(cfg, name), "", name)
+            cfg["channels_dvr"] = {"url": ""}
+            self.assertEqual(main.dvr_tuner_of(cfg, "coax-%s" % cid), "")
+
+
 class GuidePlayerTests(Catalogs):
     def test_the_guide_player_offers_the_antenna_once(self):
         cfg = config([DIRECT, THROUGH])

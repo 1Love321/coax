@@ -86,6 +86,15 @@ def start_live_sync(store, dest, connector, prog_sync=None):
         return None
 
 
+def dvr_tuner_of(cfg, channel_id):
+    """The tuner channel Channels DVR plays itself for its playlist channel "coax-<id>" or "coax-game-<n>", or ""."""
+    from app import hub
+    from app.guide import output
+    kind, _, number = channel_id.removeprefix("coax-").rpartition("-")
+    ch = hub.channel_of(cfg, **({"uuid": "game-" + number} if kind == "game" else {"id": number}))
+    return output.direct_tuner(cfg, ch) if ch else ""
+
+
 def start_dvrmon(store, data_dir):
     """Watch Channels DVR activity, recordings and tuners for the Status page and keep the viewing history. It reads
     the current config on every call, so it follows the Channels DVR URL set or cleared in Settings."""
@@ -94,7 +103,8 @@ def start_dvrmon(store, data_dir):
         mon = importlib.import_module("app.dvrmon").Monitor(
             data_dir, lambda method, path: dvr._call(store.get(), method, path, timeout=5),
             enabled=lambda: bool(((store.get().get("channels_dvr") or {}).get("url") or "").strip()),
-            source=lambda: ((store.get().get("channels_dvr") or {}).get("url") or "").strip())
+            source=lambda: ((store.get().get("channels_dvr") or {}).get("url") or "").strip(),
+            tuner_of=lambda channel_id: dvr_tuner_of(store.get(), channel_id))
         mon.start()
         return mon
     except Exception:  # noqa: BLE001 - coax works without the DVR monitor

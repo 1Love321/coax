@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import threading
+import urllib.parse
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -276,8 +277,10 @@ class Monitor:
     """
 
     def __init__(self, data_dir, dvr, device_get=None, device_post=None, clock=time.time, enabled=lambda: True,
-                 source=lambda: ""):
-        """`source()` names the DVR now configured (its URL): when it changes, every cached read is dropped."""
+                 source=lambda: "", tuner_of=lambda channel_id: ""):
+        """`source()` names the DVR now configured (its URL): when it changes, every cached read is dropped.
+        `tuner_of("coax-12")` is the DVR tuner channel ("<device>/<number>") that playlist channel plays, or ""."""
+        self.tuner_of = tuner_of
         self.dvr, self.clock, self.enabled, self.source = dvr, clock, enabled, source
         self._source = None
         self.device_get, self.device_post = device_get or _http_get, device_post or _http_post
@@ -359,6 +362,7 @@ class Monitor:
             a = parse_activity(key, text)
             if a:
                 found[key] = self._enrich(a, streams.get(key) or {}, clients, channels, guide_now, now)
+        self._drop_own(found, activity, now)
         answers = self._ask_devices([a for a in found.values() if a["kind"] != "job"], now) if watched else {}
         view = self._card(found, streams, channels, dvr, now)
         closed = []
@@ -618,6 +622,37 @@ class Monitor:
                          program=(air["Time"], air.get("Duration") or 0))
             a["title"] = a["title"] or a["channel_name"] or "ch" + a["channel"]
         return a
+
+    def _drop_own(self, found, activity, now):
+        """Channels DVR connects to itself for a playlist channel at its own tuner address, and lists that connection
+        as one more viewer (one per tuner channel, viewers and recordings alike). Leave it out of `found`, and give
+        its signal figures to the plays it feeds."""
+        fed = {}      # tuner channel: the activity keys it feeds
+        ids = None
+        for row in (activity.get("streams") or []) + (activity.get("recordings") or []):
+            tuner = row.get("tuner") if isinstance(row, dict) else None
+            if not isinstance(tuner, dict) or not str(tuner.get("device_id") or "").startswith("M3U-"):
+                continue
+            if ids is None:   # shortcut: the cached list (5 min) misses a game just added; its viewer counts twice until then
+                ids = {(d.get("DeviceID"), str(c.get("GuideNumber"))): str(c.get("ID") or "")
+                       for d in self._read("devices", now) or [] for c in d.get("Channels") or [] if isinstance(c, dict)}
+            channel_id = ids.get((tuner["device_id"], str(tuner.get("channel"))))
+            on = self.tuner_of(channel_id) if channel_id else ""
+            if on:
+                fed.setdefault(on, []).append(row.get("key"))
+        host = urllib.parse.urlsplit(self.source() or "").hostname
+
+        def rank(key):    # the DVR's own address or loopback, else a Docker one, else any: one of them is the DVR's
+            ip = found[key]["ip"]
+            return 0 if ip in (host, "127.0.0.1", "::1") else 1 if private_ip(ip) and ip.startswith("172.") else 2
+        for on, keys in fed.items():
+            device, _, number = on.rpartition("/")
+            rows = [k for k in found if (m := KEY_STREAM.match(k)) and (m[1], m[2]) == (device, number) and k.startswith("6-")]
+            if rows:
+                signal = found.pop(min(rows, key=rank))["signal"]
+                for key in keys:
+                    if key in found:
+                        found[key]["signal"] = found[key]["signal"] or signal
 
     def _ask_devices(self, sessions, now):
         """{ip: status answer} from the Channels app on each private, non-web address, asked in parallel."""
