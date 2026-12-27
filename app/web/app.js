@@ -277,6 +277,7 @@ whoAmI().then((me) => {
   if (!can("manager")) return;
   pollNotes();
   setInterval(pollNotes, 15000);
+  window.addEventListener("coax-reports", pollNotes);   // report.js: one was posted or discarded
   refreshNetwork().catch(() => {});
   setInterval(() => refreshNetwork().catch(() => {}), 300000);
   adoptZone();
