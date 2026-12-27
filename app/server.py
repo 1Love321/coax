@@ -4487,7 +4487,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         mail = lazy("app.mail")
         before, was_on = mail.digest(block), block["verify_invites"]
+        moved = configmod.mail_moved(new, block)
         block.update((k, v) for k, v in new.items() if k in configmod.default_mail() and k != "tested")
+        if moved and "password" not in new:   # never send a saved password to a server it was not typed for
+            block["password"] = ""
         if "sender" in new:
             try:
                 block["sender"] = authmod.Users._check_email(block["sender"])

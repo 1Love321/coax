@@ -985,6 +985,11 @@ def _restore_endpoint_secrets(endpoint, prior):
             endpoint[key] = ""
 
 
+def mail_moved(new, stored):
+    """True when a mail block names another server or login: the stored password is not for it. A missing key keeps."""
+    return any(k in new and new[k] != stored.get(k) for k in ("host", "port", "user"))
+
+
 def unmask(new_cfg, old_cfg):
     """Replace MASK passwords in new_cfg with the stored value for the same provider and line (in place)."""
     old = _line_index(old_cfg)
@@ -998,8 +1003,10 @@ def unmask(new_cfg, old_cfg):
                 line["password"] = previous.get("password", "")
     if new_cfg.get("thesportsdb_key") == MASK:
         new_cfg["thesportsdb_key"] = old_cfg.get("thesportsdb_key", "")
-    if isinstance(new_cfg.get("mail"), dict) and new_cfg["mail"].get("password") == MASK:
-        new_cfg["mail"]["password"] = (old_cfg.get("mail") or {}).get("password", "")
+    block = new_cfg.get("mail")
+    if isinstance(block, dict) and block.get("password") == MASK:
+        stored = old_cfg.get("mail") or {}
+        block["password"] = "" if mail_moved(block, stored) else stored.get("password", "")
     for key in ("api_token", "tunnel_token"):
         if isinstance(new_cfg.get("tunnel"), dict) and new_cfg["tunnel"].get(key) == MASK:
             new_cfg["tunnel"][key] = (old_cfg.get("tunnel") or {}).get(key, "")

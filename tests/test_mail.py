@@ -220,6 +220,19 @@ class ServerMailTests(ApiTestCase, Faked):
         self.request("PUT", "/api/config", {"mail": None})
         self.assertEqual(self.stored()["password"], SECRET)
 
+    def test_the_password_does_not_follow_to_another_server(self):
+        for key, value in (("host", "evil.example.com"), ("port", 2525), ("user", "other")):
+            for sent in ({}, {"password": configmod.MASK}):
+                self.put(BLOCK)
+                status, cfg = self.put(dict(sent, **{key: value}))
+                self.assertEqual((status, self.stored()["password"], cfg["mail"]["password"]), (200, "", ""), (key, sent))
+            self.put(BLOCK)
+            self.put({key: value, "password": SECRET})   # typed again, so it is meant for the new server
+            self.assertEqual(self.stored()["password"], SECRET, key)
+        self.put(BLOCK)
+        self.put(dict(BLOCK, password=configmod.MASK, sender="b@example.com"))   # the same server
+        self.assertEqual(self.stored()["password"], SECRET)
+
     def test_a_signed_in_admin_is_told_their_address(self):   # the card fills To with it
         self.app.users.add("Keith", "s3cret-pass")
         self.app.users.set_email("Keith", "keith@example.com")
