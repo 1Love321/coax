@@ -598,6 +598,8 @@ class DeltaTests(ApiTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.users.get("Dana")["grants"], {"lineups": ["main"], "add": ["8"], "cut": ["1", "3"]})
         self.assertEqual(self.request("PUT", "/api/users/" + self.dana, {"grants": {"cut_add": "3"}})[0], 400)
+        self.assertEqual(self.request("PUT", "/api/users/" + self.dana,
+                                      {"grants": {"lineups": None, "cut_add": ["3"]}})[0], 400)
 
     def test_a_grant_of_an_unknown_lineup_is_dropped(self):
         self.assertEqual(self.request("PUT", "/api/users/" + self.dana,

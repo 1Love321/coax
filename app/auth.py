@@ -354,7 +354,7 @@ class Users:
 
     def _clean_grants(self, grants):
         lineups = grants.get("lineups") if isinstance(grants, dict) else None
-        if lineups is None and not (isinstance(grants, dict) and any(
+        if lineups is None and not (isinstance(grants, dict) and "lineups" not in grants and any(
                 k in grants for k in ("cut_add", "cut_remove", "add_add", "add_remove"))):
             # never read as "all": that would widen what the user sees
             raise ValueError("Grants need the lineups: all, or a list.")
