@@ -47,7 +47,7 @@ class ReportScrubTest(unittest.TestCase):
                      "password: SECRET1", "header Bearer SECRET1", "playing https://c.example/x.m3u8|Authorization=Bearer SECRET1",
                      "url https://c.example/x?token=a|Cookie=a=b; sid=SECRET1", '{"session_id": "SECRET1"}', "session: SECRET1",
                      "sessionid=SECRET1", "client_secret=SECRET1", '"apikey": "SECRET1"', "q?headers=X-Api-Key%3A%20SECRET1",
-                     "token%3DSECRET1", "Cookie%3A%20id%3DSECRET1"):
+                     "token%3DSECRET1", "Cookie%3A%20id%3DSECRET1", r'{\"access_token\": \"SECRET1\"}'):
             self.assertNotIn("SECRET1", scrub(line + "\nnext line stays"), line)
             self.assertTrue(scrub(line + "\nnext line stays").endswith("\nnext line stays"), line)
         for line in ("The token was refused, asking again", "[News] wrong password, HTTP 401", "session 3 ended"):

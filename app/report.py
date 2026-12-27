@@ -104,8 +104,8 @@ def _terms(cfg, accounts):
 # A header, a cookie list or "Bearer x" has no one end, so the rest of the line goes.
 _HEADER = re.compile(r"((?:authorization|cookie)[\"']?[ \t]*(?:[:=]|%3a|%3d)|\bbearer(?:[ \t]|%20)).*", re.I)
 # Only the value of a key goes, so the error after it stays. A word alone ("wrong password") is no key.
-_KEYED = re.compile(r"((?:api[-_]?key|license_key|token|secret|passw(?:or)?d|session(?:_?id)?)[\"']?[ \t]*(?:[:=]|%3a|%3d)"
-                    r"[ \t]*)(\"[^\"\n]*\"|'[^'\n]*'|[^\s&,;|\"'<>]+)", re.I)
+_KEYED = re.compile(r"((?:api[-_]?key|license_key|token|secret|passw(?:or)?d|session(?:_?id)?)\\*[\"']?[ \t]*(?:[:=]|%3a|%3d)"
+                    r"[ \t]*(?:\\+[\"'])?)(\"[^\"\n]*\"|'[^'\n]*'|[^\s&,;|\"'<>\\]+)", re.I)
 
 
 def scrubber(cfg, accounts=()):
