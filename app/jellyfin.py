@@ -666,7 +666,7 @@ class Jellyfin:
 
     def status(self):
         settings = self.store.get().get(self.DEST) or {}
-        out = {"enabled": bool(settings.get("enabled")), "reachable": False, "server": None, "message": ""}
+        out = {"enabled": settings.get("live_enabled") is True, "reachable": False, "server": None, "message": ""}
         out["signed_in"] = settings.get("user") or "" if settings.get("token") else ""
         if settings.get("url") and self._token(settings):
             ok, detail = self.reachable(settings)
@@ -809,7 +809,7 @@ class Jellyfin:
             jellyfin = cfg.setdefault("jellyfin", {})
             # Clear only the session that was logged out: a Quick Connect sign-in landing
             # during the logout call writes a newer token, and blindly clearing here
-            # would silently undo it (and force both outputs off under it).
+            # would silently undo it (and force live TV off under it).
             if (jellyfin.get("token") or "") == (settings.get("token") or ""):
                 jellyfin.update(token="", user="")
             if not (jellyfin.get("token") or "").strip() and not (jellyfin.get("api_key") or "").strip():

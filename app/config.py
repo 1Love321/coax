@@ -101,7 +101,7 @@ def default_config():
         "autosave_minutes": 2,
         # Video on demand is removed for now. Its settings (plex, jellyfin and emby "enabled" and folders, providers'
         # "vod", lineups' "plex") keep their defaults, type checks and migrations so a stored config survives until it
-        # returns.
+        # returns. The comments below describe what they did, not what runs now.
         # coax's own Plex server for on demand titles. identity_dir is the Plex identity container's config folder,
         # mounted read-only (its certificate and machine id); identity_url is that container's address, which
         # checks each Plex client's token. No address is guessed: the user types it in Settings.

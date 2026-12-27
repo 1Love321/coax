@@ -287,9 +287,9 @@ export const api = {
   plexConnect: () => post(routes.plexConnect(), {}, { timeout: 30000 }),
   // {state: "waiting" | "done" | "error", message}
   plexConnectPoll: (pin) => get(routes.plexConnectPoll(pin), { timeout: 30000 }),
-  // {message}: Coax leaves the Plex account (plex.tv device removed) and stops serving until the next Connect
+  // {message}: forgets the Plex sign-in used for guide data; nothing in Plex changes
   plexDisconnect: () => post(routes.plexDisconnect(), {}, { timeout: 30000 }),
-  // {enabled, reachable, libraries, files, last_sync, error}
+  // {enabled, reachable, server, message, signed_in, live}
   // Status makes one upstream read (5 s for Jellyfin/Emby reachability); the browser budget outlasts it.
   jellyfinStatus: () => get(routes.jellyfinStatus(), { timeout: 75000 }),
   // {id, code}: a Quick Connect code to enter in a Jellyfin app

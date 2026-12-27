@@ -756,8 +756,7 @@ PROVIDER_ADDRESSES = ("server", "m3u_url", "xmltv_url")
 # are the addresses coax asks itself and answers from: at its own port it gets in from 127.0.0.1 without a sign-in, and
 # apps send their token to the Base URL.
 ADMIN_SETTINGS = {"channels_dvr": ("url",), "server": ("base_url", "port"),
-                  "jellyfin": ("url", "api_key", "token", "user"), "emby": ("url", "api_key"),
-                  "plex": ("identity_url", "identity_dir")}
+                  "jellyfin": ("url", "api_key", "token", "user"), "emby": ("url", "api_key")}
 
 
 def hide_logins(provider):

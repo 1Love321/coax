@@ -1053,7 +1053,7 @@ def probe_stream(hub, cfg, provider, socks, cancel=None):
     """Measure one provider's video segments through one path, on an idle line held for the length of it.
 
     The line is taken as a hold (`Hub.line_hold`), so it counts as busy for every other use,
-    and a tune that needs it stops this probe and gets it back at once, exactly as it would stop a movie. No line
+    and a tune that needs it stops this probe and gets it back at once, as it stops a browser watch. No line
     free, no channel of that provider, or no hub: the segments are not measured and the reason is returned instead.
     """
     if hub is None:

@@ -1,5 +1,6 @@
 """Video on demand is removed for now: its stored settings must survive every save, so it can come back."""
 import copy
+from unittest import mock
 
 from app import config as configmod
 from app import jellyfin
@@ -57,6 +58,8 @@ class StoredVodSettingsTest(ApiTestCase):
             for key in ("enabled", "folder", dest + "_folder"):
                 body[dest].pop(key, None)
         save("/api/config", body)
+        with mock.patch("app.server.Handler.is_admin", new_callable=mock.PropertyMock, return_value=False):
+            save("/api/config", body)   # a manager's save takes _keep_for_admin first
         save("/api/providers/p1/groups", {"groups": ["US| NEWS"]})
         save("/api/lineups/%s" % body["lineups"][0]["id"], {"name": "Main too"})
 
