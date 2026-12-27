@@ -117,6 +117,12 @@ class UsersServerTests(ApiTestCase):
         self.assertEqual((status, out["what"]),
                          (200, "<private> and <private> lost <private>'s default channel"))
 
+    def test_a_default_user_made_late_follows_the_home_setting(self):
+        """As after a cut-short migration: no default user is on disk when the first home request asks for one."""
+        self.store.update(lambda cfg: cfg["access"].update(home_device_admin=False))
+        status, answer = self.ask("POST", "/profiles/select", body={"name": "default"})
+        self.assertEqual((status, answer.get("role")), (200, "viewer"), answer)
+
     def test_the_check_names_the_profile(self):
         self.users.set_pin("Sam", "246824")
         token, owner = self.login(), self.users.profile("Sam", None)["id"]

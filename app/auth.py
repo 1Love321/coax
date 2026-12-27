@@ -109,7 +109,9 @@ MAX_PROFILES = 10    # per user, the main profile included
 
 
 class Users:
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, home_admin=lambda: True):
+        """home_admin: access.home_device_admin, which gives a default user made here the role migrate() would."""
+        self.home_admin = home_admin
         self.path = os.path.join(data_dir, "users.json")
         self.lock = threading.Lock()
 
@@ -243,7 +245,7 @@ class Users:
             if not user:
                 if not any(not u.get("default") for u in users) and not self.none_made():
                     raise ValueError(UNREADABLE)
-                user = self._new_default(users, "admin")
+                user = self._new_default(users, "admin" if self.home_admin() else "viewer")
                 users.append(user)
                 _save(self.path, users)
         return self._shape(user)

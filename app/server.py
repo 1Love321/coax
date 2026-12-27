@@ -293,7 +293,8 @@ class App:
         self.log_buffer = log_buffer or LOG_BUFFER
         self.catalogs = CatalogCache(store.data_dir)
         self.started = time.time()
-        self.users = authmod.Users(store.data_dir)        # sign-in accounts (users.json, outside config)
+        # sign-in accounts (users.json, outside config)
+        self.users = authmod.Users(store.data_dir, lambda: store.get()["access"]["home_device_admin"])
         store.listeners.append(self._lineup_grants)
         self.sessions = authmod.Sessions(store.data_dir)
         self.devices = authmod.Devices(store.data_dir)
