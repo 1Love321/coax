@@ -115,6 +115,14 @@ class UsersTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no such profile"):
             self.users.set_profile("Dana", pid, name="Gone")
 
+    def test_a_user_has_at_most_ten_profiles(self):
+        self.add()
+        for n in range(9):      # the main profile is the first of the ten
+            self.users.add_profile("Dana", "Kid %d" % n)
+        with self.assertRaisesRegex(ValueError, "up to 10 profiles"):
+            self.users.add_profile("Dana", "One more")
+        self.assertEqual(len(self.users.get("Dana")["profiles"]), 10)
+
     def test_owner_profile_cannot_be_deleted_or_capped(self):
         owner = self.add(role="manager")["profiles"][0]["id"]
         with self.assertRaisesRegex(ValueError, "cannot be deleted"):

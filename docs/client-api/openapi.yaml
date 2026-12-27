@@ -222,7 +222,8 @@ paths:
       summary: Add a profile to the caller's user.
       description: >-
         Only from the main profile (`owner`), and only where the account may be changed (see PUT /client/v1/me); a
-        browser signed in to the account may too.
+        browser signed in to the account may too. A user has at most 10 profiles, the main one included; one more
+        is refused with 400.
       requestBody:
         required: true
         content:

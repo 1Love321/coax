@@ -105,6 +105,9 @@ def profile_role(user_role, profile):
     return out if profile.get("owner") else lower_role(out, "recorder")
 
 
+MAX_PROFILES = 10    # per user, the main profile included
+
+
 class Users:
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "users.json")
@@ -388,6 +391,8 @@ class Users:
             users = self._all()
             user = self._need(users, key)
             profiles = self._profiles(user)
+            if len(profiles) >= MAX_PROFILES:
+                raise ValueError("A user can have up to %d profiles." % MAX_PROFILES)
             self._check_profile_name(profiles, name)
             pid = self._new_id("p_", {p.get("id") for u in users for p in u.get("profiles") or []})
             profiles.append(self._new_profile(pid, name))
