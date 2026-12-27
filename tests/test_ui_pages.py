@@ -1216,7 +1216,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertIn('value="&lt;me&gt;@example.com"', html)
         on = self.mail_form({"tested": "", "verify_invites": True})   # a later test failed: it can still go off
         self.assertNotRegex(on, r'id="mlVerify"[^>]*disabled')
-        failed = ("Email verification is on, but the last test failed. Invites with an email address cannot be "
+        failed = ("Email verification is on, but the mail server has not passed a test. Invites with an email address cannot be "
                   "accepted until a test passes.")
         self.assertIn(failed, on)
         self.assertNotIn(failed, html + empty)

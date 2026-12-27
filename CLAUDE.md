@@ -756,7 +756,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - an invite accepted through a real Cloudflare Tunnel;
   - the dark theme;
   - a discarded phone tab restoring the invite;
-  - the "last test failed" warning on the Mail card, the Share button, and a long name beside both row buttons (never
+  - the Mail card's warning that mail has not passed a test, the Share button, and a long name beside both row buttons (never
     rendered);
   - pyflakes.
   Known limits:
