@@ -122,7 +122,7 @@ class ScreenHubTests(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def play(self, streams, delivers=lambda *a: True, video=True, stuck=True, limit=1):
-        cfg = config([provider("p1", limit), provider("p2", 1)], [channel(1, streams)], transcode="off")
+        cfg = self.cfg = config([provider("p1", limit), provider("p2", 1)], [channel(1, streams)], transcode="off")
         code = ENGINE % (os.getcwd(), self.d, video, stuck)
         self.hub = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=lambda *a: [sys.executable, "-c", code])
         self.hub._delivers = delivers
@@ -258,6 +258,13 @@ class ScreenHubTests(unittest.TestCase):
                 s._sent(hubmod.NUL_PKT * 200)
             self.assertIsNone(screen.last_pts(s.tail))
             self.assertAlmostEqual(s._clock(), 10.0)
+
+    def test_a_game_channel_does_not_offer_4k(self):
+        s = self.play([("p1", "a"), ("p2", "b")], stuck=False)
+        with mock.patch.object(hubmod, "_is_uhd", lambda pid, stream: stream.get("stream_id") == "b"):
+            self.assertEqual(len(self.hub._others(s)), 1)
+            self.cfg["channels"][0]["game"] = {}
+            self.assertEqual(self.hub._others(s), [])
 
     def test_only_a_stuck_feed(self):
         s = self.play([("p1", "a")], stuck=False)

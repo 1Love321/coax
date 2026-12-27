@@ -1993,6 +1993,7 @@ class Hub:
         playing = self._path(session.cur_key, cfg)
         return sorted((sp for sp in self._candidates(channel_cfg, self._providers(cfg))
                        if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) != playing and sp[1].get("enabled", True)
+                       and not (channel_cfg.get("game") is not None and _is_uhd(sp[1].get("id"), sp[0]))     # as in tune
                        and not self._blocked(session.channel_id, sp) and not self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))),
                       key=lambda sp: _stream_rank(channel_cfg, sp[1]))
 
