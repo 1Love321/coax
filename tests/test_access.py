@@ -33,8 +33,10 @@ class AccessTest(unittest.TestCase):
             self.assertTrue(access.may_play(CFG, u, None, "3"))
 
     def test_profile_role_ceiling_binds_an_admin_to_the_grants(self):
-        u = user("admin")
-        self.assertEqual(access.channels(CFG, u, profile("viewer", ["2"])), {"1", "3", "4"})
+        u, p = user("admin", ["A"], cut=["1"]), profile("viewer")   # no profile cut: the ceiling alone
+        self.assertEqual(access.channels(CFG, u, p), {"2"})
+        self.assertFalse(access.unfiltered(u, p))
+        self.assertEqual(access.lineup_ids(CFG, u, p), {"A"})
 
     def test_a_profile_cut_holds_for_an_admin(self):
         cfg = dict(CFG, channels=CFG["channels"] + [{"id": 5}])   # 5 is in no lineup
