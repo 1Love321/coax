@@ -1828,7 +1828,8 @@ class Hub:
         if health is None:
             return
         try:
-            key = self._path(key)
+            if kind != "lift_drm":     # its key is a set of FastChannels stream ids
+                key = self._path(key)
             if kind == "switched":
                 args = (self._path(args[0]),) + args[1:]
             getattr(health, kind)(channel_id, key, *args)

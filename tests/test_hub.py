@@ -2273,12 +2273,11 @@ class DrmBlameTest(unittest.TestCase):
         h._config = lambda: cfg
         for answer, blocked in ((True, [("lift_drm", "p1", {"a"})]), (None, []), (False, [("problem", 1, ("p1", "a"), "drm")]),
                                 (OSError("disk full"), [("problem", 1, ("p1", "a"), "drm")])):
-            calls = []
-            h._health = lambda *a: calls.append(a)
+            h.health = mock.Mock()
             with mock.patch("app.providers.fastchannels.mark_drm", side_effect=[answer]):
                 self.assertTrue(h._mark_drm(("p1", "a"), s))
                 s.drm_mark.join(5)
-            self.assertEqual(calls, blocked)
+            self.assertEqual([(c[0], *c[1]) for c in h.health.method_calls], blocked)
         self.assertEqual([e["text"] for e in s.events if e["kind"] == "drm"],
                          ["Stream a plays through the DRM bridge from now on"])
 
