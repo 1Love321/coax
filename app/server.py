@@ -3053,6 +3053,9 @@ class Handler(BaseHTTPRequestHandler):
         """The recording a track or file is asked of. A t= was made for it (_media_device) by a caller who may play it;
         without one the caller has to be one."""
         if self.media_token:
+            # The address outlives a ceiling set since it was made (self.role is "viewer" for any media address).
+            if not authmod.role_at_least(self.profile["role"] or self.account["role"], "recorder"):
+                raise ApiError(403, "your account cannot do this")
             return self._any_recording(rec_id)
         self._check_role("a recording's track or file", "recorder")
         return self._own_recording(rec_id)
