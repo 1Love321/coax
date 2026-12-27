@@ -1058,7 +1058,8 @@ Stream ids, URLs and credentials never reach the browser.
 - With a usable WARP endpoint (`egress.warp_socks`) a FairPlay channel has a second FairPlay entry, at home too (Tailscale
   counts as home, and an app keeps the list it read there), after the direct one, or before it for a viewer known to be in another country
   than the endpoint (`_abroad`: `CF-IPCountry` on the tunnel, else `viewers.describe`, which knows an address only after its first list), `/fairplay/warp/manifest`: `drmrelay.warp_playlist` renames every web address in the source's playlists
-  (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Keys (`skd://`), certificate
+  (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Its playlists
+  are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Keys (`skd://`), certificate
   and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`). HLS only: no DASH.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
