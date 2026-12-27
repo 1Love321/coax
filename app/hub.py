@@ -2641,7 +2641,8 @@ class Hub:
                expect_cur=None, held=None, keep_picked=False):
         """Move a playing session to another stream of its channel now (the Switch button).
         session: move only this session (a new DVR connection can take a closed one's instance number).
-        held: a line the caller already holds for the session on that provider. keep_picked: do not leave a hand-picked stream."""
+        held: a line the caller holds for the session and has read the stream on: the switch takes that line or is refused,
+        and the caller gives it back unless the switch happened. keep_picked: do not leave a hand-picked stream."""
         provider_id, stream_id = str(provider_id), str(stream_id)
         cfg = self._config()
         ch = channel_of(cfg, id=channel_id)
@@ -2679,13 +2680,18 @@ class Hub:
                     same = (provider_id == str(s.provider_id) and own_line is not None
                             and self._line_serves(provider, own_line, stream_id))
                     reuse = False
-                    if same:
+                    if held:
+                        line = None if same else next((l for l in self._lines(provider, stream_id)
+                                                       if (provider_id, l.get("id")) == held), None)
+                        if line is None:
+                            raise ValueError("the line that was read is not enabled, or not the one to use")
+                        reuse = True
+                    elif same:
                         line = own_line
                     else:
                         # A line this session already holds for a backup on that provider is free for it to use.
                         line = next((l for l in self._lines(provider, stream_id)
-                                     if ((provider_id, l.get("id")) == held if held
-                                         else (provider_id, l.get("id")) in s.extra_slots)), None)
+                                     if (provider_id, l.get("id")) in s.extra_slots), None)
                         reuse = line is not None
                         if line is None:
                             line = next((l for l in self._lines(provider, stream_id)
@@ -2741,7 +2747,7 @@ class Hub:
             # with no limit set, is not probed on (a second connection there is a 509 at best, and can drop the
             # stream), and neither is a switch whose line came from stopping a watch: a viewer is never stopped
             # for a test.
-            spare, held = None, False
+            spare, holding = None, False
             if not same and not reuse and not evicted:
                 spare = line                     # taken for this switch: nobody is playing on it
             elif same and not evicted:
@@ -2753,7 +2759,7 @@ class Hub:
                         spare = line
                     if spare is not None:        # held while it is read, so a tune cannot take it meanwhile
                         self._hold_locked(s, (provider_id, spare.get("id")))
-                        held = True
+                        holding = True
             probe_url = None
             if spare is not None:
                 try:
@@ -2778,7 +2784,7 @@ class Hub:
                     err = _redact(str(exc) or type(exc).__name__)
                     problem = "its format could not be read (%s)" % (err if len(err) <= 160 else err[:157] + "...")
                 finally:
-                    if held:
+                    if holding:
                         with self._lock:
                             self._drop_locked(s, (provider_id, spare.get("id")))
                 if problem is None and (not isinstance(target, dict)

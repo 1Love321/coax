@@ -1563,6 +1563,56 @@ class SignalSwitchTest(unittest.TestCase):
         s.close()
         self.assertEqual(self.used(h), [])
 
+    def held(self, h):
+        return sorted((key, len(v)) for key, v in h._slots.items() if v)
+
+    def test_a_checked_line_that_went_away_is_not_swapped_for_another(self):
+        tuner = dict(provider("p5", 0, fmt="ts"), type="hdhomerun")
+        cfg = config([tuner, provider("p1", 1, 1, fmt="ts")], [channel(1, [("p5", "11.1"), ("p1", "a")])])
+        h, eng, health = self.make()
+        h._get_config = lambda: cfg
+
+        def probe(fmt, url, route):
+            cfg["providers"][1]["lines"][0]["enabled"] = False      # the line being read
+            return True
+        h._delivers = probe
+        s = self.play(h)
+        self.judged(h, s)
+        self.over(s)
+        self.untouched(h, eng, health, s)
+        self.assertEqual(self.held(h), [(("p5", "l1"), 1)])
+        self.assertFalse(h._is_bad("p1", "a"))
+        s.close()
+        self.assertEqual(self.held(h), [])
+
+    def test_a_switch_that_would_keep_its_own_line_after_all_gives_the_checked_one_back(self):
+        tuner = dict(provider("p5", 1, 1, fmt="ts"), type="hdhomerun")
+        cfg = config([tuner], [channel(1, [("p5", "11.1"), ("p5", "22.1")])])
+        h, eng, health = self.make()
+        h._get_config = lambda: cfg
+        own = cfg["providers"][0]["lines"][0]
+
+        switch = h.switch
+
+        def back_on(*args, **kwargs):
+            own["enabled"] = True       # after run() chose the line: switch() would now stay on its own one
+            return switch(*args, **kwargs)
+        h.switch = back_on
+        s = self.play(h)
+        plan = h._failover_plan
+
+        def then_off(*args):
+            got = plan(*args)
+            own["enabled"] = False      # after the plan, which leaves out a provider whose own line is off
+            return got
+        h._failover_plan = then_off
+        self.judged(h, s)
+        self.over(s)
+        self.untouched(h, eng, health, s)
+        self.assertEqual(self.held(h), [(("p5", "l1"), 1)])
+        s.close()
+        self.assertEqual(self.held(h), [])
+
     def play(self, h):
         s = h.open("uuid-1", "ip", "ua")
         r = Reader(s)
