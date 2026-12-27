@@ -1222,6 +1222,10 @@ Stream ids, URLs and credentials never reach the browser.
 - `profiles/select` moves a device to another account. A profile with a PIN always needs it; one above the device's cap
   can be picked only with a PIN (its own, `linked_by`, also without one, at the cap), which lifts the cap until the next switch or PIN change. A device below its account's role, or one
   that switched to the account without its PIN, cannot change the account's PIN or devices (`_need_full_account`; an admin's can). Refusals are 403, since 401 means the token is gone.
+- An account changes its own email (`PUT /client/v1/me`, contact only) and password (`PUT /client/v1/me/password`) under the
+  same rule, and never at home without a sign-in (`_need_profile`); `/me` has `email` only where it may, which is how an app knows
+  to offer both. A new password keeps the caller signed in and signs every other session and device out, before it is saved
+  and again after. A wrong current one is 403 and counts with the failed sign-ins (`app.fails`).
 - Links (`auth.Links`) are in memory, 10 minutes, single use, 3 waiting per address and 200 in all; the user code is typed at `/link.html`
   (or filled in from `?code=`, which the sign-in redirect keeps; its QR code holds that address only; unsigned at home it
   preselects no account and no role; no page of coax can be framed, `_serve_static`), the
