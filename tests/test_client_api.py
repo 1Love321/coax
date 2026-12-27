@@ -553,6 +553,10 @@ class ProfileTests(ClientApiCase):
             self.assertEqual(self.pick(token, "Pat")[1]["role"], "recorder")   # nor does the last PIN on the next profile
             self.app.users.add("Ann", PASSWORD)
             self.assertEqual(self.pick(token, "Ann")[0], 404)
+            self.app.users.clear_pin("Keith")
+            switched = self.device("Keith", "manager", linked_by="Mia")   # stored: another's sign-in switched it here
+            self.assertEqual(self.pick(switched, "Keith"), (403, {"error": "This device cannot switch to that profile."}))
+            self.assertEqual(self.pick(switched, "Pat")[0], 200)
 
     def test_a_switch_without_a_pin_does_not_own_the_account(self):
         other = self.login(device_name="Sam's tablet")[1]

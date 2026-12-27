@@ -1227,7 +1227,8 @@ Stream ids, URLs and credentials never reach the browser.
   `DELETE /client/v1/profiles[/<id>]`; a deleted profile's devices move to the main one. A profile with a PIN always
   needs it, and opened with it the device's cap is lifted until the next switch or PIN change. A device on another
   profile than the main one, below its account's role, or signed in by another account (stored from before profiles)
-  without the PIN, cannot change the account's PIN or devices (`_need_full_account`). Refusals are 403, since 401
+  without the PIN, cannot change the account's PIN or devices (`_need_full_account`; an admin's device on its main
+  profile can, whoever signed it in). Refusals are 403, since 401
   means the token is gone.
 - An account changes its own email (`PUT /client/v1/me`, contact only) and password (`PUT /client/v1/me/password`) under the
   same rule, and never at home without a sign-in (`_need_profile`); `/me` has `email` only where it may, which is how an app knows

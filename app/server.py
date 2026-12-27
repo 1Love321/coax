@@ -2480,10 +2480,12 @@ class Handler(BaseHTTPRequestHandler):
             device_id, out["token"] = devices.create(uid, device_name, kind, cap, pin=pin, profile=opened["id"])
             self._audit("device_added", name=device_name, kind=kind, profile=opened["name"])
         current = users.get(uid)
-        # Deleted, blocked or another role meanwhile, which ended its devices before this one was here.
-        if not current or current["blocked"] or users.role(uid) != account["role"]:
+        # Deleted or another role meanwhile, which ended its devices before this one was here.
+        if not current or users.role(uid) != account["role"]:
             devices.revoke(device_id)
             raise ApiError(403, "This account was just changed. Sign in again.")
+        if current["blocked"]:   # the device stays: a block can be lifted
+            raise ApiError(403, "This account is blocked.")
         opened_by = {"user": uid, "cap": cap, "pin": pin, "profile": opened["id"]}
         return dict(out, device_id=device_id, user=account["name"], role=self._device_role(account, opened, opened_by),
                     profile=opened["name"], profile_id=opened["id"])
@@ -2509,8 +2511,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_profile_update(self, pid):
         self._need_owner_profile()
+        fields = self._profile_fields()   # before the 404: the body is read whatever the answer
         self._find_profile(self.account, pid)
-        fields = self._profile_fields()
         self._users_call(lambda: self.app.users.set_profile(self.account["id"], pid, **fields))
         return self._profile_answer(pid)
 

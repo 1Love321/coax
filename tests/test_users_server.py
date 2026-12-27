@@ -177,7 +177,7 @@ class ProfileRouteTests(ApiTestCase):
         self.app.pin_fails.clear("127.0.0.1")
         self.assertEqual(self.pick(other, id=theirs, pin="135713")[0], 200)
 
-    def test_a_user_blocked_during_the_pick_gets_no_device(self):
+    def test_a_user_blocked_during_the_pick_is_refused_and_keeps_its_device(self):
         token, real = self.login("Dana"), self.app.devices.set_profile
 
         def slow(*args, **kwargs):
@@ -186,7 +186,7 @@ class ProfileRouteTests(ApiTestCase):
             return made
         with mock.patch.object(self.app.devices, "set_profile", slow):
             self.assertEqual(self.pick(token, id=self.kids)[0], 403)
-        self.assertEqual(self.app.devices.list(), [])
+        self.assertEqual(len(self.app.devices.list()), 1)
 
     def test_only_the_owner_profile_manages_profiles(self):
         token = self.login("Dana")
