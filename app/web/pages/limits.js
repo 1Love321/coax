@@ -79,9 +79,11 @@ function save(list, key, body, focus) {
 
 async function saveNow(list, key, body, focus) {
   const mine = gen;
+  let saved = false;
   try {
     const d = await api.saveSources(list.p.id, body);
     invalidate("providers");
+    saved = true;
     list.d = d;   // also after the page is left: a queued move starts from it
     if (mine !== gen) return;
     toast("Limits saved", d.sources.find((s) => s.key === key)?.name || "", "ok", 2500);
@@ -89,20 +91,19 @@ async function saveNow(list, key, body, focus) {
     toastError("Could not save the limit", e);
     if (mine !== gen) return;
   } finally { waiting--; }
-  if (!waiting) redraw(list, key, focus);   // what the server has, also after a failed save
+  if (!waiting) redraw(list, key, focus, saved);   // what the server has, also after a failed save
 }
 
-function redraw(list, key, focus) {
+function redraw(list, key, focus, saved) {
+  const typing = document.activeElement?.closest?.("[data-limit]"), row = typing && root.contains(typing) ? found(typing) : null;
+  // A limit being typed: taking its field away would save what is there so far. Its own save redraws the page.
+  if (row?.list && typing.value !== String(row.list.d.sources.find((s) => s.key === row.key)?.limit)
+    && (saved || row.list !== list || row.key !== key || focus !== "[data-limit]")) return;
   const open = [...root.querySelectorAll("details[open]")].map((d) => d.closest("[data-id]").dataset.id);
   const at = (id, k, what) => root.querySelector(`[data-id="${CSS.escape(id)}"] [data-key="${CSS.escape(k)}"] ${what}`);
-  // A limit being typed keeps its text and the focus, unless it is the one just saved.
-  const typing = document.activeElement?.closest?.("[data-limit]"), row = typing && root.contains(typing) ? found(typing) : null;
   draw();
   root.querySelectorAll("details").forEach((d) => { d.open = open.includes(d.closest("[data-id]").dataset.id); });
-  const other = row?.list && (row.list !== list || row.key !== key);
-  const again = other || (row?.list && focus !== "[data-limit]" && typing.value !== typing.defaultValue) ? at(row.list.p.id, row.key, "[data-limit]") : null;
-  if (again) again.value = typing.value;
-  (again || at(list.p.id, key, focus))?.focus();
+  (row?.list ? at(row.list.p.id, row.key, "[data-limit]") : at(list.p.id, key, focus))?.focus();
 }
 
 function onChange(e) {
