@@ -314,6 +314,46 @@ await first; await settle();
 return sec("u_1", "foot");""")
         self.assertNotIn('data-act="save"', got)
 
+    # Saves Dana with a new name, role, cut and a profile name; during() runs while the first request waits.
+    def save_slowly(self, during):
+        dana = dict(DANA, profiles=DANA["profiles"] + [{"id": "pk", "name": "Kid", "owner": False, "pin": False,
+                                                         "role": None, "cut": []}])
+        return self.run_js(PICKER + """await openRow("u_2");
+const type = (value) => page.oninput({ target: target("u_2", { d: "name" }, { value }) });
+const typeProfile = (value) => { const t = target("u_2", { pf: "name" }, { value }), near = t.closest;
+  t.closest = (s) => (s === "[data-p]" ? { dataset: { p: "pk" } } : near(s)); page.oninput({ target: t }); };
+const save = () => page.onclick({ target: target("u_2", { act: "save", f: "save" }) });
+type("Dana Q"); typeProfile("Kids");
+await pick("u_2", "cut"); tick_("3", true); done();
+const real = globalThis.fetch;
+let answer;
+globalThis.fetch = (url, opt = {}) => {
+  if (answer || opt.method !== "PUT") return real(url, opt);
+  return new Promise((ok) => { answer = () => ok(real(url, opt)); });
+};
+const saving = save(); await settle();
+%s
+Object.assign(SERVER.accounts[1], { name: "Dana Q", grants: { lineups: ["friends"], add: [], cut: ["1", "2", "3"] } });
+SERVER.accounts[1].profiles[1].name = "Kids";
+answer(); await saving; await settle();
+const foot = sec("u_2", "foot");
+sent.length = 0;
+if (foot.includes('data-act="save"')) { await save(); await settle(); }
+return [foot.includes('data-act="save"'), sent];""" % during, accounts=(HOME, dana))
+
+    def test_a_save_with_no_edit_meanwhile_leaves_the_row_clean(self):
+        self.assertEqual(self.save_slowly(""), [False, []])
+
+    def test_edits_made_while_a_save_waits_stay_unsaved(self):
+        put = lambda body, path="": [True, [["PUT", "/api/users/u_2" + path, body]]]
+        self.assertEqual(self.save_slowly('page.onchange({ target: target("u_2", { d: "role" }, { value: "recorder" }) });'),
+                         put({"role": "recorder"}))
+        self.assertEqual(self.save_slowly('type("Dana R");'), put({"name": "Dana R"}))
+        self.assertEqual(self.save_slowly('type("Dana");'), put({"name": "Dana"}))   # typed back
+        self.assertEqual(self.save_slowly('typeProfile("Teens");'), put({"name": "Teens"}, "/profiles/pk"))
+        self.assertEqual(self.save_slowly('await pick("u_2", "cut"); tick_("3", false); done();'),
+                         put({"grants": dict(NO_CHANGE, cut_remove=["3"])}))
+
     def test_the_first_account_is_known_from_the_server_not_the_rows(self):
         got = self.run_js("""const out = [];
 openModal = (m) => { out.push(/id="acRole" disabled/.test(m.body)); throw new Error("opened"); };

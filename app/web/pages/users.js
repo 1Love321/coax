@@ -391,21 +391,33 @@ async function setBlocked(u, box) {
   load();
 }
 
+// Takes out of the draft what a finished request carried (sent: the draft as the save began). What was edited since
+// stays unsaved; a list keeps the ids ticked or unticked since.
+function clearSaved(now, sent, keys) {
+  for (const k of keys) {
+    if (Array.isArray(now?.[k]) && k !== "lineups") now[k] = now[k].filter((id) => !sent[k]?.includes(id));
+    else if (now && same(now[k], sent[k])) delete now[k];
+  }
+}
+
 async function save(u, btn) {
   const { user, profiles } = changes(u, drafts[u.id]);
-  const d = draft(u.id);
+  const sent = structuredClone(draft(u.id));
+  const own = ["name", "role", "lineups", "cut_add", "cut_remove", "add_add", "add_remove"];
+  const settleProfile = (pid) => clearSaved(drafts[u.id]?.profiles?.[pid], sent.profiles?.[pid] || {}, ["name", "role", "cut_add", "cut_remove"]);
   try {
     await busy(btn, async () => {
       if (Object.keys(user).length) {   // first: a new role changes what a profile may be
         await api.saveUser(u.id, user);
-        for (const k of ["name", "role", "lineups", "cut_add", "cut_remove", "add_add", "add_remove"]) delete d[k];
+        clearSaved(drafts[u.id], sent, own);   // drafts is read again: Discard meanwhile replaces it
       }
       for (const [pid, fields] of Object.entries(profiles)) {
         await api.saveProfile(u.id, pid, fields);
-        delete d.profiles[pid];
+        settleProfile(pid);
       }
     });
-    delete drafts[u.id];
+    clearSaved(drafts[u.id], sent, own);   // what needed no request too: it would go stale
+    for (const pid in sent.profiles) settleProfile(pid);
     toast("Saved", "role" in user ? `${user.name || u.name} is signed out everywhere.` : "", "ok");
   } catch (e) { toastError("Could not save", e); }
   invalidate("lineups");
