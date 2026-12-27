@@ -1,0 +1,145 @@
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+
+from app.invites import Invites
+
+
+class InvitesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.inv = Invites(self.dir)
+
+    def read(self):
+        with open(os.path.join(self.dir, "invites.json")) as handle:
+            return handle.read()
+
+    def test_a_code_works_once(self):
+        row, code = self.inv.make("u_1", name_hint="Sam", role="viewer", grants={"lineups": "all"})
+        self.assertEqual(self.inv.look(code)["id"], row["id"])
+        self.assertEqual(self.inv.take(code, lambda r: r["role"]), "viewer")
+        self.assertIsNone(self.inv.look(code))
+        self.assertIsNone(self.inv.take(code, lambda r: 1))
+
+    def test_the_file_never_holds_the_code(self):
+        _, code = self.inv.make("u_1")
+        self.assertNotIn(code, self.read())
+        self.assertEqual(os.stat(os.path.join(self.dir, "invites.json")).st_mode & 0o777, 0o600)
+
+    def test_it_ends_after_seven_days(self):
+        _, code = self.inv.make("u_1", now=1000)
+        self.assertIsNotNone(self.inv.look(code, now=1000 + 7 * 86400 - 1))
+        self.assertIsNone(self.inv.look(code, now=1000 + 7 * 86400))
+        self.assertIsNone(self.inv.take(code, lambda r: 1, now=1000 + 7 * 86400))
+        self.assertEqual(self.inv.list(now=1000 + 7 * 86400), [])
+        self.assertEqual(json.loads(self.read()), {})
+
+    def test_bad_input_is_refused(self):
+        for bad in ({"role": "owner"}, {"name_hint": "x" * 65}, {"name_hint": None}, {"email": "sam"}, {"email": 3}):
+            with self.assertRaises(ValueError, msg=bad):
+                self.inv.make("u_1", **bad)
+        self.assertEqual(self.inv.list(), [])
+        self.assertIsNone(self.inv.look(None))
+        self.assertIsNone(self.inv.take(5, lambda r: 1))
+
+    def test_a_refused_use_keeps_the_invite(self):
+        _, code = self.inv.make("u_1")
+        def taken(row): raise ValueError("There is already an account named Sam.")
+        with self.assertRaises(ValueError):
+            self.inv.take(code, taken)
+        self.assertIsNotNone(self.inv.look(code))
+
+    def test_it_is_gone_before_it_is_used(self):
+        _, code = self.inv.make("u_1")
+        def crashes(row):
+            self.assertEqual(json.loads(self.read()), {})
+            raise OSError("disk full")
+        with self.assertRaises(OSError):
+            self.inv.take(code, crashes)
+        self.assertIsNone(self.inv.look(code))
+
+    def test_the_fifty_first_is_refused(self):
+        for _ in range(50):
+            self.inv.make("u_1", now=1000)
+        with self.assertRaises(ValueError):
+            self.inv.make("u_1", now=1000)
+        self.inv.make("u_1", now=1000 + 7 * 86400)   # the expired ones make room
+
+    def test_two_takes_at_once_use_it_once(self):
+        _, code = self.inv.make("u_1")
+        barrier, used, results = threading.Barrier(8), [], []
+        def use(row):
+            used.append(row)
+            time.sleep(0.05)
+            return "made"
+        def take():
+            barrier.wait()
+            results.append(self.inv.take(code, use))
+        threads = [threading.Thread(target=take) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(used), 1)
+        self.assertEqual(len(results), 8)
+        self.assertEqual([r for r in results if r is not None], ["made"])
+
+    def test_the_oldest_is_listed_first(self):
+        first, code = self.inv.make("u_1", now=1000)
+        second, _ = self.inv.make("u_1", now=2000)
+        def taken(row): raise ValueError("taken")
+        with self.assertRaises(ValueError):
+            self.inv.take(code, taken, now=3000)
+        self.assertEqual(self.inv.list(now=3000), [first, second])
+
+    def test_revoke(self):
+        row, code = self.inv.make("u_1")
+        self.assertTrue(self.inv.revoke(row["id"]))
+        self.assertIsNone(self.inv.look(code))
+        self.assertFalse(self.inv.revoke(row["id"]))
+
+    def test_a_new_code_replaces_the_old_only_when_sent(self):
+        row, old = self.inv.make("u_1", email="sam@example.com")
+        def fails(r, c): raise OSError("no route")
+        with self.assertRaises(OSError):
+            self.inv.recode(row["id"], fails)
+        self.assertIsNotNone(self.inv.look(old))
+        got = []
+        self.assertEqual(self.inv.recode(row["id"], lambda r, c: got.append(c)), row)
+        self.assertIsNone(self.inv.look(old))
+        self.assertEqual(self.inv.look(got[0])["id"], row["id"])
+        with self.assertRaises(ValueError):
+            self.inv.recode("nope", fails)
+
+    def test_an_invite_revoked_while_its_mail_goes_out_stays_revoked(self):
+        row, old = self.inv.make("u_1", email="sam@example.com")
+        got = []
+        def send(r, c):
+            got.append(c)
+            self.inv.revoke(r["id"])   # the lock is not held while mail is sent
+        with self.assertRaises(ValueError):
+            self.inv.recode(row["id"], send)
+        self.assertIsNone(self.inv.look(old))
+        self.assertIsNone(self.inv.look(got[0]))
+
+    def test_invites_end_with_their_maker_and_lose_a_deleted_lineup(self):
+        _, a = self.inv.make("u_1", grants={"lineups": ["l1", "l2"]})
+        _, b = self.inv.make("u_2")
+        _, c = self.inv.make("u_2", grants={"lineups": "all"})
+        self.inv.drop_lineup("l1")
+        self.assertEqual(self.inv.look(a)["grants"]["lineups"], ["l2"])
+        self.inv.drop_lineup("l2")
+        self.assertEqual(self.inv.look(a)["grants"]["lineups"], [])
+        self.assertEqual(self.inv.look(c)["grants"]["lineups"], "all")
+        self.assertEqual(self.inv.drop_maker("u_1"), 1)
+        self.assertIsNone(self.inv.look(a))
+        self.assertIsNotNone(self.inv.look(b))
+
+
+if __name__ == "__main__":
+    unittest.main()
