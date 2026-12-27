@@ -2552,10 +2552,9 @@ class Handler(BaseHTTPRequestHandler):
     def _drm_play(self, uid, channel, system):
         self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
 
-    @staticmethod
-    def _log_name(name):
-        """A channel's name on one line. One without a name in its M3U has its stream's address there: not for the log."""
-        return "unnamed channel" if "://" in name else " ".join(name.split())
+    def _log_name(self, name):
+        """A channel's name on one line, without an address or a login: one without a name in its M3U has those there."""
+        return lazy("app.guide").Logins(self.app.store.get()).text(" ".join(name.split())) or "unnamed channel"
 
     def _drm_failed(self, name, system, step, why, repeats=False):
         """repeats: a player asks for it every few seconds, so the same failure is logged once a minute."""
