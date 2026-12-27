@@ -2602,7 +2602,7 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
             self.assertEqual(engine.calls[-1][:2], ("ts", url))
 
     def moved_to_an_hls_bridge(self, backup=False, had_video=False, cap=0):
-        engine = EngineCommand()
+        engine = EngineCommand("--nulls-only")       # real video would set had_video itself, at any moment
         self.cfg["providers"][0]["max_streams"] = cap
         if backup:   # one only a new engine can play
             self.cfg["channels"][2]["streams"].append({"provider": "p9", "stream_id": "x"})
