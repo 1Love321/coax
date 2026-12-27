@@ -580,7 +580,7 @@ class Feeder:
         self.built_bypass = None    # what the running encoder was built for
         self.revived = None         # when the last silent-audio restart was asked for
         self.gaps, self.gap_time = 0, 0.0   # for the engine's status line: dropouts and their picture seconds
-        self.told = (0, 0.0)        # what the last status line had of them
+        self.told = (0, 0.0, 0)     # what the last status line had of them, and whether one was going on
         self.reset()
 
     def reset(self):
@@ -729,9 +729,11 @@ class Feeder:
         self.lost, self.lost_why, self.lost_said = 0.0, {}, False
 
     def health(self):
-        """For the status line: the dropouts since the line before."""
-        gaps, seconds = self.gaps - self.told[0], self.gap_time - self.told[1]
-        self.told = (self.gaps, self.gap_time)
+        """For the status line, once per line: the dropouts and silent seconds since the line before."""
+        ongoing = bool(self.quiet or self.lost_said)
+        total = self.gap_time + (max(self.quiet, self.lost if self.lost_said else 0) / 90000.0 if ongoing else 0)
+        gaps, seconds = self.gaps - self.told[0] + self.told[2], total - self.told[1]
+        self.told = (self.gaps, total, int(ongoing))
         return ", audio dropouts %d (%.0fs)" % (gaps, seconds)
 
     def wants_more(self, d):
