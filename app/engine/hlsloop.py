@@ -1868,6 +1868,10 @@ def adapt(d):
         except Exception as x:
             log("could not read the stream's program table (%s); passing it through" % x)
             what = ""
+        if what == "AV1":
+            LOOK[0] = unusual.Look()    # for the backup
+            DRMS[cur] = mono()          # it rests like a DRM one: a probe cannot tell it from a stream coax can play
+            raise unusual.Unsupported("AV1 video is not supported")
         if what:
             killall()
             if last is None:
@@ -2445,13 +2449,14 @@ while not gone():
         empty = isinstance(e, ValueError) and "empty playlist" in str(e).lower()
         nf = cold and (c == 404 or (c >= 400 and c != 407 and c not in BUSY and mono() - e0 > COLDT)
                        or (empty and mono() - e0 > COLDV))
-        if c == 410 or nf or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
-            handoff("HTTP 410 Gone" if c == 410 else "HTTP 404 Not Found" if nf and c == 404 else "feed unreachable for %ds" % (mono() - e0))
+        av = isinstance(e, unusual.Unsupported)
+        if c == 410 or nf or av or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
+            handoff(str(e) if av else "HTTP 410 Gone" if c == 410 else "HTTP 404 Not Found" if nf and c == 404 else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
                 # Failed handoffs already wait below. Pace only repeated successful switches.
                 # The same for streams whose probe answers but whose playlist does not, before the first video.
-                cold_n += bool(nf)
-                n = gone_streak if c == 410 else cold_n if nf else 0
+                cold_n += bool(nf or av)
+                n = gone_streak if c == 410 else cold_n if nf or av else 0
                 if n > 1:
                     time.sleep(min(n - 1, 5))
                 err = 0
@@ -2463,6 +2468,8 @@ while not gone():
         dl = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
         if cold_empty(empty, SV[0], e0, mono()):
             dl = 1
+        if av:
+            dl = 10     # each look at it is a segment read for nothing
         if not stalled:
             dl = max(0.5, min(dl, max(cushlim(), DEADT) - (mono() - got)))
         log("playlist error (%s); retry %d in %ds" % (e, err, dl))

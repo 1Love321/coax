@@ -888,7 +888,7 @@ def probe(u):
 
 def handoff(why, charge=True, code=0):
     global stalled, got, cur, pend, sticky, gap, dlv, lpr, prr, fst, ost
-    fl = feeds()
+    fl = [u for u in feeds() if u == cur or u not in AV1]
     if len(fl) < 2:
         if not stalled:
             ost = got
@@ -998,6 +998,7 @@ if os.environ.get("COAX_OUT_END"):
 FMTU = [None]
 ADAPT = None if TRANSCODE else os.environ.get("COAX_ADAPT")   # the preset for a stream in a format players cannot decode
 LOOK = [unusual.Look()]
+AV1 = set()     # stream URLs found to be AV1
 
 def adapt(d):
     """Before a stream's first bytes are passed on."""
@@ -1008,6 +1009,10 @@ def adapt(d):
         except Exception as x:
             log("could not read the stream's program table (%s); passing it through" % x)
             what = ""
+        if what == "AV1":
+            LOOK[0] = unusual.Look()    # for the backup
+            AV1.add(cur)                # no backup from now on: a probe cannot tell it from a stream coax can play
+            raise unusual.Unsupported("AV1 video is not supported")
         if what:
             killall()
             if wcur != cur:     # a failover the writer has not reached: nothing of the backup was sent
@@ -1890,13 +1895,14 @@ while not gone():
         c = getattr(rs, "status_code", 0)
         if str(e) != "stream ended":   # the provider closing a short connection is what `short` counts
             short = 0
-        if c == 410 or ng > FAILT or (ng > STALL and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
+        av = isinstance(e, unusual.Unsupported)
+        if c == 410 or av or ng > FAILT or (ng > STALL and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
             if sl0 and mono() - sl0 > 300:
                 e = ValueError("feed has been slower than real time for 5 minutes")
                 gap = max(gap or 0.0, RES) if pend else gap
             sl0 = 0.0
             ph += 1
-            handoff("HTTP 410 Gone" if c == 410 else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]), code=c)
+            handoff(str(e) if av else "HTTP 410 Gone" if c == 410 else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]), code=c)
             if not stalled:
                 err = 0
                 e0 = None
@@ -1912,6 +1918,8 @@ while not gone():
             dl_ = min(dl_, 2)
         if ph > 1:
             dl_ = max(dl_, min(ph - 1, 10))
+        if av:
+            dl_ = 10    # each look at it opens the stream for nothing
         log("stream error (%s); reconnect %d in %.1fs" % (str(e)[:120], err, dl_))
         rb = mono() + dl_
         time.sleep(dl_)

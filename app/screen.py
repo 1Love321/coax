@@ -26,9 +26,10 @@ DEFAULT = {"codec": "h264", "size": "1920x1080", "rate": "30000/1001", "pix": "y
 # What an engine's log line says of a failure, most telling first. Fixed sentences only: the line can hold an address.
 # Only lines about the stream: the engines also log errors of Channels DVR's and coax's own API.
 _STREAM = re.compile(r"(?:^|\] )(?:playlist error|playlist stale|stream error|segment \d|feed unreachable|no new video|HTTP \d|"
-                     r"stream is DRM|this feed needs|provider is serving)")
+                     r"stream is DRM|this feed needs|provider is serving|AV1 video is)")
 _HTTP = re.compile(r"\bHTTP (?:Error )?([45]\d\d)\b|\b([45]\d\d) (?:Client|Server) Error")
 _REASONS = ((3, re.compile(r"DRM-protected|needs a DRM license"), "The stream is DRM-protected and coax cannot play it."),
+            (3, re.compile(r"AV1 video is not supported"), "AV1 video is not supported."),
             (3, re.compile(r"offline placeholder", re.I), "The source shows this channel as off the air."),
             (2, re.compile(r"unreachable|timed out|Connection|Max retries"), "The source is not answering."),
             (1, re.compile(r"no new video|playlist stale"), "The source stopped sending video."))

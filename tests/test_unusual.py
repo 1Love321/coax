@@ -44,7 +44,7 @@ class LookTests(unittest.TestCase):
         for streams, what in (([h264, aac], ""), ([(0x02, b""), (0x81, b"")], ""), ([(0x24, b""), (0x87, b"")], ""),
                               ([h264, dts], "DTS sound"), ([h264, dts, aac], ""), ([h264, (0x11, b"")], "LATM sound"),
                               ([h264, (6, b"\x7b\1\0")], "DTS sound"), ([(0xEA, b""), aac], "VC-1 video"),
-                              ([(6, b"\5\4AV01"), dts], ""), ([h264, (6, b"\x56\1\0")], ""), ([h264], "")):
+                              ([(6, b"\5\4AV01"), dts], "AV1"), ([h264, (6, b"\x56\1\0")], ""), ([h264], "")):
             self.assertEqual(unusual.Look().see(table(*streams)), what, streams)
 
     def test_a_table_over_two_packets_and_in_pieces(self):
@@ -54,7 +54,7 @@ class LookTests(unittest.TestCase):
 
     def test_mp4(self):
         self.assertEqual(unusual.Look().see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0vp09\0stsd\0mp4a"), "VP9 video")
-        self.assertEqual(unusual.Look().see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0av01\0stsd\0dtsc"), "")    # too much work
+        self.assertEqual(unusual.Look().see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0av01\0stsd\0dtsc"), "AV1")
         self.assertEqual(unusual.Look().see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0avc1\0stsd\0mp4a"), "")
 
     def test_the_init_segment_decides_not_a_media_one(self):
@@ -96,12 +96,16 @@ class EngineTests(unittest.TestCase):
                                "sine=r=48000", "-t", "12", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p",
                                *sound, "-f", "mpegts", "-"], capture_output=True, check=True).stdout
 
+        # The same packets, called AV1 by the program table.
+        av1 = b"" if files else b"".join(table((6, b"\5\4AV01"), (0x0F, b""))[188:] if data[i + 1] & 0x5F == 0x50 and data[i + 2] == 0
+                                         else data[i:i + 188] for i in range(0, len(data), 188))
+
         class Feed(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_GET(self):
-                body = data
+                body = av1 if self.path.startswith("/av1") else data
                 if self.path.startswith("/dead"):
                     self.send_response(404)
                     self.send_header("Content-Length", "0")
@@ -111,7 +115,7 @@ class EngineTests(unittest.TestCase):
                     with open(os.path.join(files, os.path.basename(self.path)), "rb") as f:
                         body = f.read()
                 elif self.path.endswith(".m3u8"):
-                    body = b"#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:12.0,\ns.ts\n"
+                    body = b"#EXTM3U\n#EXT-X-TARGETDURATION:12\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:12.0,\n" + (b"av1.ts\n" if self.path.startswith("/av1") else b"s.ts\n")
                 elif self.path.startswith("/internal"):
                     body = json.dumps(backups or []).encode() if self.path.endswith("streams") else b'{"uuid": "u"}'
                 self.send_response(200)
@@ -127,12 +131,13 @@ class EngineTests(unittest.TestCase):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         return srv.server_address[1]
 
-    def play(self, port, kind, name="live", socks=None, said=None):
+    def play(self, port, kind, name="live", socks=None, said=None, wait=40):
         cfg = config([provider("p1", 1, fmt=kind)], [channel(1, [("p1", "a")])], transcode="off")
         cfg.setdefault("server", {})["port"] = port
         url = "http://127.0.0.1:%d/%s.%s" % (port, name, "ts" if kind == "ts" else "m3u8")
         hub = hubmod.Hub(lambda: cfg, stream_url=lambda *a: url)
         s = hub.open("uuid-1", "ip", "ua")
+        self.last = s
         self.addCleanup(s.close)
         s.egress_socks = socks
         watch = s._watch
@@ -143,7 +148,7 @@ class EngineTests(unittest.TestCase):
             for data in s.iter_bytes():
                 got.extend(data)
         threading.Thread(target=read, daemon=True).start()
-        end = time.monotonic() + 40
+        end = time.monotonic() + wait
         while time.monotonic() < end and not (screen.last_pts(got) and len(got) > 300000):
             time.sleep(0.3)
         s.close()
@@ -177,6 +182,32 @@ class EngineTests(unittest.TestCase):
                 self.assertFalse([line for line in said[at + 1:] if "stream a failed" in line or "switching" in line
                                   or "did not line up" in line or "404 Client Error" in line])
                 self.assertEqual({codec for codec, _rate, _n in screen.format_of(got)["audio"]}, {"aac"})
+
+    def test_av1_goes_to_the_backup(self):
+        for kind, ext in (("hls", "m3u8"), ("ts", "ts")):
+            with self.subTest(kind=kind):
+                rows, said = [], []
+                port = self.feed("-c:a", "aac", backups=rows)
+                rows += [{"url": "http://127.0.0.1:%d/%s.%s" % (port, name, ext), "socks": ""} for name in ("av1", "av1b", "live")]
+                s, _got = self.play(port, kind, "av1", None, said)
+                self.assertEqual([line.split("] ")[-1].split(" [ref")[0] for line in said if "switching to stream" in line],
+                                 ["AV1 video is not supported; switching to stream 2 of 3",
+                                  "AV1 video is not supported; switching to stream 2 of 2"])       # the second AV1 one, then the good one
+                self.assertIsNone(s.tc_preset)
+
+    def test_av1_without_a_backup_gets_the_message(self):
+        for kind, ext in (("hls", "m3u8"), ("ts", "ts")):
+            with self.subTest(kind=kind):
+                rows, said = [], []
+                port = self.feed("-c:a", "aac", backups=rows)
+                rows += [{"url": "http://127.0.0.1:%d/%s.%s" % (port, name, ext), "socks": ""} for name in ("av1", "av1b")]
+                with mock.patch.object(hubmod, "SCREEN_AFTER", 600), self.assertRaisesRegex(AssertionError, "no video"):
+                    self.play(port, kind, "av1", None, said, 12)
+                self.assertEqual(len([line for line in said if "switching to stream" in line]), 1)     # not back and forth
+                self.assertTrue(any("AV1 video is not supported; no backup stream on this channel" in line for line in said))
+                self.assertEqual(self.last.why[1], "AV1 video is not supported.")
+                self.assertIsNotNone(self.last.stuck_at)
+                self.assertFalse(self.last.had_video)
 
     def test_fmp4(self):
         for sound, preset in ((("-c:a", "dca", "-strict", "-2"), "1080p60"), (("-c:a", "aac"), None)):

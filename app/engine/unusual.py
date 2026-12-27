@@ -17,9 +17,9 @@ MP4A = re.compile(rb"esds.{4}\x03[\x80-\xff]{0,3}.{4}\x04[\x80-\xff]{0,3}.(.)", 
 
 def _verdict(video, sounds, plain):
     """video: an unusual codec or "". Sound counts only when there is no ordinary track beside it.
-    AV1 is never converted, whatever its sound: too much work for the computer coax runs on."""
+    AV1 stands alone, whatever its sound: converting it is too much work for the computer coax runs on."""
     if video == "AV1":
-        return ""
+        return video
     return " and ".join(([video + " video"] if video else []) + ([sounds[0] + " sound"] if sounds and not plain else []))
 
 
@@ -48,8 +48,12 @@ def _tags(desc):
         k += 2 + desc[k + 1]
 
 
+class Unsupported(ValueError):
+    """The stream is in a format coax neither passes on nor converts: it failed, before its first video."""
+
+
 class Look:
-    """Reads a stream's bytes until it knows. see() gives None (not known yet), "" (ordinary) or what is unusual."""
+    """Reads a stream's bytes until it knows. see() gives None (not known yet), "" (ordinary), "AV1" or what is unusual."""
 
     def __init__(self):
         self.pmt, self.parts, self.said = None, {}, None

@@ -105,7 +105,7 @@ app/
     quality.py       quality limits: the steps under a limit, and Viewer, which picks one from the writes to the viewer
     unusual.py       formats players cannot decode (DTS, LATM, VC-1 ...): with Transcode off the hub gives the engine
                      COAX_ADAPT until the first video; the engine reads the first bytes and starts itself again (exec) with
-                     COAX_TRANSCODE. The hub reads its log line and keeps the session transcoded
+                     COAX_TRANSCODE. AV1 is a failed stream instead (Unsupported). The hub reads its log line and keeps the session transcoded
     fmtprobe.py      reads the provider's format (codecs, resolution, frame rate, bitrates) for the Status card
   guide/
     gracenote.py     station search and matching through Channels DVR's Gracenote data; region lineup index.
