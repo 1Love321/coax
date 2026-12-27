@@ -433,7 +433,7 @@ class FeedHealth:
         rank = {str(x.get("id")): i for i, x in enumerate(cfg.get("providers") or []) if x.get("enabled", True)}
         from app.providers import tuners
         key = tuners.keyer(cfg)
-        on = {_key(s) for s in _routed(cfg, chan) if not s.get("disabled")}    # a pair is off as its lead is
+        on = {_key(s) for s in _routed(cfg, chan) if not s.get("disabled")}    # a pair is off when every saved ref is
         live = [s for s in (chan or {}).get("streams") or [] if key(s) in on and str(s.get("provider")) in rank]
         if not live:
             return None

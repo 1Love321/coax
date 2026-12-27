@@ -855,6 +855,7 @@ class Session:
         if lost:
             # The stream died and the engine had to stay on it (passthrough): the viewer's next tune tries it last
             # for a while instead of landing on it again. Not counted in Smart Standby.
+            key = self.hub._path(key)
             with self.hub._lock:
                 self.hub._mark_bad_locked(key)
         self._kill(proc, close_stdout=not reading)
@@ -1439,7 +1440,7 @@ class Hub:
             self._refs[ref] = (provider_id, line_id, str(stream_id))
 
     def _is_bad(self, provider_id, stream_id):
-        entry = self._bad.get(self._path((provider_id, stream_id)))
+        entry = self._bad.get((provider_id, str(stream_id)))
         return bool(entry) and entry[0] > time.monotonic()
 
     def _note_bad(self, ref, session=None, charge=True):
@@ -1448,8 +1449,9 @@ class Hub:
         if hit is None:
             return
         key = (hit[0], hit[2])
+        marked = self._path(key)
         with self._lock:
-            self._mark_bad_locked(key)
+            self._mark_bad_locked(marked)
         if session is not None and charge:
             self._health("problem", session.channel_id, key, "dead")
 
@@ -1512,7 +1514,6 @@ class Hub:
         threading.Thread(target=mark, name="drm-mark", daemon=True).start()
 
     def _mark_bad_locked(self, key):
-        key = self._path(key)
         strikes = (self._bad.get(key) or [0, 0])[1]
         self._bad[key] = [time.monotonic() + min(60 * 2 ** strikes, 600), strikes + 1]
 
@@ -1560,8 +1561,9 @@ class Hub:
                         # No address now: tried last for a while, so the next stream in the order (the engine's
                         # own, if it is of its format) is not hidden behind it.
                         log.warning("[%s] stream %s has no address right now; trying the next stream", session.name, sid)
+                        marked = self._path((pid, sid))
                         with self._lock:
-                            self._mark_bad_locked((pid, sid))
+                            self._mark_bad_locked(marked)
                         continue
                     except ValueError as exc:
                         message = str(exc)
@@ -1574,20 +1576,23 @@ class Hub:
                             # require a backup without the playing stream itself having failed.
                             retune_refused = True
                         elif "no free line" not in message and "not enabled" not in message:
+                            marked = self._path((pid, sid))
                             with self._lock:
-                                self._mark_bad_locked((pid, sid))
+                                self._mark_bad_locked(marked)
                         continue
                     if not moved:
                         return   # a hand Switch landed meanwhile and owns the session now: charge nothing
                     if playing:
                         if bad:
+                            marked = self._path(old)
                             with self._lock:
-                                self._bad.pop(self._path(old), None)
+                                self._bad.pop(marked, None)
                         return   # a format change is not a takeover
                     if not retune_refused:
+                        marked = self._path(old)
                         with self._lock:
-                            if not self._is_bad(*old):
-                                self._mark_bad_locked(old)
+                            if not self._is_bad(*marked):
+                                self._mark_bad_locked(marked)
                         if charge:
                             self._health("problem", session.channel_id, old, "dead")
                     self._health("switched", session.channel_id, old, (pid, sid))   # only a switch that happened
@@ -1635,7 +1640,7 @@ class Hub:
             return False
         stream, provider = stream_provider
         try:
-            return health.is_blocked(channel_id, self._path((provider.get("id"), stream.get("stream_id"))))
+            return health.is_blocked(channel_id, (str(provider.get("id")), str(stream.get("stream_id"))))
         except Exception:  # noqa: BLE001
             log.exception("feed health: could not read whether a stream is blocked")
             return False
@@ -1645,7 +1650,7 @@ class Hub:
         if self.health is None:
             return (0, 0.0)
         try:
-            return self.health.rank(channel_id, self._path((provider.get("id"), stream.get("stream_id"))))
+            return self.health.rank(channel_id, (str(provider.get("id")), str(stream.get("stream_id"))))
         except Exception:  # noqa: BLE001
             log.exception("feed health: could not rank a stream")
             return (0, 0.0)
@@ -1674,6 +1679,7 @@ class Hub:
         # Only the HLS engine re-points per backup; the MPEG-TS engine keeps its tuned route for every stream, so
         # its session's route does not change with a failover.
         route = self._ref_routes.get(ref) if str(getattr(session, "fmt", "") or "").lower() != "ts" else None
+        marked = self._path((pid, sid))
         with self._lock:
             # The stream and its route change together, under the lock live_egress reads them with, so no reader
             # ever sees the new provider on the old route.
@@ -1681,7 +1687,7 @@ class Hub:
             if route is not None:
                 session.egress_socks = route or None
                 session.egress_name = "direct" if not route else ("live" if pid == session.provider_id else "failover")
-            self._bad.pop(self._path((pid, sid)), None)
+            self._bad.pop(marked, None)
             for key in list(session.extra_slots):
                 self._drop_locked(session, key)
             session.extra_slots = []
@@ -2294,13 +2300,10 @@ class Hub:
         snap = list(self._candidates(channel_cfg, providers))
         with self._lock:
             tuned = [s.cur_key for s in self._sessions if str(s.channel_id) == str(channel_id)]
-        if len(tuned) == 1:
-            # A path that changed under a running session: its entry stays the stream the session runs.
-            was = (str(tuned[0][0]), str(tuned[0][1]))
-            now_on = self._path(was, cfg)
-            if now_on != was and was[0] in providers:
-                snap = [(dict(st, provider=was[0], stream_id=was[1]), providers[was[0]])
-                        if (str(p.get("id")), str(st.get("stream_id"))) == now_on else (st, p) for st, p in snap]
+        # A path that changed under a running session: {its stream on the path in use: what the session runs}.
+        was = (str(tuned[0][0]), str(tuned[0][1])) if len(tuned) == 1 else None
+        now_on = self._path(was, cfg)
+        moved = {now_on: was} if was and now_on != was and was[0] in providers else {}
         ts = {}   # outside the lock: the format may need a catalog lookup
         uhd = set()
         grp = {}  # (provider, group) per stream: what a stream of the same source shares with the playing one
@@ -2331,6 +2334,7 @@ class Hub:
             if any(not self._blocked(channel_id, sp) for sp in cands):
                 cands = [sp for sp in cands if not self._blocked(channel_id, sp)]
             playing = (str(own.cur_key[0]), str(own.cur_key[1]))
+            playing = next((on for on, real in moved.items() if real == playing), playing)
             # Automatic failover never chooses a 4K/UHD feed, whatever tier would reach it (the engine's
             # own switches and _engine_stuck's cross-engine switch both work from this plan). A 4K feed
             # the user put on the channel by hand still tunes and Switches; while one is playing it stays
@@ -2363,7 +2367,11 @@ class Hub:
                                            _stream_rank(channel_cfg, sp[1]), kin(sp), rank(sp)))
             own_ts = str(getattr(own, "fmt", "") or "").lower() == "ts"
             for stream, provider in cands:
-                if not provider.get("enabled", True):
+                on = (str(provider.get("id")), str(stream.get("stream_id")))
+                real = moved.get(on) if on == playing else None
+                if real:
+                    provider, stream = providers[real[0]], dict(stream, provider=real[0], stream_id=real[1])
+                elif not provider.get("enabled", True):
                     continue
                 pid = provider.get("id")
                 route = self._backup_route_locked(own, provider, cfg)
@@ -2371,7 +2379,9 @@ class Hub:
                 key = (str(pid), str(sid))
                 # tsloop reaches every stream by its own tuned route; a stream that must leave by another one
                 # (a VPN'd backup of a direct tuner, say) needs a new engine, as a stream of the other format does.
-                reach = ts.get(key, False) == own_ts and (not own_ts or route == (own.egress_socks or ""))
+                # What the session runs is within its engine's reach by definition.
+                reach = bool(real) or (ts.get(key, False) == own_ts
+                                       and (not own_ts or route == (own.egress_socks or "")))
                 lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)
                          and self._line_serves(provider, l, sid)]
                 own_line = next((l for l in lines if l.get("id") == own.line_id), None) \
@@ -2382,11 +2392,11 @@ class Hub:
                     # Another provider, or the other line of a FastChannels provider (its DRM bridge line or back).
                     held = [k[1] for k in own.extra_slots if k[0] == pid]
                     # Only a retune of the playing stream on a new engine replaces its slot. A probe needs a free one.
-                    replacing = own if key == playing and not reach else None
+                    replacing = own if on == playing and not reach else None
                     line = next((l for l in lines if l.get("id") in held), None) or \
                         next((l for l in self._lines(provider, sid) if self._free_locked(provider, l, replacing)), None)
                 if line is not None:
-                    plan.append((provider, line, key[1], route, reach, self._is_bad(pid, key[1]), key == playing))
+                    plan.append((provider, line, key[1], route, reach, self._is_bad(*on), on == playing))
         return own, cfg, plan
 
     @staticmethod
@@ -2733,7 +2743,8 @@ class Hub:
             return str(x.channel_id) == str(channel_id) and key in (cur_of(x),
                                                                     self._path((x.provider_id, x.stream_id), cfg))
         with self._lock:
-            mine = [x for x in self._sessions if not x.closed and str(x.channel_id) in by_id and affected(x)]
+            sessions = list(self._sessions)
+        mine = [x for x in sessions if not x.closed and str(x.channel_id) in by_id and affected(x)]
         said = []
         for s in mine:
             ch = by_id[str(s.channel_id)]

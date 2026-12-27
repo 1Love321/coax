@@ -626,6 +626,8 @@ class TunerPathTest(unittest.TestCase):
         playing = [(p["id"], sid) for p, _l, sid, _r, _reach, _bad, on in plan if on]
         self.assertEqual(playing, [was])
         self.assertEqual(len(plan), 2)   # the antenna once, on the stream that runs, and the backup
+        self.assertEqual([line["id"] for _p, line, *_r, on in plan if on], [s.line_id])
+        self.assertIn(s.url, [url for url, _route in h.backup_streams(1)])
 
     def test_channels_dvr_turned_on_mid_play(self):
         h, s, cfg = self.tuned(False)
@@ -638,6 +640,36 @@ class TunerPathTest(unittest.TestCase):
         self.assertEqual(s.cur_key, ("dvr-hdhr", "107AD491/11.1"))
         cfg["channels_dvr"]["enabled"] = False
         self.check_after_the_path_changed(h, s, cfg, ("p5", "11.1"))
+
+    def test_the_dvr_provider_turned_off_mid_play(self):
+        h, s, cfg = self.tuned(True)
+        cfg["providers"][1]["enabled"] = False
+        self.check_after_the_path_changed(h, s, cfg, ("p5", "11.1"))
+        s.had_video, s.encoder = True, ""
+        cfg["transcode"] = "off"
+        self.assertEqual([(p["id"], sid) for p, _l, sid, *_ in h._failover_plan(1)[2]],
+                         [("dvr-hdhr", "107AD491/11.1")])
+
+    def test_the_failover_plan_reads_no_config_under_the_hub_lock(self):
+        h, s, cfg = self.tuned(False)
+        cfg["channels_dvr"]["enabled"] = True
+        h._mark_bad_locked(("p1", "a"))
+        real, held = h._get_config, []
+
+        def probing():
+            def probe():
+                free = h._lock.acquire(blocking=False)
+                if free:
+                    h._lock.release()
+                held.append(not free)
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join(5)
+            return real()
+        h._get_config = probing
+        h._failover_plan(1)
+        self.assertTrue(held)
+        self.assertFalse(any(held), "config read with the hub lock held")
 
     def test_passthrough_after_video_still_knows_the_playing_stream_on_the_new_path(self):
         h, s, cfg = self.tuned(False, transcode="off")
