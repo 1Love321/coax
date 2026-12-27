@@ -648,7 +648,7 @@ class TunerPathTest(unittest.TestCase):
         s.had_video, s.encoder = True, ""
         cfg["transcode"] = "off"
         self.assertEqual([(p["id"], sid) for p, _l, sid, *_ in h._failover_plan(1)[2]],
-                         [("dvr-hdhr", "107AD491/11.1")])
+                         [("dvr-hdhr", "107AD491/11.1"), ("p1", "a")])   # a tuner stays transcoded
 
     def test_the_failover_plan_reads_no_config_under_the_hub_lock(self):
         h, s, cfg = self.tuned(False)
@@ -671,11 +671,11 @@ class TunerPathTest(unittest.TestCase):
         self.assertTrue(held)
         self.assertFalse(any(held), "config read with the hub lock held")
 
-    def test_passthrough_after_video_still_knows_the_playing_stream_on_the_new_path(self):
+    def test_a_tuner_keeps_its_backups_after_video_with_transcoding_off_and_the_path_changed(self):
         h, s, cfg = self.tuned(False, transcode="off")
         s.had_video, s.encoder = True, ""
         cfg["channels_dvr"]["enabled"] = True
-        self.assertEqual([(p["id"], sid) for p, _l, sid, *_ in h._failover_plan(1)[2]], [("p5", "11.1")])
+        self.assertEqual([(p["id"], sid) for p, _l, sid, *_ in h._failover_plan(1)[2]], [("p5", "11.1"), ("p1", "a")])
 
     def test_health_is_recorded_under_the_path_in_use(self):
         h, s, cfg = self.tuned(False)
@@ -1036,6 +1036,118 @@ class PassthroughNoFailoverTest(unittest.TestCase):
         s = h.open("uuid-1", "ip", "ua")
         self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/b"])
         s.close()
+
+
+class TunerTranscodeTest(unittest.TestCase):
+    """Antenna video (MPEG-2) through coax is always transcoded, and a transcoded session stays transcoded."""
+
+    def setUp(self):
+        hubmod.RESTART_DELAY = 0.05
+
+    def cfg(self, *providers, streams):
+        return config(list(providers), [channel(1, streams)], transcode="off")
+
+    def tuner(self, pid="p5", kind="hdhomerun"):
+        return dict(provider(pid, 0, fmt="ts"), type=kind)
+
+    def run_session(self, cfg):
+        """A session being read, and the COAX_TRANSCODE of each engine it spawned."""
+        env = []
+        popen = hubmod.subprocess.Popen
+
+        def spy(cmd, **kw):
+            env.append(kw["env"].get("COAX_TRANSCODE"))
+            return popen(cmd, **kw)
+        patch = mock.patch.object(hubmod.subprocess, "Popen", spy)
+        patch.start()
+        self.addCleanup(patch.stop)
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.addCleanup(r.finished.wait, 10)
+        self.addCleanup(r.stop)
+        self.assertTrue(wait_for(lambda: s.had_video))
+        return h, s, env
+
+    def test_a_tuner_is_transcoded_with_transcoding_off(self):
+        for kind in ("hdhomerun", "dvrhdhr"):
+            self.assertEqual(hubmod._tc_preset({"transcode": "off"}, {"type": kind, "transcode_input": False}), "1080p60")
+        self.assertIsNone(hubmod._tc_preset({"transcode": "off"}, {"type": "fastchannels"}))
+        self.assertEqual(hubmod._tc_preset({"transcode": "720p60"}, {"type": "hdhomerun"}), "720p60")
+
+    def test_the_preset_survives_a_switch_and_the_plan_holds_the_backups(self):
+        h, s, env = self.run_session(self.cfg(self.tuner(), provider("p1", 0), streams=[("p5", "11.1"), ("p1", "a")]))
+        self.assertIsNone(s.encoder)     # the engine has not named it yet
+        self.assertFalse(h.passthrough_locked(1))
+        self.assertEqual(len(h._failover_plan(1)[2]), 2)
+        h.switch(1, 0, "p1", "a")
+        self.assertTrue(wait_for(lambda: len(env) == 2))
+        self.assertEqual(env, ["1080p60", "1080p60"])
+        self.assertFalse(h.passthrough_locked(1))
+
+    def test_before_any_video_a_move_off_the_tuner_is_passthrough_again(self):
+        env = []
+        h, _ = make(self.cfg(self.tuner(), provider("p1", 0), streams=[("p5", "11.1"), ("p1", "a")]))
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        s.encoder, s.provider_id = "the CPU", "p1"      # the tuner's engine named its encoder, then lost the tuner
+        with mock.patch.object(hubmod.subprocess, "Popen", lambda cmd, **kw: env.append(kw["env"].get("COAX_TRANSCODE"))):
+            s._spawn()
+        self.assertEqual((env, s.tc_preset, s.encoder), ([None], None, None))
+
+    def test_a_passthrough_engine_never_plays_a_tuner_backup_itself(self):
+        cfg = self.cfg(provider("p1", 0, fmt="ts"), self.tuner(), streams=[("p1", "a"), ("p5", "11.1")])
+        h, _ = make(cfg)
+        h._rank = lambda *a: (0,)
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        h._mark_bad_locked(("p5", "11.1"))   # keep the tuner from being the tune
+        s.close()
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        self.assertEqual((s.provider_id, s.tc_preset), ("p1", None))
+        self.assertEqual([(sid, reach) for _p, _l, sid, _r, reach, *_ in h._failover_plan(1)[2]],
+                         [("a", True), ("11.1", False)])
+
+    def refused(self, kind, streams, lines):
+        """Feed a session on a busy first stream the engine's lines; what Smart Standby was told."""
+        cfg = self.cfg(self.tuner(kind=kind), provider("p1", 0, fmt="ts"), provider("p2", 0), streams=streams)
+        h, eng = make(cfg)
+        h.health = health = mock.Mock()
+        health.is_blocked.return_value = False
+        health.rank.return_value = (0, 0.0)
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.addCleanup(r.finished.wait, 10)
+        self.addCleanup(r.stop)
+        self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
+        refs = {sid: sorted(hubmod.url_refs("fake://%s/l1/%s" % (pid, sid)))[0] for pid, sid in streams}
+        h.backup_urls(1)
+        for line in lines:
+            s._watch(line % refs)
+        self.assertTrue(wait_for(lambda: health.switched.called))
+        self.assertTrue(h._is_bad("p5", "11.1") or kind == "xtream")
+        return [c.args[1:3] for c in health.problem.call_args_list]
+
+    def test_a_busy_tuner_is_left_for_the_next_stream_without_a_dead_record(self):
+        reachable = ["[tsloop] stream 1 of 2 failed (refused with HTTP 503 before any video); not using it again for 60s [ref %(11.1)s]",
+                     "[tsloop] no new video for 8s (503); switching to stream 2 of 2 [ref %(a)s]"]
+        other_engine = ["[tsloop] the source refused with HTTP 503 before any video",
+                        "[tsloop] no new video for 8s (503); no backup stream on this channel, so staying on this feed"]
+        for kind in ("hdhomerun", "dvrhdhr"):
+            self.assertEqual(self.refused(kind, [("p5", "11.1"), ("p1", "a")], reachable), [])
+            self.assertEqual(self.refused(kind, [("p5", "11.1"), ("p2", "b")], other_engine), [])
+
+    def test_the_engine_says_what_the_hub_listens_for(self):
+        with open(os.path.join(os.path.dirname(hubmod.__file__), "engine", "tsloop.py"), encoding="utf-8") as f:
+            self.assertIn(hubmod.REFUSED, f.read())
+
+    def test_a_provider_that_refuses_is_still_charged(self):
+        lines = ["[tsloop] the source refused with HTTP 503 before any video",
+                 "[tsloop] no new video for 8s (503); no backup stream on this channel, so staying on this feed"]
+        self.assertEqual(self.refused("xtream", [("p5", "11.1"), ("p2", "b")], lines), [(("p5", "11.1"), "dead")])
 
 
 class CrossEngineFailoverTest(unittest.TestCase):

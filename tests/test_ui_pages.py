@@ -453,6 +453,11 @@ const tick = () => new Promise((ok) => setTimeout(ok, 0));
         self.assertIn(">Xtream</span>", html)
         self.assertNotIn("turned on in FastChannels", html)
 
+    def test_provider_dialog_hides_transcode_on_input_for_tuners(self):
+        src = source("providers.js")
+        self.assertIn('data-tcfield><span data-tcinput>', src)
+        self.assertIn('$("[data-tcfield]", el).style.display = d.type === "hdhomerun" || d.type === "dvrhdhr" ? "none" : "";', src)
+
     def test_provider_dialog_has_a_fastchannels_type_with_one_url_field(self):
         src = source("providers.js")
         fn = re.search(r"^function editModal\(.*?^}\n", src, re.S | re.M).group(0)

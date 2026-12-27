@@ -94,6 +94,9 @@ PROBLEMS = [
 ]
 
 
+REFUSED = "refused with HTTP"     # tsloop: the source answered an error before this engine had any video
+
+
 def url_refs(url):
     """Short ids the engine logs for a stream URL (raw, and the HLS form hlsloop switches to)."""
     out = set()
@@ -245,15 +248,20 @@ def _clock(cfg, epoch):
         return time.strftime("%H:%M", time.localtime(epoch))
 
 
+def _is_tuner(provider):
+    from app.providers import tuners
+    return (provider or {}).get("type") in tuners.TYPES
+
+
 def _tc_preset(cfg, provider, limit=None):
     """The transcode preset a session on this provider plays with: the global preset when transcoding
-    is on; else "1080p60" (the recommended preset) when the provider has "Transcode on input" on, or the
-    session a quality limit; else None (passthrough). One decision, used at tune, at every spawn and on
-    the Status card."""
+    is on; else "1080p60" (the recommended preset) when the provider is an antenna tuner (MPEG-2) or has
+    "Transcode on input" on, or the session a quality limit; else None (passthrough). One decision, used at
+    tune, at every spawn and on the Status card."""
     glob = str((cfg or {}).get("transcode") or "off").strip().lower()
     if glob != "off":
         return glob
-    return "1080p60" if limit or (provider or {}).get("transcode_input") is True else None
+    return "1080p60" if limit or _is_tuner(provider) or (provider or {}).get("transcode_input") is True else None
 
 
 def _is_uhd(provider_id, stream):
@@ -466,8 +474,12 @@ class Session:
         # switch to another provider re-decides; the engine reads it over the config file's preset.
         cfg_now = self.hub._config()
         prov_now = next((p for p in cfg_now.get("providers") or [] if str(p.get("id")) == str(self.provider_id)), None)
-        self.tc_preset = _tc_preset(cfg_now, prov_now or {}, self.limit)
+        preset = _tc_preset(cfg_now, prov_now or {}, self.limit)
+        # A player that has had transcoded video keeps getting it: a format change mid-stream can freeze it.
+        self.tc_preset = preset or (self.tc_preset if self.had_video else None)
         self.transcoded = bool(self.tc_preset)
+        if not self.transcoded:
+            self.encoder = None
         if self.tc_preset:
             env["COAX_TRANSCODE"] = self.tc_preset
         else:
@@ -603,7 +615,10 @@ class Session:
                     self.hub._mark_drm(key)
                 self.hub._health("problem", self.channel_id, key, kind)
                 break
-        if "failure is not held against it" in line:
+        # A tuner refusing before any video is busy, not dead (every tuner in use).
+        refused = REFUSED in line
+        ref = REF.search(line)
+        if "failure is not held against it" in line or (refused and not ref and self.hub._tuner(self.cur_key[0])):
             self.stuck_free = True
         if "no backup stream" in line and "staying on this feed" in line:
             # The engine wants to fail over and has no stream left it can play itself: the hub may have one of the
@@ -614,16 +629,17 @@ class Session:
             self.stuck_free = False
             self.hub._engine_stuck(self, charge)
             self.hub._ask_fastchannels(self, failed)   # the only failure line of a channel without a backup
-        m = REF.search(line)
+        m = ref
         if m:
             if "switching to stream" in line:
                 self.hub._follow(self, m.group(1))
             elif re.search(r"\b(failed|is not answering)\b", line):
                 # A failure during the provider's proxy errors is the line's hiccup, and a stream left for short
                 # connections still delivers: try it last for a while, but do not count it in Smart Standby.
-                self.hub._note_bad(m.group(1), self, charge=not any(
-                    p in line for p in ("during provider proxy errors", "after short connections")))
                 hit = self.hub._refs.get(m.group(1))
+                self.hub._note_bad(m.group(1), self, charge=not any(
+                    p in line for p in ("during provider proxy errors", "after short connections"))
+                    and not (refused and hit and self.hub._tuner(hit[0])))
                 if hit:
                     self.hub._ask_fastchannels(self, (hit[0], hit[2]))
                 if "is not answering" in line and self.stuck_on == self.cur_key:
@@ -1455,6 +1471,14 @@ class Hub:
         if session is not None and charge:
             self._health("problem", session.channel_id, key, "dead")
 
+    def _tuner(self, provider_id):
+        """Whether this provider is an antenna tuner, direct or through Channels DVR."""
+        try:
+            return _is_tuner(self._providers(self._config()).get(provider_id))
+        except Exception:  # noqa: BLE001 - only decides a charge, never breaks streaming
+            log.exception("hub: could not read provider %s", provider_id)
+            return False
+
     def _fastchannels(self, key):
         """The provider of a stream when it is a FastChannels one, else None."""
         try:
@@ -2278,7 +2302,7 @@ class Hub:
         no backups from then on, the stream it was tuned on included (it may have left it before the first video)."""
         with self._lock:
             mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id)]
-        return (len(mine) == 1 and mine[0].had_video and not mine[0].encoder
+        return (len(mine) == 1 and mine[0].had_video and not mine[0].tc_preset
                 and str(self._config().get("transcode") or "off") == "off")
 
     def _failover_plan(self, channel_id):
@@ -2343,7 +2367,7 @@ class Hub:
                 cands = [sp for sp in cands
                          if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing
                          or (str(sp[1].get("id")), str(sp[0].get("stream_id"))) not in uhd]
-            if own.had_video and not own.encoder and str(cfg.get("transcode") or "off") == "off":
+            if own.had_video and not own.tc_preset and str(cfg.get("transcode") or "off") == "off":
                 # Passthrough: no automatic failover once video has reached the DVR. A backup can carry other
                 # codecs or another frame rate, and a player that set its decoders up for the first stream
                 # freezes on it. The engine gets only the stream playing now; Switch on the Status page still
@@ -2381,7 +2405,9 @@ class Hub:
                 # (a VPN'd backup of a direct tuner, say) needs a new engine, as a stream of the other format does.
                 # What the session runs is within its engine's reach by definition.
                 reach = bool(real) or (ts.get(key, False) == own_ts
-                                       and (not own_ts or route == (own.egress_socks or "")))
+                                       and (not own_ts or route == (own.egress_socks or ""))
+                                       # An antenna needs a transcoding engine: never into a passthrough one.
+                                       and (not _is_tuner(provider) or bool(own.tc_preset)))
                 lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)
                          and self._line_serves(provider, l, sid)]
                 own_line = next((l for l in lines if l.get("id") == own.line_id), None) \
