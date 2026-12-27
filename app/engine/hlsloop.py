@@ -1277,7 +1277,7 @@ if SEGSTORE:
         store_init[0] = False
         store_next[0] = int(time.time())
 
-MARKS = [resumed_ads[0], admarks.Marks(resumed_ads[1])]    # the stream whose ads are read, and its admarks.Marks
+MARKS = [resumed_ads[0], admarks.Marks(resumed_ads[1]), None]    # the stream whose ads are read, its admarks.Marks, and the last error
 
 def save():
     try:
@@ -1899,7 +1899,7 @@ ADAPT = None if TRANSCODE else os.environ.get("COAX_ADAPT")   # the preset for a
 
 def ads():
     if MARKS[0] != cur:
-        MARKS[:] = [cur, admarks.Marks()]
+        MARKS[:] = [cur, admarks.Marks(), None]
     return MARKS[1]
 
 def adplaylist(L, segs):
@@ -1908,7 +1908,9 @@ def adplaylist(L, segs):
     try:
         ads().playlist(L, segs)
     except Exception as x:
-        log("could not read the ad tags of this playlist (%s)" % x)
+        if MARKS[2] != str(x):      # said once, not for each playlist
+            MARKS[2] = str(x)
+            log("could not read the ad tags of this playlist (%s)" % x)
 
 def admark(d, n):
     """The segment with the pictures of announced ads marked for coax's players."""

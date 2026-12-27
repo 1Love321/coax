@@ -12,7 +12,7 @@ Channels DVR and recordings are not changed: no sound or picture is taken out of
 An H.264 SEI message, user data unregistered (type 5), UUID `d2c1a7e6-5b3f-4c8e-9a71-c63d85f4b92e`, then ASCII JSON:
 `{"ad":"<id>","left":42.345}`. `left` is the seconds from this picture to the end of the ads: ads that follow each other within a second
 are one break. It is left out when the end is not known.
-Every keyframe of an ad has one, and so does the first picture of an HLS segment in an ad; a keyframe without one is in no ad. The DRM bridge writes the same message, and a picture that
+Every keyframe of an ad has one, and so does the first picture of an HLS segment in an ad; a keyframe without one is in no ad that anybody announced. The DRM bridge writes the same message, and a picture that
 has one is left as it is.
 
 Approaches:
@@ -22,7 +22,8 @@ Approaches:
 
 ## Where the ads come from, in this order
 
-1. What the channel announces (built): `EXT-X-CUE-OUT` and its kin, `EXT-X-DATERANGE` with `SCTE35-OUT`, the SCTE 35 track.
+1. What the channel announces (built): `EXT-X-CUE-OUT` and its kin, `EXT-X-DATERANGE` with `SCTE35-OUT` or
+   Apple's interstitial class, the SCTE 35 track.
 2. Captions together with black and silent moments (not built).
 3. Transcription, only for channels with neither, if measuring shows it is needed (not built). It is heavy on the CPU.
 

@@ -2,7 +2,7 @@
 
 Announced are ads in the HLS playlist (EXT-X-CUE-OUT and its kin, EXT-X-DATERANGE with SCTE35-OUT) and in the SCTE 35
 track of MPEG-TS. The mark is an H.264 SEI message (user data unregistered) with the UUID below and {"ad": id, "left":
-seconds to the end of the ads, absent while that is not known} on every keyframe in an ad; a keyframe without one is in no ad.
+seconds to the end of the ads, absent while that is not known} on every keyframe in an ad; one without it is in no ad that anybody announced.
 The DRM bridge (fastchannels-wv-bridge, "Ad marks" in its README) writes the same one: it is a contract with the players.
 A mark sits on its picture, so no clock is needed, and players that do not know it ignore it. A transcode loses it.
 """
@@ -23,7 +23,8 @@ TICKS, WRAP = 90000, 1 << 33
 # block. Each one's end is the next number. Programs and overlays are not among them: the show goes on under those.
 STARTS = (0x22, 0x30, 0x32, 0x34, 0x36, 0x44, 0x46)
 KEY = re.compile(rb"\x00\x00\x01[\x05\x25\x45\x65\x07\x27\x47\x67]")      # an IDR slice or the parameters before one
-AUD = re.compile(rb"\x00{0,2}\x00\x00\x01[\x09\x29\x49\x69].", re.S)       # stays the first of its picture
+SLICE = re.compile(rb"\x00?\x00\x00\x01[\x01\x02\x05\x21\x22\x25\x41\x42\x45\x61\x62\x65]")
+AHEAD = 64          # packets that a picture's parameters and messages take at most
 
 
 def _since(a, b):
@@ -44,7 +45,7 @@ def splice(s):
             return (((s[p] & 1) << 32 | int.from_bytes(s[p + 1:p + 5], "big")) + adjust) % WRAP, p + 5
         if s[13] == 5:                        # splice_insert
             if s[18] & 0x80:                  # cancelled
-                return None
+                return False, None, None, str(int.from_bytes(s[14:18], "big")), "cancel"
             flags, p, at = s[19], 20, None
             if not flags & 0x40:              # by component: from now on, near enough
                 if not flags & 0x10:
@@ -62,7 +63,10 @@ def splice(s):
         while p < end:
             tag, d = s[p], s[p + 2:p + 2 + s[p + 1]]
             p += 2 + s[p + 1]
-            if tag != 2 or d[:4] != b"CUEI" or d[8] & 0x80:
+            if tag != 2 or d[:4] != b"CUEI":
+                continue
+            if d[8] & 0x80:
+                found = found or (False, None, None, str(int.from_bytes(d[4:8], "big")), "cancel")
                 continue
             q, length = 10 if d[9] & 0x80 else 11 + 6 * d[10], None
             if d[9] & 0x40:
@@ -90,12 +94,12 @@ def _until(end, ads):
 
 
 def _number(text):
-    """Seconds, also as 00:01:30. None: not said, or none."""
+    """Seconds, also as 00:01:30, or None."""
     try:
         total = 0.0
         for part in text.split(":"):
             total = total * 60 + float(part)
-        return max(total, 0.0) or None
+        return max(total, 0.0)
     except (AttributeError, ValueError):
         return None
 
@@ -112,6 +116,13 @@ def _is_ad(text):
     return bool(said and said[0])
 
 
+def _is_replaced(a):
+    """Whether a date range is Apple's announcement of ads in place of this part of the program (Disney's and ESPN's channels
+    say it so), not of something before, after or between it."""
+    return (a.get("CLASS") == '"com.apple.hls.interstitial"' and not re.search("PRE|POST", a.get("CUE", ""))
+            and a.get("X-RESUME-OFFSET", "1").strip("0.") != "")
+
+
 class Marks:
     """The ads of one stream. playlist() for each HLS playlist read, put() for each piece of video, in their order."""
 
@@ -123,8 +134,8 @@ class Marks:
         self.pmt = self.video = self.cues = None      # PIDs
         self.parts = {}
         self.now = None
-        self.ranges = {}        # date range id: [start, seconds or None, whether it is an ad's], times of day
-        self.theirs = False     # the bridge marks this stream
+        self.ranges = {}        # date range id: [start, seconds or None, whether it is an ad's, class, whether the next of it ends it]
+        self.waiting = None     # a cue for now, before any video said when that is
         self.cuts = {}          # segment number: where in it marks were put, as it came
         if kept:
             try:
@@ -172,10 +183,11 @@ class Marks:
                     r = ranges.get(a.get("ID", ""))
                     start = r[0] if r and "START-DATE" not in a else _date(a["START-DATE"])
                     if not r or r[0] != start:
-                        r = ranges[a.get("ID", "")] = [start, None, False]
-                    r[2] = r[2] or "SCTE35-OUT" in a and _is_ad(a["SCTE35-OUT"])
-                    r[1] = (_number(a.get("DURATION")) or "END-DATE" in a and max(_date(a["END-DATE"]) - start, 0.0)
-                            or _number(a.get("PLANNED-DURATION")) or r[1])
+                        r = ranges[a.get("ID", "")] = [start, None, False, a.get("CLASS"), a.get("END-ON-NEXT") == "YES"]
+                    r[2] = r[2] or "SCTE35-OUT" in a and _is_ad(a["SCTE35-OUT"]) or _is_replaced(a)
+                    said = (_number(a.get("DURATION")), max(_date(a["END-DATE"]) - start, 0.0) if "END-DATE" in a else None,
+                            _number(a.get("PLANNED-DURATION")), r[1])
+                    r[1] = next((x for x in said if x is not None), None)
                 except (KeyError, ValueError):
                     pass
             elif x.startswith("#EXT-X-PROGRAM-DATE-TIME:"):
@@ -191,10 +203,14 @@ class Marks:
                     break
                 rows.append((q, tags, date))
                 tags, date = [], None if date is None else date + q["d"]
+        for q in ranges.values():
+            if q[1] is None and q[4]:
+                q[1] = min((x[0] - q[0] for x in ranges.values() if x[3] == q[3] and x[0] > q[0]), default=None)
         dates = [date for _, _, date in rows if date is not None]
         if dates:       # the tag of a break can leave the playlist before its last segments
             self.ranges = {i: r for i, r in ranges.items() if r[0] + (r[1] or MOST) > dates[0]}
-        outs = [(start, length, i.strip('"')) for i, (start, length, out) in self.ranges.items() if out and (length or 0) <= LONGEST]
+        outs = [(start, length, i.strip('"')) for i, (start, length, out, *_) in self.ranges.items()
+                if out and length != 0 and (length or 0) <= LONGEST]
         spans = [(start, start + length) for start, length, _ in outs if length]
         for q, tags, date in rows:
             n = q["n"]
@@ -239,7 +255,7 @@ class Marks:
                     continue
                 if said and said[0]:
                     self._start(said[2])
-                elif said:
+                elif said and said[4] != "cancel":
                     self.open = None
         if not self.open:
             return []
@@ -259,13 +275,14 @@ class Marks:
     # --- the video ---
 
     def put(self, data, n=None):
-        """The piece of MPEG-TS (whole packets) with its marks: of segment n, or the next one of an endless stream."""
+        """The piece of MPEG-TS (whole packets) with its marks: of segment n, or the next one of an endless stream. Of that
+        `held` is what has to come again ahead of the next piece: a picture whose first slice is not here yet."""
+        self.held = b""
         given = self.of.get(n) or []
         if data[:1] != b"G" or len(data) % 188:
             return data
         # shortcut: H.264 in MPEG-TS only. fMP4 and HEVC stay unmarked, when a channel in them announces its ads.
-        out, done, first = [], 0, None
-        cuts = []
+        out, done, first, cuts, end = [], 0, None, [], len(data)
         for i in range(0, len(data), 188):
             pid = (data[i + 1] & 31) << 8 | data[i + 2]
             if pid == self.video:
@@ -280,37 +297,48 @@ class Marks:
                 if self.now is not None and self.ads and abs(_since(at, self.now)) > NEAR:     # a reconnect sends up to 21 s again
                     self.ads = []           # the video's clock began anew, and theirs with it
                 self.now = at
+                if self.waiting:
+                    said, self.waiting = self.waiting, None
+                    self._splice(said)
                 if not given and not self.ads:
                     continue
                 o = 5 + p[4] if p[3] & 0x20 else 4
-                key = bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or bool(KEY.search(p, o + 9 + p[o + 8]))
+                head, cut = self._head(data, i, o + 9 + p[o + 8])
+                if cut is None and n is None and len(data) - i < AHEAD * 188:
+                    end, self.held = i, data[i:]
+                    break
+                key = bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or bool(KEY.search(head))
                 ad = self._ad(at, _since(at, first), given) if key or new else None
-                start = p[o + 9 + p[o + 8]:][:4]
-                # A PES can begin with the end of the picture before: a mark would break that one.
-                if ad and (start == b"\0\0\0\1" or start[:3] == b"\0\0\1") and not self._is_marked(data, i):
-                    out += (data[done:i], _marked(p, o, key, *ad))
-                    done = i + 188
-                    cuts.append(i)
+                # A PES can begin with the end of the picture before: no telling then whose slice it is.
+                if ad and cut and head.lstrip(b"\0")[:1] == b"\1" and head[:2] == b"\0\0" and UUID not in head:
+                    k, x = cut
+                    sei = _sei(*ad)
+                    out += (data[done:i], _longer(p, o, len(sei)), data[i + 188:k]) if k > i else (data[done:i],)
+                    out.append(_split(data[k:k + 188] if k > i else _longer(p, o, len(sei)), x, sei, key and k == i))
+                    done = k + 188
+                    cuts.append(k)
             elif pid in (0, self.pmt, self.cues):
                 self._table(pid, data[i:i + 188])
         if n is not None:
             self.cuts[n] = cuts
-        return b"".join(out) + data[done:] if out else data
+        return b"".join(out) + data[done:end] if out or self.held else data
 
-    def _is_marked(self, data, i):
-        """Whether the picture that begins at packet i has a mark, of the bridge: it can lie across packets."""
-        es = b""
-        for k in range(i, min(i + 188 * 64, len(data)), 188):
-            if (data[k + 1] & 31) << 8 | data[k + 2] == self.video:
-                if k > i and data[k + 1] & 0x40:
-                    break
-                es += data[k + (5 + data[k + 4] if data[k + 3] & 0x20 else 4):k + 188]
-                if UUID in es:
-                    self.theirs = True
-                    return True
-        else:
-            return self.theirs          # its mark may be in the piece that comes next
-        return False
+    def _head(self, data, i, es):
+        """What the picture that begins at packet i has up to its first slice, and where that is: (packet, place in it) or None."""
+        head, places = b"", []
+        for k in range(i, min(i + 188 * AHEAD, len(data)), 188):
+            if (data[k + 1] & 31) << 8 | data[k + 2] != self.video or not data[k + 3] & 0x10:
+                continue
+            if k > i and data[k + 1] & 0x40:
+                return head, None
+            at = es if k == i else 5 + data[k + 4] if data[k + 3] & 0x20 else 4
+            places.append((len(head), k, at))
+            head += data[k + at:k + 188]
+            found = SLICE.search(head, max(places[-1][0] - 4, 0))
+            if found:
+                began, k, at = next(x for x in reversed(places) if x[0] <= found.start())
+                return head[:found.end()], (k, at + found.start() - began)
+        return head, None
 
     def _ad(self, at, since, given):
         """(id, seconds left or None) of the ad a picture is in: the one that goes on longest."""
@@ -365,7 +393,12 @@ class Marks:
         if not said:
             return
         starts, at, length, ident, kind = said
+        if kind == "cancel":
+            self.ads = [a for a in self.ads if a[2] != ident]
+            return
         at = self.now if at is None else at
+        if at is None:
+            self.waiting = said
         if at is None or (length or 0) > LONGEST:
             return
         end = None if length is None else round(at + length * TICKS) % WRAP
@@ -381,27 +414,29 @@ class Marks:
                     a[1] = at
 
 
-def _marked(p, o, key, ident, left):
-    """The packet p, which begins a picture, as 17 packets with the mark in it: 16 more, so that the counter of the packets
-    after it (4 bits) still fits."""
+def _sei(ident, left):
     body = {"ad": re.sub(r"[^\w:./+=-]", "", str(ident), flags=re.A)[:64]}
     if left is not None:
         body["left"] = round(left, 3)
     text = UUID + json.dumps(body, separators=(",", ":")).encode()
-    sei = b"\0\0\0\1\x06\x05" + bytes([len(text)]) + text + b"\x80"      # no zeros in it, so nothing to escape
-    es = o + 9 + p[o + 8]
-    aud = AUD.match(p, es)
-    # shortcut: ahead of the picture's parameters and of any buffering period message, which decoders take; before the
-    # slice when one does not.
-    cut = aud.end() if aud else es
-    pes = bytearray(p[o:cut] + sei + p[cut:])
-    size = pes[4] << 8 | pes[5]
-    if size:
-        size += len(sei)
-        pes[4:6] = (size if size < 65536 else 0).to_bytes(2, "big")
+    return b"\0\0\0\1\x06\x05" + bytes([len(text)]) + text + b"\x80"      # no zeros in it, so nothing to escape
+
+
+def _longer(p, o, by):
+    """The packet p, which begins a PES at o, with the length it states raised."""
+    size = p[o + 4] << 8 | p[o + 5]
+    size = size + by if size and size + by < 65536 else 0
+    return p[:o + 4] + size.to_bytes(2, "big") + p[o + 6:]
+
+
+def _split(p, cut, sei, key):
+    """The packet p as 17 packets with the message in it at cut: 16 more, so that the counter of the packets after it
+    (4 bits) still fits."""
+    o = 5 + p[4] if p[3] & 0x20 else 4
+    pes = p[o:cut] + sei + p[cut:]
     field = bytearray(p[5:o]) or bytearray(1)       # of the first packet: its clock stays there
     if key:
-        field[0] |= 0x40                            # the parameters may be a packet further on now
+        field[0] |= 0x40
     room = 183 - len(field)
     head = min(room, len(pes) - 16)
     count, out = p[3] & 15, bytearray()

@@ -143,8 +143,40 @@ class ScteTests(unittest.TestCase):
 
     def test_a_mark_of_the_bridge_in_the_piece_that_comes_next(self):
         once = admarks.Marks().put(tables() + cue(100, 30) + picture(101) + picture(102))
-        m, cut = admarks.Marks(), len(once) - 16 * 188
-        self.assertEqual(m.put(once[:cut]) + m.put(once[cut:]), once)
+        for cut in range(188, len(once), 188):
+            m = admarks.Marks()
+            got = m.put(once[:cut])
+            self.assertEqual(got + m.put(m.held + once[cut:]), once, cut)
+
+    def test_the_mark_goes_before_the_first_slice_wherever_that_is(self):
+        """Behind the parameters and the buffering period message, which has to be the first of a picture's."""
+        head = b"\0\0\0\1\x09\xf0\0\0\0\1\x67" + b"s" * 150 + b"\0\0\0\1\x68pp\0\0\1\x06\0\x03bbb\x80"
+        for more in range(0, 200):
+            es = head + b"m" * more + b"\0\0\0\1\x65slice" + b"d" * 300
+            first = packet(VIDEO, picture(101)[-184:][picture(101)[-184:].index(b"\0\0\1\xe0"):][:14] + es[:170], rai=False)
+            rest = es[170:]
+            data = first + b"".join(packet(VIDEO, rest[k:k + 184], False, 1 + k // 184) for k in range(0, len(rest), 184))
+            whole = tables() + cue(100, 30) + data
+            m = admarks.Marks()
+            m.of = {1: []}
+            out = m.put(whole, 1)
+            body = b"".join(out[i + (5 + out[i + 4] if out[i + 3] & 0x20 else 4):i + 188] for i in range(0, len(out), 188)
+                            if (out[i + 1] & 31) << 8 | out[i + 2] == VIDEO)
+            at = body.index(admarks.UUID)
+            self.assertLess(body.index(b"bbb\x80"), at)
+            self.assertLess(at, body.index(b"\x65slice"))
+            sei = body[at - 7:body.index(b"}\x80") + 2]
+            self.assertEqual(body.replace(sei, b"")[14:], es)
+            counts = [out[i + 3] & 15 for i in range(0, len(out), 188) if (out[i + 1] & 31) << 8 | out[i + 2] == VIDEO]
+            self.assertEqual(counts, [k % 16 for k in range(len(counts))])
+
+    def test_a_cancelled_ad_and_one_that_starts_before_any_video(self):
+        m = admarks.Marks()
+        said = bytearray(splice_insert(104, 30)[:-4])
+        said[18] |= 0x80
+        m.put(tables() + picture(100) + cue(104, 30) + packet(CUES, b"\0" + section(bytes(said))))
+        self.assertEqual(marks(m.put(picture(110))), [None])
+        self.assertEqual(self.left(marks(admarks.Marks().put(tables() + cue(None, 30) + picture(100) + picture(110)))), [30.0, 20.0])
 
     def test_a_long_id_that_is_not_ascii(self):
         m = admarks.Marks()
@@ -185,7 +217,7 @@ class ScteTests(unittest.TestCase):
         self.assertEqual(admarks.splice(said(0x34))[:3], (True, 104 * 90000, None))
         self.assertEqual(admarks.splice(said(0x31))[0], False)
         self.assertIsNone(admarks.splice(said(0x10, 1800)))
-        self.assertIsNone(admarks.splice(said(0x30, 30, True)))
+        self.assertEqual(admarks.splice(said(0x30, 30, True))[::4], (False, "cancel"))
         self.assertEqual([admarks._is_ad("0x" + said(k, 60).hex()) for k in (0x30, 0x10, 0x31)], [True, False, False])
         self.assertTrue(admarks._is_ad("0xFC30"), "cut short: nobody knows")
 
@@ -261,6 +293,31 @@ class PlaylistTests(unittest.TestCase):
                 "%s,SCTE35-OUT=0xFC30\na\nb\nc")
         self.assertEqual(self.read(text % 'END-DATE="2026-12-27T19:12:10Z"')[1], {0: [10.0], 1: [4.0], 2: []})
         self.assertEqual(self.read(text % "DURATION=86400")[1], {0: [], 1: [], 2: []})
+
+    def test_apples_interstitials_that_take_the_place_of_the_program(self):
+        # The shape ABC's channels send: the end is a tag of its own, without the start.
+        head = "#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n"
+        tag = '#EXT-X-DATERANGE:ID="INT-1",CLASS="com.apple.hls.interstitial",'
+        start = tag + 'START-DATE="2026-12-27T19:12:06Z",PLANNED-DURATION=18%s\n'
+        m, got = self.read(head + start % "" + "a\nb\nc\nd\ne")
+        self.assertEqual(got, {0: [], 1: [18.0], 2: [12.0], 3: [6.0], 4: []})
+        self.read(head + start % "" + tag + 'END-DATE="2026-12-27T19:12:12Z",X-RESUME-OFFSET=6\na\nb\nc\nd\ne', m)
+        self.assertEqual([len(m.of[n]) for n in range(5)], [0, 1, 0, 0, 0])
+        for more in (',CUE="PRE"', ",X-RESUME-OFFSET=0", ",X-RESUME-OFFSET=0.0"):
+            self.assertEqual(self.read(head + start % more + "a\nb")[1], {0: [], 1: []}, more)
+
+    def test_a_date_range_of_no_length_and_one_that_the_next_ends(self):
+        head = "#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n"
+        tag = '#EXT-X-DATERANGE:ID="%s",CLASS="x",START-DATE="2026-12-27T19:12:%sZ",%s\n'
+        for none in ("DURATION=0", 'END-DATE="2026-12-27T19:12:00Z"'):
+            self.assertEqual(self.read(head + tag % ("a", "00", none + ",SCTE35-OUT=0xFC30") + "a\nb")[1], {0: [], 1: []}, none)
+        both = tag % ("a", "00", "END-ON-NEXT=YES,SCTE35-OUT=0xFC30") + tag % ("b", "06", "END-ON-NEXT=YES")
+        self.assertEqual(self.read(head + both + "a\nb\nc")[1], {0: [6.0], 1: [], 2: []})
+
+    def test_the_messages_that_playlists_carry(self):
+        out, back = (base64.b64encode(splice_insert(None, length, out)).decode() for length, out in ((12, True), (None, False)))
+        for tag in ("#EXT-OATCLS-SCTE35:%s", '#EXT-X-SCTE35:TYPE=0x34,CUE="%s"', "#EXT-X-SPLICEPOINT-SCTE35:%s"):
+            self.assertEqual(self.read(tag % out + "\na\n" + tag % back + "\nb")[1], {0: [12.0], 1: []}, tag)
 
     def test_a_date_range_goes_on_after_its_tag_has_left_the_playlist_and_after_a_restart(self):
         m, _ = self.read('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n#EXT-X-DATERANGE:ID="x",START-DATE="2026-12-27T19:12:00Z",'
