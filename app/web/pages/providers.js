@@ -1,11 +1,20 @@
 // Providers: Xtream or M3U sources, each with one or more lines (connection pools), test, refresh, group picker.
 import { api, ApiError } from "../api.js";
-import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, switchHtml, checkHtml, fmtAgo, fmtInt, debounce } from "../ui.js";
+import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, switchHtml, checkHtml, signInBadge, fmtAgo, fmtInt, debounce } from "../ui.js";
 import { invalidate, normalizeGroups } from "../state.js";
 
 let root, providers = [], loadGen = 0, loadFailed = false, pageGen = 0;
 
+let sub = null;   // the Limits page (#/providers/limits) while it is shown in place of the list
+
 export async function mount(el) {
+  sub = null;
+  if (/^#\/?providers\/limits/i.test(location.hash)) {
+    const gen = ++pageGen, mod = await import("./limits.js");
+    if (gen !== pageGen) return;   // left while it loaded
+    sub = mod;
+    return mod.mount(el);
+  }
   root = el;
   root.innerHTML = `
     <div class="page-head">
@@ -18,7 +27,7 @@ export async function mount(el) {
   root.onchange = onPower;
   await load();
 }
-export function unmount() { loadGen++; pageGen++; }   // a load/save finishing after leaving toasts and renders nowhere
+export function unmount() { sub?.unmount(); loadGen++; pageGen++; }   // a load/save finishing after leaving toasts and renders nowhere
 
 async function load() {
   const gen = ++loadGen;   // a load overtaken by a newer one (or by a move) never renders its older list
@@ -134,6 +143,7 @@ function cardHtml(p) {
         <button class="btn btn-sm" data-act="test">${icon("plug")}Test</button>
         <button class="btn btn-sm" data-act="refresh">${icon("refresh")}Refresh</button>
         <button class="btn btn-sm" data-act="groups">${icon("filter")}Groups</button>
+        ${fc ? `<a class="btn btn-sm" href="#/providers/limits">${icon("gauge")}Limits</a>` : ""}
         <button class="btn btn-sm btn-ghost btn-icon" data-act="edit" aria-label="Edit ${esc(p.name)}">${icon("edit")}</button>
         <button class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" data-need="admin" aria-label="Delete ${esc(p.name)}">${icon("trash")}</button>
       </div>
@@ -503,6 +513,8 @@ async function groupsModal(p) {
     }
     const hints = new Map(((data && data.groups) || []).filter((g) => g && g.suggested).map((g) => [g.name, g.suggested]));
     for (const g of groups) g.suggested = hints.get(g.name) || null;
+    const signIns = new Map(((data && data.groups) || []).filter((g) => g && g.sign_in).map((g) => [g.name, g.sign_in]));
+    for (const g of groups) g.sign_in = signIns.get(g.name) || "";
     loaded = new Map(tags);
   } catch (err) {
     // No Save without data (Dec 2026 review): the button was visible and enabled but unwired.
@@ -517,7 +529,7 @@ async function groupsModal(p) {
     const name = esc(g.name), selected = sel.has(g.name), flagged = tvOnly.has(g.name);
     // A saved flag can be cleared even when the group has left the catalog.
     const showFlag = g.name.trim() !== "" && (selected || flagged || loadedTvOnly.has(g.name));
-    return `<div class="group-item group-row"><label class="gpick">${checkHtml(selected, `data-g="${name}"`)}<span class="gname">${name}</span>`
+    return `<div class="group-item group-row"><label class="gpick">${checkHtml(selected, `data-g="${name}"`)}<span class="gname">${name}</span>${g.sign_in ? signInBadge(g.sign_in) : ""}`
       + (g.count != null ? `<span class="gcount">${fmtInt(g.count)}</span>` : "") + `</label>`
       + (selected && p.type === "fastchannels" ? `<span class="row" style="flex:none"><button type="button" class="btn btn-sm btn-ghost btn-icon" data-move="-1" data-name="${name}" aria-label="Move ${name} up in Auto-match priority" title="Higher Auto-match priority">${icon("arrowUp")}</button><button type="button" class="btn btn-sm btn-ghost btn-icon" data-move="1" data-name="${name}" aria-label="Move ${name} down in Auto-match priority" title="Lower Auto-match priority">${icon("arrowDown")}</button></span>` : "")
       + (selected ? eventHtml(g, tags.get(g.name), p, ls) : "")

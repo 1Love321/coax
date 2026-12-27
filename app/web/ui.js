@@ -300,6 +300,12 @@ export async function busy(btn, fn) {
 export function switchHtml(name, checked, label = "", attrs = "") {
   return `<label class="switch"><input type="checkbox" ${name ? `name="${esc(name)}"` : ""} ${checked ? "checked" : ""} ${attrs}><span class="track"></span>${label ? `<span>${esc(label)}</span>` : ""}</label>`;
 }
+// How a FastChannels source signs in (app/providers/fcsources.py); never: coax does not play this channel from it.
+export function signInBadge(kind, never = false) {
+  if (never) return `<span class="badge badge-warn" title="Sling plays this channel on one device at a time, so coax never plays it from Sling">Never played</span>`;
+  if (kind === "tve") return `<span class="badge" title="Subscription source, signed in with a TV provider's login. Its stream limit is on Providers, Limits">TVE</span>`;
+  return kind === "direct" ? `<span class="badge" title="Subscription source, signed in at the service itself. Its stream limit is on Providers, Limits">Direct</span>` : "";
+}
 export function checkHtml(checked, attrs = "") {
   return `<span class="check"><input type="checkbox" ${checked ? "checked" : ""} ${attrs}></span>`;
 }
