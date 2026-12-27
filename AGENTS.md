@@ -22,7 +22,7 @@ web UI with no build step. All state is one folder, `/data`. Runs as uid 1000. I
 ```
 app/
   main.py            entry: load config, start hub, feed health, DVR sync, guide index timer, sports index timer
-                     (start_sports), backups, cleanup, scheduler, HTTP
+                     (start_sports), tuner signal reader, backups, cleanup, scheduler, HTTP
   config.py          /data/config.json: defaults, migration, validation, atomic writes, ConfigStore.update(mutate)
   server.py          HTTP: /stream, /output (M3U, XMLTV), /internal (engines), /api (UI), /client/v1 (coax's own
                      apps), static web UI
@@ -60,7 +60,9 @@ app/
   names.py           strips provider prefixes (US|, [US], NFL| ...) from names; always on
   streamprobe.py     probes another stream's format before a Switch with transcoding off (one HLS segment or a
                      short MPEG-TS sample through fmtprobe); a different codec, resolution, frame rate or
-                     audio format is refused so the picture does not freeze
+                     audio format is refused so the picture does not freeze. `delivers()` is the stricter check of a
+                     backup before a signal switch (10 s: a picture size read, fMP4 understood, a whole AES-128
+                     segment counts, placeholders and DRM fail)
   reports.py         problem reports apps sent, kept in data/reports until a manager posts or discards them
   report.py          Report a problem (web/report.js): the log and the page's words for a public GitHub issue, with
                      logins, addresses, IPs and every provider's name but FastChannels and HDHomeRun hidden
@@ -125,8 +127,11 @@ app/
                      (fixed sport labels, source sport and league names onto them), sources.py (ESPN and
                      TheSportsDB days as normalized games), justwatch.py (JustWatch Sports, per country),
                      index.py (refresh, merge into canonical leagues, teams and games; tree, league, team,
-                     games, search)
+                     games, search). airs.py: which of the user's own channels list a game (Channels DVR guide and
+                     XMLTV, two-team games), whose streams lead its game channel (channels.py)
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
+                     tuners.py (one path per antenna tuner channel: through Channels DVR while it is on and has it,
+                     else direct; `route`, `keyer`, `dvr_url`, `all_off`, `unique`),
                      fclog.py (the reason for a failed channel in FastChannels' log, as a fixed sentence),
                      vod.py (movie and series lists, episodes, title cleanup, M3U VOD split), hdhomerun.py (a
                      tuner's /lineup.json, DRM channels left out, one group), dvrhdhr.py (the same tuner read
@@ -200,7 +205,9 @@ their last-seen time on the next start).
 ## Request flow
 
 1. Channels DVR reads `/output/m3u/<lineup>.m3u` (stream URLs `/stream/<uuid>.ts`, Gracenote ids, logos) and
-   `/output/xmltv/<lineup>.xml`.
+   `/output/xmltv/<lineup>.xml`. A channel (game channels included) whose first enabled routed stream is a tuner
+   Channels DVR has gets the DVR's own `stream.mpg` address there instead (`output.direct_url`, `tuners.dvr_url`),
+   whatever Transcode says. Every other output, `/livetv/<lineup>.m3u` included, keeps coax's address.
 2. A tune hits `/stream/<uuid>.ts` (`server.h_stream`). `Hub.tune()` picks the channel's streams in order
    (`Hub._candidates` skips disabled refs; blocked streams last), takes the first line with a free slot
    (per-line and provider-wide limits; a line released in the last 5 s is used last; a FastChannels channel the
@@ -282,11 +289,31 @@ own while the DVR is connected:
   and tsloop reaches every stream by its own tuned route. `_failover_plan` lists the channel's candidates
   with `reach` (same format; for TS also the same route); `backup_urls`
   gives the engine the playing stream plus the reachable ones ranked before the first it cannot reach, so the
-  channel's order holds across engines. When the engine logs "no backup stream ... staying on this feed" (or a
+  channel's order holds across engines. A tuner stream is reachable only by a transcoding engine
+  (`own.tc_preset`). A game channel is sorted by its stored order, not provider type, group or score
+  (`_stream_rank`); blocked and failed streams still go last. When the engine logs "no backup stream ... staying on this feed" (or a
   backup it was still trying then stops answering), `_engine_stuck`, transcoding only, marks the old stream bad
   and switches to that first unreachable stream the way Switch does (old line held until the engine is dead,
   `COAX_NEWSTREAM`, no backoff); a stream with no address (`NoAddress`) is marked bad and the next is tried. It
-  charges `dead` only when no failed line already did, then `switched`. One switch at a time (`auto_switching`).
+  charges `dead` only when no failed line already did, then `switched`. One switch at a time (`auto_switching`);
+  a stuck call that arrives during a signal check is replayed if that check moves nothing.
+- **Antenna paths** (`providers/tuners.py`). Config is never edited to change a tuner's path. Saved refs stay as the
+  user has them; routed refs (`tuners.route`, a copy) are what tune, failover, health, marks and Switch key on
+  (`hub.channel_of`, `Hub._path`; a session keeps the ref it tuned if Channels DVR goes on or off under it).
+  `events.main_ref` picks by the routed path but returns the saved ref, so its provider group tags apply, and channel
+  numbers read saved refs. A routed pair is disabled only when every saved ref of it is. A direct provider is routed
+  only once its catalog holds a `device_id`, and not while it is switched off.
+- **`tc_preset` is the one transcoding flag** (the plan, `passthrough_locked`). `_tc_preset`: the global preset,
+  else `1080p60` for a tuner, `transcode_input` or a quality limit. A session that has sent transcoded video keeps
+  transcoding after any switch. A tuner that refuses with an HTTP error before any video (tsloop's "refused with
+  HTTP") is not charged to Smart Standby.
+- **Signal** (`tunersignal.py`, its own thread, every 5 s for the tuner streams coax plays; it reads
+  `/dvr/activity` itself). Bad: symbol quality under 90 three times running, 0 twice, or the DVR's
+  `recent_signal_err_pct` 20 or more twice; strength and quality never count. `Hub.signal_bad` acts only once the
+  playing stream has sent video, never on a hand-picked stream. `_engine_stuck(bad_key=)` takes the first enabled,
+  unblocked, not recently failed other stream that `streamprobe.delivers` shows video from, read on a line with no connection (or
+  `max_streams` 2 or more with room), held and handed to `switch`. Then `dead` and `switched` are reported. With no
+  such backup it stays and waits `SIGNAL_RETRY` (60 s). Each session of a channel is judged on its own.
 - **Catalog and guide calls** (`player_api.php`, `xmltv.php`, Test) use an idle line: `xtream.first_line` asks
   `Hub.busy_lines` (wired in `main.py` through `xtream.BUSY_LINES`) and takes the last idle enabled line, the
   first line only when all are busy.
@@ -600,7 +627,10 @@ answers 409 `{clash: {name, items}}` (`POST /api/lineups/<id>/collections`); the
 
 Status shows one card per coax session and puts the DVR's live plays of that channel on it (`joinPlays` in
 status.js): `h_dvrmon_get` adds `coax_id` from `viewers.channel_of` (the number-to-channel map `dvr_watchers`
-reads), and each viewer row carries the play's badges and Stop. Plays that are no coax session keep their own card.
+reads), and each viewer row carries the play's badges and Stop. A play of a tuner source joins the session playing
+that tuner channel. Plays that are no coax session get a card per channel (`groupPlays`). `_viewer_plays` drops the
+`6-stream-` connections that are the DVR's or coax's own, and `_dvr_plays_itself` keeps the DVR's viewers off a coax
+session of a channel the DVR plays from its tuner. Each tuner play carries the activity's `tuner.signal`.
 
 `main.start_dvrmon` runs `dvrmon.Monitor` while `channels_dvr.url` is set: every 10 s it reads `GET /dvr` (the
 `activity` map: live, file playback, web player and `0-job-<id>` recording lines; `disk`) and `/dvr/activity` (stream
@@ -1523,8 +1553,10 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - The recorder fetches the source's addresses, redirects included, from public addresses only.
 - One DVR connection, one engine, one slot. Kill the engine before releasing the slot.
 - Never two connections on one provider line beyond its limit. Probes use other lines or the DVR's shared tuner;
-  the one exception is the Switch format probe, which may take a free connection on the line playing when that
-  line's `max_streams` is 2 or more (never with a limit of 1, no limit set, or no room).
+  the exceptions are the Switch format probe and the backup check before a signal switch, which may take a free
+  connection on a line in use when that line's `max_streams` is 2 or more (never with a limit of 1, no limit set, or
+  no room).
+- Config is never edited to change a tuner's path.
 - coax does not judge sound against picture; an out-of-sync feed is disabled by hand.
 - Never promote an unchecked stream; never move the order without real trouble; never rubber-band.
 - Never delete a user's stream; block it.

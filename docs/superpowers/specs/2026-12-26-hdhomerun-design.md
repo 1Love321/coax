@@ -1,6 +1,6 @@
 # Full HDHomeRun support: design
 
-Dec 26, 2026. Status: approved by the maintainer (Dec 26). Nothing here is built yet.
+Dec 26, 2026. Status: approved by the maintainer and built (Dec 26). Tested offline only; the Channels DVR check in part 2 is still open.
 
 ## Why
 
@@ -65,6 +65,7 @@ address from a playlist.
   brings the direct path back. Channel numbers never go through it: `_tuner_number` keeps reading the saved stream. A
   channel with only the direct stream plays the same channel number through Channels DVR.
 - The Providers page marks the unused direct provider *Used through Channels DVR*. A channel lists the antenna once.
+- A pair is disabled only when every saved ref of it is.
 - Auto-match counts the pair as one feed, so antenna channels get real FastChannels or IPTV backups.
 
 ### 2. Who goes where
@@ -77,8 +78,8 @@ address from a playlist.
   it gets the tuner's today; the page that shows that address says it is for Channels DVR and points to `/livetv`.
 - In a lineup split into HLS and MPEG-TS sources, antenna channels are in the MPEG-TS one, as now.
 
-**Checked first, before anything is built on it:** Channels DVR plays its own address from an M3U source, for a viewer
-and for a recording. If it does not, the tuner's own address (`:5004/auto/v<number>`, used today) takes its place: it
+**Still to check (it was deferred until after the build):** Channels DVR plays its own address from an M3U source, for a viewer
+and for a recording. If it does not, the tuner's own address (`:5004/auto/v<number>`, what coax gave before) takes its place: it
 survives a coax restart too, but uses a tuner Channels DVR does not count. The same check records what `/dvr/activity`
 lists for such a play: Channels DVR's own connection, or coax's, may show up as a second viewer.
 
@@ -94,9 +95,9 @@ lists for such a play: Channels DVR's own connection, or coax's, may show up as 
 
 ### 4. Signal
 
-- A tuner used through Channels DVR is read from `tuner.signal` in the activity `dvrmon` already polls. A direct tuner is
+- A tuner used through Channels DVR is read from `tuner.signal` in `/dvr/activity`, which `tunersignal` reads itself. A direct tuner is
   read from its own `/status.json`. Both every 5 seconds while an antenna channel plays through coax. The idle
-  per-channel figures come from the tuner's `/lineup.json` every 15 minutes, at the address `/devices` gives. A source
+  per-channel figures come from a directly added tuner's `/lineup.json` every 15 minutes. A source
   that does not answer shows nothing and never affects playback.
 - Shown on the Status card (strength, quality, errors), on the Providers page per channel, and as a 7-day history per
   channel (lowest and average, share of time with errors), kept as JSON in `/data/cache`.
@@ -104,9 +105,10 @@ lists for such a play: Channels DVR's own connection, or coax's, may show up as 
   - symbol quality under 90% for 3 readings in a row, or no lock for 2, switches to the next working stream;
   - readings belong to a session by tuner and channel number (through Channels DVR the tuner's client is the DVR);
   - through Channels DVR, `recent_signal_err_pct` at 20 or more, twice in a row, counts the same.
-- For Smart Standby the switch is a backup taking over from a dead stream, so the existing rule holds: the 3rd time in 6
-  hours blocks the antenna for 12 hours, with the usual bell entry. There is no switch when no backup works. It calls
-  `switch` with the stream it judged; `_engine_stuck` does nothing when the engine could play the next stream.
+- For Smart Standby a signal switch counts as dead plus switched, so the existing rule holds: the 3rd time in 6
+  hours blocks the antenna for 12 hours, with the usual bell entry. The backup is checked to send video first; there is
+  no switch when none does. A stream picked with Switch is not left, and nothing is judged before the stream has sent
+  video.
 - The numbers are starting values. No real signal trouble has been seen with them yet.
 - A Channels DVR viewer with signal trouble gets a warning on the Status card. Nothing is switched.
 
@@ -118,6 +120,7 @@ lists for such a play: Channels DVR's own connection, or coax's, may show up as 
   keeps, so only XMLTV channels can lead there.
 - `sports/channels._streams` puts those channels' enabled streams first, by the number Channels DVR shows, then every
   other source in today's order. UHD and disabled streams stay out. Without a listing yet, today's order holds.
+  A game that is on keeps its first stream while that stream is still matched or listed, or is a tuner.
 - With Channels DVR on, a new first stream changes the game's address in the playlist. It is settled before the game
   starts and not changed while it is on.
 - For game channels this order also decides the tune and failover. Today `hub` sorts by provider type (tuner,
@@ -128,7 +131,7 @@ lists for such a play: Channels DVR's own connection, or coax's, may show up as 
 
 - Channels DVR viewers of one channel that coax does not stream share one card, with its signal. Channels DVR's own and
   coax's connections (a `6-stream-` key from either address) are not viewers.
-- Already changed in this branch, not committed: viewers of game channels are matched to their card, and FastChannels
+- Also in this branch: viewers of game channels are matched to their card, and FastChannels
   cards name the source playing.
 
 ## Must not happen
