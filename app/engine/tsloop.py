@@ -1482,8 +1482,6 @@ def conn(r):
 
     def emit(pk):
         global last, qend, got, prim, stalled, ph, gap, dlv, lv
-        if (ADAPT or NO_AV1) and LOOK != [cur, None]:
-            adapt(b"".join(bytes(p) for p in pk))
         nonlocal media, gate, kt, jump, beh, pv, rest
         out = bytearray()
         adv = 0.0
@@ -1659,6 +1657,8 @@ def conn(r):
             d = d[i:] if i >= 0 else b""
         k = len(d) // 188 * 188
         rem = d[k:]
+        if (ADAPT or NO_AV1) and LOOK != [cur, None]:
+            adapt(d[:k])     # before any of it is prepared for the output
         pk = [bytearray(d[i:i + 188]) for i in range(0, k, 188)]
         if mode is None:
             pre += pk
