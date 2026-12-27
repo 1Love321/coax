@@ -245,8 +245,8 @@ def delivers(fmt, url, socks=""):
                 raise ProbeError("it needs a DRM license")
             init, segment, key = [s for s in segments if not _drm(s[2])][-1]
             if key:
-                data, _ = _get(session, segment, proxies, fetch, WHOLE_BYTES, whole=True)
                 secret, _ = _get(session, key[2], proxies, fetch, 64, whole=True)
+                data, _ = _get(session, segment, proxies, fetch, WHOLE_BYTES, whole=True)
                 if not data or len(data) % 16 or len(secret) != 16:     # AES-CBC comes in whole blocks
                     raise ProbeError("its encrypted segment or key is not one")
                 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes

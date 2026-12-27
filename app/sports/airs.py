@@ -4,7 +4,7 @@ cannot prove a tuner stream, and its answer says nothing of the user's channel n
 import logging
 
 from app import channels_dvr
-from app.guide import airings, dvrguide, output, xmltv
+from app.guide import airings, dvrguide, events, output, xmltv
 from app.providers import catalog, is_enabled, tuners
 
 from . import match
@@ -17,8 +17,8 @@ _failing = set()    # guide sources that failed at the last plan, so a failure i
 
 def channels(config, games):
     """{game key: [channel dict]} of the listed channels whose guide has the game, lowest number first. The Channels
-    DVR guide first; a channel's XMLTV listing too, unless its id is only a hint and Channels DVR lists another program. Never raises: a guide that cannot be read gives nothing,
-    the others still count."""
+    DVR guide first; a channel's XMLTV listing too, unless its id is only a hint and Channels DVR lists another
+    program. Never raises: a guide that cannot be read gives nothing, the others still count."""
     try:
         return _channels(config, games)
     except Exception:  # noqa: BLE001 - the games keep their matched streams
@@ -47,7 +47,8 @@ def _channels(config, games):
         xid = ((ch.get("guide") or {}).get("xmltv_id") or "").strip()
         pid = xmltv._channel_provider(ch)
         if xid and pid:
-            if (ch.get("guide") or {}).get("mode") != "xmltv":
+            if not any(events.guide_source(line.get("guide") or "per-channel", ch.get("guide") or {}) == "xmltv"
+                       for line in config.get("lineups") or [] if cid in map(str, line.get("channels") or [])):
                 hinted.add(cid)
             xmltv_keys.setdefault(pid, {}).setdefault(xid, set()).add(cid)
 
@@ -56,7 +57,7 @@ def _channels(config, games):
     for source, keys, need_id in [(dvrguide.SOURCE, dvr_keys, True)] + [("xmltv-%s" % p, k, False) for p, k in xmltv_keys.items()]:
         try:
             reader = airings._open(config, source)
-            hits = {}    # merged only once the whole source was read: a damaged one gives nothing
+            hits, shown = {}, set()    # merged only once the whole source was read: a damaged one gives nothing
             if reader is not None:    # None: missing or damaged at open, which ends a failure streak
                 with reader:
                     for game in games:
@@ -65,12 +66,12 @@ def _channels(config, games):
                                 hits.setdefault(game["key"], set()).update(keys[prog.channel])
                         if need_id:
                             on = game["start"] + int(match.common.CLOCK_NEAR.total_seconds())
-                            shown = {cid for key, progs in reader.programs(list(keys), on, on + 1).items()
-                                     if any(p.program_id for p in progs) for cid in keys[key] & hinted}
-                            other.update((game["key"], cid) for cid in shown - hits.get(game["key"], set()))
+                            shown.update((game["key"], cid) for key, progs in reader.programs(list(keys), on, on + 1).items()
+                                         if any(p.program_id for p in progs) for cid in keys[key] & hinted)
                         if reader.damaged:
                             raise OSError("guide %s is damaged" % source)
             _failing.discard(source)
+            other |= {(key, c) for key, c in shown if c not in hits.get(key, ())}
             for key, cids in hits.items():
                 found.setdefault(key, set()).update(c for c in cids if need_id or (key, c) not in other)
         except Exception:  # noqa: BLE001 - the other guides still count

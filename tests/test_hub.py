@@ -861,6 +861,10 @@ class PassthroughSwitchProbeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "would freeze"):
             h.switch(1, 0, "p2", "b")
         self.assertEqual((s.cur_key, calls, {k: len(v) for k, v in h._slots.items() if v}), (("p1", "a"), [], slots))
+        cfg["transcode"] = "1080p60"        # turned on meanwhile: the session is still passthrough
+        h._engine_stuck(s)
+        self.assertTrue(wait_for(lambda: not s.auto_switching))
+        self.assertEqual((s.cur_key, h._is_bad("p2", "b")), (("p1", "a"), False))
         s.had_video = False          # no player has set its decoders up yet
         h.switch(1, 0, "p2", "b")
         self.assertEqual(s.cur_key, ("p2", "b"))
@@ -871,6 +875,16 @@ class PassthroughSwitchProbeTest(unittest.TestCase):
         h.switch(1, 0, "p1", "a")
         self.assertEqual(s.cur_key, ("p1", "a"))
         self.assertEqual(calls, [], "probed its own stream")
+
+    def test_disabling_the_playing_stream_passes_over_the_antenna(self):
+        cfg = config([provider("p1", 1, 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b"), ("p1", "c")])],
+                     transcode="off")
+        h, _, s = self._open(cfg, lambda *a: dict(self.SAME))
+        cfg["providers"][1]["type"] = "hdhomerun"      # after the tune, which would take the antenna first
+        cfg["channels"][0]["streams"][0]["disabled"] = True
+        self.assertIn("switched to stream c", h.feed_disabled(1, "p1", "a"))
+        cfg["channels"][0]["streams"][2]["disabled"] = True
+        self.assertIn("still playing: Stream b was not switched to", h.feed_disabled(1, "p1", "c"))
 
     def test_disabling_the_playing_stream_stays_when_the_next_would_freeze(self):
         # Two lines: the format is read on the spare one, never on the line playing.
@@ -1693,6 +1707,7 @@ class SignalSwitchTest(unittest.TestCase):
         h._mark_bad_locked(("p5", "11.1"))
         s = self.play(h)
         self.assertEqual((s.provider_id, s.line_id), ("p1", "l1"))
+        s.home_socks = "127.0.0.1:1111"      # the route it was tuned on, and the one the backup is read on
         h._bad.clear()
         with h._lock:
             h._mark_bad_locked(("p1", "a"))
@@ -1702,6 +1717,7 @@ class SignalSwitchTest(unittest.TestCase):
         self.judged(h, s)
         self.over(s)
         self.assertEqual((read, s.cur_key, s.line_id), (["fake://p1/l2/b"], ("p1", "b"), "l2"))
+        self.assertEqual(s.egress_socks, "127.0.0.1:1111")
         self.assertEqual(self.held(h), [(("p1", "l2"), 1)])
         s.close()
         self.assertEqual(self.held(h), [])

@@ -214,6 +214,12 @@ class DeliversTest(unittest.TestCase):
             with self.subTest(name=name, fmt=fmt):
                 self.assertTrue(streamprobe.delivers(fmt, self.base + name))
 
+    def test_the_iv_is_the_playlists_or_the_segments_number(self):
+        text = ('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:41\n#EXT-X-KEY:METHOD=AES-128,URI="k"\n#EXTINF:1,\na.ts\n#EXTINF:1,\nb.ts\n'
+                '#EXT-X-KEY:METHOD=AES-128,URI="k",IV=0xAB\n#EXTINF:1,\nc.ts\n')
+        self.assertEqual([k[2:] for _i, _u, k in streamprobe._keyed(text, "http://h/p.m3u8")],
+                         [("http://h/k", n.to_bytes(16, "big")) for n in (41, 42, 0xAB)])
+
     def test_no_video(self):
         for fmt, name, why in (("hls", "ended.m3u8", "offline placeholder"), ("ts", "gone.ts", "offline placeholder"),
                                ("hls", "sample.m3u8", "license"), ("hls", "fairplay.m3u8", "license"),

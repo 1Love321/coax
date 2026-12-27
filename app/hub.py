@@ -255,6 +255,12 @@ def _is_tuner(provider):
     return (provider or {}).get("type") in tuners.TYPES
 
 
+def _no_antenna(session, provider):
+    """An antenna stream for a session playing without transcoding: it is always transcoded, and that change of format
+    mid-stream can freeze the player."""
+    return bool(session.had_video and not session.tc_preset and _is_tuner(provider))
+
+
 def _shared_line(provider, line):
     """Whether a line takes another connection while in use: a tuner's, or a FastChannels line that is no DRM bridge."""
     if _is_tuner(provider):
@@ -1591,6 +1597,8 @@ class Hub:
                 retune_refused = False
                 for provider, _l, sid, _r, reach, bad, playing in plan:
                     pid = str(provider.get("id"))
+                    if not playing and _no_antenna(session, provider):
+                        continue    # refused by switch(), and no fault of the stream
                     if bad_key and session.stuck_again:
                         break       # the antenna is dead by now: that does not wait for more backups to be read
                     if bad_key:
@@ -2633,6 +2641,12 @@ class Hub:
                                   if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
                         if s is None or s.closed or (session is not None and s is not session):
                             raise LookupError("this channel is not playing")
+                    now_on = tuple(map(str, s.cur_key or ()))
+                    if (_no_antenna(s, provider) and now_on != (provider_id, stream_id)
+                            and expect_cur in (None, now_on)):
+                        raise ValueError("Stream %s was not switched to: the antenna is always converted, and this channel "
+                                         "started without conversion, so the picture would freeze. Turn Transcode on and "
+                                         "tune the channel again" % stream_id)
                     # A line can be disabled or removed while playing. Reserve a replacement just as
                     # when a FastChannels stream needs a different bridge line on the same provider.
                     own_line = next((l for l in provider.get("lines") or []
@@ -2695,14 +2709,6 @@ class Hub:
         cur = (str(s.cur_key[0]), str(s.cur_key[1])) if s.cur_key else None
         moved = expect_cur is not None and cur != (str(expect_cur[0]), str(expect_cur[1]))
         playing = dict(s.input_fmt or {})   # as it is now: a retune or failover during the probe clears it
-        if (not s.closed and not moved and cur != (provider_id, stream_id) and s.had_video and not s.tc_preset
-                and _is_tuner(provider)):
-            if not same and not reuse:
-                with self._lock:
-                    self._drop_locked(s, new_key)
-            raise ValueError("Stream %s was not switched to: the antenna is always converted, and this channel started "
-                             "without conversion, so the picture would freeze. Turn Transcode on and tune the channel again"
-                             % stream_id)
         if (not s.closed and not moved and cur != (provider_id, stream_id) and s.had_video and playing
                 and not s.tc_preset and not _tc_preset(cfg, provider)):
             from app import streamprobe
@@ -2807,6 +2813,7 @@ class Hub:
                 raise ValueError("the channel just moved to another line; try again")
             # The old engine may still be connected on the lines being given up: keep holding them until it
             # is dead (kill before release), so no other tune can open a second connection on them.
+            home = same or bool(held) and provider_id == str(s.provider_id)    # read on the session's own route
             if not same:
                 s.drop_after_kill.append((s.provider_id, s.line_id))
                 s.provider_id, s.provider_name = provider_id, provider.get("name") or provider_id
@@ -2817,7 +2824,9 @@ class Hub:
                 try:
                     from app import egress as egressmod
                     from app.providers.net import NO_LIVE
-                    if egressmod.direct_only(provider):
+                    if home:
+                        pass    # its own route again, below
+                    elif egressmod.direct_only(provider):
                         # FastChannels and HDHomeRun always go direct, warp included (as at the tune).
                         s.egress_name, s.egress_socks = egressmod.DIRECT, None
                         s.home_socks = None
@@ -2839,8 +2848,8 @@ class Hub:
                         egressmod.yield_to(provider_id, s.egress_socks)
                 except Exception:  # noqa: BLE001 - a route lookup must never fail a switch
                     log.exception("[%s] egress lookup failed on switch; keeping the current path", s.name)
-            if same:
-                # A hand switch within the session's own provider, possibly after a failover onto another one: the
+            if home:
+                # A switch within the session's own provider, possibly after a failover onto another one: the
                 # new engine leaves by its own provider's route again.
                 self._back_home_locked(s)
             # A backup line taken over keeps its one hold; a line the caller held brings its own.
@@ -2899,7 +2908,8 @@ class Hub:
             if cur and cur != key and cur in owned(ch):
                 target = cur   # tuned to it but already on another stream: restart there so it cannot come back
             else:
-                target = self._best_own(ch, providers, (key,))
+                antenna = [k for k in owned(ch) if _no_antenna(s, providers.get(k[0]))]    # refused by switch()
+                target = self._best_own(ch, providers, [key] + antenna) or self._best_own(ch, providers, (key,))
                 if target is None:
                     continue
             try:

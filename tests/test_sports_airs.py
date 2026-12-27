@@ -66,10 +66,10 @@ class AirsTest(unittest.TestCase):
             w.program("espn.us", NOW + H, NOW + 4 * H, TITLE)
             w.commit()
         self.write("dvr", (self.coax + "1", "Cat Court", NOW))
-        for mode, want in (("gracenote", {}), ("xmltv", {"g1": ["1"]})):
-            guide_of["mode"] = mode
-            self.assertEqual(self.ids(), want, mode)
-        guide_of["mode"] = "gracenote"
+        for mode, sent, want in (("gracenote", None, {}), ("xmltv", None, {"g1": ["1"]}), ("none", "xmltv", {"g1": ["1"]}),
+                                 ("none", "gracenote", {})):
+            guide_of["mode"], self.cfg["lineups"][0]["guide"] = mode, sent
+            self.assertEqual(self.ids(), want, (mode, sent))
         self.write("dvr", (self.coax + "1", "Cat Court", NOW + 6 * H))    # nothing listed at the game's time
         self.assertEqual(self.ids(), {"g1": ["1"]})
 
