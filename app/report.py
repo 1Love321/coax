@@ -1,6 +1,6 @@
 """Text for a public GitHub issue (the Report a problem button): the log and the screenshot's words with nothing that
 says which IPTV service is used. FastChannels and HDHomeRun are the user's own boxes and are named; every other
-provider is only "IPTV". hub._redact hides logins; this also hides names, addresses and IPs."""
+provider is only "IPTV". hub._redact hides logins; this also hides header, cookie and key values, names, addresses and IPs."""
 import pathlib
 import re
 import urllib.parse
@@ -100,10 +100,12 @@ def _terms(cfg, accounts):
             terms.update((re.escape(w), len(w)) for w in words if len(w) >= 4 and w.lower() not in skip)
     return sorted(terms, key=terms.get, reverse=True)
 
-# A header, cookie or key with its value, and the rest of the line: a cookie list or "Bearer x|..." has no one end.
-# A word alone ("wrong password") stays.
-_KEYED = re.compile(r"((?:authorization|cookie|api[-_]?key|license_key|token|secret|passw(?:or)?d|session(?:_?id)?(?==))"
-                    r"[\"']?[ \t]*(?:[:=]|%3d)|\bbearer(?:[ \t]|%20))(?![ \t]*\*{8}).*", re.I)
+# Both run on the raw text: the URL rule would swallow the key in "url|Authorization=Bearer x".
+# A header, a cookie list or "Bearer x" has no one end, so the rest of the line goes.
+_HEADER = re.compile(r"((?:authorization|cookie)[\"']?[ \t]*(?:[:=]|%3a|%3d)|\bbearer(?:[ \t]|%20)).*", re.I)
+# Only the value of a key goes, so the error after it stays. A word alone ("wrong password") is no key.
+_KEYED = re.compile(r"((?:api[-_]?key|license_key|token|secret|passw(?:or)?d|session(?:_?id)?)[\"']?[ \t]*(?:[:=]|%3a|%3d)"
+                    r"[ \t]*)(\"[^\"\n]*\"|'[^'\n]*'|[^\s&,;|\"'<>]+)", re.I)
 
 
 def scrubber(cfg, accounts=()):
@@ -113,10 +115,10 @@ def scrubber(cfg, accounts=()):
     words = re.compile(r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % "|".join(terms), re.I) if terms else None
 
     def scrub(text):
-        text = _redact(_DEVICE.sub(r"\1 (\2)", str(text)))
+        text = _KEYED.sub(r"\1********", _HEADER.sub(r"\1 <removed>", str(text)))
+        text = _redact(_DEVICE.sub(r"\1 (\2)", text))
         text = _URL.sub(r"\1://<address>", text)
         text = _PATH.sub("<path>", text)
-        text = _KEYED.sub(r"\1 <removed>", text)
         if words:
             text = words.sub("<private>", text)
         text = _EMAIL.sub("<email>", text)

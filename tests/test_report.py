@@ -44,11 +44,16 @@ class ReportScrubTest(unittest.TestCase):
                      "common_headers=Authorization=Bearer%20SECRET1&User-Agent=x", "cookie: session=SECRET1; a=SECRET1",
                      "Set-Cookie: id=SECRET1", "x-api-key=SECRET1", "X-Plex-Token: SECRET1", '"access_token": "SECRET1"',
                      "license_key = https://k.example/l?token=a|Authorization=Bearer SECRET1|R{SSM}|",
-                     "password: SECRET1", "header Bearer SECRET1"):
+                     "password: SECRET1", "header Bearer SECRET1", "playing https://c.example/x.m3u8|Authorization=Bearer SECRET1",
+                     "url https://c.example/x?token=a|Cookie=a=b; sid=SECRET1", '{"session_id": "SECRET1"}', "session: SECRET1",
+                     "sessionid=SECRET1", "client_secret=SECRET1", '"apikey": "SECRET1"', "q?headers=X-Api-Key%3A%20SECRET1",
+                     "token%3DSECRET1", "Cookie%3A%20id%3DSECRET1"):
             self.assertNotIn("SECRET1", scrub(line + "\nnext line stays"), line)
             self.assertTrue(scrub(line + "\nnext line stays").endswith("\nnext line stays"), line)
         for line in ("The token was refused, asking again", "[News] wrong password, HTTP 401", "session 3 ended"):
             self.assertEqual(scrub(line), line)
+        self.assertEqual(scrub("Quick Connect token: HTTP 500 from the server"), "Quick Connect token: ******** 500 from the server")
+        self.assertEqual(scrub("password=******** HTTP 401"), "password=******** HTTP 401")
 
     def test_a_long_line_is_cleaned_soon(self):
         started = time.monotonic()
