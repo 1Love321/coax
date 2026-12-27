@@ -14,11 +14,14 @@ from app import audit
 from app import auth
 from app import drmrelay
 from app import egress
+from app import hub as hubmod
 from app import renditions
 from app import report
 from app import viewers
+from app.providers import catalog
 from app.providers import fastchannels
 from app.providers import net
+from app.recordings import recorder
 from tests.test_auth_server import remote
 from tests.test_client_api import ClientApiCase
 from tests.test_providers_support import FakeProvider
@@ -858,9 +861,109 @@ class StatusTests(RelayCase):
     def test_old_plays_go_without_the_status_page(self):
         drm = self.app.drm
         drm.note("Sam", None, "10.0.0.5", 3, "One", "fairplay")
-        next(iter(drm._plays.values()))["seen"] -= drmrelay.PLAY_FOR
+        next(iter(drm._plays.values()))["seen"] -= drmrelay.HELD_FOR
         drm.note("Sam", None, "10.0.0.6", 3, "One", "fairplay")
         self.assertEqual(list(drm._plays), [("Sam", "10.0.0.6")])
+
+    def limit_one(self):
+        """Channel 3's source takes one stream at once."""
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(sources={"sling": {"limit": 1}}))
+        for patch in (mock.patch.object(catalog, "find_stream", side_effect=lambda pid, sid: {"stream_id": sid, "group": self.groups[sid]}),
+                      mock.patch.object(self.app, "hub", hubmod.Hub(self.store.get))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.groups = {"9": "Sling Freestream", "10": "Fubo TV"}
+        self.app.hub.outside = lambda: self.app.drm.held() + self.app.recorders.active()
+        self.other = self.login(device_name="Phone")[1]["token"]
+
+    def playing(self, name="sling"):
+        return self.app.hub.on_source(next(p for p in self.store.get()["providers"] if p["id"] == "fc1"), name)
+
+    def test_a_play_counts_until_its_device_plays_something_else(self):
+        self.limit_one()
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        self.assertEqual(self.playing(), ["FC One (coax app)"])
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)          # the same device again
+        self.assertStep(self.drm("/3/fairplay/manifest", token=self.other), 409, recorder.SOURCE_FULL)
+        play, = self.app.drm._plays.values()
+        play["seen"] -= 3600                                                # a player asks for its key once
+        self.assertEqual((self.rows(), self.playing()), ([], ["FC One (coax app)"]))
+        token = self.ask("GET", "/channels/1/media-token", self.token)[1]["t"]
+        uuid = next(c["uuid"] for c in self.store.get()["channels"] if c["id"] == 1)
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 1).update(enabled=False))   # nothing to tune
+        self.request("GET", "/stream/%s.ts?t=%s" % (uuid, token))           # as a player asks: no header
+        self.assertEqual(self.playing(), [])
+        self.assertEqual(self.drm("/3/fairplay/manifest", token=self.other)[0], 302)
+        play, = self.app.drm._plays.values()
+        play["seen"] -= drmrelay.HELD_FOR
+        self.assertEqual(self.playing(), [])
+
+    def test_a_play_belongs_to_the_device_whatever_its_profile(self):
+        self.limit_one()
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        device = next(d for d in self.app.devices.list() if d["name"] == "Den TV")
+        self.assertTrue(self.app.devices.set_profile(device["id"], self.app.users.add_profile(device["user"], "Kid")))
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)          # not refused by its own play
+        self.assertEqual(len(self.playing()), 1)
+        self.ask("GET", "/channels/1/media-token", self.token)
+        self.request("GET", "/stream/unknown.ts", headers={"Authorization": "Bearer " + self.token})
+        self.assertEqual(self.playing(), [])
+
+    def test_a_play_that_fails_late_leaves_the_next_one(self):
+        relay, tv = self.app.drm, {"id": "tv", "name": "TV"}
+        first = relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"))
+        relay.note("Sam", tv, "ip", 4, "Two", "widevine", ("fc1", "10"))
+        relay.ended("Sam", tv, "ip", first)
+        self.assertEqual([p[1] for p in relay.held()], ["Two"])
+
+    def test_an_older_answer_does_not_take_the_place_of_a_newer_play(self):
+        relay, tv, now = self.app.drm, {"id": "tv", "name": "TV"}, drmrelay.time.monotonic
+        relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"))
+        asked = now()
+        relay.note("Sam", tv, "ip", 4, "Two", "widevine", ("fc1", "10"))
+        relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"), asked)      # One's license
+        self.assertEqual([p[1] for p in relay.held()], ["Two"])
+
+    def test_a_failed_start_leaves_the_retry_of_the_same_channel(self):
+        relay, tv = self.app.drm, {"id": "tv", "name": "TV"}
+        first = relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"))
+        relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"))
+        relay.ended("Sam", tv, "ip", first)
+        self.assertEqual(len(relay.held()), 1)
+
+    def test_an_answer_that_comes_after_the_device_left_is_no_play(self):
+        relay, tv = self.app.drm, {"id": "tv", "name": "TV"}
+        asked = drmrelay.time.monotonic()
+        relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"))
+        relay.ended("Sam", tv, "ip")
+        relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"), asked)     # its license, on the way meanwhile
+        self.assertEqual(relay.held(), [])
+        relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"), drmrelay.time.monotonic())
+        self.assertEqual(len(relay.held()), 1)
+
+    def test_a_play_that_does_not_start_gives_its_place_back(self):
+        self.limit_one()
+        self.fake.set(FP + ".m3u8", (503, {}, b""))
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 424)
+        self.assertEqual(self.playing(), [])
+
+    def test_a_full_source_starts_the_play_on_the_next_one_with_the_same_key_fields(self):
+        self.limit_one()
+        first = fastchannels.load_state("fc1")["resolved"]["9"]
+        other = {k: v.replace(FP, "/play/other/fairplay") if isinstance(v, str) else v for k, v in first.items()}
+        self.fake.set("/play/other/fairplay.m3u8", (302, {"Location": "https://8.8.8.8/other.m3u8"}, b""))
+
+        def second(entry):
+            with fastchannels.state_lock("fc1"):
+                fastchannels.save_state("fc1", dict(fastchannels.load_state("fc1"), resolved={"9": first, "10": entry}))
+        second(dict(other, req_data="UkVR"))                                # no player uses it with the relay
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].insert(0, {"provider": "fc1", "stream_id": "10"}))
+        self.assertEqual(self.drm("/3/fairplay/manifest")[2], CDN)          # Sling before Fubo, whatever the channel says
+        self.assertEqual(self.drm("/3/fairplay/manifest", token=self.other)[2], "https://8.8.8.8/other.m3u8")
+        self.assertEqual((self.playing(), self.playing("fubo")), (["FC One (coax app)"],) * 2)
+        self.app.drm._plays.pop(next(k for k, p in self.app.drm._plays.items() if p["source"][1] == "10"))
+        second(dict(other, server_certificate="QUJD"))                       # the app got the first one's fields
+        self.assertEqual(self.drm("/3/fairplay/manifest", token=self.other)[0], 409)
 
     def test_one_row_per_device(self):
         note = self.app.drm.note

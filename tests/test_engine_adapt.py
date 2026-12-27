@@ -10,7 +10,9 @@ import json
 import os
 import py_compile
 import re
+import shutil
 import socketserver
+import subprocess
 import tempfile
 import threading
 import types
@@ -48,7 +50,7 @@ def extract(name, wanted, namespace):
 
 def base_namespace():
     import requests
-    return {"os": os, "json": json, "re": re, "up": urllib.parse, "requests": requests}
+    return {"AV1": set(), "os": os, "json": json, "re": re, "up": urllib.parse, "requests": requests}
 
 
 class QuickServer(ThreadingHTTPServer):
@@ -776,6 +778,33 @@ class FfmpegArgsTest(unittest.TestCase):
             ns["it"] = ["seg", b"", 0, {}, url]
             exec(code, ns)
         self.assertEqual(["-bsf:v" in cmd for cmd in commands], [False, True])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg is not installed")
+    def test_a_copied_picture_keeps_its_ad_marks(self):
+        # A DRM bridge marks an ad in an SEI message of the video. coax's own players mute by it, so every way coax
+        # copies a stream to them has to keep it (docs/client-api/openapi.yaml, "Ad marks").
+        from app import watch
+        ident = "d2c1a7e6-5b3f-4c8e-9a71-c63d85f4b92e"
+        made = subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=4", "-f", "lavfi", "-i", "sine=d=4",
+             "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-bsf:v",
+             "h264_metadata=sei_user_data=%s+MARK" % ident.replace("-", ""), "-c:a", "aac", "-f", "mpegts", "pipe:1"],
+            check=True, stdout=subprocess.PIPE).stdout
+
+        def marks(data):   # in the video alone: MPEG-TS packets split some
+            data = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-map", "0:v", "-c", "copy", "-f", "h264", "pipe:1"],
+                                  input=data, check=True, stdout=subprocess.PIPE).stdout
+            return data.count(bytes.fromhex(ident.replace("-", "")) + b"MARK")
+        self.assertEqual(marks(made), 4)
+        # tsloop rewrites the headers of Charon's video.
+        for name, url in [(name, "http://b/1.ts") for name in ENGINES] + [("tsloop", "http://fc/play/charon/42.ts")]:
+            ns = extract(name, {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=7, re=re, up=urllib.parse, wcur=url))
+            sent = subprocess.run(ns["ffcmd"](), input=made, check=True, stdout=subprocess.PIPE).stdout
+            self.assertEqual(marks(sent), marks(made), (name, url))
+        info = dict(watch.probe(sent), audio_index=0, browser_hevc=False)
+        for fmt in ("mp4", "ts"):
+            shown = subprocess.run(watch.command(info, "cpu", fmt), input=sent, check=True, stdout=subprocess.PIPE).stdout
+            self.assertEqual(marks(shown), marks(made), fmt)
 
     def test_both_paths_probe_long_and_add_no_mux_delay(self):
         import os

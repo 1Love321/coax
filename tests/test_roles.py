@@ -582,6 +582,14 @@ class NamedTests(PvrCase):
                 # An admin still sees it: the answer had it, and what coax holds is as it was.
                 self.assertIn(PASSWORD, json.dumps(self.ask("GET", path, user="Keith")[1]))
 
+    def test_no_login_in_what_plays_from_a_source(self):
+        self.store.update(lambda cfg: cfg["providers"][0].update(type="fastchannels", groups=["Fubo TV"]))
+        self.app.hub.on_source = lambda provider, name: ["Raccoon News", self.URL, self.URL + " (coax app)"]
+        playing = {user: self.ask("GET", "/api/providers/p1/sources", user=user)[1]["sources"][0]["playing"] for user in ("Mia", "Keith")}
+        self.assertEqual((playing["Mia"][0], playing["Keith"][1]), ("Raccoon News", self.URL))
+        for secret in (LOGIN, PASSWORD):
+            self.assertNotIn(secret, json.dumps(playing["Mia"]))
+
     def test_a_managers_pick_of_a_hidden_group_is_saved_by_its_real_name(self):
         """Two groups whose names are the same without their login, one with nothing left, and an ordinary one."""
         cats, dogs = "Cats " + self.URL, "Cats " + self.URL.replace("77", "78")

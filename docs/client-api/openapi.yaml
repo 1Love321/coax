@@ -40,6 +40,25 @@ info:
     fresh `t=` from `media-token` when it had one, as that may have ended (`?t=1` is for hls addresses). An hls stream ends
     (404 from then on): read the channel list again for its `ts` entry.
 
+    **Ad marks.** A clear stream that comes from a DRM bridge can say which pictures are an ad, so that a player can mute it.
+    coax sends the marks on as they are; muting, and a viewer's choice not to, are the player's. A mark is an H.264 SEI
+    message in the video, *user data unregistered* (payload type 5) with the UUID `d2c1a7e6-5b3f-4c8e-9a71-c63d85f4b92e`, then
+    ASCII JSON: `{"ad":"17983985102423444_1","left":42.345}`. `ad` names the ad. `left` is the seconds from this picture to
+    the end of the break (ads within a second of each other are one break), absent while the end is not known. Ignore keys you do not know.
+
+    - Every keyframe in an ad has a mark, and from a bridge every other picture too.
+    - Read it from the video after the demuxer: MPEG-TS packets split some marks, so a search of the raw bytes misses them.
+    - Mute from the time a marked picture is shown, not from when it is read: the player reads ahead.
+    - Unmute at the first keyframe without a mark. Ads in a row have marks with no gap between them, each with its own `ad`.
+    - Unmute as well when `left` seconds have gone by without another mark, after a seek or a new play until the next
+      keyframe says otherwise, and when the stream ends.
+    - No mark means nothing is known, never that there is no ad: a source may announce only a part of a break, or none.
+
+    MPEG-TS, HLS segments and the web player's fMP4 all have the marks. A converted picture has none, so neither does any
+    stream while the server transcodes, nor one held to a quality (`max_height`, `max_kbps` or the server's own limit). Apple's AVPlayer does not give an app the SEI messages
+    of an HLS stream: such an app can read the same stream from `limit_url` without a query, which is MPEG-TS. An encrypted stream
+    comes from the source itself and has no marks of the bridge; a DASH manifest keeps the source's own SCTE 35 `EventStream`.
+
     Every error is JSON: `{"error": "<what went wrong>"}`. Ignore keys you do not know: new ones can be added.
 servers:
   - url: http://coax.local:7780
@@ -761,6 +780,11 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
+        "409":
+          description: The channel's service is at its stream limit (Providers > Limits), and so is any other it could start on. Try the channel's next stream.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
         "424": {$ref: "#/components/responses/DrmStep"}
   /client/v1/drm/{uid}/{system}/manifest.mpd:
     get:
@@ -806,6 +830,11 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
+        "409":
+          description: The channel's service is at its stream limit (Providers > Limits), and so is any other it could start on. Try the channel's next stream.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
         "424": {$ref: "#/components/responses/DrmStep"}
   /client/v1/drm/{uid}/fairplay/warp/{name}:
     get:
@@ -908,8 +937,8 @@ paths:
         "409":
           description: |
             It cannot be recorded, and the message says why in words for the user. The channel has no copy that plays with
-            both key systems, its source did not answer, this user records it already, the recordings folder is not there, or
-            the end passed while the source was read.
+            both key systems, its source did not answer, this user records it already, the recordings folder is not there, the
+            channel's service is at its stream limit, or the end passed while the source was read.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -1151,6 +1180,14 @@ components:
           description: |
             The address that takes `max_height` and `max_kbps`, see the top. Always MPEG-TS, with the same token as `url`.
             Absent when coax cannot hold the stream to a limit.
+        source_url:
+          type: string
+          description: |
+            There for an antenna channel: the same channel as the antenna sends it, MPEG-2 (often interlaced) with its own
+            sound, always MPEG-TS, with the same token as `url`. It already has a query, so add a `t=` with `&`. An app that
+            decodes MPEG-2 tries it first; when it cannot play it, it closes it and opens `url`, which coax converts to
+            H.264. When coax plays another stream of the channel instead, its tuner being busy for one, this is that stream.
+            Not for a choice of quality: that is `limit_url`. A quality limit of the server converts this one too.
         is_realtime: {type: boolean}
     Limit:
       description: Null for no limit. Else one of the two.

@@ -151,13 +151,20 @@ class StubHub:
     def relimit(self, limit_of):
         pass
 
+    def refusal(self, provider_id, stream_id):
+        return ""
+
+    def claim(self, provider, stream_id, take, but=None):
+        take()
+        return True
+
     def tune(self, uuid, ip, ua):
         for channel in self.get_config()["channels"]:
             if channel["uuid"] == uuid and channel["enabled"]:
                 return (None, True) if self.at_limit else (StubSession(self.chunks, self), False)
         return None, False
 
-    def view(self, uuid, ip, ua):
+    def view(self, uuid, ip, ua, as_sent=False):
         return self.tune(uuid, ip, ua)
 
     def open(self, uuid, ip, ua):
@@ -673,6 +680,44 @@ class ProviderRoutes(ApiTestCase):
         status, chans, _ = self.request("GET", "/api/channels")
         rows = chans["channels"] if isinstance(chans, dict) else chans
         self.assertEqual(rows[0]["streams"][0]["fc_state"], "pending review")
+
+    def test_the_limits_page_reads_and_saves_the_sources(self):
+        self.add_provider()
+        self.stubs["app.providers.catalog"].next_catalog = {"groups": ["Fubo TV", "ESPN", "Plex"], "streams": [
+            {"stream_id": "1", "name": "CNN", "group": "Fubo TV"}, {"stream_id": "2", "name": "ESPN", "group": "ESPN"},
+            {"stream_id": "3", "name": "Cat Courtroom", "group": "Plex"}]}
+        self.request("POST", "/api/providers/p1/refresh?wait=1")
+        self.request("PUT", "/api/providers/p1/groups", {"groups": ["Fubo TV"]})
+        self.store.update(lambda cfg: cfg["providers"][0].update(type="fastchannels"))
+        url = "/api/providers/p1/sources"
+        self.app.hub = mock.Mock(on_source=lambda provider, name: ["Raccoon News"] if name == "fubo" else [])
+
+        def rows(d):
+            return {s["key"]: (s["kind"], s["limit"], s["changed"], s["selected"]) for s in d["sources"]}
+        status, got, _ = self.request("GET", url)
+        self.assertEqual((status, got["order"]), (200, ["sling", "directv", "fubo"]))
+        self.assertEqual({s["key"]: s["playing"] for s in got["sources"]}, {"fubo": ["Raccoon News"], "espn": [], "plex": []})
+        self.assertEqual(rows(got), {"fubo": ("direct", 2, False, True), "espn": ("tve", 4, False, False),
+                                     "plex": ("", 0, False, False)})
+        self.request("PUT", url, {"changes": {"fubo": {"limit": 3}}})
+        status, got, _ = self.request("PUT", url, {"changes": {"plex": {"kind": "tve"}, "Fubo TV": {"kind": "tve"}},
+                                                   "order": ["fubo", "sling", "directv"]})
+        self.assertEqual((status, got["order"]), (200, ["fubo", "sling", "directv"]))
+        self.assertEqual(rows(got), {"fubo": ("tve", 3, True, True), "espn": ("tve", 4, False, False),
+                                     "plex": ("tve", 4, True, False)})
+        status, got, _ = self.request("PUT", url, {"changes": {"fubo": None}})
+        self.assertEqual(rows(got)["fubo"], ("direct", 2, False, True))
+        self.assertEqual(rows(got)["plex"], ("tve", 4, True, False))
+        for bad in ({"changes": {"fubo": {"limit": -1}}}, {"changes": {"fubo": {"limit": "2"}}}, {"changes": {"fubo": {"limit": 101}}},
+                    {"changes": {"fubo": {"kind": "x"}}}, {"changes": {"fubo": {}}}, {"changes": {"fubo": {"a": 1}}},
+                    {"changes": []}, {"order": ["fubo"]}, {"order": [1, 2, 3]}):
+            self.assertEqual(self.request("PUT", url, bad)[0], 400, bad)
+        self.assertEqual(self.request("GET", url)[1]["order"], ["fubo", "sling", "directv"])
+
+    def test_only_fastchannels_has_sources(self):
+        self.add_provider()
+        self.assertEqual(self.request("GET", "/api/providers/p1/sources")[0], 400)
+        self.assertEqual(self.request("PUT", "/api/providers/p1/sources", {"changes": {"fubo": {"limit": 1}}})[0], 400)
 
     def test_refresh_failure_and_vanished(self):
         self.refreshed_provider()
@@ -1229,6 +1274,18 @@ class InternalAndStream(ApiTestCase):
             self.app.hub = hub
         self.assertEqual(body, [{"url": "http://backup/a", "socks": "warp:1080"},
                                 {"url": "http://backup/b", "socks": ""}])
+
+    def test_a_full_source_the_engine_was_tuned_on_is_not_added_back(self):
+        hub = mock.Mock(spec=["backup_streams", "passthrough_locked", "home_full"])
+        hub.passthrough_locked.return_value = False
+        old, self.app.hub = self.app.hub, hub
+        try:
+            for full, pairs, want in ((True, [("http://b/a", "")], [{"url": "http://b/a", "only": True, "socks": ""}]),
+                                      (True, [], [{"only": True}]), (False, [], [])):
+                hub.home_full.return_value, hub.backup_streams.return_value = full, pairs
+                self.assertEqual(self.request("GET", "/internal/channels/1/streams")[1], want)
+        finally:
+            self.app.hub = old
 
     def test_internal_rejects_non_local(self):
         saved = servermod.LOCAL_ADDRESSES

@@ -714,6 +714,16 @@ def _direct(config, ch):
     return url, str(main["stream_id"]) if url else ""
 
 
+def main_ref(config, ch):
+    """(ref, provider) of the channel's main stream: the first one switched on that coax plays, Sling, DirecTV and
+    Fubo in their saved order. (None, None) without one. The hub also looks at blocks and scores."""
+    from app.providers import fcsources
+    providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
+    refs = [(s, providers[s["provider"]]) for s in ch.get("streams") or []
+            if not s.get("disabled") and s.get("provider") in providers and not fcsources.refused(providers[s["provider"]], s)]
+    return next(iter(refs if ch.get("game") is not None else fcsources.in_order(refs)), (None, None))
+
+
 def _hls_main_url(config, ch):
     """The channel's main-stream URL when it is an HLS playlist address, else "".
 
@@ -726,8 +736,7 @@ def _hls_main_url(config, ch):
     reference through the provider's catalog — the way hub._open decides the engine format —
     before giving up: an opted-in lineup of such channels is still HLS. Only what the catalog
     reports as an HLS playlist qualifies, never a bare stream_id on an unknown provider."""
-    providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
-    main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)
+    main, provider = main_ref(config, ch)
     if main is None:
         return ""
     fmt = main.get("format") or ""
@@ -735,7 +744,7 @@ def _hls_main_url(config, ch):
     if not fmt and not url and main.get("stream_id") not in (None, ""):
         try:
             from app.providers import catalog, stream_format
-            fmt = stream_format(providers[main["provider"]], main) or ""
+            fmt = stream_format(provider, main) or ""
             hit = catalog.find_stream(main["provider"], str(main["stream_id"])) or {}
             url = hit.get("url") or ""
             fmt = fmt or hit.get("format") or ""
@@ -759,9 +768,8 @@ def _channel_hls_served(config, lineup, ch):
     are never served (their streams are whatever the providers have), nor one Channels DVR plays itself."""
     if is_game(ch) or not _hls_opted_in(config, lineup) or direct_url(config, ch):
         return False
-    providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
-    main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)
-    if main is None or providers[main["provider"]].get("transcode_input") is True:
+    main, provider = main_ref(config, ch)
+    if main is None or provider.get("transcode_input") is True:
         return False
     return bool(_hls_main_url(config, ch))
 

@@ -22,6 +22,7 @@ export const routes = {
   providersReorder: () => "/api/providers/reorder",
   providerTest: (id) => `/api/providers/${enc(id)}/test`,
   providerRefresh: (id) => `/api/providers/${enc(id)}/refresh?wait=1`,
+  providerSources: (id) => `/api/providers/${enc(id)}/sources`,
   providerGroups: (id) => `/api/providers/${enc(id)}/groups`,
   // {provider, group, q, offset, limit, all_groups}
   streams: (p) => `/api/catalog/streams${qs(p)}`,
@@ -222,6 +223,8 @@ export const api = {
 
   listProviders: async () => list(await get(routes.providers()), "providers"),
   createProvider: (p) => post(routes.providers(), p),
+  getSources: (id) => get(routes.providerSources(id)),
+  saveSources: (id, body) => put(routes.providerSources(id), body),
   reorderProviders: (ids) => post(routes.providersReorder(), { ids }),
   updateProvider: (id, p) => put(routes.provider(id), p),
   deleteProvider: (id, force = false) => del(routes.provider(id, force)),
