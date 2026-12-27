@@ -71,7 +71,7 @@ app/
   reports.py         problem reports apps sent, kept in data/reports until a manager marks them posted or an admin discards them
   report.py          Report a problem (web/report.js): the log and the page's words for a public GitHub issue, with
                      logins, header, cookie and key values, addresses, IPs, the names of devices and every provider's name but FastChannels and
-                     HDHomeRun hidden
+                     HDHomeRun hidden (a name or login of "coax" alone is not matched as private)
   jellyfin.py, emby.py  Jellyfin and Emby live TV: sign-in (Jellyfin Quick Connect), API calls, state files
   livetv.py          adds, syncs and removes each lineup's tuner and guide in Jellyfin and Emby
   plextv.py          the plex.tv sign-in (PIN flow) for guide data from Plex; no Plex Media Server
@@ -240,7 +240,22 @@ their last-seen time on the next start).
    provider's DRM bridge plays uses only its assigned line). Each playlist has a stable line ID
    (`bridge`, `bridge-2`, etc.) and a separate tune limit. Plain channels use the default line.
    `Hub._lines(provider, stream_id)` and `fastchannels.line_serves` enforce this at tune, Switch and
-   `_move_line`. A failover onto or off a bridge, including between bridges, holds the destination slot once reported.
+   `_move_line`. A FastChannels source (its group) also has a limit of its own, bridge lines included
+   (`providers/fcsources.py`: known sources, sign-in kind, `LIMITS` 2 direct and 4 TVE, the provider's `sources` and `source_order` from
+   Providers > Limits). `Hub._source_full_locked` counts sessions by the stream playing (`cur_key`) and is checked in
+   `_open`, `_playing_for`, `_failover_plan`, `_others`, `_any_backup`, `switch`, `feed_disabled` and `open_watch`; two failovers at the same moment can pass a
+   limit by one. `Hub.home_full` keeps an engine from adding the stream it was tuned on back by itself (`only` in
+   `/internal/channels/<id>/streams`). `fcsources.in_order` lets Sling, DirecTV and Fubo trade places before the stable sorts, never on a game
+   channel, and `fcsources.refused` drops Sling's one-device channels. What plays without a session counts through
+   `Hub.outside`, set by `server.App`: `Relay.held()` (an app's protected play, from its manifest request until the
+   device plays something else or `HELD_FOR`, 4 h: players ask for a key once, so there is no later sign of life; lost on
+   a restart) and `Recorders.active()`. A protected play starts on the first stream whose source is not full and whose
+   key fields are those the channel list gave, else 409; a recording takes the main stream, or the next while it is full.
+   Both take their place with `Hub.claim` (check and take at once) and may stop a browser watch for it (`Hub.make_room`); a
+   play belongs to the device, whatever its profile (`Relay.viewer`). `output.main_ref` is the main stream in this order.
+   A bridge may mark ads in the video (an SEI message, *Ad marks* in `docs/client-api/openapi.yaml`): a passthrough must
+   keep the SEI messages of the video, or the players cannot mute.
+   A failover onto or off a bridge, including between bridges, holds the destination slot once reported.
    The hub starts playback and returns a `Session`
    (`Hub.open()` returns just that). With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
    "We've reached our stream limit", paced, then the stream ends); an unknown or disabled channel gets 503.
@@ -791,6 +806,7 @@ group is tagged and selected; no catalog, or a renamed group, means an ordinary 
 saved tags; `?dry_run=1` returns `switch_to_xmltv`, the count losing a station) sets guide mode xmltv and drops
 the station (`one_guide`); `channel_fields_from_stream(event=True)` starts new channels as xmltv. Auto-match skips event
 channels (the channels list marks them `event`, the UI shows "XMLTV · event" and does not count them as unmatched).
+`GET`/`PUT /api/providers/<id>/sources` is the Limits page (`{changes: {source: {kind, limit} or null}, order}`, merged).
 `GET .../groups` adds `suggested` (`{kind: slots, zone, why}` or `{kind: teams, league, why}`) to an untagged group
 whose stream names look like one (`events.suggest_group`: `SUGGEST_MIN` streams, `SUGGEST_SHARE` of the names slots,
 under `SUGGEST_LINEAR` 24/7, two names saying an event or "no event"; teams need the league in the group's name and
@@ -1214,7 +1230,8 @@ Stream ids, URLs and credentials never reach the browser.
   manifest itself as HLS (`manifest_own`; by its code Amazon's and Hulu's Widevine). This does not wait for FairPlay's own
   manifest check: FastChannels names FairPlay for a whole source, and answers 503 for a channel that has none.
   No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key, for an app that
-  reports nothing: a report takes that row away (`Relay.forget`).
+  reports nothing: a report takes that row away (`Relay.reported`), keeps the play counted toward its source's limit
+  (`Relay.held`) and gives the place back when it says the play is over.
 - `POST /client/v1/playing` (`app/playing.py`, `server.h_client_playing`): an app's report of its play every `playing.EVERY`
   seconds (`capabilities.playing`) and at each change, in CMCD version 2 names. In memory only, gone 90 seconds after the last
   one (`PLAY_FOR`); an ended play stays unlisted that long, so a late report does not bring it back. A wrong figure is dropped,

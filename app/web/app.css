@@ -555,6 +555,13 @@ tr.drop-after td { box-shadow: inset 0 -2px 0 var(--accent); }
 .group-item .gevent { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; flex: 0 1 auto; min-width: 0; max-width: 100%; margin-left: auto; }
 .group-item .gevent .input { width: auto; max-width: 100%; min-width: 0; text-overflow: ellipsis; }
 .group-row > .ghint { flex-basis: 100%; padding-left: 30px; }
+/* Providers > Limits: the page scrolls, not the list */
+.limits-card { min-width: 0; }
+.limits-card .group-list { max-height: none; }
+.limits-card details .group-list { margin-top: 10px; }
+.limit-row .gname { flex: 1 1 170px; white-space: normal; }
+.limit-row select { width: 96px; flex: none; }
+.limit-row [data-limit] { width: 66px; }
 /* ---------- Multi-select (searchable) ---------- */
 .ms { position: relative; }
 .ms-trigger { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface-1); cursor: pointer; min-width: 200px; max-width: 320px; }

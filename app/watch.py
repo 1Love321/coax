@@ -646,8 +646,13 @@ class Watches:
                         if stopping and hub.released_within(stopping, STOPPING_WAIT):
                             session = hub.open_watch(target["provider"], str(target["stream_id"]), name, client_ip,
                                                      user_agent)
+                    why = "" if session else hub.refusal(target["provider"], str(target["stream_id"]))
+                    if why == "never":
+                        raise Refused(409, "Sling plays this channel on one device at a time, so coax never plays it from "
+                                           "Sling", "never")
                     if session is None:
-                        raise Refused(503, "every line of this provider is busy", "no_line")
+                        raise Refused(503, *(("this channel's service is at its stream limit", "full") if why == "full"
+                                             else ("every line of this provider is busy", "no_line")))
                     watch.session = session
             except Refused:
                 with self._lock:

@@ -152,9 +152,9 @@ export function tabCounts(view, channels, lineupId = "") {
 
 // Can this stored stream actually play? Not disabled, not vanished, its provider switched on
 // (provider_off, set by the server in the channel payload: playback skips a switched-off provider),
-// and not one FastChannels reports blocked (fc_state), which the server never offers as a new match.
+// not one coax never plays from its service (never), and not one FastChannels reports blocked (fc_state), which the server never offers as a new match.
 export function isPlayable(s) {
-  return !s.disabled && !s.missing && !s.provider_off && !s.fc_state;
+  return !s.disabled && !s.missing && !s.provider_off && !s.fc_state && !s.never;
 }
 
 // The hub's feed preference by provider type (app/hub.py _provider_rank): HDHomeRun tuners,
@@ -177,6 +177,9 @@ export function effectiveFirst(streams, providers) {
     const rank = providerRank(typeOf(s.provider));
     if (rank < bestRank) { best = s; bestRank = rank; }
   }
+  // Sling, DirecTV and Fubo trade places (fcsources.FILL), so the first of their places goes to the first of them.
+  if (best?.fill != null)
+    for (const s of streams) if (isPlayable(s) && s.fill < best.fill) best = s;
   return best;
 }
 
@@ -190,9 +193,9 @@ export function pillsHtml(channel, providers) {
   const eff = effectiveFirst(streams, providers);
   const first = eff ? streams.indexOf(eff) : -1;
   return streams.map((s, i) => {
-    const cls = ["ppill", i === first ? "first" : "", s.disabled ? "off" : "", s.missing ? "gone" : "", s.fc_state ? "blocked" : "", s.provider_off ? "prov-off" : ""].filter(Boolean).join(" ");
-    const sub = [i === first ? "Plays first" : `Stream ${i + 1}`, name(s.provider), s.disabled && "disabled", s.provider_off && "provider switched off", s.missing && "vanished from the provider", s.fc_state && "blocked by FastChannels"].filter(Boolean).join(" · ");
-    const note = [i === first ? "plays first" : "", s.disabled ? "disabled" : "", s.provider_off ? "provider off" : "", s.missing ? "vanished" : "", s.fc_state ? "FastChannels blocked" : ""].filter(Boolean).join(", ");
+    const cls = ["ppill", i === first ? "first" : "", s.disabled ? "off" : "", s.missing ? "gone" : "", s.fc_state || s.never ? "blocked" : "", s.provider_off ? "prov-off" : ""].filter(Boolean).join(" ");
+    const sub = [i === first ? "Plays first" : `Stream ${i + 1}`, name(s.provider), s.disabled && "disabled", s.provider_off && "provider switched off", s.missing && "vanished from the provider", s.fc_state && "blocked by FastChannels", s.never && "never played from this service"].filter(Boolean).join(" · ");
+    const note = [i === first ? "plays first" : "", s.disabled ? "disabled" : "", s.provider_off ? "provider off" : "", s.missing ? "vanished" : "", s.fc_state ? "FastChannels blocked" : "", s.never ? "never played" : ""].filter(Boolean).join(", ");
     return `<span class="${cls}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(sub)}" data-pop-always>${esc(label(s))}${note ? ` <span class="sr-only">(${esc(note)})</span>` : ""}</span>`;
   }).join("");
 }

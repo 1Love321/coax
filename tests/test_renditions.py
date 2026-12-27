@@ -156,6 +156,13 @@ class RelayTests(ClientApiCase, BridgeHlsCase, PvrCase):
             self.assertIn("#EXTINF", self.get(self.tracks()[0])[1])
         self.assertGreaterEqual(slept.call_count, 1)
 
+    def test_a_full_service_is_not_asked_for_the_tracks(self):
+        """Another service plays because the main stream's is full: one more request there would pass its limit."""
+        self.session.cur_key = ("fc", "backup")
+        with mock.patch.object(self.hub, "refusal", return_value="full"), mock.patch.object(net, "get") as asked:
+            self.assertEqual(self.tracks(), [])
+        asked.assert_not_called()
+
     def test_the_tracks_are_those_of_the_session_the_engine_plays(self):
         """Another session at the source can count its breaks from another start: the count is moved to the video's."""
         self.session.cur_key = ("fc", "x")
