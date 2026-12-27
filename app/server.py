@@ -624,6 +624,11 @@ class App:
             self._apply_renamed(provider.get("id"), report.get("renamed") or {})
         except Exception:  # noqa: BLE001 - never break a refresh
             log.exception("could not carry renamed stream ids over for provider %s", provider.get("id"))
+        try:
+            if self.health is not None and report.get("new_bridged"):
+                self.health.lift_drm(provider.get("id"), report["new_bridged"])
+        except Exception:  # noqa: BLE001 - never break a refresh
+            log.exception("could not end the DRM blocks of streams now at a bridge of provider %s", provider.get("id"))
         self._remember_tv_groups()
         try:
             cfg = self.store.get()
@@ -4038,6 +4043,7 @@ class Handler(BaseHTTPRequestHandler):
                     with fastchannels.state_lock(provider_id):
                         state = fastchannels.load_state(provider_id)
                         state.update({"owned": [], "resolved": {}, "in_use": [], "drm": {}, "bridged": {}, "bridge_lines": {},
+                                      "bridge_spare": {},
                                       "server": fastchannels.base(provider)})
                         fastchannels.new_server(provider_id)   # a sync or DRM mark still running for the old one is dropped
                         fastchannels.save_state(provider_id, state)

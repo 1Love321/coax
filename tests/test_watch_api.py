@@ -467,7 +467,7 @@ class WatchApiTest(ApiTestCase):
         response.close()
         conn.close()
         self.assertTrue(self.wait_for(lambda: session.closed, 5.0), "the watch did not end after the client left")
-        self.assertFalse(self.hub.holding(session))
+        self.assertTrue(self.wait_for(lambda: not self.hub.holding(session)))   # freed just after closed is set
         self.assertTrue(self.wait_for(lambda: self.request("GET", "/api/watch/gone-wid-001")[1]["state"] == "ended"))
 
     def test_client_gone_while_starting_ends_the_watch(self):
@@ -484,7 +484,7 @@ class WatchApiTest(ApiTestCase):
         session = self.hub.sessions[0]
         sock.close()
         self.assertTrue(self.wait_for(lambda: session.closed, 3.0), "the line stayed held after the tab closed")
-        self.assertFalse(self.hub.holding(session))
+        self.assertTrue(self.wait_for(lambda: not self.hub.holding(session)))   # freed just after closed is set
 
     def test_errors_before_first_byte(self):
         status, out, _ = self.request("GET", "/api/watch?row=nope&wid=err-wid-0001")

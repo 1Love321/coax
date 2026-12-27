@@ -192,7 +192,7 @@ EVENT_RULES = [
      lambda m: "Switched to stream %s of %s" % (m.group(1), m.group(2))),
     (_r(r"offline placeholder"), "placeholder", "warn", "Provider showed an offline placeholder; avoiding it"),
     (_r(r"stream is DRM-protected \(([^)]*)\)"), "drm", "warn",
-     lambda m: "Stream is DRM-protected (%s); coax cannot play it" % m.group(1)),
+     lambda m: "Stream is DRM-protected (%s)" % m.group(1)),
     (_r(r"audio and video are ([\d.]+)s apart"), "avsync", "warn",
      lambda m: "Audio and video %ss apart in this feed; held back" % m.group(1)),
     (_r(r"audio and video back in step"), "avsync", "ok", "Audio and video back in step"),
@@ -360,6 +360,7 @@ class Session:
         self.cur_key = (provider.get("id"), str(stream.get("stream_id")))  # the stream playing now
         self.degraded = False       # last 10-minute status showed repeated failovers or long keepalive
         self.stuck_on = None        # the stream the engine last said it stays on for lack of a backup
+        self.drm_mark = None        # the thread that marks a stream found DRM, see Hub._mark_drm
         self.stuck_free = False     # the engine said the failure it stays on for is not the stream's fault
         self.dead_retunes = 0       # retunes in a row without real video
         self.spawns = 0
@@ -586,7 +587,11 @@ class Session:
                     if not hit:
                         break
                     key = (hit[0], hit[2])
-                    self.hub._mark_drm(key)
+                    from app.providers import fastchannels
+                    if fastchannels.is_bridge(hit[1]):
+                        kind = "bridge_drm"   # what a bridge itself sends is no channel to move to one
+                    elif self.hub._mark_drm(key, self):
+                        break   # it blocks the stream itself, unless a DRM bridge plays it
                 self.hub._health("problem", self.channel_id, key, kind)
                 break
         if "failure is not held against it" in line:
@@ -1453,23 +1458,33 @@ class Hub:
                     self._fc_asking.discard(key[0])
         threading.Thread(target=ask, name="fc-reason", daemon=True).start()
 
-    def _mark_drm(self, key):
-        """A stream the engine found DRM-protected: FastChannels keeps the mark, so from the next catalog refresh the
-        stream is listed only while a channel uses it and is never turned on in FC (FC itself flags DRM only after its
-        audit or with a bridge on). Off the engine's log thread, which drains the engine's stderr: the mark writes the
+    def _mark_drm(self, key, session):
+        """A stream the engine found DRM-protected: FastChannels keeps the mark and moves the stream to a DRM bridge that
+        lists it (fastchannels.mark_drm); one no bridge plays is blocked. False when the stream is not FastChannels',
+        and the caller blocks it. Off the engine's log thread, which drains the engine's stderr: the mark writes the
         provider's state file under its lock, and a slow disk must never hold up the engine's own log writes."""
         provider = self._fastchannels(key)
         if provider is None:
-            return
+            return False
         from app.providers import fastchannels
         seen = fastchannels.unmarks(provider, key[1])   # now, so an Unblock before the thread runs still wins
 
         def mark():
+            at_bridge = False
             try:
-                fastchannels.mark_drm(provider, key[1], seen)
+                at_bridge = fastchannels.mark_drm(provider, key[1], seen)
             except Exception:  # noqa: BLE001
                 log.exception("hub: could not mark stream %s DRM-protected", key)
-        threading.Thread(target=mark, name="drm-mark", daemon=True).start()
+            if at_bridge is False:   # None: the user lifted the block meanwhile
+                self._health("problem", session.channel_id, key, "drm")
+            elif at_bridge:
+                session.event("drm", "Stream %s plays through the DRM bridge from now on" % key[1], "ok")
+                self._health("lift_drm", key[0], {key[1]})   # another channel may have it blocked
+            if at_bridge and session.stuck_on == session.cur_key == key:
+                self._engine_stuck(session)   # stuck already for another reason: the engine will not say so again
+        session.drm_mark = threading.Thread(target=mark, name="drm-mark", daemon=True)
+        session.drm_mark.start()
+        return True
 
     def _mark_bad_locked(self, key):
         strikes = (self._bad.get(key) or [0, 0])[1]
@@ -1486,25 +1501,36 @@ class Hub:
             if session.closed or getattr(session, "auto_switching", False):
                 return
             session.auto_switching = True
+            stuck = session.cur_key
 
         def run():
             try:
+                if session.drm_mark:
+                    session.drm_mark.join(10)   # it may be moving this very stream to a DRM bridge, or blocking it
                 own, _cfg, plan = self._failover_plan(session.channel_id)
-                if own is not session:
-                    return
+                if own is not session or session.cur_key != stuck:
+                    return   # the engine found a stream meanwhile, or the user switched
                 # The first usable stream in the channel's order: if the engine can play it, the engine still has it
                 # (a busy answer or a probe not reached yet is not a failure) and the order holds; wait for it.
-                old = (str(session.cur_key[0]), str(session.cur_key[1]))
+                old = (str(stuck[0]), str(stuck[1]))
                 retune_refused = False
-                for provider, _l, sid, _r, reach, bad, playing in plan:
+                for provider, line, sid, _r, reach, bad, playing in plan:
                     pid = str(provider.get("id"))
                     if playing:
-                        if reach or provider.get("type") != "fastchannels":
+                        if provider.get("type") != "fastchannels":
                             continue
-                        # A refreshed bridge can serve the same channel in the other format.
+                        if reach:
+                            if line.get("id") == session.line_id or (provider.get("id"), line.get("id")) in session.extra_slots:
+                                continue
+                            # The stream itself moved to another line (a DRM bridge), so no backup is due.
+                            if session.had_video:
+                                if bad:
+                                    continue   # the engine tried it there: no answer
+                                return   # the engine goes there itself, on its reserve
+                        # A refreshed bridge can also serve the same channel in the other format.
                         if old != (pid, sid):
                             return   # a hand Switch landed after the plan was made
-                        why = "Stream %s changed format; restarted its engine" % sid
+                        why = "Stream %s has a new route; restarted its engine" % sid
                     elif bad:
                         continue
                     elif reach:
@@ -2305,6 +2331,11 @@ class Hub:
                     replacing = own if key == playing and not reach else None
                     line = next((l for l in lines if l.get("id") in held), None) or \
                         next((l for l in self._lines(provider, sid) if self._free_locked(provider, l, replacing)), None)
+                    if line is None and key == playing and reach and provider.get("type") == "fastchannels":
+                        # Moved to another line (a DRM bridge) while the provider's stream limit is full, with this very
+                        # session: only a new engine, which gives up its slot first, can take it there.
+                        line = next((l for l in self._lines(provider, sid) if self._free_locked(provider, l, own)), None)
+                        reach = line is None
                 if line is not None:
                     plan.append((provider, line, key[1], route, reach, self._is_bad(pid, key[1]), key == playing))
         return own, cfg, plan

@@ -1333,13 +1333,14 @@ def feeds():
     urls = [u for u, _ in pairs]
     only = any(isinstance(x, dict) and x.get("only") for x in rows)   # passthrough after the first video: no backups
     # The playing stream first (the engine's position), then coax's order: best first, blocked streams left
-    # out. The tuned stream is added at the end only if coax left it out, so it is never forced to the front.
+    # out. The tuned stream is added at the end only if coax left it out, so it is never forced to the front, and not
+    # once it was found DRM: coax may have moved it to a DRM bridge, and a failback would leave that for the DRM again.
     here = globals().get("cur") or src
     out = [here]
     for u in urls:
         if u not in out and XC.sub("/", u) != XC.sub("/", here):
             out.append(u)
-    if not only and src not in out and not any(XC.sub("/", src) == XC.sub("/", x) for x in out):
+    if not only and src not in DRMS and src not in out and not any(XC.sub("/", src) == XC.sub("/", x) for x in out):
         out.append(src)
     return out
 if os.environ.get("COAX_NEWSTREAM"):

@@ -230,12 +230,21 @@ class ReconcileTests(FcCase):
         self.assertEqual(self.patches(), [])
         self.assertEqual((sync["error"], sync["enabled"]), ("", 0))
 
+    def test_a_channel_coax_marked_drm_is_turned_on_for_the_bridge_to_list(self):
+        for reason, sent in ((None, 1), ("NotAuthorized", 0)):
+            with self.subTest(reason=reason):
+                self.bridged_off(COOKING, requires_drm_bridge=False, disable_reason=reason)
+                fastchannels.mark_drm(self.provider, COOKING)
+                before = len(self.patches())
+                sync = fcsync.reconcile(self.bridged_provider(), self.cfg(COOKING))
+                self.assertEqual((len(self.patches()) - before, sync["enabled"]), (sent, sent))
+
     def bridged_off(self, fc_id, **more):
         pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
         for page in pages:
             for ch in page["channels"]:
                 if str(ch["id"]) == fc_id:
-                    ch.update({"requires_drm_bridge": True, "is_enabled": False, "is_active": True}, **more)
+                    ch.update(dict({"requires_drm_bridge": True, "is_enabled": False, "is_active": True}, **more))
         self.fake.set("/api/channels", *[(200, JSON, json.dumps(p).encode()) for p in pages])
 
     def test_drm_the_providers_bridge_plays_is_turned_on_and_resolved(self):
