@@ -29,8 +29,10 @@ import time
 import urllib.parse
 import urllib.request
 import zoneinfo
+from xml.etree import ElementTree
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from app import access as accessmod
 from app import audit
 from app import auth as authmod
 from app import clientapi
@@ -301,7 +303,9 @@ class App:
         self.log_buffer = log_buffer or LOG_BUFFER
         self.catalogs = CatalogCache(store.data_dir)
         self.started = time.time()
-        self.users = authmod.Users(store.data_dir)        # sign-in accounts (users.json, outside config and backups)
+        # sign-in accounts (users.json, outside config)
+        self.users = authmod.Users(store.data_dir, lambda: store.get()["access"]["home_device_admin"])
+        store.listeners.append(self._lineup_grants)
         self.sessions = authmod.Sessions(store.data_dir)
         self.devices = authmod.Devices(store.data_dir)
         self.identity = clientapi.identity(store.data_dir)   # {"id", "key"}: only the id is ever sent
@@ -365,6 +369,12 @@ class App:
         job = self._read_json(self.automatch_path, "auto-match result")
         if job.get("state") == "done" and isinstance(job.get("id"), str) and all(k in job for k in JOB_KEYS):
             self.automatch_job = job   # the last finished Auto-match, so a restart before it is reviewed loses nothing
+
+    def _lineup_grants(self, old, new):
+        """Config listener: a lineup made or gone (a save, a restore) leaves every user's grants, since its id is used
+        again and a new lineup must not be theirs."""
+        for lineup_id in {lu["id"] for lu in old.get("lineups") or []} ^ {lu["id"] for lu in new.get("lineups") or []}:
+            self.users.drop_lineup(lineup_id)
 
     @property
     def plex_account(self):
@@ -1417,13 +1427,16 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/auth/me", "h_auth_me", "open"),
         ("GET", r"/api/users", "h_users_list", "admin"),
         ("POST", r"/api/users", "h_users_add", "admin"),
-        ("PUT", r"/api/users/([^/]{1,600})", "h_users_password", "admin"),   # 64 characters, up to 9 bytes each encoded
+        ("PUT", r"/api/users/([^/]{1,600})", "h_users_update", "admin"),   # 64 characters, up to 9 bytes each encoded
         ("DELETE", r"/api/users/([^/]{1,600})", "h_users_delete", "admin"),
         ("PUT", r"/api/users/([^/]{1,600})/role", "h_users_role", "admin"),
         ("PUT", r"/api/users/([^/]{1,600})/pin", "h_users_pin", "viewer"),   # its own; an admin any
         ("DELETE", r"/api/users/([^/]{1,600})/pin", "h_users_pin_clear", "viewer"),
         ("POST", r"/api/users/([^/]{1,600})/app-password", "h_users_app_new", "admin"),
         ("DELETE", r"/api/users/([^/]{1,600})/app-password", "h_users_app_revoke", "admin"),
+        ("POST", r"/api/users/([^/]{1,600})/profiles", "h_users_profile_add", "admin"),
+        ("PUT", r"/api/users/([^/]{1,600})/profiles/([A-Za-z0-9_]+)", "h_users_profile_update", "admin"),
+        ("DELETE", r"/api/users/([^/]{1,600})/profiles/([A-Za-z0-9_]+)", "h_users_profile_delete", "admin"),
         ("GET", r"/api/devices", "h_devices_list", "viewer"),
         ("PUT", r"/api/devices/([A-Za-z0-9]+)", "h_devices_rename", "viewer"),
         ("DELETE", r"/api/devices/([A-Za-z0-9]+)", "h_devices_revoke", "viewer"),   # its own; an admin any
@@ -1435,6 +1448,9 @@ class Handler(BaseHTTPRequestHandler):
         ("PUT", r"/client/v1/me/password", "h_client_me_password", "viewer"),
         ("GET", r"/client/v1/profiles", "h_client_profiles", "viewer"),
         ("POST", r"/client/v1/profiles/select", "h_client_profiles_select", "viewer"),
+        ("POST", r"/client/v1/profiles", "h_client_profile_add", "viewer"),
+        ("PUT", r"/client/v1/profiles/([A-Za-z0-9_]+)", "h_client_profile_update", "viewer"),
+        ("DELETE", r"/client/v1/profiles/([A-Za-z0-9_]+)", "h_client_profile_delete", "viewer"),
         ("POST", r"/client/v1/link/start", "h_client_link_start", "open"),
         ("POST", r"/client/v1/link/poll", "h_client_link_poll", "open"),
         ("POST", r"/client/v1/link/approve", "h_client_link_approve", "viewer"),
@@ -1543,8 +1559,8 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/guide", "h_guide", "viewer"),
         ("GET", r"/api/guide/sources", "h_guide_sources", "viewer"),
         ("GET", r"/api/guide/plex", "h_guide_plex", "viewer"),
-        ("GET", r"/api/guide/zap2it", "h_guide_zap2it", "viewer"),
-        ("GET", r"/api/guide/zap2it/providers", "h_guide_zap2it_providers", "viewer"),
+        ("GET", r"/api/guide/zap2it", "h_guide_zap2it", "manager"),
+        ("GET", r"/api/guide/zap2it/providers", "h_guide_zap2it_providers", "manager"),
         ("GET", r"/api/guide/grid", "h_guide_grid", "viewer"),
         ("GET", r"/api/guide/airings", "h_guide_airings", "viewer"),
         ("GET", r"/api/guide/airing", "h_guide_airing", "viewer"),
@@ -1662,7 +1678,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _identify(self):
         """Who is asking: a device by its token, local (LAN, Tailscale, loopback on the main port; no header is
-        read) or a signed-in account. Sets self.user (None when not signed in), self.role (auth.ROLES), self.device
+        read) or a signed-in account. Sets self.user (the user's name, None when not signed in), self.account (its
+        Users.get record, None without one), self.profile (the open one), self.role (auth.ROLES), self.device
         (None without a token), self.via, self.trusted (at home, let in without a sign-in) and self.media_token (a
         valid t= of this address, or "")."""
         if self.server.tunnel:
@@ -1679,14 +1696,18 @@ class Handler(BaseHTTPRequestHandler):
         scheme, _, token = (self.headers.get("Authorization") or "").strip().partition(" ")
         if scheme.lower() == "bearer":   # before home's trust: a viewer's device is a viewer at home too
             device = self.app.devices.lookup(token.strip())
-            role = self.app.users.role(device["user"]) if device else None
-            if role is None:   # unknown, revoked or its account is gone: never a fall back to local or the cookie
+            account = self.app.users.get(device["user"]) if device else None
+            # Unknown, revoked, its profile deleted, or its user gone or blocked: never a fall back to local or the cookie.
+            if account is None or account["blocked"] or self._profile_gone(account, device["profile"]):
                 self.close_connection = True   # the body is left unread
                 raise ApiError(401, "this device is not signed in")
-            self.user, self.role, self.device = device["user"], self._device_role(role, device), device
+            self._set_account(account, device["profile"])
+            self.role, self.device = self._device_role(account, self.profile, device), device
             return
         if media:
-            self.user, self.role, self.device = media["user"], "viewer", media
+            device, account = media
+            self._set_account(account, device["profile"])
+            self.role, self.device = "viewer", device
             return
         if self.query.get("t") and self._recording_media():   # at home too: a player has to learn that it ended
             self.close_connection = True   # the body is left unread
@@ -1695,17 +1716,126 @@ class Handler(BaseHTTPRequestHandler):
             self.user, self.role, self.trusted = "local", "admin", True
             return
         user = self.app.sessions.user_for(self._cookie(authmod.COOKIE))
-        # A session whose account is gone (deleted while it signed in) is no session.
-        self.user = user if user and user in self.app.users.list() else None
-        self.role = self.app.users.role(self.user) if self.user else None
+        account = self.app.users.get(user) if user else None
+        # A session whose account is gone (deleted while it signed in) or blocked is no session.
+        if account and not account["blocked"] and not account["default"]:
+            self._set_account(account)
+            self.role = account["role"]
+
+    # -- what the request's user may list and play (app/access.py). A request without an account, at home, has no filter.
+
+    def _filtered(self):
+        return self.account is not None and not accessmod.unfiltered(self.account, self.profile)
+
+    def _shared(self, cfg):
+        """(config channel ids, ids of the lineups to list, ids of those with their game channels), or None for no
+        filter. A source-only slot or team channel is shared with nobody who is filtered."""
+        if not self._filtered():
+            return None
+        output = lazy("app.guide.output")
+        hidden = {str(c.get("id")) for c in cfg.get("channels") or [] if output.source_only(cfg, c)}
+        view = dict(cfg, channels=[c for c in cfg.get("channels") or [] if str(c.get("id")) not in hidden],
+                    lineups=[dict(lu, channels=[c for c in lu.get("channels") or [] if str(c) not in hidden])
+                             for lu in cfg.get("lineups") or []])
+        games = {lu.get("id") for lu in cfg.get("lineups") or []
+                 if accessmod.games_shared(self.account, self.profile, lu.get("id")) and output.games(cfg, lu)}
+        return (accessmod.channels(view, self.account, self.profile),
+                accessmod.lineup_ids(view, self.account, self.profile) | games, games)
+
+    def _allowed(self, cfg=None):
+        """The channel uids (pvr.channel_uid, as str) this request may list and play, or None for no filter."""
+        cfg = cfg or self.app.store.get()
+        shared = self._shared(cfg)
+        if shared is None:
+            return None
+        channels, _listed, games = shared
+        output, pvr = lazy("app.guide.output"), lazy("app.pvr")
+        return channels | {str(pvr.channel_uid(ch, output)) for lu in cfg.get("lineups") or [] if lu.get("id") in games
+                           for ch, _number, _name in output.games(cfg, lu)}
+
+    def _need_channel(self, channel_id):
+        """403 unless this request may play the channel with this uid (a config channel's id, a game channel's
+        reserved one). Only that channel is looked at: a player asks this for every segment."""
+        if not self._filtered():
+            return
+        cfg, output, uid = self.app.store.get(), lazy("app.guide.output"), int(channel_id)
+        if uid > lazy("app.pvr").GAME_UID_BASE:   # any game channel: its lineups decide, as output.games does
+            ok = any(accessmod.games_shared(self.account, self.profile, lu.get("id")) and output.carries_games(lu)
+                     and not output.lineup_direct_hls(cfg, lu.get("id")) for lu in cfg.get("lineups") or [])
+        else:
+            ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(uid)), None)
+            ok = ch is not None and accessmod.may_play(cfg, self.account, self.profile, uid) \
+                and not output.source_only(cfg, ch)
+        if not ok:
+            self.close_connection = True   # a body may be left unread
+            raise ApiError(403, "This channel is not shared with you.")
+
+    def _need_stream(self, uuid):
+        """_need_channel for a /stream/ address. An unknown uuid is left to the handler's own answer."""
+        if not self._filtered():
+            return
+        ch = next((c for c in self.app.store.get().get("channels") or [] if str(c.get("uuid")) == uuid), None)
+        game = re.fullmatch(r"game-([0-9]{1,9})", uuid)
+        if ch is not None:
+            self._need_channel(ch["id"])
+        elif game:
+            self._need_channel(lazy("app.pvr").GAME_UID_BASE + int(game.group(1)))
+
+    def _shared_config(self, cfg):
+        """cfg with only the channels this request may see and the lineups it may list, for a page that reads a
+        config; cfg itself without a filter."""
+        allowed = self._allowed(cfg)
+        if allowed is None:
+            return cfg
+        listed = self._shared(cfg)[1]
+        return dict(cfg, channels=[c for c in cfg.get("channels") or [] if str(c.get("id")) in allowed],
+                    lineups=[dict(lu, channels=[c for c in lu.get("channels") or [] if str(c) in allowed])
+                             for lu in cfg.get("lineups") or [] if lu.get("id") in listed])
+
+    def _guide_keep(self):
+        """None without a filter, else whether a Guide row is this request's. A provider's stream and a Channels DVR
+        channel are no channel of coax's, so they are a manager's only; a cut channel is nobody's."""
+        allowed = self._allowed()
+        if allowed is None:
+            return None
+        manager = authmod.role_at_least(self.role, "manager")
+        return lambda row: (manager or row.kind == "coax") and (row.channel_id is None or str(row.channel_id) in allowed)
+
+    def _need_row(self, key):
+        """403 for a Guide row that is not this request's. An unknown row is left to the handler's own answer."""
+        keep = self._guide_keep()
+        row = keep and self.app.browser.row(key)
+        if row is not None and keep and not keep(row):
+            raise ApiError(403, "This channel is not shared with you.")
+
+    def _need_guide_stream(self):
+        """_need_row for the Add dialog's stream. A manager's tools name channels anyway."""
+        if not authmod.role_at_least(self.role, "manager"):
+            self._need_row("s:%s/%s" % (self.query.get("provider"), self.query.get("stream_id")))
+
+    def _set_account(self, account, profile_id=None):
+        """The request is this user's, on this profile (the owner one for None)."""
+        self.account, self.user = account, account["name"]
+        # From the record _profile_gone just checked: read again, one deleted meanwhile would answer as the main one.
+        self.profile = next(p for p in account["profiles"]
+                            if (p["owner"] if profile_id is None else p["id"] == profile_id))
+
+    @staticmethod
+    def _profile_gone(account, pid):
+        """True for a profile since deleted. The owner one in its place could give more, so such a device is signed out.
+        None: a device from before profiles, on the owner one."""
+        return pid is not None and all(p["id"] != pid for p in account["profiles"])
 
     def _pin_lifted(self, device):
         """True while the device's profile was opened with the PIN it has now."""
-        return bool(device["pin"]) and device["pin"] == self.app.users.pin_mark(device["user"])
+        if not device["pin"]:
+            return False
+        profile = self.app.users.profile(device["user"], device.get("profile"))
+        return bool(profile) and device["pin"] == self.app.users.pin_mark(device["user"], profile["id"])
 
-    def _device_role(self, role, device):
-        """What the device may do on its account, which has this role."""
-        return authmod.lower_role(role, (device.get("top") or "admin") if self._pin_lifted(device) else device["cap"])
+    def _device_role(self, account, profile, device):
+        """What the device may do for this user on this profile."""
+        return accessmod.role(account, profile, device["cap"], self._pin_lifted(device), device.get("top"))
 
     def _recording_media(self):
         """The id of the recording whose track or file this address is, or None."""
@@ -1714,8 +1844,8 @@ class Handler(BaseHTTPRequestHandler):
         return at.group(1) if at else None
 
     def _media_device(self):
-        """The device whose t= this stream or recording address carries, or None. One that is not valid counts as none, so
-        at home the stream plays on as for any machine."""
+        """(device, its user) of the t= this stream or recording address carries, or None. One that is not valid counts as
+        none, so at home the stream plays on as for any machine. A valid one whose user is gone or blocked is refused."""
         path = urllib.parse.urlsplit(self.path).path
         at, mpd = re.fullmatch(MEDIA_PATH, path), re.fullmatch(DRM_MPD, path) or re.fullmatch(DRM_WARP, path)
         media = at.group(1) if at else "drm/" + mpd.group(1) if mpd else self._recording_media()
@@ -1724,11 +1854,16 @@ class Handler(BaseHTTPRequestHandler):
             return None
         found = clientapi.media_device(self.app.identity["key"], token, media, "" if at or mpd else clientapi.RECORDING)
         device = found and next((d for d in self.app.devices.list() if d["id"] == found[0]), None)
-        if not device or not authmod.role_at_least(self.app.users.role(device["user"]), "viewer") \
-                or not self.app.media_uses.allow(token, found[1]):
+        if not device or not self.app.media_uses.allow(token, found[1]):
             return None
+        account = self.app.users.get(device["user"])
+        if account and self._profile_gone(account, device["profile"]):
+            return None   # as a revoked device's
+        if not account or account["blocked"] or not authmod.role_at_least(account["role"], "viewer"):
+            self.close_connection = True
+            raise ApiError(403, "This channel is not shared with you.")
         self.media_token = token
-        return device
+        return device, account
 
     def _home_signs_in(self):
         """True when this request needs a sign-in on the home network too (Settings > Access)."""
@@ -1840,13 +1975,16 @@ class Handler(BaseHTTPRequestHandler):
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
         is_api = path.startswith(("/api/", "/client/"))
         self.user, self.role, self.device, self.via, self.status_sent, routed = None, None, None, "local", None, False
-        self.trusted, self.media_token = False, ""
+        self.trusted, self.media_token, self.account, self.profile = False, "", None, None
         try:
             self.connection.settimeout(REQUEST_TIMEOUT)   # streaming handlers raise it via _stream_socket()
         except OSError:
             pass
         try:
             self._identify()
+            stream = re.fullmatch(MEDIA_PATH, path)
+            if stream:   # every signed-in play, by token, cookie or t=; without an account nothing is held back
+                self._need_stream(stream.group(1))
             # The prefix is checked on the path as the file server will read it, so "/brand/../x" is not open.
             is_open = path in OPEN_PATHS or (path.startswith(OPEN_PREFIXES) and posixpath.normpath(
                 urllib.parse.unquote(path)).startswith(OPEN_PREFIXES))
@@ -2119,7 +2257,7 @@ class Handler(BaseHTTPRequestHandler):
     def _need_accounts(self):
         self._need_accounts_file()
         if self.app.users.empty():
-            raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
+            raise ApiError(403, "No accounts yet. Add one on the Users page from your home network.")
 
     def _need_accounts_file(self):
         if self.app.users.empty() and not self.app.users.none_made():
@@ -2139,7 +2277,8 @@ class Handler(BaseHTTPRequestHandler):
         return name, made
 
     def h_auth_login(self):
-        name, token = self._login(self._login_body(), self.app.sessions.create)
+        name, token = self._login(self._login_body(),
+                                  lambda name: self.app.sessions.create(self.app.users.id_of(name)))
         cookie = self._session_cookie(token)
         body = json.dumps({"user": name}).encode("utf-8")
         self._send_bytes(200, body, "application/json; charset=utf-8", {"Cache-Control": "no-store", "Set-Cookie": cookie})
@@ -2163,7 +2302,12 @@ class Handler(BaseHTTPRequestHandler):
                          {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
 
     def h_users_list(self):
-        return {"users": self.app.users.list(), "apps": self.app.users.apps(), "accounts": self.app.users.detail()}
+        used = {}
+        for device in self.app.devices.list():
+            used.setdefault(device["user"].casefold(), []).append(device["used"])
+        accounts = [dict(u, devices=len(used.get(u["id"].casefold(), ())), used=max(used.get(u["id"].casefold(), [0])))
+                    for u in self.app.users.detail()]
+        return {"users": self.app.users.list(), "apps": self.app.users.apps(), "accounts": accounts}
 
     def h_users_app_new(self, name):
         """A new app password for IPTV apps away from home, shown this once."""
@@ -2189,39 +2333,75 @@ class Handler(BaseHTTPRequestHandler):
         self._users_call(self.app.users.add, body.get("name"), body.get("password"), body.get("role", "admin"))
         return {"users": self.app.users.list()}
 
-    def _sign_out(self, name, session=None, device=None):
-        """End the account's sessions, devices and the links it approved, but for the session token and device id given."""
-        self.app.sessions.end_user(name, session)
-        self.app.devices.end_user(name, device)   # before the links: from here on nothing of the account can approve one
-        self.app.links.end_user(name)
-        self.app.devices.end_user(name, device)   # again: a link collected meanwhile is one of them
+    def _sign_out(self, key, session=None, device=None):
+        """End the account's (name or id) sessions, devices and the links it approved, but for the session token and
+        device id given."""
+        uid = self.app.users.id_of(key) or key   # no such user: what is left under this very key
+        self.app.sessions.end_user(uid, session)
+        self.app.devices.end_user(uid, device)   # before the links: from here on nothing of the account can approve one
+        self.app.links.end_user(uid)
+        self.app.devices.end_user(uid, device)   # again: a link collected meanwhile is one of them
 
-    def h_users_password(self, name):
-        name = urllib.parse.unquote(name)
-        self._sign_out(self._users_call(self.app.users.set_password, name, self._body_object().get("password")))
-        return {"users": self.app.users.list()}
+    def _account_of(self, key):
+        """The user with this id or name (already unquoted), else 404."""
+        account = self.app.users.get(key)
+        if not account:
+            raise not_found("There is no account named %s." % key)
+        return account
+
+    def h_users_update(self, key):
+        body = self._body_object()   # before the 404: the body is read whatever the answer
+        account = self._account_of(urllib.parse.unquote(key))
+        uid = account["id"]
+        fields = {k: body[k] for k in ("name", "role", "grants", "blocked", "password") if k in body}
+        grants = fields.get("grants")
+        if isinstance(grants, dict) and isinstance(grants.get("lineups"), list):
+            # A lineup since deleted is dropped, not a reason to refuse the save; its id would go to the next one.
+            known = {lu["id"] for lu in self.app.store.get()["lineups"]}
+            fields["grants"] = dict(grants, lineups=[i for i in grants["lineups"] if not isinstance(i, str) or i in known])
+        self._users_call(lambda: self.app.users.update(uid, **fields))
+        # Home devices are the default user's: a new role already holds on their next request, and signing them out
+        # would leave every one at home to be set up again. Nothing else here can be done to the default user.
+        if ("role" in fields or "password" in fields or fields.get("blocked")) and not account["default"]:
+            self._sign_out(uid)
+        return self.h_users_list()
+
+    def h_users_profile_add(self, key):
+        name = self._profile_fields().get("name")
+        uid = self._account_of(urllib.parse.unquote(key))["id"]
+        return self._profile_answer(uid, self._users_call(self.app.users.add_profile, uid, name))
+
+    def h_users_profile_update(self, key, pid):
+        fields = self._profile_fields()
+        return self._update_profile(self._account_of(urllib.parse.unquote(key)), pid, fields)
+
+    def h_users_profile_delete(self, key, pid):
+        return self._delete_profile(self._account_of(urllib.parse.unquote(key)), pid)
 
     def h_users_role(self, name):
         name = urllib.parse.unquote(name)
-        self._sign_out(self._users_call(self.app.users.set_role, name, self._body_object().get("role")))
+        stored = self._users_call(self.app.users.set_role, name, self._body_object().get("role"))
+        if not self.app.users.get(stored)["default"]:   # as in h_users_update
+            self._sign_out(stored)
         return self.h_users_list()
 
     def _need_full_account(self):
         """A device below its account's role (a TV linked as a viewer) changes nothing of the account, nor does one that
-        only switched to it: that takes a sign-in or link by the account, or its PIN. An admin's changes any account."""
+        only switched to it: that takes a sign-in or link by the account, or its PIN. Nor does one on another profile
+        than the main one. An admin's changes any account."""
         if not self._full_account():
             self.close_connection = True   # the body is left unread
             raise ApiError(403, "this device cannot do this")
 
     def _full_account(self):
-        return not self.device or bool(self.role == self.app.users.role(self.user) and (
-            self.is_admin or self.device["linked_by"].casefold() == self.user.casefold()
+        return not self.device or bool(self.profile["owner"] and self.role == self.account["role"] and (
+            self.is_admin or self.app.users.id_of(self.device["linked_by"]) == self.account["id"]
             or self._pin_lifted(self.device)))
 
     def _own_account(self, name):
         self._need_full_account()
         name = urllib.parse.unquote(name)
-        if not self.is_admin and name.strip().casefold() != self.user.casefold():
+        if not self.is_admin and self.app.users.id_of(name) != self.account["id"]:
             self.close_connection = True   # the body is left unread
             raise ApiError(403, "your account cannot do this")
         return name
@@ -2241,16 +2421,35 @@ class Handler(BaseHTTPRequestHandler):
             # Deleting the last account would leave the tunnel on with nobody able to sign in remotely.
             raise bad_request("this is the only account and remote access (the tunnel) is on: "
                               "turn the tunnel off first, or add another account")
-        self._sign_out(self._users_call(self.app.users.delete, name))
+        uid = self.app.users.id_of(name)   # while there still is one
+        deleted = self._users_call(self.app.users.delete, name)
+        self._sign_out(uid or deleted)
         return {"users": self.app.users.list()}
 
     def h_devices_list(self):
-        return {"devices": self.app.devices.list(None if self.is_admin else self.user)}
+        """Every device for an admin, else the caller's. ?user= asks for one user's, with each profile's name."""
+        if "user" not in self.query:
+            return self._my_devices()
+        key = self.query["user"]
+        if not self.is_admin and self.app.users.id_of(key) != self.account["id"]:   # also for no such user
+            raise ApiError(403, "your account cannot do this")
+        account = self._account_of(key)
+        names = {p["id"]: p["name"] for p in account["profiles"]}
+        main = next(p["name"] for p in account["profiles"] if p["owner"])
+        return {"devices": [dict(d, profile=names.get(d["profile"], main))
+                            for d in self._devices(account["id"])["devices"]]}
+
+    def _my_devices(self):
+        return self._devices(None if self.is_admin else self.account["id"])
+
+    def _devices(self, uid):
+        names = {u["id"]: u["name"] for u in self.app.users.detail()}
+        return {"devices": [dict(d, user=names.get(d["user"], d["user"])) for d in self.app.devices.list(uid)]}
 
     def _own_device(self, device_id):
         """The device when the caller may change it: its own, or any for an admin."""
         self._need_full_account()
-        device = next((d for d in self.h_devices_list()["devices"] if d["id"] == device_id), None)
+        device = next((d for d in self._my_devices()["devices"] if d["id"] == device_id), None)
         if not device:
             raise not_found("no such device")
         return device
@@ -2261,13 +2460,13 @@ class Handler(BaseHTTPRequestHandler):
             self.app.devices.rename(device_id, self._body_object().get("name"))
         except ValueError as exc:
             raise bad_request(str(exc))
-        return self.h_devices_list()
+        return self._my_devices()
 
     def h_devices_revoke(self, device_id):
         device = self._own_device(device_id)
         if self.app.devices.revoke(device_id):
             self._audit("device_revoked", name=device["name"], kind=device["kind"])
-        return self.h_devices_list()
+        return self._my_devices()
 
     # -- the client API (app/clientapi.py)
     def h_client_server(self):
@@ -2287,7 +2486,9 @@ class Handler(BaseHTTPRequestHandler):
             if not authmod.role_at_least(role, "viewer"):
                 raise ApiError(403, "your account cannot do this")
             # Its cap is its account's role now, so only a PIN takes it above who signed it in.
-            return (role,) + self.app.devices.create(name, device_name, kind, role)
+            uid = self.app.users.id_of(name)
+            return (role,) + self.app.devices.create(uid, device_name, kind, role,
+                                                     profile=self.app.users.profile(uid, None)["id"])
         name, (role, device_id, token) = self._login(body, create, via_client=True)
         self._audit("device_added", name=device_name, kind=kind)
         return {"token": token, "device_id": device_id, "user": name, "role": role}
@@ -2302,8 +2503,10 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_me(self):
         device = self.device and {k: self.device[k] for k in ("id", "name", "kind")}
         body = {"user": self.user, "role": self.role, "device": device, "home": self.via == "local"}
+        if self.profile:
+            body.update(user_id=self.account["id"], profile=self.profile["name"], profile_id=self.profile["id"])
         if not self.trusted and self._full_account():   # its presence tells an app it may show the profile
-            body["email"] = self.app.users.email(self.user)
+            body["email"] = self.app.users.email(self.account["id"])
         return body
 
     def _need_profile(self):
@@ -2316,7 +2519,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_me_update(self):
         self._need_profile()
         email = self._body_object(limit=64 * 1024).get("email")
-        return {"email": self._users_call(self.app.users.set_email, self.user, email)}
+        return {"email": self._users_call(self.app.users.set_email, self.account["id"], email)}
 
     def h_client_me_password(self):
         self._need_profile()
@@ -2325,10 +2528,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self.app.fails.attempt(ip):   # a stolen token must not be a way to guess the password
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
         def sign_out_others():
-            self._sign_out(self.user, session=None if self.device else self._cookie(authmod.COOKIE),
+            self._sign_out(self.account["id"], session=None if self.device else self._cookie(authmod.COOKIE),
                            device=self.device and self.device["id"])
         try:
-            name = self.app.users.change_password(self.user, body.get("current"), body.get("password"), sign_out_others)
+            name = self.app.users.change_password(self.account["id"], body.get("current"), body.get("password"),
+                                                  sign_out_others)
         except ValueError as exc:   # the new one is refused before the current one is looked at
             self.app.fails.refund(ip)
             raise bad_request(str(exc))
@@ -2346,78 +2550,146 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True   # the body is left unread
             raise ApiError(401, "sign in first")
 
+    def _caller(self):
+        """The user whose profiles these are: the device's or browser's, at home without a sign-in the default user."""
+        if self.account:
+            return self.account
+        self._need_accounts_file()
+        return self.app.users.default()
+
+    @staticmethod
+    def _profile_item(account, profile):
+        """A profile as /client/v1 lists it, with the role it gives."""
+        return {"id": profile["id"], "name": profile["name"], "role": profile["role"] or account["role"],
+                "pin": profile["pin"], "owner": profile["owner"]}
+
+    def _find_profile(self, account, pid, name=None):
+        """The user's profile with this id, else (no id given) with this name, else 404."""
+        if pid is None:
+            name = name.strip().casefold() if isinstance(name, str) else None
+            found = next((p for p in account["profiles"] if p["name"].casefold() == name), None)
+        else:
+            found = next((p for p in account["profiles"] if p["id"] == pid), None)
+        if not found:
+            raise not_found("no such profile")
+        return found
+
     def h_client_profiles(self):
         self._need_device_or_home()
-        return [{k: u[k] for k in ("name", "role", "pin")} for u in self.app.users.detail()
-                if authmod.role_at_least(u["role"], "viewer")]
+        account = self._caller()
+        return [self._profile_item(account, p) for p in account["profiles"]]
 
-    def _check_pin(self, name, pin):
-        """403 unless pin is the profile's. A wrong one counts for the address, and from a device also for the account that
-        signed it in and for the profile: a new device, another address or account gives no new tries, and neither does a
-        right PIN in between."""
+    def _check_pin(self, account, pin, profile):
+        """403 unless pin is the PIN of this profile (an id). A wrong one counts for the address, and from a device also
+        for the account that signed it in and for the profile: a new device, another address or account gives no new
+        tries, and neither does a right PIN in between."""
         if pin is None:
             raise ApiError(403, "This profile needs its PIN.")
         fails, held = self.app.pin_fails, []
         keys = [self.client_address[0]]
-        if self.device:
-            keys += ["account " + self.device["linked_by"].casefold(), "profile " + name.casefold()]
+        if self.device:   # a record from before ids has no profile id: its user's id stands for it
+            keys += ["account " + self.device["linked_by"].casefold(), "profile %s" % (profile or account["id"])]
         for key in keys:
             if not fails.reserve(key):
                 for other in held:
                     fails.refund(other)
                 raise ApiError(429, "Too many wrong PINs. Try again in 15 minutes.")
             held.append(key)
-        if not self.app.users.check_pin(name, pin):
-            self._audit("login_failed", name=name, pin=True, via_client=True)
+        if not self.app.users.check_pin(account["id"], pin, profile):
+            self._audit("login_failed", name=account["name"], pin=True, via_client=True)
             raise ApiError(403, "Wrong PIN.")
         for key in held:
             fails.refund(key)
 
-    def _profile(self, name):
-        """The account called name, when it can have a device."""
-        name = self.app.users.find_name(name)
-        profile = next((u for u in self.app.users.detail() if u["name"] == name), None)
-        if not profile:
-            raise not_found("no such profile")
-        if not authmod.role_at_least(profile["role"], "viewer"):
-            raise ApiError(403, "your account cannot do this")
-        return profile
-
     def _home_cap(self):
-        """The cap of a device made at home without a sign-in (Settings > Access)."""
-        return "admin" if self.app.store.get()["access"]["home_device_admin"] else "viewer"
+        """The cap of a device made at home without a sign-in: the default user's role."""
+        return self.app.users.default()["role"]
 
     def h_client_profiles_select(self):
-        """Switch this device to another profile, or at home give a device without a token its first one. Refusals
-        are 403: a 401 would tell the app that its token is gone."""
+        """Switch this device to another profile of its user, or at home give a device without a token its first one, on
+        the default user. Refusals are 403: a 401 would tell the app that its token is gone."""
         self._need_device_or_home()
         body = self._body_object(limit=64 * 1024)
         users, devices, device = self.app.users, self.app.devices, self.device
-        profile = self._profile(body.get("name"))
-        name, role = profile["name"], profile["role"]
+        account = self._caller()
+        opened = self._find_profile(account, body.get("id"), body.get("name"))
+        uid, gives = account["id"], opened["role"] or account["role"]
+        if not authmod.role_at_least(gives, "viewer"):
+            raise ApiError(403, "your account cannot do this")
         if not device:
             kind = body.get("kind", "home")
             try:
                 device_name = devices.check(body.get("device_name") or "Home device", kind)
             except ValueError as exc:
                 raise bad_request(str(exc))
-        pin = users.pin_mark(name)   # before the check: a PIN changed meanwhile lifts nothing
+        pin = users.pin_mark(uid, opened["id"])   # before the check: a PIN changed meanwhile lifts nothing
         if pin:
-            self._check_pin(name, body.get("pin"))
-        elif device and not authmod.role_at_least(device["cap"], role) and name != device["linked_by"]:
+            self._check_pin(account, body.get("pin"), opened["id"])
+        elif device and not authmod.role_at_least(device["cap"], gives) \
+                and uid != users.id_of(device["linked_by"]):   # a stored device that another's sign-in switched here
             raise ApiError(403, "This device cannot switch to that profile.")
         out = {}
         if device:
-            devices.set_user(device["id"], name, pin)
+            devices.set_profile(device["id"], opened["id"], pin)
             device_id, cap = device["id"], device["cap"]
         else:
             cap = self._home_cap()
-            device_id, out["token"] = devices.create(name, device_name, kind, cap, pin=pin)
-            self._audit("device_added", name=device_name, kind=kind, profile=name)
-        if users.role(name) != profile["role"]:   # deleted or another role meanwhile, which ended its devices before this
+            device_id, out["token"] = devices.create(uid, device_name, kind, cap, pin=pin, profile=opened["id"])
+            self._audit("device_added", name=device_name, kind=kind, profile=opened["name"])
+        current = users.get(uid)
+        # Deleted or another role meanwhile, which ended its devices before this one was here.
+        if not current or users.role(uid) != account["role"]:
             devices.revoke(device_id)
-            raise ApiError(403, "This profile was just changed. Sign in again.")
-        return dict(out, device_id=device_id, user=name, role=self._device_role(role, {"user": name, "cap": cap, "pin": pin}))
+            raise ApiError(403, "This account was just changed. Sign in again.")
+        if current["blocked"]:   # the device stays: a block can be lifted
+            raise ApiError(403, "This account is blocked.")
+        opened_by = {"user": uid, "cap": cap, "pin": pin, "profile": opened["id"]}
+        return dict(out, device_id=device_id, user=account["name"], role=self._device_role(account, opened, opened_by),
+                    profile=opened["name"], profile_id=opened["id"])
+
+    def _need_owner_profile(self):
+        """Profiles are changed from the main profile, by a request that may change the account."""
+        if not (self.profile and self.profile["owner"] and self._full_account()):
+            self.close_connection = True   # the body is left unread
+            raise ApiError(403, "Only this account's main profile can change profiles.")
+
+    def _profile_fields(self):
+        body = self._body_object(limit=64 * 1024)
+        return {k: body[k] for k in ("name", "pin", "role", "cut", "cut_add", "cut_remove") if k in body}
+
+    def _profile_answer(self, uid, pid):
+        account = self.app.users.get(uid)
+        return self._profile_item(account, self._find_profile(account, pid))
+
+    def _update_profile(self, account, pid, fields):
+        self._find_profile(account, pid)
+        self._users_call(lambda: self.app.users.set_profile(account["id"], pid, **fields))
+        return self._profile_answer(account["id"], pid)
+
+    def _delete_profile(self, account, pid):
+        self._find_profile(account, pid)
+        uid = account["id"]
+        self._users_call(self.app.users.delete_profile, uid, pid)
+        for device in self.app.devices.list(uid):
+            if device["profile"] == pid:   # the main profile could give them more than they had
+                self.app.devices.revoke(device["id"])
+                self._audit("device_revoked", name=device["name"], kind=device["kind"])
+        return {}
+
+    def h_client_profile_add(self):
+        self._need_owner_profile()
+        name = self._profile_fields().get("name")
+        uid = self.account["id"]
+        return self._profile_answer(uid, self._users_call(self.app.users.add_profile, uid, name))
+
+    def h_client_profile_update(self, pid):
+        self._need_owner_profile()
+        fields = self._profile_fields()   # before the 404: the body is read whatever the answer
+        return self._update_profile(self.account, pid, fields)
+
+    def h_client_profile_delete(self, pid):
+        self._need_owner_profile()
+        return self._delete_profile(self.account, pid)
 
     def h_client_link_start(self):
         if not self.app.link_starts.attempt(self.client_address[0]):   # before the body, like _login_body
@@ -2436,20 +2708,39 @@ class Handler(BaseHTTPRequestHandler):
         return link
 
     def h_client_link_poll(self):
-        def create(user, name, kind, cap, linked_by, pin, top):
-            role = self.app.users.role(user)
-            if not authmod.role_at_least(role, "viewer"):
+        def create(user, name, kind, cap, linked_by, pin, top, profile):
+            account = self.app.users.get(user)
+            if not account or account["blocked"] or self._profile_gone(account, profile) \
+                    or not authmod.role_at_least(self.app.users.role(user), "viewer"):
                 return "expired"
-            device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top)
-            self.user = user
+            opened = self.app.users.profile(user, profile)
+            if not opened or profile is not None and opened["id"] != profile:
+                return "expired"   # deleted since the check: never the main one in its place
+            device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top, profile=opened["id"])
+            self.user = account["name"]
             self._audit("device_added", name=name, kind=kind)
-            return {"token": token, "device_id": device_id, "user": user,
-                    "role": self._device_role(role, {"user": user, "cap": cap, "pin": pin, "top": top})}
+            made = {"user": user, "cap": cap, "pin": pin, "top": top, "profile": opened["id"]}
+            return {"token": token, "device_id": device_id, "user": account["name"],
+                    "role": self._device_role(account, opened, made)}
         answer = self.app.links.poll(self._body_object(limit=4096).get("device_code"), create)
         return {"status": answer} if isinstance(answer, str) else answer
 
     def h_client_lineups(self):
-        return lazy("app.pvr").lineups(self.app.store.get())
+        cfg = self.app.store.get()
+        rows, shared = lazy("app.pvr").lineups(cfg), self._shared(cfg)
+        return rows if shared is None else [row for row in rows if row["id"] in shared[1]]
+
+    def _client_lineup(self, cfg, lineup_id):
+        """(the lineup, what keeps a row by its channel uid). One that is not shared is as unknown as a missing one."""
+        lineup = find_lineup(cfg, lineup_id)
+        shared = self._shared(cfg)
+        if shared is None:
+            return lineup, lambda uid: True
+        channels, listed, games = shared
+        if lineup_id not in listed:
+            raise not_found("unknown lineup %s" % lineup_id)
+        base = lazy("app.pvr").GAME_UID_BASE
+        return lineup, lambda uid: lineup_id in games if uid > base else str(uid) in channels
 
     def _catalog_stream(self, provider_id, stream_id):
         """One catalog stream for app.pvr, from the on-disk catalogs (via CatalogCache): no catalog or a broken one
@@ -2463,7 +2754,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_channels(self, lineup_id):
         cfg = self.app.store.get()
-        lineup = find_lineup(cfg, lineup_id)   # 404 before the 409 of a missing address
+        lineup, keep = self._client_lineup(cfg, lineup_id)   # 404 before the 409 of a missing address
         base = self._xc_base()
         if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
             cfg = self.app.with_provider_numbers(cfg)
@@ -2472,13 +2763,14 @@ class Handler(BaseHTTPRequestHandler):
         served = hub.channel_hls_direct if hub and any(lu.get("direct_hls") for lu in cfg["lineups"]) else None
         if self.app.limit_of(*self._viewer()):
             served = None      # only MPEG-TS can be held to a limit: an app that knows nothing of limits gets it too
-        return self._named(lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
-                                                    output=lazy("app.guide.output"), hls_served=served,
-                                                    warp=self._warp() is not None, warp_first=self._abroad()))
+        rows = lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
+                                        output=lazy("app.guide.output"), hls_served=served,
+                                        warp=self._warp() is not None, warp_first=self._abroad())
+        return self._named([row for row in rows if keep(row["uid"])])
 
     def h_client_epg(self, lineup_id):
         cfg = self.app.store.get()
-        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        lineup, keep = self._client_lineup(cfg, lineup_id)   # 404 for unknown lineup
         now = int(time.time())
         start = parse_int(self.query.get("start"), "start", default=now - 3 * 3600)
         end = parse_int(self.query.get("end"), "end", default=start + 3 * 86400)
@@ -2495,8 +2787,9 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("unknown lineup %s" % lineup_id)
         if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
             cfg = self.app.with_provider_numbers(cfg)
-        return lazy("app.pvr").epg(cfg, lineup_id, programmes or {}, only_uid=only_uid,
+        rows = lazy("app.pvr").epg(cfg, lineup_id, programmes or {}, only_uid=only_uid,
                                    output=lazy("app.guide.output"), start=start, end=end)
+        return [row for row in rows if keep(row["channel_uid"])]
 
     def h_client_media_token(self, uid):
         """A t= for the channel's own addresses, HLS or MPEG-TS. No line is tuned."""
@@ -2505,6 +2798,7 @@ class Handler(BaseHTTPRequestHandler):
         found = lazy("app.pvr").listed_channel(self.app.store.get(), int(uid), lazy("app.guide.output"))
         if found is None:
             raise not_found("unknown channel %s" % uid)
+        self._need_channel(uid)
         return {"t": clientapi.mint(self.app.identity["key"], self.device["id"], str(found[0]["uuid"])),
                 "expires_in": clientapi.MEDIA_FOR}
 
@@ -2520,6 +2814,7 @@ class Handler(BaseHTTPRequestHandler):
         found = pvr.listed_channel(cfg, int(uid), lazy("app.guide.output"))
         if found is None:
             raise not_found("unknown channel %s" % uid)
+        self._need_channel(uid)
         sources = [row for row in pvr.drm_sources(cfg, found[0]) if row[2] == system]
         play = (self.user, self.device["id"] if self.device else self.client_address[0], int(uid), system)
         if starts and sources:
@@ -2766,8 +3061,13 @@ class Handler(BaseHTTPRequestHandler):
 
     @property
     def _recorder_user(self):
-        """Whose recordings are this caller's own. "" at home without a sign-in: an account can be called "local"."""
-        return "" if self.trusted else self.user
+        """The id of the user whose recordings are this caller's own: the default user's at home without a sign-in."""
+        if not self.trusted:
+            return self.account["id"]
+        try:
+            return self.app.users.default()["id"]
+        except ValueError as exc:   # users.json cannot be read
+            raise ApiError(503, str(exc))
 
     def _recording(self, rec):
         """One recording as this caller sees it."""
@@ -2776,21 +3076,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def _any_recording(self, rec_id):
         rec = self._recordings_call("read recording " + rec_id, self.app.recorders.store.get, rec_id)
-        if rec is None:
+        if rec is None or self._cut_from_profile(rec):
             raise not_found("no such recording")
         return rec
+
+    def _cut_from_profile(self, rec):
+        """True when the open profile has the recording's channel cut. A cut on the user does not hide their recordings."""
+        cut = (self.profile or {}).get("cut") or []
+        return str((rec.get("channel") or {}).get("uid")) in cut
 
     def _own_recording(self, rec_id):
         """The recording when the caller may play and change it: their own, or any for an admin."""
         rec = self._any_recording(rec_id)
-        if rec["owner"] != self._recorder_user and not self.is_admin:
+        if rec.get("owner") != self._recorder_user and not self.is_admin:
             raise ApiError(403, "this is another user's recording")
         return rec
 
     def h_client_recordings(self):
         found = self._recordings_call("list the recordings", self.app.recorders.store.all)
+        mine = None if self.is_admin else self._recorder_user
         return {"recordings": [self._recording(rec) for rec in found
-                               if self.is_admin or rec["owner"] == self._recorder_user]}
+                               if (self.is_admin or rec.get("owner") == mine) and not self._cut_from_profile(rec)]}
 
     def h_client_recordings_start(self):
         body = self._body_object(limit=4096)
@@ -2803,6 +3109,7 @@ class Handler(BaseHTTPRequestHandler):
         found = pvr.listed_channel(cfg, uid, lazy("app.guide.output"))
         if found is None:
             raise not_found("unknown channel %s" % uid)
+        self._need_channel(uid)
         channel, name = found
         rows = pvr.drm_sources(cfg, channel)
         if not rows or rows[0][0]:   # the main stream only, or the next the relay plays while its source is full
@@ -2844,6 +3151,9 @@ class Handler(BaseHTTPRequestHandler):
         """The recording a track or file is asked of. A t= was made for it (_media_device) by a caller who may play it;
         without one the caller has to be one."""
         if self.media_token:
+            # The address outlives a ceiling set since it was made (self.role is "viewer" for any media address).
+            if not authmod.role_at_least(self.profile["role"] or self.account["role"], "recorder"):
+                raise ApiError(403, "your account cannot do this")
             return self._any_recording(rec_id)
         self._check_role("a recording's track or file", "recorder")
         return self._own_recording(rec_id)
@@ -2945,28 +3255,29 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("cannot note the license of recording %s: %s", rec_id, type(exc).__name__)
 
     def h_client_link_approve(self):
-        """Link the device that shows user_code to the caller's account. A browser at home has no account (it is
-        "local"), so it names one, under the rules of a profile pick."""
+        """Link the device that shows user_code to the caller's account and open profile. At home without a sign-in that
+        is the default user, whatever the body names (a TV on a named user takes a sign-in as them), and a PIN on its
+        main profile has to be sent."""
         body = self._body_object(limit=4096)
-        user, own, cap, pin, linked_by = self.user, self.role, "admin", None, None
+        pin, linked_by, profile = None, None, None
         if self.trusted:
-            if not body.get("name"):
-                raise bad_request("Choose the account this device is for.")
-            profile = self._profile(body["name"])
-            user, own, cap = profile["name"], profile["role"], self._home_cap()
-            pin = self.app.users.pin_mark(user)   # before the check, as in a profile pick
-            if not pin:
-                own = authmod.lower_role(own, cap)
-        elif self.device:   # the TV ends as its approver does: with whoever linked that
-            cap, linked_by = self.device["cap"], self.device["linked_by"]
-            pin = self.device["pin"] if self._pin_lifted(self.device) else None
+            account = self._caller()
+            user, account_name, own, cap = account["id"], account["name"], account["role"], self._home_cap()
+        else:
+            user, account_name, own, cap = self.account["id"], self.user, self.role, "admin"
+            profile = self.profile["id"]
+            if self.device:   # the TV ends as its approver does: with whoever linked that
+                cap, linked_by = self.device["cap"], self.device["linked_by"]
+                pin = self.device["pin"] if self._pin_lifted(self.device) else None
         role = own if body.get("role") is None else body["role"]
         if role not in authmod.ROLES:
             raise bad_request("A role is one of %s." % ", ".join(authmod.ROLES))
         if not authmod.role_at_least(own, role):
             raise ApiError(403, "This device can be at most a %s." % own)
-        if self.trusted and pin:
-            self._check_pin(user, body.get("pin"))
+        if self.trusted:
+            main = next(p for p in account["profiles"] if p["owner"])
+            if main["pin"]:
+                self._check_pin(account, body.get("pin"), main["id"])
         fails, address = self.app.fails, self.client_address[0]
         if not fails.reserve(address):
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
@@ -2974,17 +3285,17 @@ class Handler(BaseHTTPRequestHandler):
         def still():
             if self.device:
                 return any(d["id"] == self.device["id"] for d in self.app.devices.list())
-            return self.trusted or self.app.sessions.user_for(self._cookie(authmod.COOKIE)) == user
+            return self.trusted or self.app.users.id_of(self.app.sessions.user_for(self._cookie(authmod.COOKIE))) == user
         cap = authmod.lower_role(role, cap)
         if cap == role:
             pin = None   # else it is above the cap, and only while the PIN holds
-        device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role)
+        device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role, profile)
         if not device:
             self._audit("link_failed")
             raise ApiError(403, "That code is wrong or has expired.")
         fails.refund(address)   # not clear(): linking a device of one's own must give no new password tries
-        self._audit("link_approved", name=device[0], kind=device[1], role=role, account=user)
-        return {"device_name": device[0], "kind": device[1], "user": user, "role": role}
+        self._audit("link_approved", name=device[0], kind=device[1], role=role, account=account_name)
+        return {"device_name": device[0], "kind": device[1], "user": account_name, "role": role}
 
     def h_audit(self):
         try:
@@ -3132,9 +3443,19 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
 
+    def _shared_tvg_ids(self, cfg, lineup_id):
+        """The tvg-ids of the lineup's channels that are this request's, None without a filter; 404 for a lineup
+        that is unknown or not shared."""
+        _lineup, keep = self._client_lineup(cfg, lineup_id)
+        if not self._filtered():
+            return None
+        output, pvr = lazy("app.guide.output"), lazy("app.pvr")
+        return {output.tvg_id(ch) for ch, _number, _name in output.numbered(cfg, lineup_id)
+                if keep(pvr.channel_uid(ch, output))}
+
     def h_livetv_xmltv(self, lineup_id):
         cfg = self.app.store.get()
-        find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        keep = self._shared_tvg_ids(cfg, lineup_id)   # 404 for unknown lineup
         _livetv = lazy("app.guide.livetv")
         if self.command == "HEAD":
             # M2: a HEAD must never trigger generation (ensure() generates synchronously on a cold
@@ -3156,6 +3477,21 @@ class Handler(BaseHTTPRequestHandler):
             body = b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n'
             return self._send_bytes(200, body, "application/xml; charset=utf-8", {"Cache-Control": "no-cache"})
         with handle:
+            if keep is not None:
+                # Element by element, as xcapi.write_xmltv: a guide can be far bigger than what is kept of it.
+                parts = [b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">\n']
+                try:
+                    for _event, elem in ElementTree.iterparse(handle):
+                        if elem.tag not in ("channel", "programme"):
+                            continue
+                        if elem.get("id" if elem.tag == "channel" else "channel") in keep:
+                            elem.tail = "\n"
+                            parts.append(ElementTree.tostring(elem, encoding="utf-8", xml_declaration=False))
+                        elem.clear()
+                except ElementTree.ParseError:
+                    log.warning("the guide of lineup %s is damaged: sending what reads", lineup_id)
+                body = b"".join(parts) + b"</tv>\n"
+                return self._send_bytes(200, body, "application/xml; charset=utf-8", {"Cache-Control": "no-cache"})
             self._stream_socket()
             self.send_response(200)
             self.send_header("Content-Type", "application/xml; charset=utf-8")
@@ -3172,12 +3508,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_livetv_m3u(self, lineup_id):
         cfg = self.app.store.get()
-        find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        keep = self._shared_tvg_ids(cfg, lineup_id)   # 404 for unknown lineup
         if not (cfg["server"].get("base_url") or "").strip():
             raise ApiError(409, "Set the Base URL in coax Settings first")
         if self.command != "HEAD":   # M2: a HEAD must not trigger generation (see h_livetv_xmltv)
             lazy("app.guide.livetv").ensure(lineup_id, cfg, self.app.browser, get_cfg=self.app.store.get)
         text = self.app.lineup_m3u(cfg, lineup_id, livetv=True)
+        if keep is not None:
+            head, *entries = text.split("#EXTINF")
+            found = ((re.search(' tvg-id="([^"]*)"', entry), entry) for entry in entries)
+            text = head + "".join("#EXTINF" + entry for tvg, entry in found if tvg and tvg.group(1) in keep)
         self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
 
     def _stream_socket(self):
@@ -3542,11 +3882,16 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- Xtream Codes output (app/xcapi.py)
     def _xc_login(self, username, password):
-        """Check an Xtream Codes login: anything goes on the home network (like every other address there), else it
-        must be an account's app password (Settings > Access), never the account's own: an IPTV app puts its
+        """Check an Xtream Codes login: anything goes on the home network (like every other address there), where an
+        app password says whose grants apply and any other login is the default user's, else it must be an account's app password (Settings > Access), never the account's own: an IPTV app puts its
         password in every URL and saved playlist, and the account's own password can change everything in coax.
         Raises ApiError when it is not."""
         if self.via == "local":
+            name = self.app.users.check_app(username, password)
+            try:
+                self._xc_account(self.app.users.get(name) if name else self.app.users.default())
+            except (OSError, ValueError):   # users.json cannot be read or written: home stays as open as it was
+                log.warning("Xtream Codes: the users cannot be read, so no grants apply at home")
             return
         if self.via != "tunnel":   # port 7780 reached from outside: its stream addresses would be the LAN Base URL
             raise ApiError(401, "away from home, Xtream Codes goes through the Cloudflare Tunnel")
@@ -3560,7 +3905,12 @@ class Handler(BaseHTTPRequestHandler):
             self._audit("login_failed", name=self.app.users.find_name(username) or "(unknown)", via_app=True)
             raise ApiError(401, "wrong user name or app password")
         self.app.xc_fails.refund(ip)
-        self.user = name     # audit rows name the account
+        self._xc_account(self.app.users.get(name))   # audit rows name the account
+
+    def _xc_account(self, account):
+        if not authmod.role_at_least(account["role"], "viewer"):   # access.py reads an unknown role as unfiltered
+            raise ApiError(403, "your account cannot do this")
+        self._set_account(account)
 
     def _xc_config(self):
         cfg = self.app.store.get()
@@ -3592,9 +3942,9 @@ class Handler(BaseHTTPRequestHandler):
         action = self.query.get("action", "")
         cfg = self._xc_config()
         if action == "get_live_categories":
-            return xc.categories(cfg)
+            return xc.categories(cfg, self._allowed(cfg))
         if action == "get_live_streams":
-            return xc.live_streams(cfg, self.query.get("category_id") or None)
+            return xc.live_streams(cfg, self.query.get("category_id") or None, self._allowed(cfg))
         if action in ("get_short_epg", "get_simple_data_table"):
             return {"epg_listings": []}
         if action:
@@ -3604,11 +3954,14 @@ class Handler(BaseHTTPRequestHandler):
     def h_xc_m3u(self):
         username, password = self.query.get("username", ""), self.query.get("password", "")
         self._xc_login(username, password)
-        text = lazy("app.xcapi").m3u_plus(self._xc_config(), self._xc_base(), username, password)
+        cfg = self._xc_config()
+        text = lazy("app.xcapi").m3u_plus(cfg, self._xc_base(), username, password, self._allowed(cfg))
         self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
 
     def h_xc_xmltv(self):
         self._xc_login(self.query.get("username", ""), self.query.get("password", ""))
+        cfg = self._xc_config()
+        allowed = self._allowed(cfg)
         self.close_connection = True
         self.send_response(200)
         self.send_header("Content-Type", "application/xml; charset=utf-8")
@@ -3616,12 +3969,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD":
-            lazy("app.xcapi").write_xmltv(self._xc_config(), self.wfile.write)
+            lazy("app.xcapi").write_xmltv(cfg, self.wfile.write, allowed)
 
     def h_xc_live(self, username, password, channel_id):
         self._xc_login(urllib.parse.unquote(username), urllib.parse.unquote(password))
-        ch = lazy("app.xcapi").find(self._xc_config(), channel_id)
+        xc, cfg = lazy("app.xcapi"), self._xc_config()
+        ch = xc.find(cfg, channel_id, self._allowed(cfg))
         if ch is None:
+            if xc.find(cfg, channel_id) is not None:
+                raise ApiError(403, "This channel is not shared with you.")
             raise ApiError(404, "no such channel")
         if self.command == "HEAD":
             return self._send_bytes(200, b"", "video/mp2t", head_only=True)
@@ -5884,10 +6240,10 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ the Guide page
     # The GET routes read the config, the cached catalogs and the guide indexes: no request is made, nothing changes.
     def h_guide(self):
-        return self.app.browser.info()
+        return self.app.browser.info(self._guide_keep())
 
     def h_guide_sources(self):
-        return lazy("app.guide.sources").summary(self.app.store.get())
+        return lazy("app.guide.sources").summary(self._shared_config(self.app.store.get()))
 
     def h_sports(self):
         """The Sports page's tree: sport, country, league or cup, with the index's refresh status."""
@@ -6311,7 +6667,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_guide_plex(self):
         """The Plex guide (Settings > Guide): whether it can work and which channels have a Plex station."""
-        return lazy("app.guide.plexjob").status(self.app.store.get())
+        return lazy("app.guide.plexjob").status(self._shared_config(self.app.store.get()))
 
     def _guide_filters(self):
         q = self.query
@@ -6329,7 +6685,8 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("quality must be one of %s" % ", ".join(browse.QUALITIES))
         return browse.Filters(
             source=q.get("source") or "", collection=q.get("collection") or "", groups=frozenset(groups),
-            quality=quality, **{key: q.get(key) in ("1", "true") for key in ("favorites", "all_groups")})
+            quality=quality, keep=self._guide_keep(),
+            **{key: q.get(key) in ("1", "true") for key in ("favorites", "all_groups")})
 
     def _guide_page(self):
         return (parse_int(self.query.get("offset"), "offset", 0, 0),
@@ -6366,6 +6723,7 @@ class Handler(BaseHTTPRequestHandler):
         """The Watch dialog's header and what the row can play."""
         if not self.query.get("row"):
             raise bad_request("row is required")
+        self._need_row(self.query["row"])
         info = self.app.browser.watch_info(self.query["row"])
         if info is None:
             raise not_found("this row is no longer in the guide")
@@ -6386,6 +6744,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not all(given) or ident:
                     raise bad_request("a feed is provider and stream_id, or device and number")
                 ident = dict(zip(pair, given))
+        self._need_row(row)   # before the feed: GET, HEAD and the .m3u all come through here
         target = self.app.browser.watch_target(row, feed, ident)
         if target is None:
             raise ApiError(404, "unknown row or feed", {"reason": "cannot_play"})
@@ -6533,6 +6892,7 @@ class Handler(BaseHTTPRequestHandler):
         return [l for l in cfg["lineups"] if l.get("enabled", True) is not False]
 
     def h_guide_add_options(self):
+        self._need_guide_stream()
         cfg, row = self.app.store.get(), self._guide_stream(self.query)
         _entry, fields, event, choices = self._guide_new_channel(cfg, row)
         # coax also writes an event guide for a channel without one whose stream's name is an event.
@@ -6589,6 +6949,7 @@ class Handler(BaseHTTPRequestHandler):
         return view
 
     def h_guide_backup_targets(self):
+        self._need_guide_stream()
         return {"channels": self.app.browser.backup_targets(self._guide_stream(self.query))}
 
     # ------------------------------------------------------------ guide
@@ -7383,6 +7744,9 @@ class Handler(BaseHTTPRequestHandler):
         def mutate(c):
             find_lineup(c, lineup_id)
             c["lineups"] = [l for l in c["lineups"] if l["id"] != lineup_id]
+        # Grants first: if either write fails the lineup is still listed and the delete can be tried again, at worst
+        # with fewer people seeing it. The other order could leave grants a new lineup of the same name would inherit.
+        self._users_call(self.app.users.drop_lineup, lineup_id)
         self.app.store.update(mutate)
         for dest in opted:
             syncer = getattr(self.app, dest + "_live", None)
@@ -7777,8 +8141,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_backup_restore(self, name):
         try:
+            before = {u["id"] for u in self.app.users.detail()}
             result = lazy("app.snapshots").restore(self.app.store, name, on_data_restored=self._reload_health,
-                                                    lock=getattr(self.app.health, "lock", None))
+                                                    lock=getattr(self.app.health, "lock", None),
+                                                    users=self.app.users, sessions=self.app.sessions,
+                                                    devices=self.app.devices)
+            if "users.json" in result["files"]:
+                # The backup's users came after the listener ran: they can grant lineups this config does not have.
+                known = {lu["id"] for lu in self.app.store.get()["lineups"]}
+                for lineup_id in {i for u in self.app.users.detail() if u["grants"]["lineups"] != "all"
+                                  for i in u["grants"]["lineups"]} - known:
+                    self.app.users.drop_lineup(lineup_id)
+                # Not only the users of a moment ago: a removed users.json leaves its devices and sessions behind.
+                with self.app.sessions.lock:
+                    held = {v.get("user") for v in self.app.sessions.items.values()}
+                with self.app.devices.lock:
+                    held |= {v.get(k) for v in self.app.devices.items.values() for k in ("user", "linked_by")}
+                for uid in (held | before) - {u["id"] for u in self.app.users.detail()} - {None, ""}:
+                    self._sign_out(uid)
+                lazy("app.main").reown_recordings(self.app.store.data_dir, self.app.recorders.store)
             self.app.forget_suggestions()
             self.app.relimit()
             return result
@@ -8008,6 +8389,11 @@ class Handler(BaseHTTPRequestHandler):
         limit = parse_int(self.query.get("limit"), "limit", 500, 1, 10000)
         return self.app.log_buffer.tail(since, limit)
 
+    def _household(self):
+        """The names a report must not carry: every user's and profile's, but for "default", a word logs use."""
+        return [name for u in self.app.users.detail() for name in [u["name"]] + [p["name"] for p in u["profiles"]]
+                if name.casefold() != "default"]
+
     def h_report(self):
         """What a GitHub issue may carry: the log, and the screenshot's words the page sends, both scrubbed."""
         report = lazy("app.report")
@@ -8015,7 +8401,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(texts, list):
             raise ApiError(400, "texts must be a list")
         cfg = self.app.store.get()
-        scrub = report.scrubber(cfg, self.app.users.list())
+        scrub = report.scrubber(cfg, self._household())
         return dict(self._report_setup(report, cfg), log=self._report_log(scrub), texts=[scrub(t) for t in texts])
 
     def _report_setup(self, report, cfg):
@@ -8052,7 +8438,7 @@ class Handler(BaseHTTPRequestHandler):
         report, reports = lazy("app.report"), lazy("app.reports")
         body = self._body_object(limit=reports.BODY_BYTES)
         cfg = self.app.store.get()
-        scrub = report.scrubber(cfg, self.app.users.list())
+        scrub = report.scrubber(cfg, self._household())
         try:
             def clean(value):
                 return "\n".join(scrub(line) for line in value.split("\n"))

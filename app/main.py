@@ -223,6 +223,33 @@ def resume_recordings(app):
     threading.Thread(target=resume, name="resume-recordings", daemon=True).start()
 
 
+def migrate_users(data_dir, cfg):
+    """Before App, which reads sessions and devices into memory."""
+    try:
+        from app import auth
+        if auth.migrate(data_dir, cfg["access"]["home_device_admin"], defer=True):
+            log.info("users updated (any old account files are kept as .bak)")
+    except Exception:  # noqa: BLE001 - live TV still starts; the next start finishes it with the same ids
+        log.exception("could not move the accounts to the new form")
+
+
+def reown_recordings(data_dir, store):
+    """Move recording owners from names to user ids. In a thread, as resume_recordings: a share that hangs must not
+    hold up live TV. store: the recorder's own, for its lock."""
+    def run():
+        try:
+            from app import auth
+            # Every start looks, quietly: the folder can be a share not mounted yet, or one mounted over recordings that
+            # were already moved.
+            if auth.reown_pending(data_dir, lambda mapping: bool(store.usable() and store.reown(mapping))):
+                log.info("recording owners moved to user ids")
+        except Exception:  # noqa: BLE001 - the next start tries again
+            log.exception("could not move the recording owners")
+    thread = threading.Thread(target=run, name="reown-recordings", daemon=True)
+    thread.start()
+    return thread
+
+
 def main(argv=None):
     setup_logging()
     path = os.environ.get("COAX_CONFIG", configmod.DEFAULT_PATH)
@@ -253,7 +280,9 @@ def main(argv=None):
             importlib.import_module("app.providers.xtream").BUSY_LINES[0] = hub.busy_lines
         except Exception:  # noqa: BLE001 - catalog calls then use the first line
             log.exception("could not tell the provider client which lines are streaming")
+    migrate_users(store.data_dir, cfg)
     app = servermod.App(store, hub)
+    reown_recordings(store.data_dir, app.recorders.store)
     start_tv_groups(store)
     # Where provider traffic leaves the house: the downloads read the store directly, and the prober's timer is
     # started here so a switch happens without a restart. Switched off, every request is direct as before.

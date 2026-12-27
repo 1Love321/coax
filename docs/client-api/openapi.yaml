@@ -5,7 +5,7 @@ info:
   version: "1"
   description: |
     One token per device. POST /client/v1/login or a link returns it once; every later request sends it as
-    `Authorization: Bearer <token>`. It has no expiry. It ends on a logout, when the device is revoked, when the
+    `Authorization: Bearer <token>`. It has no expiry. It ends on a logout, when the device is revoked or its profile deleted, when the
     account's password or role changes or the account is deleted (its profile's or that of the account it was
     signed in with, which a linked TV shares with the device that approved it), and after 180 days without use.
 
@@ -138,6 +138,9 @@ paths:
                           name: {type: string}
                           kind: {$ref: "#/components/schemas/Kind"}
                   home: {type: boolean, description: "The request came from the home network or Tailscale."}
+                  user_id: {type: string, description: "The user's id, which a rename keeps. Absent like profile_id."}
+                  profile: {type: string, description: "The open profile's name. Absent like profile_id."}
+                  profile_id: {type: string, description: "The profile open on the device. Absent at home without a token and with an older coax."}
                   email:
                     type: string
                     description: >-
@@ -148,7 +151,8 @@ paths:
       summary: Change the account's email address.
       description: >-
         Contact information only: coax sends no mail and nobody signs in with it. 403 without a sign-in, and for a
-        device that is below its account's role or only switched to the profile without its PIN.
+        device that is below its account's role, on another profile than the main one, or signed in by another account
+        without the PIN.
       requestBody:
         required: true
         content:
@@ -200,35 +204,26 @@ paths:
         "429": {$ref: "#/components/responses/Error"}
   /client/v1/profiles:
     get:
-      summary: The accounts a "Who's watching" screen lists.
+      summary: The profiles a "Who's watching" screen lists.
       description: |
-        Asked with a device's token, or without one at home while `signin_at_home` is false.
+        The profiles of the device's user. Without a token, at home while `signin_at_home` is false, the default
+        user's. Another user's profiles are never listed: that takes a sign-in or a link as that user.
       security: [{device: []}, {}]
       responses:
         "200":
-          description: Every account.
+          description: The user's profiles.
           content:
             application/json:
               schema:
                 type: array
-                items:
-                  type: object
-                  required: [name, role, pin]
-                  properties:
-                    name: {type: string}
-                    role: {$ref: "#/components/schemas/Role"}
-                    pin: {type: boolean, description: "True: switching to it needs its PIN."}
+                items: {$ref: "#/components/schemas/Profile"}
         "401": {$ref: "#/components/responses/Error"}
-  /client/v1/profiles/select:
     post:
-      summary: Switch this device to another profile, or at home get its first token.
-      description: |
-        With a token the device keeps it and becomes that profile. Opened with its PIN, it has the profile's role. A
-        profile without a PIN never gives more than the role the device was signed in with, and one above that is
-        refused, except the profile the device was signed in with. `role` in the answer is what the device can do as it; a changed PIN has to be sent again. Without a
-        token, at home while `signin_at_home` is false, it makes a device and returns its token. An admin can set that
-        such a device is a viewer, whatever the profile, unless its PIN is sent: read `role`.
-      security: [{device: []}, {}]
+      summary: Add a profile to the caller's user.
+      description: >-
+        Only from the main profile (`owner`), and only where the account may be changed (see PUT /client/v1/me); a
+        browser signed in to the account may too. A user has at most 10 profiles, the main one included; one more
+        is refused with 400.
       requestBody:
         required: true
         content:
@@ -237,6 +232,92 @@ paths:
               type: object
               required: [name]
               properties:
+                name: {type: string, minLength: 1, maxLength: 64}
+      responses:
+        "200":
+          description: The new profile.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Profile"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /client/v1/profiles/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    put:
+      summary: Change a profile's name, PIN, role ceiling or cut channels.
+      description: >-
+        Who may is as for adding one. Only the keys sent are changed, all of them or none.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, minLength: 1, maxLength: 64}
+                pin:
+                  type: [string, "null"]
+                  pattern: "^[0-9]{4,8}$"
+                  description: "null removes it. A manager's or an admin's has at least 6 digits."
+                role:
+                  description: "A ceiling below the user's role, null for none. The main profile cannot have one."
+                  oneOf: [{type: "null"}, {$ref: "#/components/schemas/Role"}]
+                cut:
+                  type: array
+                  items: {type: string}
+                  description: "Channels hidden from this profile: their `uid` as strings."
+                cut_add:
+                  type: array
+                  items: {type: string}
+                  description: "Channels to hide besides those already hidden."
+                cut_remove:
+                  type: array
+                  items: {type: string}
+                  description: "Channels to show again."
+      responses:
+        "200":
+          description: The profile as it is now.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Profile"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Delete a profile.
+      description: >-
+        Who may is as for adding one. The main profile cannot be deleted. Devices on the deleted one are signed out.
+      responses:
+        "200":
+          description: Deleted. An empty object.
+          content:
+            application/json:
+              schema: {type: object}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /client/v1/profiles/select:
+    post:
+      summary: Switch this device to another profile of its user, or at home get its first token.
+      description: |
+        Send `id`, or `name`. With a token the device keeps it and opens that profile of its own user. A profile with
+        a PIN needs it; opened with its PIN, the device's own limit does not hold, only the profile's and the user's
+        role. `role` in the answer is what the device can do as it; a changed PIN has to be sent again. Without a
+        token, at home while `signin_at_home` is false, it makes a device on the default user and returns its token.
+        That device can do at most what the default user's role allows: read `role`.
+      security: [{device: []}, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: {type: string, description: "From the list. Wins over name."}
                 name: {type: string}
                 pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Required when the profile has one. A manager's or an admin's has at least 6 digits."}
                 device_name: {type: string, minLength: 1, maxLength: 64, description: "For a new device only."}
@@ -245,26 +326,28 @@ paths:
                   $ref: "#/components/schemas/Kind"
       responses:
         "200":
-          description: The device is this profile now.
+          description: The device is on this profile now.
           content:
             application/json:
               schema:
                 type: object
-                required: [device_id, user, role]
+                required: [device_id, user, role, profile, profile_id]
                 properties:
                   token: {type: string, description: "For a new device only, returned this once."}
                   device_id: {type: string}
                   user: {type: string}
                   role: {$ref: "#/components/schemas/Role"}
+                  profile: {type: string}
+                  profile_id: {type: string}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403":
-          description: The PIN is missing or wrong, or the profile has none and is above what this device can be. The token stays valid.
+          description: The PIN is missing or wrong, or the device cannot switch there. The token stays valid.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "404":
-          description: No such profile.
+          description: The user has no such profile.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -360,10 +443,11 @@ paths:
     post:
       summary: "Link the TV that shows this code to the caller's account."
       description: |
-        Asked with a device's token, by the web page `/link.html`, or without a token at home while `signin_at_home` is
-        false. A code works once. A device above the role it signed in with, by a PIN, links one that loses that role
-        with it when the PIN changes: read `role` at `/client/v1/me`. Without a token and without a PIN the TV is a viewer when
-        an admin has set that (see `/client/v1/profiles/select`).
+        Asked with a device's token or by the web page `/link.html`: the TV goes on the caller's user and open profile.
+        Without a token at home while `signin_at_home` is false it goes on the default user, at that user's role; to put
+        a TV on a named user, sign in as them. When the default user's main profile has a PIN (`pin` in
+        `/client/v1/profiles`), that approval needs it. A code works once. A device above the role it signed in with, by a PIN,
+        links one that loses that role with it when the PIN changes: read `role` at `/client/v1/me`.
       security: [{device: []}, {}]
       requestBody:
         required: true
@@ -375,10 +459,9 @@ paths:
               properties:
                 user_code: {type: string, description: "As typed: case, spaces and dashes do not matter."}
                 role:
-                  description: The most the TV can do. At most, and by default, the caller's own role or what the named account gives here.
+                  description: The most the TV can do. At most, and by default, the caller's own role (without a sign-in, the default user's).
                   $ref: "#/components/schemas/Role"
-                name: {type: string, description: "The account the TV gets. Required without a sign-in at home, else ignored."}
-                pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Required when `name` is used and that account has one. A manager's or an admin's has at least 6 digits."}
+                pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Without a sign-in only: the PIN of the default user's main profile, when it has one."}
       responses:
         "200":
           description: The TV gets its token at its next poll.
@@ -396,11 +479,6 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403":
           description: The code is wrong, used or expired, the role is above the caller's, or the PIN is missing or wrong.
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/Error"}
-        "404":
-          description: No such account.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -994,6 +1072,19 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
   schemas:
+    Profile:
+      type: object
+      required: [id, name, role, pin, owner]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        role:
+          description: >-
+            What the profile gives: the user's role, lowered by the profile's ceiling. Only the main profile is ever a
+            manager or an admin; any other is at most a recorder.
+          $ref: "#/components/schemas/Role"
+        pin: {type: boolean, description: "True: switching to it needs its PIN."}
+        owner: {type: boolean, description: "The user's main profile."}
     Error:
       type: object
       required: [error]

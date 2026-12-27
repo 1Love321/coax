@@ -26,7 +26,9 @@ app/
   config.py          /data/config.json: defaults, migration, validation, atomic writes, ConfigStore.update(mutate)
   server.py          HTTP: /stream, /output (M3U, XMLTV), /internal (engines), /api (UI), /client/v1 (coax's own
                      apps), static web UI
-  auth.py            accounts and roles, sessions, device tokens, TV links, failed sign-in limits; see "Remote access"
+  auth.py            users (accounts, profiles, grants, the default user), sessions, device tokens, TV links,
+                     failed sign-in limits, and migrate() for the files from before users had ids; see "Remote access"
+  access.py          what a user and profile may list and play, and a device's role; pure functions, no I/O
   clientapi.py       /client/v1 answers: server id and key (server.json), capabilities, the t= media token; see
                      "Client API"
   pvr.py             the lineups, channels (with every way to play each) and EPG /client/v1 answers with
@@ -75,7 +77,8 @@ app/
   tz.py              time zone (Settings, else TZ, else UTC)
   xcapi.py           Xtream Codes output: player_api.php (live only), get.php, xmltv.php (the lineups' guides merged,
                      each channel once), /live/<u>/<p>/<id>.ts. Every lineup switched on, first lineup wins. Login:
-                     anything on the home network; remotely an account's app password (users.json "app", SHA-256
+                     anything on the home network (an account's app
+                     password there means that user's grants, any other login the default user's); remotely an account's app password (users.json "app", SHA-256
                      of a 16-character random password, auth.Users.new_app_password/check_app; never the account
                      password, which would sit in every app URL; FailLimit on failures, audit login_failed and
                      watch). POST/DELETE /api/users/<name>/app-password
@@ -145,7 +148,7 @@ app/
                      is the provider priority (Auto-match order, Smart Standby's top-priority main)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
                      login.html/login.js, link.html/link.js (a TV's code is typed there; vendor/qrcode.mjs draws its QR code),
-                     popover.js, app.css, pages/{channels,guide,sports,status,lineups,providers,settings,logs}.js,
+                     popover.js, app.css, pages/{channels,guide,sports,status,lineups,users,providers,settings,logs}.js,
                      pages/lineupview.js (the Channels page lineup-view helpers, including planUseFirst and
                      gridRowHtml; channels.js imports it, it is not a page), pages/watch.js (the browser player),
                      pages/watchpage.js (the Watch tab)
@@ -166,7 +169,7 @@ mode gracenote|xmltv|none, station_id, xmltv_id, ...; one source only: `config.o
 drops the XMLTV id beside it, on every load and save; new channels start as gracenote with the provider tvg-id
 as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `lineups`
 (id, name, guide source, channel ids, sort, start_number, enabled, DVR options), `xmltv_sources`, `gracenote.regions`,
-`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true; saved by an admin only, kept through a restore), `plex` and the other video on demand settings (kept and validated, unused since VOD was removed; `PUT /api/config` ignores a `plex` block; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
+`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true; saved by an admin only, kept through a restore; `home_device_admin` has no switch and is read only when the default user is first made (`auth.migrate` at startup or a restore, `Users.default()` after), as its first role, and ignored after), `plex` and the other video on demand settings (kept and validated, unused since VOD was removed; `PUT /api/config` ignores a `plex` block; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
 suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), `sports.game_limit` (100: the game channels one local day of
 coax's time zone may hold, `guide.limit`; the Sports page's box calls `POST /api/sports/limit`), per provider `event_groups` (group name -> `{kind: slots, zone}` or
@@ -197,7 +200,18 @@ already run the guide refresh. An events-only rewrite cannot restore ordinary pr
 Always change config through `ConfigStore.update(mutate)`: it deep-copies, validates, writes atomically and calls
 listeners (time zone, DVR sync). Never write the file directly.
 
-Other files: `users.json`, `sessions.json` and `devices.json` (accounts with role, password and PIN as scrypt hashes; sessions and device tokens as SHA-256), `server.json` (this server's id and signing key, `clientapi.identity`; a new one makes every app see another server), all 0600 and never in backups, `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (static files the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
+Other files: `users.json` (a list of users: `id`, `name`, `hash`, `role`, `email`, `app`, `default`, `blocked`,
+`grants` `{lineups: "all" or ids, add, cut}` and `profiles` `[{id, name, owner, pin, pin_digits, role, cut}]`;
+passwords and PINs as scrypt hashes; the default user has no `hash`), 0600 and in backups. `sessions.json` and
+`devices.json` (sessions and device tokens as SHA-256; `user` and `linked_by` are user ids, a device's `profile` a
+profile id) and `server.json` (this server's id and signing key, `clientapi.identity`; a new one makes every app see
+another server), all 0600 and never in backups. `auth.migrate` (`main.migrate_users`, before the server listens,
+when a user lacks an id or there is no default user) writes `users.json.bak`, `devices.json.bak` and
+`sessions.json.bak` once, and `users-migrating.json` (the ids and the name to id map), which stays for good:
+`main.reown_recordings` moves recording owners at every start (a share mounted later can still hold names), and
+non-admins miss older recordings until theirs are moved. A restore takes the backup's `users.json` only on a server
+with no account (`snapshots._restore_users`), then migrates it, all or nothing.
+Also `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (static files the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
 guide refresh, numbers channels left, source-clash refused parts and their held numbers, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
 as a renumber anyway, and refused parts are re-judged against the restored config), `cache/` (catalogs, XMLTV,
@@ -1020,7 +1034,7 @@ Stream ids, URLs and credentials never reach the browser.
   `ROUTES` is the least role, `open`, or `machine` (any account; an Xtream Codes login is checked by its handler).
   `_check_role` runs before the handler, for HEAD too; a route without a role is refused with 500, and
   `tests/test_roles.py` fails. An account without a stored role is an admin (it is from before roles); an unknown role
-  has no access. The first account must be an admin, and the last admin cannot be demoted, or deleted while there are other accounts. The last account can be deleted with the tunnel off.
+  has no access. The first account must be an admin, and the last admin (not counting the default user and blocked ones) cannot be demoted or blocked, or deleted while there are other accounts. The last account can be deleted with the tunnel off.
 - Below admin, `hide_logins` / `shown_source` take the logins out of every provider and guide source (addresses keep
   their host only) and `keep_logins` / `_keep_for_admin` put the stored ones back on a save, refusing a new address, line or
   provider (coax would send the stored login there) and any delete. `hide_text_logins` does the same for the names,
@@ -1032,7 +1046,7 @@ Stream ids, URLs and credentials never reach the browser.
 - On 7781, `Handler.parse_request` replaces `client_address` with `CF-Connecting-IP` when it is a valid address,
   so Status viewers, Watch and the audit all see the visitor. `/internal/` is refused on 7781.
 - Sessions survive a restart (`sessions.json`), last 30 days from last use, and end on logout, password change, role
-  change or account delete; the last three also end its devices and the links it approved (`Handler._sign_out`; `Links.approve` asks again, under its lock, whether the approver is signed in) (`Users.login` makes the session under the users lock only if the hash is still the one checked).
+  change, block or account delete; the last four also end its devices and the links it approved (`Handler._sign_out`; `Links.approve` asks again, under its lock, whether the approver is signed in) (`Users.login` makes the session under the users lock only if the hash is still the one checked).
   `GET /api/auth/me` re-sends the cookie, so it too lasts 30 days from the last visit. `FailLimit`: 10 failed
   sign-ins per client in 15 minutes (an IPv6 /64 is one client, every try counted before the check, a right one given back), then 429.
   Unknown names still run scrypt, and `login_failed` records a name only when it is a real account. `_cookie`
@@ -1045,8 +1059,29 @@ Stream ids, URLs and credentials never reach the browser.
   header, link code or device code. `GET /api/audit` adds `host` for local rows.
 - UI: `login.html`/`login.js` (plain fetch; `safeNext` keeps only same-site paths), `api.js` sends any non-auth
   401 to the sign-in page, the sidebar shows the user and Sign out when signed in, `can(role)` and
-  `data-need` hide what the role cannot do (the server refuses it anyway), Settings > Access manages accounts, roles,
-  PINs and devices, Logs > Audit lists the log.
+  `data-need` hide what the role cannot do (the server refuses it anyway), the Users page (`pages/users.js`, admin)
+  manages accounts, roles, grants, profiles, PINs, app passwords, Block and each user's devices, Settings > Access
+  keeps the sign-in switch, the device list and the tunnel, Logs > Audit lists the log.
+- **Grants** (`app/access.py`): `channels` / `may_play` / `lineup_ids` / `role`. A manager or admin on the main
+  profile, or `lineups: "all"` with nothing cut, is unfiltered; a profile's cut holds under any role and a cut only
+  removes. Source-only event channels are not shared with a filtered user, and game channels go by their lineup
+  (`Handler._shared`). Enforced for every signed-in list and play: the client API, `t=` media addresses, the DRM and
+  recording-start routes, Xtream Codes, and the viewer web routes (`/api/watch*`, `/api/guide*`, `/livetv`; a cookie
+  acts as the main profile). A filtered user below manager also gets no provider or Channels DVR rows on the Guide
+  page (`_guide_keep`). Not filtered: requests at home without a sign-in, `/output`,
+  HDHomeRun. Xtream Codes at home is open without a login but filtered, by the default user's grants or those of the
+  app password's user. A refused play is 403. A route that lists or plays channels calls `_need_channel`, `_need_stream`,
+  `_allowed` or `_shared`.
+- **Users web API** (admin unless noted): `GET /api/users` answers `{users, apps, accounts}`, `accounts` being each
+  user with grants, profiles, device count and last use, never a hash. `POST /api/users`; `PUT /api/users/<id>` saves
+  any of `name`, `role`, `grants`, `blocked`, `password` (role, password and block sign the user out, though not the default
+  user's home devices on a new role). `grants` also takes
+  `cut_add`, `cut_remove`, `add_add` and `add_remove`, and a profile `cut_add` and `cut_remove` (channel ids), applied
+  to what is stored; with one of them a `grants` key left out stays, without any `lineups` is required and `add` and
+  `cut` left out are emptied;
+  `DELETE /api/users/<id>`; `PUT .../role`; `PUT`, `DELETE .../pin` (the main profile's; a viewer for its own);
+  `POST`, `DELETE .../app-password`; `POST .../profiles`, `PUT`, `DELETE .../profiles/<pid>`;
+  `GET /api/devices?user=<id>` (with each device's profile name; a user for itself). A name is taken wherever an id is.
 - cloudflared is in the image (Dockerfile, pinned by version and SHA-256 per architecture, `cloudflared --version`
   in the smoke run); no compose service. coax starts it itself (Settings > Access > Tunnel).
 - `app/tunnel.py` `Tunnel` (`app.tunnel`, a config listener): config key `tunnel` (`mode` off/free/account,
@@ -1071,28 +1106,45 @@ Stream ids, URLs and credentials never reach the browser.
   route. Only add fields. The Kodi add-on (repo coax-pvr) uses it too; `app/pvr.py` makes its lineups, channels and
   EPG. Every error below `/client/` is JSON, a 401 included;
   the DRM routes answer a redirect or raw bytes.
-- A device token comes from `login` (cap: the account's role), a link (cap: the role picked at the approval, up to the
-  approver's own) or, at home without a sign-in, `profiles/select` (cap: admin, or
-  viewer with `access.home_device_admin` off, `_home_cap`; a link approved at home without a sign-in too). Its rights are the lower of the
-  account's role and the cap, on every request, or the account's role while the PIN its profile was opened with is still
-  that profile's (`Devices.set_user`'s `pin`, `Handler._device_role`). A TV linked by a device a PIN lifted gets that device's
+- A device token comes from `login` (cap: the account's role, on the main profile), a link (cap: the role picked at the approval, up to the
+  approver's own) or, at home without a sign-in, `profiles/select` (cap: the default
+  user's role, `_home_cap`; a link approved at home without a sign-in too). devices.json and sessions.json hold user ids,
+  and a device the id of its open profile (None: the owner one; a device whose profile was deleted is 401). A blocked user's token is 401, its cookie
+  signed out. Blocking or deleting a user removes its devices, so its `t=` then counts as none (at home the stream
+  plays as for any machine); `_media_device`'s 403 is only the fallback for a device that survived. Its rights are the lowest of the
+  account's role, the profile's ceiling and the cap (`access.role`; a profile other than the main one is at most a recorder,
+  `auth.profile_role`), on every request. While the PIN its profile was opened with is still that profile's, the cap
+  alone is lifted (up to `top` when set); the account's role and the profile's ceiling still hold
+  (`Devices.set_profile`'s `pin`, `Handler._device_role`). A linked TV opens the approver's profile (the default user's main one at home without a sign-in,
+  whatever the body names). A TV linked by a device a PIN lifted gets that device's
   cap and PIN mark, and the picked role as its `top` while the PIN holds. It ends with a logout, a revoke or `_sign_out` of its account or of the
   one that signed it in (`linked_by`, which a TV takes from the device that approved it; none on devices stored before
   it was kept); one unused for 180 days is refused (`Devices.lookup`) and dropped at the next start.
 - A PIN is 4 to 8 digits, at least `auth.LONG_PIN` for a manager or an admin: checked when it is set and when the role is raised
   (`pin_digits` in users.json; one of unknown length counts as short).
-- `profiles/select` moves a device to another account. A profile with a PIN always needs it; one above the device's cap
-  can be picked only with a PIN (its own, `linked_by`, also without one, at the cap), which lifts the cap until the next switch or PIN change. A device below its account's role, or one
-  that switched to the account without its PIN, cannot change the account's PIN or devices (`_need_full_account`; an admin's can). Refusals are 403, since 401 means the token is gone.
+- Profiles in `/client/v1` belong to the signed-in user: `GET /client/v1/profiles` lists its own (`id`, `name`, `role`,
+  `pin`, `owner`), the default user's at home without a token; `profiles/select` takes `id` or `name` (another
+  user's is 404). Every user has a main (`owner`) profile. Only from it, and by a request that may change the account,
+  do `POST`, `PUT`, `DELETE /client/v1/profiles[/<id>]` change profiles (`POST` takes `name`; `PUT` takes `name`, `pin`,
+  `role` ceiling and `cut`, or `cut_add` and `cut_remove`); the
+  main one takes no ceiling and cannot be deleted. Deleting a profile revokes its devices. A profile with a PIN
+  always needs it. `/me` has `user_id`, `profile` and `profile_id`; the select answer has `profile` and
+  `profile_id`. A device may change the account's PIN and devices (`_need_full_account`) only on the main profile
+  at the account's full role, and then only if it is an admin's, was signed in by that account, or holds the PIN
+  lift. Refusals are 403, since 401 means the token is gone.
+- The default user (`Users.default`, `default: true`, named "default", no password, never blocked or deleted) is who
+  a tokenless home request picks profiles as, gets the TVs linked at home without a sign-in, and is any Xtream Codes
+  login at home that is no app password. Its role is the cap of a device made that way (`_home_cap`). A tokenless
+  request otherwise keeps admin at home and is not filtered.
 - An account changes its own email (`PUT /client/v1/me`, contact only) and password (`PUT /client/v1/me/password`) under the
   same rule, and never at home without a sign-in (`_need_profile`); `/me` has `email` only where it may, which is how an app knows
   to offer both. A new password keeps the caller signed in and signs every other session and device out, before it is saved
   and again after. A wrong current one is 403 and counts with the failed sign-ins (`app.fails`).
 - Links (`auth.Links`) are in memory, 10 minutes, single use, 3 waiting per address and 200 in all; the user code is typed at `/link.html`
   (or filled in from `?code=`, which the sign-in redirect keeps; its QR code holds that address only; unsigned at home it
-  preselects no account and no role; no page of coax can be framed, `_serve_static`), the
+  preselects no role and asks for the default user's PIN when its main profile has one; no page of coax can be framed, `_serve_static`), the
   device code collects the token. A wrong user code counts with the failed sign-ins (`app.fails`), PINs
-  (`app.pin_fails`, by address, by the account a device came from and by profile) and link starts (`app.link_starts`) have limits of their own.
+  (`app.pin_fails`, by address, by the account a device came from and by profile id) and link starts (`app.link_starts`) have limits of their own.
 - `pvr.stream_descs` makes a channel's `streams`, in the order of the channel's streams, the main one first: coax's
   clear stream (`hls` when `hub.channel_hls_direct`, else `ts`) at the place of the first one coax can play, FairPlay and
   Widevine each at the place of the first FastChannels stream that has it, before the clear one of the same (bridged)
@@ -1172,7 +1224,7 @@ Stream ids, URLs and credentials never reach the browser.
   of the recorded provider and stream id, listed or not. Gone from FastChannels is 410, and the message says so; a
   provider that is switched off gets the same answer. A 4xx from the license relay is noted; two refusals (from two
   users, or more than `ONE_PLAY`, 120 s, apart) make `unlicensed_since`, and a later license clears it.
-- Owner: the account name, `""` for a request at home with no sign-in and no token. Recorder role and above; an admin
+- Owner: the user's id, the default user's for a request at home with no sign-in and no token. Recorder role and above; an admin
   plays, deletes and lists every recording.
 
 ## Web UI (app/web)

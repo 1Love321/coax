@@ -48,7 +48,7 @@ class PlaybackCase(RecordingsCase):
         return [a or b for a, b in re.findall(r'(?m)^(/client/\S+)$|URI="(/client/[^"]*)"', playlist)]
 
     def mint(self, rec_id=None, life=600, kind=clientapi.RECORDING):
-        device = next(d for d in self.app.devices.list() if d["user"] == "Pat")
+        device = next(d for d in self.app.devices.list() if d["user"] == self.app.users.id_of("Pat"))
         return clientapi.mint(self.app.identity["key"], device["id"], rec_id or self.rec, life, kind)
 
     def file(self):
@@ -245,7 +245,7 @@ class WhoTests(PlaybackCase):
             self.assertEqual(set(self.ask_all(token).values()), {want}, self.ask_all(token))
         with remote():
             self.assertEqual(set(self.ask_all(None).values()), {401})
-        self.app.devices._set(next(d["id"] for d in self.app.devices.list() if d["user"] == "Pat"), cap="viewer")
+        self.app.devices._set(next(d["id"] for d in self.app.devices.list() if d["user"] == self.app.users.id_of("Pat")), cap="viewer")
         self.assertEqual(set(self.ask_all(self.pat).values()), {403})   # the owner, on a device that may only watch
 
     def test_an_unknown_one(self):
@@ -300,7 +300,7 @@ class WhoTests(PlaybackCase):
             self.assertEqual(self.call(path + "?t=" + self.mint(life=-1))[0], 401)
             track = self.addresses(self.text("widevine/master.m3u8", self.pat))[1]
             self.assertEqual(self.call(path + "?" + track.partition("?")[2])[0], 200)
-            self.app.devices.revoke(next(d["id"] for d in self.app.devices.list() if d["user"] == "Pat"))
+            self.app.devices.revoke(next(d["id"] for d in self.app.devices.list() if d["user"] == self.app.users.id_of("Pat")))
             self.assertEqual(self.call(track)[0], 401)
 
     def test_it_lasts_the_recording_and_six_hours(self):
@@ -401,13 +401,13 @@ class RefusalTests(PlaybackCase):
         status, body = self.license()
         self.assertEqual((status, json.loads(body)), (424, {"error": "license: FastChannels answered HTTP 403"}))
         self.license()   # the same play asks for the sound's key too
-        self.assertEqual(([m["user"] for m in self.marks()], self.since()), (["Pat"], None))
+        self.assertEqual(([m["user"] for m in self.marks()], self.since()), ([self.app.users.id_of("Pat")], None))
         self.older(100)
         self.license()
         self.assertEqual(len(self.marks()), 1)
         self.older()
         self.license()
-        self.assertEqual([m["user"] for m in self.marks()], ["Pat", "Pat"])
+        self.assertEqual([m["user"] for m in self.marks()], [self.app.users.id_of("Pat")] * 2)
         self.assertEqual(self.since(), int(self.marks()[0]["time"]))
         self.assertIs(type(self.since()), int)
 
@@ -415,7 +415,7 @@ class RefusalTests(PlaybackCase):
         self.refuse()
         self.license()
         self.license(token=self.admin)
-        self.assertEqual([m["user"] for m in self.marks()], ["Pat", "Keith"])
+        self.assertEqual([m["user"] for m in self.marks()], [self.app.users.id_of(n) for n in ("Pat", "Keith")])
         self.assertIsNotNone(self.since())
         self.assertEqual(self.license("widevine"), (200, b"KEYS"))
         self.assertEqual((self.marks(), self.since()), ([], None))

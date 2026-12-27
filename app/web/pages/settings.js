@@ -1,6 +1,6 @@
-// Settings, in six sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources), Transcode, Outputs (Channels DVR, Kodi, Plex guide data, Jellyfin and Emby Live TV, plus addresses for other players), VPN, Access (accounts, Cloudflare Tunnel).
+// Settings, in six sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources), Transcode, Outputs (Channels DVR, Kodi, Plex guide data, Jellyfin and Emby Live TV, plus addresses for other players), VPN, Access (sign-in at home, linked devices, Cloudflare Tunnel). Users have their own page.
 import { api, routes } from "../api.js";
-import { $, $$, can, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo, openModal } from "../ui.js";
+import { $, $$, can, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo } from "../ui.js";
 import { invalidate } from "../state.js";
 import { SETTINGS, SIDEBAR, NAVIGATION_ITEMS_KEY, CHANNEL_COLLECTIONS_KEY } from "./clientSettingsCatalog.js";
 
@@ -23,7 +23,7 @@ const TABS = [
   ["transcode", "Transcode", "Format, Dolby, audio language, limits"],
   ["outputs", "Outputs", "Channels DVR, Kodi, Plex guide data, Jellyfin, Emby"],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
-  ["access", "Access", "Accounts, linked devices and the Cloudflare Tunnel for reaching coax from outside"],
+  ["access", "Access", "Sign-in at home, linked devices and the Cloudflare Tunnel for reaching coax from outside"],
 ];
 if (!can("admin")) for (const t of ["vpn", "access"]) TABS.splice(TABS.findIndex(([id]) => id === t), 1);
 let tab = (() => { try { let t = sessionStorage.getItem("coax.settings.tab"); if (t === "vod" || t === "dvr") t = "outputs"; return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
@@ -811,16 +811,14 @@ function render() {
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
 
-    <section class="card" data-tab="access"><div class="card-head"><div><h2>Accounts</h2><p class="faint small">Your home network and Tailscale do not sign in unless you say so below. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with one of these accounts. What an account can do is its role. <b>Viewer</b> and <b>Recorder</b>: the Guide and Watch. <b>Manager</b>: everything except deleting, provider logins, restoring a backup, connecting other servers and this section. <b>Admin</b>: everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div><button type="button" class="btn btn-sm" data-acadd>${icon("plus")}Add account</button></div>
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Sign-in</h2><p class="faint small">Your home network and Tailscale do not sign in unless you say so below. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with an account from the <a href="#/users">Users page</a>.</p></div></div>
       <div class="card-body stack" style="gap:14px">
-        <div class="stack" id="acList" style="gap:8px"><span class="skel" style="height:40px"></span></div>
         <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" data-signinhome ${d.signin_home ? "checked" : ""}><span class="track"></span><span>Require sign-in at home</span></label>
           <p class="faint small">Browsers, coax's own apps and the Kodi addon then sign in on your home network and Tailscale too, this browser included, so be sure you know an admin's password. Channels DVR, Plex, IPTV apps at home and every playlist, guide and stream address keep working without an account; Open in VLC does not, since VLC cannot sign in. While this is off, anyone on your home network can do everything here and use any profile without a PIN.</p></div>
-        <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" data-homeadmin ${d.home_admin ? "checked" : ""}><span class="track"></span><span>Home devices without a sign-in can be admins</span></label>
-          <p class="faint small">While sign-in at home is off, an app at home picks a profile without signing in, and that device then keeps working away from home too. On: it can do everything its profile can. Off: it is a Viewer, whichever profile it picks, unless it types that profile's PIN, and so is a TV linked from a browser that is not signed in. This counts for new devices; the ones under Devices keep what they have. It does not limit browsers at home.</p></div></div></section>
+        <p class="faint small">What devices at home can do without a sign-in is the default user's role, on the <a href="#/users">Users page</a>.</p></div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Devices</h2><p class="faint small">TVs, phones and computers signed in to one of coax's own apps. A device stays signed in until you revoke it, its account's password or role changes, or it is not used for 180 days. To link a TV, type the code it shows on the Link a TV page, or scan that page to do it on your phone.</p></div><a class="btn btn-sm" href="/link.html" target="_blank" rel="noopener">${icon("link")}Link a TV</a></div>
       <div class="card-body stack" id="dvList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
-    <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account above.</p></div></div>
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account from the Users page.</p></div></div>
       <div class="card-body stack" id="tnBody" style="gap:14px"><span class="skel" style="height:40px"></span></div></section>
 
     <section class="card" data-tab="vpn"><div class="card-head"><div><h2>VPN and WARP (egress)</h2><p class="faint small">Where coax's provider traffic leaves by. Run one Gluetun container per VPN provider or location, and the WARP container, each with its own SOCKS port; coax measures every path against every provider and keeps each provider on its own best one. Nothing here starts a container: bring the sidecars up with <code>docker-compose.endpoints.yml</code> first. <code>docker-compose.vpn.yml</code> already sends everything through its own Gluetun and needs none of this.</p></div>
@@ -1464,7 +1462,6 @@ function wire() {
   form.addEventListener("input", (e) => {
     const t = e.target;
     if (t.closest("#tnBody")) return;   // the Tunnel card saves itself (PUT /api/tunnel)
-    if (t.matches("[data-acrole]")) return;   // so does an account's role
     if (t.closest("[data-dvradmin]")) {   // the DVR admin reads: a search, never a setting, and never dirty
       if (t.matches("[data-dvrclientq]")) { dvrAdminClientQ = t.value; drawDvrAdminClientList(); }
       return;
@@ -1493,8 +1490,6 @@ function wire() {
       drawOutputControls();
     } else if (t.matches("[data-signinhome]")) {
       draft.signin_home = t.checked;
-    } else if (t.matches("[data-homeadmin]")) {
-      draft.home_admin = t.checked;
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
     } else if (t.matches("[data-quality]")) {
@@ -1621,9 +1616,9 @@ function sourceOut(s, i) {
   if (s.plex) out.plex = s.plex;
   return out;
 }
-// The two switches of Settings > Access, as the draft holds them.
+// The switch of Settings > Access, as the draft holds it.
 function accessOf(cfg) {
-  return { signin_home: cfg.access?.require_signin_at_home === true, home_admin: cfg.access?.home_device_admin !== false };
+  return { signin_home: cfg.access?.require_signin_at_home === true };
 }
 // Settings > Transcode > Quality limits, one per place.
 function qualityOf(cfg) {
@@ -1668,7 +1663,6 @@ async function save() {
   for (const place in limits) if (JSON.stringify(d.quality[place]) !== JSON.stringify(limits[place])) quality[place] = d.quality[place];
   const access = {}, was = accessOf(cfg);
   if (d.signin_home !== was.signin_home) access.require_signin_at_home = d.signin_home;
-  if (d.home_admin !== was.home_admin) access.home_device_admin = d.home_admin;
   const choices = $$("[data-quality]", root);
   for (const c of choices) c.disabled = true;   // they show the saved limits after this: one picked meanwhile would be lost
   try {
@@ -1717,9 +1711,8 @@ async function save() {
       if (choice) choice.innerHTML = qualityOptions(d.quality[place]);
     }
     Object.assign(d, accessOf(cfg));   // they may have been changed on another page meanwhile
-    const home = $("[data-signinhome]", root), homeAdmin = $("[data-homeadmin]", root);
+    const home = $("[data-signinhome]", root);
     if (home) home.checked = d.signin_home;
-    if (homeAdmin) homeAdmin.checked = d.home_admin;
     // The key fields empty again: a saved key is never shown back.
     d.thesportsdb_key = ""; d.thesportsdb_clear = false;
     const tclear = $("[data-tsdbclear]", root);
@@ -1819,32 +1812,7 @@ function wireExtra() {
     }
   });
   loadBackups();
-  if (can("admin")) { loadAccounts(); loadDevices(); loadTunnel(); }
-}
-
-// ---------- Access: sign-in accounts (kept in /data/users.json, never in config or backups) ----------
-const ROLES = [["viewer", "Viewer"], ["recorder", "Recorder"], ["manager", "Manager"], ["admin", "Admin"]];
-const roleOptions = (role) => (ROLES.some(([id]) => id === role) ? "" : `<option value="" selected disabled>No access</option>`)
-  + ROLES.map(([id, name]) => `<option value="${id}"${id === role ? " selected" : ""}>${name}</option>`).join("");
-export function accountRow(u, admins) {
-  const last = u.role === "admin" && admins < 2;
-  return `<div class="line-row ac-row">
-      <div class="ac-name">${esc(u.name)}</div>
-      <select class="input input-sm" data-acrole="${esc(u.name)}" aria-label="Role of ${esc(u.name)}"${last ? ` disabled title="The only admin: make another account an admin first"` : ""}>${roleOptions(u.role)}</select>
-      <button type="button" class="btn btn-sm" data-acapp="${esc(u.name)}" data-has="${u.app ? 1 : 0}">${u.app ? icon("check") : ""}App password</button>
-      <button type="button" class="btn btn-sm" data-acpin="${esc(u.name)}" data-has="${u.pin ? 1 : 0}">${u.pin ? icon("check") : ""}PIN</button>
-      <button type="button" class="btn btn-sm" data-acpass="${esc(u.name)}">Change password</button>
-      <button type="button" class="btn btn-sm btn-ghost btn-danger" data-acdel="${esc(u.name)}" aria-label="Delete ${esc(u.name)}">${icon("trash")}</button></div>`;
-}
-async function loadAccounts() {
-  const el = $("#acList", root);
-  if (!el) return;
-  try {
-    const { accounts } = await api.users();
-    const admins = accounts.filter((u) => u.role === "admin").length;
-    el.innerHTML = accounts.length ? accounts.map((u) => accountRow(u, admins)).join("")
-      : `<p class="faint small">No accounts yet, so nobody can sign in from outside your home network.</p>`;
-  } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
+  if (can("admin")) { loadDevices(); loadTunnel(); }
 }
 
 // ---------- Access: devices signed in to coax's own apps (kept in /data/devices.json) ----------
@@ -1874,96 +1842,6 @@ document.addEventListener("visibilitychange", () => {
   setTimeout(() => { if (root.isConnected) loadDevices(); }, 4000);
 });
 
-async function addAccount(btn) {
-  let accounts;
-  try { ({ accounts } = await busy(btn, () => api.users())); } catch (e) { toastError("Could not read the accounts", e); return; }
-  accountDialog(null, !accounts.length);
-}
-
-function accountDialog(name, first) {   // first: the first account is an admin, nobody else could manage coax from outside
-  const m = openModal({
-    title: name ? `New password for ${name}` : "Add account",
-    body: `<form class="stack" style="gap:14px" id="acForm" novalidate>
-      ${name ? "" : `<div class="field"><label for="acName">User name</label><input class="input" id="acName" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64"></div>`}
-      <div class="field"><label for="acPass">Password</label><input class="input" id="acPass" type="password" autocomplete="new-password"><span class="hint">At least 8 characters.</span></div>
-      <div class="field"><label for="acPass2">Password again</label><input class="input" id="acPass2" type="password" autocomplete="new-password"></div>
-      ${name ? "" : `<div class="field"><label for="acRole">Role</label><select class="input" id="acRole"${first ? " disabled" : ""}>${roleOptions(first ? "admin" : "viewer")}</select>${first ? `<span class="hint">The first account is an admin.</span>` : ""}</div>`}
-      <p class="login-error" id="acErr" role="alert" hidden></p></form>`,
-    foot: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn btn-primary" data-acsave>${name ? "Save" : "Add"}</button>`,
-  });
-  const err = (t) => { const e = $("#acErr", m.el); e.textContent = t; e.hidden = !t; };
-  const save = async () => {
-    const pass = $("#acPass", m.el).value, again = $("#acPass2", m.el).value;
-    if (pass !== again) return err("The two passwords differ.");
-    if (pass.length < 8) return err("Passwords need at least 8 characters.");
-    try {
-      if (name) await api.setUserPassword(name, pass);
-      else await api.addUser($("#acName", m.el).value.trim(), pass, $("#acRole", m.el).value);
-      m.close();
-      toast(name ? "Password changed" : "Account added", name ? `${name} is signed out everywhere.` : "", "ok");
-      loadAccounts();
-      if (name) loadDevices();   // its devices are signed out too
-      else tunnelAccounts();   // the first account unlocks the tunnel
-    } catch (e) { err(e.message); }
-  };
-  $("[data-acsave]", m.el).addEventListener("click", save);
-  $("#acForm", m.el).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
-}
-
-// A profile's PIN: asked for when a device picks this profile. It never signs in to coax.
-function pinDialog(name, has) {
-  const m = openModal({
-    title: `PIN for ${name}`,
-    body: `<form class="stack" style="gap:14px" id="pinForm" novalidate>
-      <p class="faint small">coax's own apps ask for it before a device switches to ${esc(name)}. A device opened with it can do everything ${esc(name)} can, whatever it was linked for. It never signs in to coax.</p>
-      <div class="field"><label for="pinNew">${has ? "New PIN" : "PIN"}</label><input class="input" id="pinNew" type="password" inputmode="numeric" autocomplete="off" maxlength="8"><span class="hint">4 to 8 digits, at least 6 for a manager or an admin.</span></div>
-      <p class="login-error" id="pinErr" role="alert" hidden></p></form>`,
-    foot: `<button type="button" class="btn" data-close>Cancel</button>${has ? `<button type="button" class="btn btn-danger" data-pinclear>Remove</button>` : ""}<button type="button" class="btn btn-primary" data-pinsave>Save</button>`,
-  });
-  const err = (t) => { const e = $("#pinErr", m.el); e.textContent = t; e.hidden = !t; };
-  const send = async (btn, call, done) => {
-    try { await busy(btn, call); m.close(); toast(done, "", "ok"); loadAccounts(); } catch (e) { err(e.message); }
-  };
-  const save = () => {
-    const pin = $("#pinNew", m.el).value;
-    if (!/^[0-9]{4,8}$/.test(pin)) return err("A PIN needs 4 to 8 digits.");
-    send($("[data-pinsave]", m.el), () => api.setUserPin(name, pin), "PIN saved");
-  };
-  $("[data-pinsave]", m.el).addEventListener("click", save);
-  $("[data-pinclear]", m.el)?.addEventListener("click", (e) => send(e.currentTarget, () => api.clearUserPin(name), "PIN removed"));
-  $("#pinForm", m.el).addEventListener("submit", (e) => { e.preventDefault(); save(); });
-}
-
-// An app password: for IPTV apps (Xtream Codes) away from home. Shown once, when made.
-function appPasswordDialog(name, has) {
-  const intro = `<p class="faint small">For IPTV apps such as TiviMate away from home, through the Cloudflare Tunnel: they log in to coax as an Xtream Codes server with the user name ${esc(name)} and this password. It plays channels and reads the guide; it never signs in to coax. On your home network any login works.</p>`;
-  const m = openModal({
-    title: `App password for ${name}`,
-    body: `<div class="stack" style="gap:12px" id="apBody">${intro}<p class="small">${has ? `${esc(name)} has an app password. A new one stops the old one in every app.` : "No app password yet."}</p></div>`,
-    foot: `<button type="button" class="btn" data-close>Close</button>${has ? `<button type="button" class="btn btn-danger" data-aprevoke>Revoke</button>` : ""}<button type="button" class="btn btn-primary" data-apnew>${has ? "Make a new one" : "Make one"}</button>`,
-  });
-  m.el.addEventListener("click", async (e) => {
-    const cp = e.target.closest("[data-copy]");
-    if (cp) return copyText(cp.dataset.copy);
-    if (e.target.closest("[data-aprevoke]")) {
-      try { await api.revokeAppPassword(name); m.close(); toast("App password revoked", "Apps using it can no longer log in or start a channel; one already playing stops when it is closed.", "ok"); loadAccounts(); }
-      catch (err) { toastError("Revoke failed", err); }
-      return;
-    }
-    const make = e.target.closest("[data-apnew]");
-    if (!make) return;
-    try {
-      const { password } = await busy(make, () => api.newAppPassword(name));
-      const server = await api.tunnel().then((d) => d.url || "").catch(() => "");
-      const field = (tag, value, label) => `<div class="copy-field"><span class="tag">${tag}</span><code title="${esc(value)}">${esc(value)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(value)}" aria-label="Copy ${label}">${icon("copy")}</button></div>`;
-      $("#apBody", m.el).innerHTML = `${intro}${server ? field("SERVER", server, "server address") : `<p class="faint small">Server: the tunnel's address, once the Cloudflare Tunnel is connected.</p>`}${field("USER", name, "user name")}${field("PASSWORD", password, "app password")}<p class="small"><strong>Copy it now:</strong> coax does not show it again.</p>`;
-      make.remove();
-      $("[data-aprevoke]", m.el)?.remove();
-      loadAccounts();
-    } catch (err) { toastError("Could not make an app password", err); }
-  });
-}
-
 // ---------- Access: the built-in Cloudflare Tunnel (config key tunnel, saved with PUT /api/tunnel) ----------
 let tunnelTimer = null;
 const TN_STATE = { connected: ["badge-ok", "Connected"], starting: ["badge-info", "Starting"], restarting: ["badge-warn", "Restarting"],
@@ -1982,7 +1860,7 @@ export function tunnelForm(d, mode = d.mode) {
   const account = mode === "account" ? `
     <div class="field"><label for="tnToken">Cloudflare API token</label><input class="input" id="tnToken" type="password" autocomplete="off" spellcheck="false" value="${esc(d.api_token || "")}"><span class="hint">My Profile &gt; API Tokens in the Cloudflare dashboard, with Account &gt; Cloudflare Tunnel &gt; Edit, Zone &gt; Zone &gt; Read and Zone &gt; DNS &gt; Edit.</span></div>
     <div class="field"><label for="tnHost">Hostname</label><input class="input" id="tnHost" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="coax.example.com" value="${esc(d.hostname || "")}"></div>` : "";
-  const noAccounts = !d.accounts && mode !== "off" ? `<p class="faint small">Add an account above first.</p>` : "";
+  const noAccounts = !d.accounts && mode !== "off" ? `<p class="faint small">Add an account on the Users page first.</p>` : "";
   return `<div class="field"><label for="tnMode">Tunnel</label><select class="input" id="tnMode">${opt("off", "Off")}${opt("free", "Free (random address)")}${opt("account", "Your Cloudflare account")}</select></div>
     ${free}${account}${noAccounts}
     <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-primary btn-sm" data-tnsave ${!d.accounts && mode !== "off" ? "disabled" : ""}>Save</button>${mode === "account" ? `
@@ -1995,24 +1873,6 @@ export function tunnelResult(r) {   // what Test or Connect found, in a sentence
   const rec = r.record && r.dns !== "created" && r.dns !== "exists"
     ? `<div class="mono small" style="overflow-wrap:anywhere">CNAME ${esc(r.record.name)} &rarr; ${esc(r.record.content)} (proxied)</div>` : "";
   return `<p>${esc(r.message || "")}</p>${rec}`;
-}
-
-// An account was added or deleted: redraw with the new lock state but the mode and values typed meanwhile.
-export function tunnelRefresh(el, d) {
-  const val = (id) => $(id, el)?.value;
-  const mode = val("#tnMode") || d.mode;
-  const typed = { api_token: val("#tnToken") ?? d.api_token, hostname: val("#tnHost") ?? d.hostname };
-  el.innerHTML = tunnelForm({ ...d, ...typed }, mode);
-}
-
-async function tunnelAccounts() {
-  const el = $("#tnBody", root);
-  if (!el) return;
-  try {
-    const d = await api.tunnel();
-    el.dataset.saved = JSON.stringify(d);
-    tunnelRefresh(el, d);
-  } catch { /* the next visit shows it */ }
 }
 
 async function loadTunnel() {
@@ -2036,16 +1896,6 @@ function watchTunnel(d) {   // refresh only the status line: often while it star
     try { const n = await api.tunnel(); el.innerHTML = tunnelStatus(n); watchTunnel(n); } catch { /* next load shows it */ }
   }, wait);
 }
-
-document.addEventListener("change", async (e) => {
-  if (!root || !root.isConnected || !e.target.matches("[data-acrole]")) return;
-  const name = e.target.dataset.acrole;
-  e.target.disabled = true;
-  try { await api.setUserRole(name, e.target.value); toast("Role changed", `${name} is signed out everywhere.`, "ok"); }
-  catch (err) { toastError("Could not change the role", err); }
-  loadAccounts();
-  loadDevices();   // its devices are signed out too
-});
 
 document.addEventListener("change", (e) => {
   if (!root || !root.isConnected || e.target.id !== "tnMode") return;
@@ -2075,9 +1925,8 @@ document.addEventListener("click", async (e) => {
     try { await busy(s, () => api.saveTunnel(body)); toast("Tunnel saved", "", "ok"); loadTunnel(); } catch (err) { toastError("Save failed", err); }
     return;
   }
-  const t = e.target.closest("[data-acadd], [data-acpass], [data-acdel], [data-acapp], [data-acpin], [data-dvrevoke]");
+  const t = e.target.closest("[data-dvrevoke]");
   if (!t || !root.contains(t)) return;
-  if (t.dataset.acpin != null) return pinDialog(t.dataset.acpin, t.dataset.has === "1");
   if (t.dataset.dvrevoke != null) {
     const ok = await confirmDialog({ title: `Revoke ${t.dataset.n}?`, message: "It is signed out and has to be linked or signed in again. Something it is playing may go on until it is stopped.", confirm: "Revoke", danger: true });
     if (!ok) return;
@@ -2085,14 +1934,4 @@ document.addEventListener("click", async (e) => {
     catch (err) { toastError("Revoke failed", err); loadDevices(); }
     return;
   }
-  if (t.dataset.acapp != null) return appPasswordDialog(t.dataset.acapp, t.dataset.has === "1");
-  if (t.dataset.acdel != null) {
-    const name = t.dataset.acdel;
-    const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in.${$(".ac-row ~ .ac-row", root) ? "" : " It is the last account: nobody can sign in then, and your home network needs no sign-in."}`, confirm: "Delete", danger: true });
-    if (!ok) return;
-    try { await api.deleteUser(name); loadAccounts(); loadDevices(); tunnelAccounts(); } catch (err) { toastError("Delete failed", err); }
-    return;
-  }
-  if (t.dataset.acpass != null) return accountDialog(t.dataset.acpass);
-  addAccount(t);
 });

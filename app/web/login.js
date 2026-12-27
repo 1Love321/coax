@@ -28,7 +28,7 @@ async function me() {
     if (data.user) { location.replace(safeNext(location.search)); return; }
     if (!data.accounts) {
       document.getElementById("loginNote").textContent =
-        "No accounts yet. Add one in Settings > Access from your home network, then sign in here.";
+        "No accounts yet. Add one on the Users page from your home network, then sign in here.";
     }
   } catch { /* the form still works */ }
 }
