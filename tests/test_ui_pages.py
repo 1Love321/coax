@@ -1231,6 +1231,8 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertEqual(body(dict(form, password="pw", verify=True), {"verify_invites": False}),
                          dict(base, password="pw", verify_invites=True))
         self.assertEqual(body(dict(form, user=""), {}), dict(base, user="", password=""))
+        # after an edit the switch is still on: a save does not mention it
+        self.assertEqual(body(dict(form, password="pw", verify=True), {"verify_invites": True}), dict(base, password="pw"))
 
     def settings_cards(self):
         """Each card of the Settings form as written in the page: (its section, its source text)."""

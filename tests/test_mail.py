@@ -232,7 +232,7 @@ class ServerMailTests(ApiTestCase, Faked):
                 self.assertNotIn("mail", answer)
                 self.assertEqual(self.stored(), before)
 
-    def test_the_switch_needs_a_passed_test_and_an_edit_resets_it(self):
+    def test_the_switch_needs_a_passed_test_and_an_edit_needs_a_new_one(self):
         self.put(BLOCK)
         status, answer = self.put({"verify_invites": True})
         self.assertEqual((status, answer), (400, {"error": "Send a test first."}))
@@ -249,7 +249,14 @@ class ServerMailTests(ApiTestCase, Faked):
             self.send_test()
             self.put({"verify_invites": True})
             self.assertEqual(self.put({key: value, "verify_invites": True})[0], 200, key)   # a whole block sent back
-            self.assertEqual((self.stored()["tested"], self.stored()["verify_invites"]), ("", False), key)
+            self.assertEqual((self.stored()["tested"], self.stored()["verify_invites"]), ("", True), key)
+        self.assertEqual(self.put({"verify_invites": False})[0], 200)   # by hand it still goes off
+        self.assertFalse(self.stored()["verify_invites"])
+        self.put(BLOCK)
+        self.send_test()
+        self.put({"verify_invites": True})
+        self.assertEqual(self.put({"host": "mx.example.com", "verify_invites": False})[0], 200)   # with an edit too
+        self.assertFalse(self.stored()["verify_invites"])
 
     def test_a_test_that_fails_clears_tested(self):
         self.put(BLOCK)

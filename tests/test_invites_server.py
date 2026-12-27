@@ -352,6 +352,17 @@ class VerifyTests(InviteCase):
         for _ in range(3):
             self.mailed_code(code)
 
+    def test_a_changed_mail_setting_keeps_verification_on_until_a_test_passes(self):
+        _, code = self.made()
+        status, cfg = self.ask("PUT", "/api/config", {"mail": {"password": "new-mail-pass"}})
+        self.assertEqual((status, cfg["mail"]["verify_invites"], cfg["mail"]["tested"]), (200, True, ""))
+        self.assertEqual(self.away("/api/invite/code", {"code": code}), self.BROKEN)
+        self.assertEqual(self.accept(code), self.WRONG)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.ask("POST", "/api/mail/test", {"to": "ann@example.com"}), (200, {"ok": True}))
+        digits = self.mailed_code(code)
+        self.assertEqual(self.accept(code, email_code=digits), (200, {"next": "/welcome.html"}))
+
     def test_a_failed_send_says_why_and_counts_toward_three(self):
         _, code = self.made()
         self.fail = "Could not connect to the mail server."

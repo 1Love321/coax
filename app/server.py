@@ -4498,8 +4498,6 @@ class Handler(BaseHTTPRequestHandler):
             block["tested"] = ""
         if block["verify_invites"] is True and not was_on and not mail.ready(block):
             raise bad_request("Send a test first.")
-        if changed:
-            block["verify_invites"] = False
 
     def h_mail_test(self):
         mail = lazy("app.mail")
