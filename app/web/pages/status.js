@@ -119,7 +119,7 @@ function joinPlays(sessions, dvr) {
   const mine = sessions.map((x) => {
     const on = x.feeds?.find((s) => s.playing)?.stream_id || x.stream_id;   // stream_id stays at the tuned one
     const p = [...left].filter((d) => d.coax_id != null
-      ? x.kind !== "watch" && d.kind === "live" && d.coax_id === x.channel_id
+      ? x.kind !== "watch" && d.kind === "live" && (d.coax_id === x.channel_id || (x.clients || []).some((c) => c.channel_id === d.coax_id))
       : tunerKey(d) !== "" && tunerKey(d) === on);
     p.forEach((d) => left.delete(d));
     return p;
@@ -246,7 +246,7 @@ function viewerAbout(host, loc) {
   return lines.length ? `<span class="faint viewer-about" data-private>${lines.join("")}</span>` : "";
 }
 function stopChannelButton(x) {
-  return `<button type="button" class="btn btn-sm btn-danger" data-stop="channel"${x.kind === "watch" ? ` data-watch="1"` : ""} data-ch="${esc(x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-n="${esc(x.channel || `Channel ${x.channel_id}`)}">${(x.watchers?.length || 0) > 1 ? "Stop stream for all" : "Stop stream"}</button>`;
+  return `<button type="button" class="btn btn-sm btn-danger" data-stop="channel"${x.kind === "watch" ? ` data-watch="1"` : ""} data-ch="${esc(x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-n="${esc(x.channel || `Channel ${x.channel_id}`)}">${((x.watchers || x.clients)?.length || 0) > 1 ? "Stop stream for all" : "Stop stream"}</button>`;
 }
 // The people on a channel: whoever coax sees (Channels DVR's names when it has them), each with what the DVR says
 // of their play. A play coax has no name for yet gets its own row.
@@ -268,7 +268,7 @@ function viewerHtml({ c, d }) {
   return `<div class="viewer-row" title="${esc(c.name ? "Watching through Channels DVR" : c.user_agent || "")}">
     ${d ? brandIcon(d.brand) : icon("users", 'class="brand-ic"')}
     <div class="viewer-who">${c.name ? `<span><b>${esc(c.name)}</b>${about ? ` <span class="faint">${esc(about)}</span>` : ""}</span>` : ""}
-      <span><span class="num">${esc(c.ip)}</span>${conn ? ` <span class="faint">${conn}</span>` : ""}</span>${viewerAbout(c.host, c.location)}
+      <span><span class="num">${esc(c.ip)}</span>${conn ? ` <span class="faint">${conn}</span>` : ""}</span>${c.channel ? `<span class="faint">On ${esc(c.channel)}</span>` : ""}${c.quality ? `<span class="faint">Limited to ${esc(c.quality)}</span>` : ""}${viewerAbout(c.host, c.location)}
       ${d ? `<span class="row row-wrap" style="gap:6px">${playBadges(d)}</span>` : ""}</div>
     ${d ? dvrStopButton(d) : ""}</div>`;
 }

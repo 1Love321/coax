@@ -2067,7 +2067,8 @@ class BackupRouteTest(unittest.TestCase):
         # off two exits at once; a session this test builds is live by definition.
         own = type("S", (), {"channel_id": 1, "provider_id": own_provider, "line_id": "l1", "had_video": False,
                              "egress_socks": own_socks, "home_socks": own_socks, "extra_slots": [],
-                             "closed": False, "on_air": True, "cur_key": (own_provider, "11"), "encoder": True})()
+                             "closed": False, "on_air": True, "cur_key": (own_provider, "11"), "encoder": True,
+                             "engine": (1, 0), "share": mock.Mock(live=[])})()
         hub = Fake()
         hub._sessions = [own]
         return hub
@@ -2376,7 +2377,7 @@ class BackupRouteLiveTest(BackupRouteTest):
                   "p2": {"warp": {"score": 0.40, "history": [0.40]}, "sf": {"score": 0.05, "history": [0.05]}}}
         hub = self._hub("p1", "coax-warp:1080", scores, self._endpoints())
         other = type("S", (), {"channel_id": 2, "provider_id": "p2", "egress_socks": "coax-warp:1080",
-                               "closed": False, "on_air": True, "cur_key": ("p2", "99")})()
+                               "closed": False, "on_air": True, "cur_key": ("p2", "99"), "engine": (2, 0)})()
         hub._sessions.append(other)
         routes = dict(hub.backup_streams(1))
         self.assertIn("http://two.example/live/u2/22.ts", routes, "the backup is kept, not dropped")

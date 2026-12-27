@@ -1,0 +1,308 @@
+"""Several viewers on one playing stream: one engine and one provider line, however many read it.
+
+Every /stream connection is a Viewer of its Session's Share. Whoever has read everything so far pulls the next chunk out of
+the session's copy loop (Session.iter_bytes) into a short buffer the others read from, so there is no thread of its own
+and one viewer alone is what it always was: its slow reads hold the engine back, nothing is dropped. With others beside
+it, a viewer that falls MAX_BYTES behind is dropped alone. A new viewer starts at a keyframe a few seconds back in the
+buffer, which takes nothing from the engine's reserve. The hub decides who joins what (Hub._playing_for)."""
+
+import collections
+import logging
+import threading
+import time
+
+from app.engine import quality
+
+log = logging.getLogger("coax.hub")
+
+HISTORY = 12.0            # seconds kept for the next viewer: longer than the keyframe distance of a 10 s HLS segment
+START = 4.0               # a new viewer starts at the last keyframe at least this far back, so its player has a buffer
+MAX_BYTES = 32 << 20      # most a stream keeps, for the history and for a slow viewer alike
+FRESH = 3.0               # a stream nobody pulled from for this long (its one viewer is paused) takes no new viewer
+
+# PMT stream types of video: MPEG-1/2, MPEG-4, H.264, HEVC
+VIDEO = (0x01, 0x02, 0x10, 0x1B, 0x24)
+
+
+def _payload(pkt):
+    """A packet's payload (b"" without one)."""
+    if not pkt[3] & 0x10:
+        return b""
+    return pkt[5 + pkt[4]:] if pkt[3] & 0x20 else pkt[4:]
+
+
+def _section(pkts):
+    """The table in these packets of one PID, from its table id, or b"" while its end is missing."""
+    data = b"".join(map(_payload, pkts))
+    data = data[1 + data[0]:] if data else b""
+    size = 3 + ((data[1] & 0x0F) << 8 | data[2]) if len(data) > 2 else 0
+    return data[:size] if size and len(data) >= size else b""
+
+
+def _video_pid(pmt):
+    i = 12 + ((pmt[10] & 0x0F) << 8 | pmt[11])
+    while i + 5 <= len(pmt) - 4:
+        if pmt[i] in VIDEO:
+            return (pmt[i + 1] & 0x1F) << 8 | pmt[i + 2]
+        i += 5 + ((pmt[i + 3] & 0x0F) << 8 | pmt[i + 4])
+    return None
+
+
+def start_point(data, first, target):
+    """Where a new viewer starts in this piece of MPEG-TS whose packets begin at `first`: (offset, the PAT and PMT to send
+    before it). The last keyframe up to `target`, else the first one after it, else (no keyframe is marked) the last picture
+    up to `target`, else `target` itself."""
+    pat, pmt, partial = b"", b"", []
+    pmt_pid = video = None
+    best = picture = None
+    for i in range(first, len(data) - 187, 188):
+        if data[i] != 0x47:
+            continue
+        pid = (data[i + 1] & 0x1F) << 8 | data[i + 2]
+        begins = data[i + 1] & 0x40
+        if pid == video:
+            if not begins or not pmt:
+                continue
+            if data[i + 3] & 0x20 and data[i + 4] and data[i + 5] & 0x40:     # random access: ffmpeg marks each keyframe
+                if i > target and best:
+                    break
+                best = i, pat + pmt
+                if i > target:
+                    break
+            elif i <= target or not picture:
+                picture = i, pat + pmt
+        elif pid == 0 and begins:
+            pkt = data[i:i + 188]
+            table = _section([pkt])
+            for k in range(8, len(table) - 7, 4):
+                if table[k] or table[k + 1]:      # program 0 is the network table
+                    pat, pmt_pid = pkt, (table[k + 2] & 0x1F) << 8 | table[k + 3]
+                    break
+        elif pid == pmt_pid and (begins or partial):
+            partial = [data[i:i + 188]] if begins else partial + [data[i:i + 188]]
+            table = _section(partial)
+            if len(table) >= 16:
+                pmt, video, partial = b"".join(partial), _video_pid(table), []
+    return best or picture or (first + max(target - first, 0) // 188 * 188, pat + pmt)
+
+
+class Share:
+    """The viewers of one session and the buffer they read. `viewers` changes only under the hub's lock (and `cond`)."""
+
+    def __init__(self, session):
+        self.session = session
+        self.viewers = []
+        self.cond = threading.Condition()    # taken after the hub's lock, never before it
+        self.chunks = collections.deque()    # (offset, monotonic time, bytes)
+        self.end = 0                         # offset of the next chunk; the output is whole packets from offset 0
+        self.pulled = 0.0                    # when the last chunk came
+        self.source = None
+        self.pulling = False
+        self.ended = False
+
+    @property
+    def live(self):
+        """The viewers still being served: a dropped one stays in `viewers` until its connection notices."""
+        return [v for v in list(self.viewers) if not v.dropped]
+
+    def add(self, viewer):
+        """Take a viewer in; False when the stream has ended or its last viewer just left. Under the hub's lock."""
+        with self.cond:
+            if self.ended or self.session.closed:
+                return False
+            viewer.at = self.chunks[0][0] if self.chunks else self.end     # keeps the buffer until place() is done
+            self.viewers.append(viewer)
+            return True
+
+    def place(self, viewer, at=None):
+        """Move a viewer to where it starts: the last keyframe up to `at`, by default START seconds back."""
+        with self.cond:
+            chunks = list(self.chunks)
+            if not chunks:
+                return
+            viewer.at = chunks[0][0]      # keeps the buffer until its place is found
+        base, now = chunks[0][0], time.monotonic()
+        target = next((o for o, t, _ in reversed(chunks) if t <= now - START), base) if at is None else at
+        at, viewer.tables = start_point(b"".join(c for _, _, c in chunks), -base % 188, target - base)
+        with self.cond:
+            viewer.at = base + at
+
+    def remove(self, viewer):
+        """Under the hub's lock. True when that was the last one served: nobody can join from here on. A dropped viewer whose
+        connection is stuck keeps nothing alive."""
+        with self.cond:
+            if viewer not in self.viewers:
+                return False
+            self.viewers.remove(viewer)
+            last = not self.live
+            self.ended = self.ended or last
+            self.cond.notify_all()
+            return last
+
+    def left(self):
+        """Every viewer's connection is gone (Session.client_gone)."""
+        return all(v.gone() for v in self.live)
+
+    def read(self, viewer, turn):
+        """The viewer's next bytes, or None when its stream is over or another reader has taken its place (Viewer.taps)."""
+        with self.cond:
+            while True:
+                if viewer.dropped or viewer.taps != turn or viewer not in self.viewers or self.session.closed:
+                    return None
+                if viewer.at < self.end:
+                    for at, _, chunk in reversed(self.chunks):
+                        if at <= viewer.at:
+                            break
+                    data = chunk[viewer.at - at:]
+                    viewer.at = at + len(chunk)
+                    return data
+                if self.ended:
+                    return None
+                if not self.pulling:
+                    break
+                self.cond.wait(1.0)
+            self.pulling = True
+            self.source = self.source or self.session.iter_bytes()
+        chunk = None
+        try:
+            chunk = next(self.source, None)
+        finally:
+            with self.cond:
+                self.pulling = False
+                if chunk is None:
+                    self.ended = True
+                else:
+                    self._keep(chunk)
+                    if viewer.taps == turn:
+                        viewer.at = self.end     # it read everything before this chunk, and is given the chunk itself
+                self.cond.notify_all()
+        return chunk
+
+    def clock(self, viewer):
+        """The newest decode time this viewer has been sent, or None. Sound and picture are up to a second apart, so the last
+        one sent is not always it."""
+        with self.cond:
+            sent = [(at, c) for at, _, c in self.chunks if at < viewer.at][-64:]
+        times = [t for at, c in sent if (t := quality.last_time(c, -at % 188)) is not None]
+        return max(times, key=lambda t: (t - times[-1] + quality.WR / 2) % quality.WR) if times else None
+
+    def _keep(self, chunk):
+        now = self.pulled = time.monotonic()
+        self.chunks.append((self.end, now, chunk))
+        self.end += len(chunk)
+        old = now - HISTORY
+        needed = min((v.at for v in self.live), default=self.end)
+        while len(self.chunks) > 1 and (self.end - self.chunks[0][0] > MAX_BYTES
+                                        or self.chunks[0][1] <= old and self.chunks[1][0] <= needed):
+            self.chunks.popleft()
+        for v in self.viewers:
+            v.dropped = v.dropped or v.at < self.chunks[0][0]
+
+    def finish(self):
+        """Close the copy loop, unless a viewer is still inside it (it ends by itself: the session is closed)."""
+        with self.cond:
+            self.ended = True
+            self.chunks.clear()
+            source = None if self.pulling else self.source
+            self.cond.notify_all()
+        if source is not None:
+            source.close()
+
+
+class Viewer:
+    """One /stream connection. For the server it is the session: limit_by, iter_bytes, close. With a quality limit it has an
+    engine of its own (hub.LimitedEngine), which reads the shared stream in its place (tap) and whose output it gets."""
+
+    def __init__(self, session, channel_cfg, client_ip, user_agent):
+        self.session = session
+        self.channel_id = channel_cfg.get("id")
+        self.uuid = channel_cfg.get("uuid")
+        self.name = channel_cfg.get("name") or str(self.channel_id)
+        self.game = channel_cfg.get("game")
+        self.client_ip, self.user_agent = client_ip, user_agent
+        self.started_at = time.time()
+        self.bytes_out = 0
+        self.asked = None           # whose connection it is, and the limits it asked for (server.App.limit_of)
+        self.engine = None          # its LimitedEngine, once it has a quality limit
+        self.taps = 0
+        self.closed = False
+        self._lock = threading.Lock()
+        self.client_gone = None     # set by the server: callable, True once this connection closed
+        self.joined = False         # it came to a stream that was already playing
+        self.at = 0                 # the offset it reads next
+        self.tables = b""           # PAT and PMT, sent before the first byte of a viewer that joined
+        self.dropped = False
+
+    @property
+    def limit(self):
+        return self.engine and self.engine.limit
+
+    def limit_by(self, asked, limit_of):
+        """asked: whose this connection is, limit_of(*asked): the quality limit it has by the Settings of now."""
+        self.asked = asked
+        self.relimit(limit_of)
+
+    def relimit(self, limit_of):
+        with self._lock:
+            limit = limit_of(*self.asked) if self.asked and not self.closed else None
+            if self.engine:
+                self.engine.relimit(limit)
+            elif limit:
+                self.engine = self.session.hub.limited(self, limit)
+                if self.engine is None:
+                    log.info("[%s] %s has a quality limit now, and its player would get another format: ending its connection",
+                             self.name, self.client_ip)
+                    self.drop()
+
+    def over(self):
+        """The stream has ended for this viewer."""
+        return self.dropped or self.session.closed or self.session.share.ended
+
+    def gone(self):
+        try:
+            return bool(self.client_gone and self.client_gone())
+        except Exception:  # noqa: BLE001 - as Session._dvr_left
+            return False
+
+    def drop(self):
+        """End this viewer's connection and no other."""
+        with self.session.share.cond:
+            self.dropped = True
+            self.session.share.cond.notify_all()
+
+    def tap(self):
+        """The viewer's bytes of the shared stream. A newer reader (its engine was started again) ends an older one."""
+        with self.session.share.cond:
+            self.taps += 1
+            mine = self.taps
+        while (data := self.session.share.read(self, mine)) is not None:
+            if self.tables:
+                data, self.tables = self.tables + data, b""
+            yield data
+
+    def iter_bytes(self):
+        if self.engine is None:
+            for data in self.tap():
+                self.bytes_out += len(data)
+                yield data
+                if self.engine:         # Settings limited it: its engine goes on from the last keyframe it got, not the next one
+                    pad = b"\xff" * (-self.at % 188)
+                    self.engine.go_on(self.session.share.clock(self))
+                    self.session.share.place(self, self.at)
+                    if pad:
+                        yield pad
+                    break
+        if self.engine:
+            for data in self.engine.iter_bytes():
+                if self.over():
+                    return
+                self.bytes_out += len(data)
+                yield data
+
+    def close(self):
+        """The connection is over. The last one closes the session: the engine dies, then the line is released."""
+        self.session.hub.leave(self)
+        with self._lock:
+            self.closed, engine = True, self.engine
+        if engine:
+            engine.close()

@@ -135,6 +135,27 @@ class HubSourceTests(unittest.TestCase):
         self.assertTrue(h.home_full(1))
         self.assertEqual(h.backup_urls(1), ["fake://p9/l1/D1", "fake://p9/l1/F1"])
 
+    def test_a_full_source_lets_a_viewer_join_the_stream_the_tune_would_get_to(self):
+        h = self.hub(*[self.everywhere(n) for n in (1, 2, 3)], channel(4, [self.add("S4", S), ("p9", "D3")]))
+        self.assertEqual([self.tune(h, n) for n in (1, 2, 3)], ["S1", "S2", "D3"])
+        cands = list(h._candidates(self.cfg["channels"][3], h._providers(self.cfg)))
+        with mock.patch.object(h, "_takes", return_value=True):
+            self.assertEqual(h._playing_for(self.cfg["channels"][3], cands)[1], ("p9", "D3"))
+            h._sessions[0].close()      # Sling has a place again: the tune would play S4
+            self.assertIsNone(h._playing_for(self.cfg["channels"][3], cands))
+
+    def test_the_engine_of_a_channel_another_took_over_is_asked_by_its_own_name(self):
+        h = self.hub(self.everywhere(1), self.everywhere(2), self.everywhere(3))
+        self.tune(h, 1)
+        s = h._sessions[0]
+        h.backup_urls(1)
+        h._follow(s, hubmod.hashlib.md5(b"fake://p9/l1/D1").hexdigest()[:8])
+        self.tune(h, 2)
+        self.tune(h, 3)
+        s.engine_was, s.channel_id = (1, 0), 9
+        self.assertTrue(h.home_full(1, 0))
+        self.assertFalse(h.home_full(9, 0))
+
     def test_what_plays_without_a_session_counts(self):
         h = self.hub(*[self.everywhere(n) for n in range(1, 4)])
         self.add("S9", S)

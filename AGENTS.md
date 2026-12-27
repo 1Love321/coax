@@ -38,7 +38,8 @@ app/
     hls.py           reads a source playlist and builds coax's own for one key system; no I/O
     store.py         one folder per recording: recording.json, <track>.jsonl rows, segment files, positions.json
     recorder.py      one thread per recording saves the source's segments as sent; Recorders starts, stops, resumes
-  hub.py             one DVR connection = one Session = one engine process = one line slot; recovery
+  hub.py             one playing stream = one Session = one engine process = one line slot; recovery
+  share.py           the viewers of one Session: every /stream connection is a Viewer reading its short buffer
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
   channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync;
                      devices() reads GET /devices for the lineup view
@@ -236,7 +237,7 @@ their last-seen time on the next start).
    `_move_line`. A FastChannels source (its group) also has a limit of its own, bridge lines included
    (`providers/fcsources.py`: known sources, sign-in kind, `LIMITS` 2 direct and 4 TVE, the provider's `sources` and `source_order` from
    Providers > Limits). `Hub._source_full_locked` counts sessions by the stream playing (`cur_key`) and is checked in
-   `_open`, `_failover_plan`, `switch`, `feed_disabled` and `open_watch`; two failovers at the same moment can pass a
+   `_open`, `_playing_for`, `_failover_plan`, `switch`, `feed_disabled` and `open_watch`; two failovers at the same moment can pass a
    limit by one. `Hub.home_full` keeps an engine from adding the stream it was tuned on back by itself (`only` in
    `/internal/channels/<id>/streams`). `fcsources.in_order` lets Sling, DirecTV and Fubo trade places before the stable sorts, never on a game
    channel, and `fcsources.refused` drops Sling's one-device channels. What plays without a session counts through
@@ -264,15 +265,33 @@ their last-seen time on the next start).
 5. The engine calls back into coax on 127.0.0.1 only: `/internal/channels/<id>/streams` (failover list, from
    `Hub.backup_urls`: playing stream first, then by Smart Standby rank, disabled streams never, blocked streams
    left out while any other remains; `server.fallback_stream_urls` also skips disabled streams) and
-   `/internal/channels/<id>` (uuid for the DVR viewer buffer).
+   `/internal/channels/<id>` (uuid for the DVR viewer buffer; `shared`: the uuids of the other channels whose viewers
+   read this stream). The id is the one the engine started for; `Hub.viewed` says which channel it plays for now.
 6. Other clients tune the same way: Xtream Codes apps through `/live/<user>/<pass>/<channel id>.ts`
    (`server.h_xc_live` -> `h_stream`), HDHomeRun clients (Plex) through the lineup's `/stream/<uuid>.ts`.
-7. On disconnect, `Session.close()` kills the engine's whole process group, reaps it, then releases the slot.
+7. When the last viewer disconnects, `Session.close()` kills the engine's whole process group, reaps it, then releases the slot.
 
 ## The hub (app/hub.py)
 
-Follows ah4c: no fan-out (Channels DVR shares its own tuner), kill then release. It never ends a stream on its
-own while the DVR is connected:
+Follows ah4c (one engine, one line slot, kill then release), except that a stream takes more than one viewer since
+Dec 27, 2026 (`share.py`). It never ends a stream on its own while a viewer is connected:
+- **Sharing.** `h_stream` asks `Hub.view`, which gives a `share.Viewer`. `_playing_for` finds a session to join: one
+  playing the very stream this tune would pick, or for a game channel any stream marked `sure` (one of the user's own
+  channels lists the game, or the match has evidence) that is not blocked. Never a session
+  read as HLS, one in trouble (`_takes`), or a browser watch. A channel Channels DVR is due to record now
+  (`viewers.recorded`, asked only when there is something to join) tunes its own stream and shares only when no line
+  is free.
+- **A quality limit is the viewer's, not the session's.** A limited `share.Viewer` has a `LimitedEngine` beside it: `tsloop.py`
+  with `COAX_LIMIT`, reading that viewer's place in the shared stream (`Viewer.tap`) from `/internal/viewers/<key>` (loopback
+  only). It has no line, no backups (its channel id is not a number) and no reserve of its own (`RES` 0), is in no list of
+  sessions, and charges nothing to a stream. It ends with its viewer or with the shared stream.
+- There is no pump thread: the viewer that has read everything pulls the next chunk out of `Session.iter_bytes`. One
+  viewer alone holds the engine back as before; with others, one `share.MAX_BYTES` behind is dropped alone. A joiner
+  starts at a keyframe at least `share.START` seconds back in the buffer, with the PAT and PMT sent first.
+- `Hub.leave`: the last viewer closes the session. When nobody of the session's channel is left, the channel of the
+  viewer there longest takes the session over (`channel_id`, `uuid`, `name`, `instance` change), and a stream that
+  channel does not have is switched to one it has. `Session.engine` keeps the first (channel id, instance): the engine's
+  state files and its questions to coax go by it (the `X-Coax-Session` header says which instance asks). `_failover_plan` puts the streams every viewer's channel has first.
 - Engine exits: restart on the same line, resuming from its state file (`COAX_RESTART=1` trusts it for 60 s).
 - Frozen (no bytes for 25 s after video flowed): kill and restart.
 - No real video for 90 s (only null packets): retune; every second retune moves to another free line of the
@@ -457,8 +476,8 @@ threads). `hlsloop.py` is the recommended path.
     before it reaches a live server (`-map 0:a:0` with a short probe crash-looped a live stream).
 - **Quality limits** (`quality.py`): `server._limit()` takes the lower of Settings' `quality.home`/`quality.away` and the
   address's `max_height`/`max_kbps` (home: only with a device token; away: everyone; 400 before any line is taken) and
-  `Session.limit_to` holds the connection to it for good. The hub passes `COAX_LIMIT="<height>:<kbps>"` (0: not set) to every
-  engine of the session, transcoded at `1080p60` when Settings have no preset. Without a limit the variable is absent and the
+  `Viewer.limit_by` holds that connection to it. The hub passes `COAX_LIMIT="<height>:<kbps>"` (0: not set) to the
+  viewer's own engine only (`LimitedEngine`, see The hub), transcoded at `1080p60` when Settings have no preset. Without a limit the variable is absent and the
   engine's commands are what they were (a hash in `tests/test_quality_engine.py` pins them all).
   - `STEPS` are the rungs under the limit; `kbps` is the whole stream, and `video_kbps` takes out sound, MPEG-TS and rate
     control overshoot. The audio codec, layout and rate (`AOUT`) are chosen once per connection: a player froze 11 s on a
@@ -468,11 +487,12 @@ threads). `hlsloop.py` is the recommended path.
     never counts. Only the step that failed last and the better ones wait longer than a minute, and only a
     calm minute there ends that (`failed`). The writer sees `VIEWER.step` change (`qstep`) and restarts the encoder at the next keyframe, as the refill does. `h_stream` gives a
     limited viewer's socket a small send buffer, or seconds of video would hide a slow link.
-  - A saved Settings change goes to every stream playing (`App.relimit`, `Session.relimit`, each with the place and address
+  - A saved Settings change goes to every viewer (`App.relimit`, `share.Viewer.relimit`, each with the place and address
     limits it was opened with). A limited engine reads the new limit from its stdin (`quality.listen`) and steps to it; a
-    lifted limit is `quality.OPEN` until the next tune. An unlimited engine is replaced as for a hand switch and goes on from
-    the old one's output end (`copy` in the state file: it passed through, on the provider's clock). The connection ends
-    instead when the player would get another codec or sound layout, or had a choice of audio tracks (`input_tracks`).
+    lifted limit is `quality.OPEN` until the next tune. A viewer who had no limit gets a `LimitedEngine` in the middle of the
+    stream: `go_on` writes it a state file with the clock and sound the player has had, and it starts at the last keyframe
+    already sent (a few seconds again, never a wait). Only that connection ends instead when the player would get another
+    codec or sound layout, or had a choice of audio tracks (`Hub._sound`).
     An HLS session ends once all its viewers are limited.
   - The step survives an engine restart in the state file (`q`: step, wait, failed step; only with the same limit); a new connection starts at the top.
   - HLS (`/stream/<uuid>.m3u8` and everything under it) is the source's own video, so a limited request gets 404 and the
@@ -549,7 +569,8 @@ threads). `hlsloop.py` is the recommended path.
   stream switch.
 - **TS transcode pacing:** like hlsloop, while the encoder's output has been silent for 0.7 s (`OWT`) the
   writer keeps feeding it (within the lead cap), because a GPU encoder holds a few seconds.
-- **Viewer buffer:** polls Channels DVR `/dvr/activity`; a joining device gets a 5 s head start.
+- **Viewer buffer:** polls Channels DVR `/dvr/activity`; a joining device gets a 5 s head start. It covers every channel
+  whose viewers read the stream, recordings included; another channel's first device joined in coax and gets none.
 - **Recordings:** extends coax recordings in Channels DVR by the delay plus 45 s (max 3 min); job files in
   `cache/*-jobs-<channel>.json`, read by both engines (one extension per job across an engine switch).
 - **10-minute status line:** `status: ... reserve Ns ...; last 10 min: N playlist retries, N catch-ups,
@@ -1430,7 +1451,7 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   and the last save), a playlist that cannot be read stops the recording after 300 s (`UNREADABLE_FOR`). A source that does not
   answer is retried until the end.
 - The recorder fetches the source's addresses, redirects included, from public addresses only.
-- One DVR connection, one engine, one slot. Kill the engine before releasing the slot.
+- One playing stream, one engine, one slot, however many viewers. Kill the engine before releasing the slot.
 - Never two connections on one provider line beyond its limit. Probes use other lines or the DVR's shared tuner;
   the exceptions are the Switch format probe and the backup check before a signal switch, which may take a free
   connection on a line in use when that line's `max_streams` is 2 or more (never with a limit of 1, no limit set, or
