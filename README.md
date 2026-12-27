@@ -47,6 +47,7 @@ server. Everything you set lives in one folder, `./data`.
 - [How playback stays smooth](#how-playback-stays-smooth)
   - [The reserve](#the-reserve)
   - [Keepalive](#keepalive)
+  - [The message on screen](#the-message-on-screen)
   - [Offline placeholders and failover](#offline-placeholders-and-failover)
   - [Shared streams](#shared-streams)
   - [Tuner sharing](#tuner-sharing)
@@ -1699,6 +1700,27 @@ Whenever the engine has no video to send for 2 seconds (3 on MPEG-TS), it sends 
 every player discards, so Channels DVR keeps the connection and a recording keeps going. The log shows
 `sending keepalive packets` and then `video flowing again after Ns`. Occasional short gaps are normal.
 
+### The message on screen
+When a channel fails to tune, or its stream stops and coax has nothing else to play, coax shows a message in place of
+the picture. It gives the reason, such as `The source answered HTTP 403 (Forbidden).`, and one of these:
+
+- **Retune this channel to switch to its backup stream.** coax checked that a backup sends video. The failed stream is
+  skipped for a while, so the next tune starts on the backup.
+- **This channel has a backup stream, but coax cannot check it now.** The backup needs a line that is in use, and coax
+  never opens a second connection on one.
+- **No backup source was found.** coax keeps trying the stream, and the picture comes back by itself when it does. After
+  a failed tune the message then says **The channel is back** and asks for a retune, since the stream's format can differ
+  from the message's and freeze the player.
+
+At a tune the message comes after about 7 seconds when the channel has no other stream. With backups it comes once coax
+has tried them, which can be later than Channels DVR waits. There is no message while Channels DVR records the channel
+(this needs the Channels DVR address in Settings). A recording that starts on a channel that already fails can hold a
+few seconds of it, until coax sees the recording. A 4K HEVC stream that stops shows none, since making one takes too
+much CPU, and neither does a stream in a format coax cannot make itself, such as VC-1 video. Such a stream plays
+normally; only the message is missing. If another viewer on the same Channels DVR is on the channel, a retune can rejoin
+the failed stream, because Channels DVR shares its tuner. Lineups served as HLS and a tune refused because every line is
+in use show no message.
+
 ### Offline placeholders and failover
 
 Two feeds of the same channel are separate encodes that can run minutes apart, and providers do not send the
@@ -1926,7 +1948,7 @@ coax can read an HDHomeRun antenna tuner on your network, so your local channels
 **Who plays the antenna.**
 
 - **Channels DVR plays its own tuner itself** when the antenna is the stream coax would tune first and Channels DVR has that tuner. coax tries an antenna before FastChannels and IPTV whatever order they are saved in (a game channel keeps its stored order). The playlist coax gives it points at Channels DVR's own stream address, whatever *Transcode* says. The video never passes through coax, so restarting coax does not touch it, and coax cannot fail it over to a backup.
-- **Every other player gets the channel from coax** (coax's own apps, Kodi, Plex, Xtream apps and the `/livetv` playlists, and Channels DVR when it does not have the tuner). coax converts the tuner's MPEG-2 to H.264 whatever *Transcode* says (at the preset in Settings, or `1080p60` when it is off), so it can fail over to a FastChannels or IPTV backup and keep sending the same format. A computer too slow to transcode cannot play the antenna through coax. A session that started on the antenna stays converted after it moves to a backup, so it can still fail over. With *Transcode* off, a channel that started unconverted on another provider's feed does not fail over once it has shown a picture.
+- **Every other player gets the channel from coax** (coax's own apps, Kodi, Plex, Xtream apps and the `/livetv` playlists, and Channels DVR when it does not have the tuner). coax converts the tuner's MPEG-2 to H.264 whatever *Transcode* says (at the preset in Settings, or `1080p60` when it is off), so it can fail over to a FastChannels or IPTV backup and keep sending the same format. The exception is an app of coax that decodes MPEG-2 itself: it gets the antenna as it is sent while *Transcode* is off, and asks for the converted stream only when it cannot play that. A computer too slow to transcode can play the antenna only in such an app. A session that started on the antenna stays converted after it moves to a backup, so it can still fail over. With *Transcode* off, a channel that started unconverted on another provider's feed does not fail over once it has shown a picture.
 
 A failover between the tuner and an HLS backup changes coax's stream engine, so the picture stops for a few seconds. The output clock carries over. From the tuner to HLS, the backup joins only as far behind live as the viewer was, so nothing is replayed. From HLS to the tuner, the reserve is lost and the viewer skips forward to live.
 
@@ -2822,6 +2844,13 @@ behind live.
 (`1080p60`) with the global setting off, so they keep failover and one output format. It does nothing while the
 global setting is on, and antenna tuners do not have it, because they are always converted.
 
+**Unusual formats** are converted even with the setting off, because many players cannot decode them: DTS or LATM sound with
+no ordinary track beside it, and VC-1, VVC or VP9 video. coax reads the format before it sends anything, so the player gets
+one format from the start (`1080p60`). H.264, HEVC and ordinary sound pass
+through untouched. AV1 video is not converted, because that is too much work: with the setting off, coax goes to the
+channel's backup, or shows *AV1 video is not supported* when there is none.
+Lineups served as HLS are not converted either, and the browser player converts for itself.
+
 coax uses the first encoder that works: Intel or AMD graphics through VAAPI, then NVIDIA NVENC, then the CPU.
 The image build fails if its `ffmpeg` lacks `h264_vaapi` or `h264_nvenc`, so both are always present.
 
@@ -3255,6 +3284,7 @@ Common lines:
 | `skipped segment N` | A segment could not be downloaded in time. |
 | `stream error (...); reconnect N in Ns` | MPEG-TS: the connection dropped. Normal once in a while. |
 | `engine sent nothing for 25s; restarting it on the same line` | The hub restarted a frozen engine. |
+| `no video for Ns; showing a message: ...` | The channel had nothing to play, so coax put the reason on screen. |
 | `no video for 90s; retuning ...` | The hub retuned a stream that carried only keepalive. |
 | `status: ...` | A summary every 10 minutes: reserve, retries, switches and keepalive time. |
 

@@ -157,7 +157,7 @@ class StubHub:
                 return (None, True) if self.at_limit else (StubSession(self.chunks, self), False)
         return None, False
 
-    def view(self, uuid, ip, ua):
+    def view(self, uuid, ip, ua, as_sent=False):
         return self.tune(uuid, ip, ua)
 
     def open(self, uuid, ip, ua):

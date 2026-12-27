@@ -275,7 +275,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   live Dec 26: Channels DVR plays and records its own address from a playlist, connecting to itself for it, so its
   activity lists one connection more than there are viewers (`dvrmon._drop_own`). Through coax the antenna is always transcoded from MPEG-2,
   whatever Transcode says, and can fail over. Still no passthrough switch from MPEG-2 to H.264 mid-stream (it can
-  freeze the player).
+  freeze the player). Exception (Dec 27, 2026): coax's own apps decode MPEG-2 where they can (`source_url`,
+  `?as_sent=1`, while Transcode is off) and take the converted stream only when that fails; no failover there.
 - **coax never answers the HDHomeRun search of the Channels DVR set in Settings** (Dec 9): it has coax by M3U, and a
   tuner source would list every channel twice.
 - **A renumber is fixed with a whole-guide refresh, never by removing and re-adding the source** (Dec 9). Channels

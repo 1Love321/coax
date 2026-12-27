@@ -3488,7 +3488,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(503, "stream hub is not running")
         viewer = self._viewer()      # a bad limit takes no line
         # One attempt says both: the session, or why there is none (every line taken is the stream limit).
-        session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
+        session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""),
+                                 as_sent=self.query.get("as_sent") == "1")
         if session is None:
             if full:
                 return self._stream_limit()
