@@ -34,9 +34,10 @@ _QUALITY = re.compile(r"( (hd|fhd|uhd|4k|east|west))+$")
 
 
 def key(group):
-    """A source's name in the settings, the same for its short and its display name. "" without a group."""
+    """A source's name in the settings, the same for its short and its display name. "" without a group. A free source can
+    have a TVE twin (C-SPAN, C-SPAN TVE): two sources."""
     name = str(group or "").strip().casefold()
-    return _BY_GROUP[name][0] if name in _BY_GROUP else re.sub(r"[ _]tve$", "", name)
+    return _BY_GROUP[name][0] if name in _BY_GROUP else re.sub(r"_tve$", " tve", name)
 
 
 def default_kind(group):

@@ -21,11 +21,11 @@ class SourceTests(unittest.TestCase):
         fc = {"type": "fastchannels"}
         for group, want in ((S, ("sling", "direct", 2)), ("sling", ("sling", "direct", 2)), ("HBO Max", ("hbomax", "direct", 2)),
                             ("CBS", ("cbs_sports", "tve", 4)), ("ESPN", ("espn", "tve", 4)), ("FOX One", ("fox_one", "tve", 4)),
-                            ("NFL", ("nfl", "tve", 4)), ("CNN TVE", ("cnn", "tve", 4)), ("cnn_tve", ("cnn", "tve", 4)),
+                            ("NFL", ("nfl", "tve", 4)), ("CNN TVE", ("cnn tve", "tve", 4)), ("cnn_tve", ("cnn tve", "tve", 4)), ("CNN", ("cnn", "", 0)),
                             ("Plex", ("plex", "", 0)), ("", ("", "", 0)), (None, ("", "", 0))):
             self.assertEqual(fcsources.settings(fc, group), want, group)
         self.assertEqual(fcsources.settings({"type": "m3u"}, "ESPN"), ("", "", 0))   # another provider's group of that name
-        fc["sources"] = {"sling": {"limit": 0}, "plex": {"kind": "tve"}, "espn": {"kind": ""}, "cnn": {"limit": 1}}
+        fc["sources"] = {"sling": {"limit": 0}, "plex": {"kind": "tve"}, "espn": {"kind": ""}, "cnn tve": {"limit": 1}}
         self.assertEqual([fcsources.settings(fc, g)[1:] for g in (S, "Plex", "ESPN", "CNN TVE")],
                          [("direct", 0), ("tve", 4), ("", 0), ("tve", 1)])
 
@@ -230,6 +230,16 @@ class HubSourceTests(unittest.TestCase):
         h._sessions[1].hls_last_seen = hubmod.time.time() - 16
         self.assertEqual(self.tune(h, 3), "s3")     # as MPEG-TS
         self.assertEqual([s.cur_key[1] for s in h._sessions], ["s2", "s3"])
+
+    def test_an_abandoned_hls_session_on_another_full_source_stays(self):
+        self.fc["sources"] = {"espn": {"limit": 1}}
+        h = self.hub(channel(1, [self.add("e1", E)]), *[channel(n, [self.add("s%d" % n, S)]) for n in (2, 3, 4)])
+        for n in (1, 2, 3):
+            self.tune(h, n)
+        h._sessions[0].hls_last_seen = hubmod.time.time() - 16
+        self.assertEqual(self.tune(h, 4), True)
+        self.assertFalse(h.make_room(self.fc, "s4", "App"))
+        self.assertEqual([s.cur_key[1] for s in h._sessions], ["e1", "s2", "s3"])
 
     def test_the_marks_the_pages_show(self):
         self.add("s", S, "ESPN")
