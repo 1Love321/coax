@@ -771,6 +771,8 @@ class AlertTests(RecordingsCase):
         self.assertEqual(self.ended(duration=540.0), [("recording_done", False, "News on Cat Courtroom is ready.", to, 3)])
         self.assertEqual(self.ended(duration=539.0),
                          [("recording_stopped", True, "Only 8 of 10 minutes of News on Cat Courtroom were saved.", to, 3)])
+        self.assertEqual(self.ended(end=1350, duration=310.0)[0][2],
+                         "Only 5 of 6 minutes of News on Cat Courtroom were saved.")
 
     def test_the_texts(self):
         self.assertEqual(self.ended(state="stopped", reason=recorder.FULL, duration=10.0)[0][:3],
@@ -793,10 +795,13 @@ class AlertTests(RecordingsCase):
         self.next_program()
         rec_id = self.started(self.sam)
         self.app.recorders.store.update(rec_id, profile=None)
-        with mock.patch.object(self.app.users, "get", side_effect=ValueError(auth.UNREADABLE)), \
-                self.assertLogs("coax.recordings", "WARNING"):
+        with open(self.app.users.path, "w") as handle:
+            handle.write("{")
+        self.app.health.notes.clear()
+        with self.assertLogs("coax", "WARNING") as logs:
             self.app.recorders._finish(rec_id, "done")
-        self.assertEqual(self.app.recorders.store.get(rec_id)["state"], "done")
+        self.assertIn("cannot tell how recording %s ended" % rec_id, "\n".join(logs.output))
+        self.assertEqual((self.app.recorders.store.get(rec_id)["state"], self.app.health.notes), ("done", []))
 
     def test_after_a_restart_the_alert_is_written(self):
         rec_id = self.started(self.child)
@@ -807,15 +812,18 @@ class AlertTests(RecordingsCase):
         self.app.recorders.resume_all()
         self.assertEqual(len(self.alerts(self.child)), 1)
 
-    def test_at_home_without_a_sign_in_it_is_the_default_users_main_profile(self):
-        cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Keith")))
-        for headers in ({}, {"Cookie": cookie}):
+    def test_at_home_without_a_sign_in_it_is_who_pressed_record(self):
+        """The default user's main profile, or the one the browser is signed in on. The owner is the default user."""
+        keith = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Keith")))}
+        for headers, profile, bells in (({}, None, (1, 0)), (keith, self.main_profile("Keith"), (1, 1))):
             status, answer = self.ask("POST", "/recordings", None, {"channel": 3, "end": time.time() + 600}, **headers)
-            self.assertIn(status, (200, 201), answer)
+            self.assertEqual(status, 201, answer)
             rec = self.app.recorders.store.get(answer["id"])
             user = self.app.users.default()
-            self.assertEqual((rec["owner"], rec["profile"]), (user["id"], self.main_profile(user["name"])))
-            self.app.recorders.stop(answer["id"])
+            self.assertEqual((rec["owner"], rec["profile"]), (user["id"], profile or self.main_profile(user["name"])))
+            self.app.recorders._finish(answer["id"], "done")
+            self.assertEqual(tuple(len(self.ask("GET", "/notifications", None, **who)[1]["items"])
+                                   for who in ({}, keith)), bells)
             self.next_program()
 
     def test_a_channel_cut_afterwards_takes_the_alert_away(self):

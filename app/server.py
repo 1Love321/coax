@@ -21,6 +21,7 @@ import select
 import socket
 import sys
 import logging
+import math
 import os
 import posixpath
 import re
@@ -593,6 +594,7 @@ class App:
             return
         profile = rec.get("profile") or self.main_profile(rec["owner"])
         if not profile:
+            log.warning("cannot tell how recording %s ended: its owner has no profile", rec["id"])
             return
         channel, title = rec["channel"], (rec.get("program") or {}).get("title")
         what = "%s on %s" % (title, channel["name"]) if title else channel["name"]
@@ -601,7 +603,8 @@ class App:
         if rec["state"] != "done":
             text = "%s stopped early: %s." % (what, rec["reason"])
         elif saved is not None and saved < 0.9 * planned:   # a source that died ends as done too
-            text = "Only %d of %d minutes of %s were saved." % (saved // 60, planned // 60, what)
+            minutes = math.ceil(round(planned) / 60)   # up: "5 of 5" would read as whole
+            text = "Only %d of %d minutes of %s were saved." % (saved // 60, minutes, what)
         else:
             kind, popup, text = "recording_done", False, what + " is ready."
         self.health.note(kind, channel["name"], text, to={"profile": profile}, popup=popup, uid=channel["uid"])
@@ -3440,12 +3443,6 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:   # users.json cannot be read
             raise ApiError(503, str(exc))
 
-    def _recorder_profile(self, user_id):
-        """The profile told how a recording of _recorder_user ends: at home without a sign-in the main one."""
-        if not self.trusted:
-            return self.profile["id"] or user_id
-        return self.app.main_profile(user_id)
-
     def _recording(self, rec):
         """One recording as this caller sees it."""
         return self._named(self._recordings_call("read recording " + rec["id"], clientapi.recording, rec,
@@ -3513,8 +3510,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("end is needed: the guide has no program on this channel now")
             end = min(program["end"] + cfg["recorder"]["pad"]["post"], now + RECORD_AHEAD)
         mains = list({row[0]: row for row in reversed(rows)}.values())[::-1]   # the first way of each stream
-        user = self._recorder_user
-        profile = self._recorder_profile(user)
+        user, profile = self._recorder_user, self._me()[1]   # at home a browser's session: it reads that bell
         no_copy = set()
 
         def start(row):
