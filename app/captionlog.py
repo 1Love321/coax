@@ -1,7 +1,7 @@
 """The captions of what coax's own apps play (POST /client/v1/captions), kept to build the search for ads on: a protected
 channel's video never passes through coax, so only the player can read them.
 
-Taken only while the owner has a "captions" folder in the data folder. No name, device or address is kept.
+Taken only while an admin has Settings > Access > Collect captions on. No name, device or address is kept.
 """
 import json
 import math
@@ -20,12 +20,6 @@ DAYS = 14
 STATES = ("playing", "paused", "stalled")
 CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 _lock = threading.Lock()
-
-
-def folder(data_dir):
-    """The folder the owner made, else None."""
-    path = os.path.join(data_dir, "captions")
-    return path if os.path.isdir(path) and not os.path.islink(path) else None
 
 
 def _seconds(value):
@@ -58,12 +52,13 @@ def read(body):
             "at": _seconds(body.get("at")), "lines": kept}
 
 
-def keep(path, uid, batch):
+def keep(data_dir, uid, batch):
     """Add a batch to the day's file. A full day takes no more."""
-    now = time.time()
+    now, path = time.time(), os.path.join(data_dir, "captions")
     name = time.strftime("%Y%m%d.jsonl", time.gmtime(now))
     line = (json.dumps(dict(batch, uid=uid, time=round(now, 3)), ensure_ascii=False) + "\n").encode()
     with _lock:
+        os.makedirs(path, exist_ok=True)
         file = os.path.join(path, name)
         size = os.path.getsize(file) if os.path.exists(file) else 0
         if not size:

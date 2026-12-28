@@ -126,11 +126,11 @@ def recording(rec, store, user):
             "mine": rec.get("owner") == user}
 
 
-def capabilities(cfg, catalogs, place, recordings, captions=False):
-    """place: "home" or "away", where the caller is now. recordings: whether coax can save any. captions: whether it takes them."""
+def capabilities(cfg, catalogs, place, recordings):
+    """place: "home" or "away", where the caller is now. recordings: whether coax can save any."""
     limits = cfg.get("quality") or {}
     return dict(pvr.capabilities(cfg, catalogs=catalogs), recordings=recordings, roles=True, profiles=True, link=True, report=True,
                 playing=playing.EVERY,
                 hls_everywhere=False, abr=False,
                 quality={"now": place, "home": limits.get("home"), "away": limits.get("away")},
-                **({"captions": captionlog.EVERY} if captions else {}))
+                **({"captions": captionlog.EVERY} if cfg["access"]["collect_captions"] else {}))

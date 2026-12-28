@@ -4,7 +4,7 @@ import os
 import time
 from unittest import mock
 
-from app import audit, captionlog
+from app import audit, captionlog, config
 from tests.test_auth_server import remote
 from tests.test_drm_relay import RelayCase
 
@@ -20,14 +20,17 @@ class CaptionTests(RelayCase):
     def setUp(self):
         super().setUp()
         self.path = os.path.join(self.store.data_dir, "captions")
-        os.mkdir(self.path)
+        self.switch(True)
+
+    def switch(self, on):
+        self.store.update(lambda cfg: cfg["access"].update(collect_captions=on))
 
     def send(self, body, token=True):
         return self.ask("POST", "/captions", self.token if token is True else token, body)[0]
 
     def kept(self):
         out = []
-        for name in sorted(os.listdir(self.path)):
+        for name in sorted(os.listdir(self.path)) if os.path.exists(self.path) else ():
             with open(os.path.join(self.path, name), encoding="utf-8") as file:
                 out += [json.loads(line) for line in file]
         return out
@@ -41,10 +44,10 @@ class CaptionTests(RelayCase):
         self.assertEqual((second["lines"], second["track"]), ([], False))
         self.assertNotIn("/client/v1/captions", [r.get("path") for r in audit.read(self.store.data_dir)])
 
-    def test_only_with_the_folder(self):
+    def test_only_while_an_admin_has_it_on(self):
         said = lambda: self.ask("GET", "/capabilities", self.token)[1].get("captions")
         self.assertEqual(said(), captionlog.EVERY)
-        os.rmdir(self.path)
+        self.switch(False)
         self.assertEqual((said(), self.send(batch())), (None, 404))
         self.assertFalse(os.path.exists(self.path))
 
@@ -59,8 +62,15 @@ class CaptionTests(RelayCase):
             self.assertEqual(self.send(batch(), token=None), 401)
         self.assertEqual(self.kept(), [])
 
+    def test_it_is_off_until_an_admin_turns_it_on(self):
+        self.assertIs(config.default_config()["access"]["collect_captions"], False)
+        self.assertEqual(self.request("PUT", "/api/config", {"access": {"collect_captions": "yes"}})[0], 400)
+        self.assertEqual(self.request("PUT", "/api/config", {"access": {"collect_captions": False}})[0], 200)
+        self.assertEqual(self.send(batch()), 404)
+
     def test_a_day_has_an_end_and_old_days_go(self):
         day = lambda ago: time.strftime("%Y%m%d.jsonl", time.gmtime(time.time() - ago * 86400))
+        os.mkdir(self.path)
         for name in (day(captionlog.DAYS), day(captionlog.DAYS - 1), "mine.jsonl"):
             open(os.path.join(self.path, name), "w").close()
         self.assertEqual(self.send(batch()), 204)

@@ -189,7 +189,7 @@ mode gracenote|xmltv|none, station_id, xmltv_id, ...; one source only: `config.o
 drops the XMLTV id beside it, on every load and save; new channels start as gracenote with the provider tvg-id
 as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `lineups`
 (id, name, guide source, channel ids, sort, start_number, enabled, DVR options), `xmltv_sources`, `gracenote.regions`,
-`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true; saved by an admin only, kept through a restore; `home_device_admin` has no switch and is read only when the default user is first made (`auth.migrate` at startup or a restore, `Users.default()` after), as its first role, and ignored after), `plex` and the other video on demand settings (kept and validated, unused since VOD was removed; `PUT /api/config` ignores a `plex` block; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
+`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true, `collect_captions` false; saved by an admin only, kept through a restore; `home_device_admin` has no switch and is read only when the default user is first made (`auth.migrate` at startup or a restore, `Users.default()` after), as its first role, and ignored after), `plex` and the other video on demand settings (kept and validated, unused since VOD was removed; `PUT /api/config` ignores a `plex` block; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
 suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), `sports.game_limit` (100: the game channels one local day of
 coax's time zone may hold, `guide.limit`; the Sports page's box calls `POST /api/sports/limit`), per provider `event_groups` (group name -> `{kind: slots, zone}` or
@@ -1297,7 +1297,7 @@ Stream ids, URLs and credentials never reach the browser.
   is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
 - `POST /client/v1/captions` (`app/captionlog.py`, `server.h_client_captions`): what an app reads of a channel's captions,
   shown or not, every `captionlog.EVERY` seconds. For building the search for ads: nothing reads them back yet. Only while
-  the owner has made a `captions` folder in the data folder (`capabilities.captions`). One JSONL file a day (UTC) with the
+  an admin has `access.collect_captions` on (Settings > Access > Collect captions, off by default; `capabilities.captions`). One JSONL file a day (UTC) in `captions` in the data folder, with the
   channel, the time and the text, never a user, device or address; 10 MB a day, 14 days, older ones dropped at a day's first batch.
 - The log has one line for each step of a protected play (`_drm_step`: manifest, certificate, license), with the channel,
   or the id of the recording, the viewer's address and app (`_log_viewer`: the name and kind the device signed in with, else

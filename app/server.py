@@ -3030,13 +3030,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_capabilities(self):
         return clientapi.capabilities(self.app.store.get(), self.app.catalogs, self._place,
-                                      self.app.recorders.store.usable(),
-                                      bool(captionlog.folder(self.app.store.data_dir)))
+                                      self.app.recorders.store.usable())
 
     def h_client_captions(self):
         """The captions of the channel the caller's app plays, kept to build the search for ads on."""
-        path = captionlog.folder(self.app.store.data_dir)
-        if path is None:
+        if not self.app.store.get()["access"]["collect_captions"]:
             raise not_found("this server takes no captions")
         body = self._body_object(limit=256 * 1024)
         try:
@@ -3050,7 +3048,7 @@ class Handler(BaseHTTPRequestHandler):
         if lazy("app.pvr").listed_channel(self.app.store.get(), int(uid), lazy("app.guide.output")) is None:
             raise not_found("unknown channel %s" % uid)
         self._need_channel(uid)
-        captionlog.keep(path, uid, batch)
+        captionlog.keep(self.app.store.data_dir, uid, batch)
         self._send_no_content()
 
     def h_client_playing(self):
