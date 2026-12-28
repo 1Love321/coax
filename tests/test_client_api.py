@@ -515,8 +515,11 @@ class NotificationTests(ClientApiCase, PvrCase):
     def test_what_is_not_a_message(self):
         for body in ({}, {"text": 5}, {"text": ""}, {"text": "  \n "}, {"text": "r" * 281}, {"text": "a\tb"},
                      {"text": "a\x00"}, {"text": "hi", "channel": 9}, {"text": "hi", "channel": "1"},
-                     {"text": "hi", "channel": True}, {"text": "hi", "channel": pvr.GAME_UID_BASE + 6000}):
+                     {"text": "hi", "channel": True}):
             self.assertEqual(self.send(body)[0], 400, body)
+        # A game some lineup lists: refused for being a game, not for being unknown.
+        with mock.patch.object(pvr, "listed_channel", return_value=({}, "Game")):
+            self.assertEqual(self.send({"text": "hi", "channel": pvr.GAME_UID_BASE + 6000})[0], 400)
         self.assertEqual(self.app.health.list(keep=None)["items"], [])
         self.assertEqual(self.send({"text": "r" * 280})[0], 200)
         self.assertEqual(self.send({"text": "two\r\nlines", "channel": None})[1]["items"][0]["text"], "two\nlines")
@@ -557,6 +560,14 @@ class NotificationTests(ClientApiCase, PvrCase):
         for body in ({}, {"ids": "x"}, {"ids": [1]}, []):
             self.assertEqual(self.ask("POST", "/notifications/read", keith, body)[0], 400, body)
         self.assertEqual(self.notes(keith)["unread"], 2)
+
+    def test_marking_read_is_no_change_in_the_audit_log(self):
+        nid = self.alert()
+        token = self.token("Keith")
+        for path, body in (("/read", {"ids": [nid]}), ("/%s/undo" % nid, {}), ("/%s/dismiss" % nid, {}), ("/clear", {})):
+            self.assertEqual(self.ask("POST", "/notifications" + path, token, body)[0], 200, path)
+        self.assertEqual([r["path"] for r in self.events() if r["event"] == "change"],
+                         ["/client/v1/notifications/%s/undo" % nid])
 
     def test_an_admin_deletes_a_message_for_everyone(self):
         alert = self.alert()

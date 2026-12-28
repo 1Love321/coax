@@ -93,6 +93,7 @@ DRM_LICENSE = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/license"   # a 
 RECORDING_POSITION = r"/client/v1/recordings/([0-9a-f]{32})/position"   # an app sends it every few seconds, no change
 RECORDING_LICENSE = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/license"   # as DRM_LICENSE
 KEY_REQUEST = DRM_LICENSE + "|" + RECORDING_LICENSE
+NOTE_MARKS = r"/client/v1/notifications/(?:read|clear|[0-9]+/dismiss)"   # one viewer's own marks, no change to log
 RECORD_AHEAD = 12 * 3600   # how far ahead a recording can end
 MESSAGE_MAX = 280          # characters of an admin's message
 # Where a media token (t=) counts, each form in full: "/stream/x/../../index.html" is the web UI.
@@ -2072,6 +2073,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \
                     and not re.fullmatch(KEY_REQUEST, path) and not re.fullmatch(RECORDING_POSITION, path) \
+                    and not re.fullmatch(NOTE_MARKS, path) \
                     and path not in ("/client/v1/report/preview", "/client/v1/playing")
                 self._check_role(name, role)
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
