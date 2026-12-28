@@ -5,7 +5,7 @@ from unittest import mock
 
 from app import drmrelay
 from app.recordings import dash, hls, recorder
-from tests.test_recordings_recorder import CDN, CHANNEL, ENTRY, PROVIDER, TOKEN, RecorderCase, Source, both
+from tests.test_recordings_recorder import CDN, CHANNEL, ENTRY, PROVIDER, TOKEN, RecorderCase, Source, both, reader_of
 
 UUID = bytes.fromhex("edef8ba979d64acea3c827dcd51d21ed")
 PSSH = (48).to_bytes(4, "big") + b"pssh" + bytes(4) + UUID + (16).to_bytes(4, "big") + b"\x07" * 16
@@ -282,6 +282,24 @@ class DashRecordingTests(RecorderCase):
         self.go(rec_id, 4)
         self.assertEqual(self.names(rec_id), ["hd-%d.mp4" % n for n in range(first, int(self.clock.now) // 4)])
         self.assertEqual([row["discontinuity"] for row in self.rows(rec_id)], [False] * len(self.rows(rec_id)))
+
+    def test_the_ending_beside_another_recording_is_kept_the_same_way(self):
+        """A segment that does not come holds the other one up; the key data is in the init segment only."""
+        began, manifest = int(self.clock.now), self.source.dash
+        self.source.dash = lambda: manifest().replace(DATA, "")
+        one, two = (self.recorders.start(owner, CHANNEL, PROVIDER, APART, "s1", self.clock.now + seconds, {"start": n, "title": "Show"})[0]["id"]
+                    for n, (owner, seconds) in enumerate((("pat", 20), ("sam", 600)), 1))
+        self.poll(one)
+        self.source.broken = {"hd-%d.mp4" % (began // 4 + 1)}
+        for _ in range(6):
+            self.clock.now += 4
+            reader_of(self.recorders, two).poll_once()
+        self.assertEqual(self.state(one)[0], "done")
+        rows = self.rows(one)
+        self.assertEqual(self.names(one), ["hd-%d.mp4" % (began // 4 + n) for n in (-3, -2, -1, 0, 2, 3, 4)])
+        self.assertEqual([row["discontinuity"] for row in rows], [False] * 4 + [True, False, False])
+        self.assertEqual({tuple(row["keys"]) for row in rows}, {(LINE,)})
+        self.assertEqual(self.names(two), self.names(one)[:4])      # it still waits
 
     def test_segments_lost_in_a_long_outage_leave_a_mark(self):
         rec_id = self.start()

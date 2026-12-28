@@ -1408,48 +1408,126 @@ class MemberTests(RecorderCase):
         self.assertEqual(self.kept(one)[0], (["v-%d.mp4" % n for n in range(103, 116)], [False] * 13))
         self.assertEqual(self.kept(two)[0], (["v-%d.mp4" % n for n in range(106, 116)], [False] * 10))
 
-    def test_the_first_keeps_its_tail_when_a_segment_never_comes(self):
-        """The held segment leaves the window, or is skipped after HOLD."""
-        for window, polls in ((True, 3), (False, 72)):   # held from second 28 on
-            alone, _ = self.shows(False, {"v-112.mp4"}, window)
-            self.assertEqual(self.state(alone)[0], "done")
-            one, two = self.shows(True, {"v-112.mp4"}, window)
-            for _ in range(polls):
-                self.assertEqual(self.state(one)[0], "recording")
-                self.assertEqual(self.go_on(two), recorder.POLL)
-            self.assertEqual(self.state(one), ("done", ""))
-            self.assertEqual(self.kept(one), self.kept(alone))
-            self.assertEqual((self.saved(one)[-4:], self.gaps(one)[-4:], self.saved(one, "a0")[-1]),
-                             (["v-111.mp4", "v-113.mp4", "v-114.mp4", "v-115.mp4"], [False, True, False, False],
-                              "a-115.mp4"))
-            self.assertEqual(self.store.get(one)["duration"], 48.0)
-            numbers = [n for n in range(106, 116 + polls) if n != 112]
-            self.assertEqual(self.kept(two)[0], (["v-%d.mp4" % n for n in numbers], [n == 113 for n in numbers]))
-            self.recorders.stop(two)
+    def test_the_first_ends_as_it_would_alone_when_segments_never_come(self):
+        """It does not wait behind them with the second: a long playlist would cost it the segments after them."""
+        for window in (True, False):
+            for broken in ({"v-112.mp4"}, {"v-112.mp4", "v-113.mp4"}, {"v-112.mp4", "v-114.mp4"}):
+                alone, _ = self.shows(False, broken, window)
+                one, two = self.shows(True, broken, window)
+                self.assertEqual((self.state(alone), self.state(one)), (("done", ""), ("done", "")))
+                self.assertEqual(self.kept(one), self.kept(alone))
+                self.assertEqual((self.saved(one)[-1], self.saved(one, "a0")[-1]), ("v-115.mp4", "a-115.mp4"))
+                self.assertEqual(self.store.get(one)["duration"], self.store.get(alone)["duration"])
+                self.recorders.stop(two)
+        self.assertEqual((self.saved(one)[-3:], self.gaps(one)[-3:]),
+                         (["v-111.mp4", "v-113.mp4", "v-115.mp4"], [False, True, True]))
 
-    def test_the_first_keeps_its_tail_when_a_segment_comes_late(self):
+    def test_the_first_keeps_its_ending_when_the_second_stops_during_its_last_poll(self):
+        alone, _ = self.shows(False, {"v-112.mp4"}, window=False)
+        poll = recorder._Reader._poll
+
+        def then_stop(reader):
+            backlog = poll(reader)
+            if self.clock.now >= 1120 and len(reader.members) > 1:   # the second pair of shows, at the first's end
+                self.recorders.stop(reader.members[1].id)
+            return backlog
+        with mock.patch.object(recorder._Reader, "_poll", then_stop):
+            self.clock.now += 40
+            one, two = self.shows(True, {"v-112.mp4"}, window=False)
+        self.assertEqual((self.state(one), self.state(two)), (("done", ""), ("stopped", "")))
+        self.assertEqual(self.kept(one), self.kept(alone))
+
+    def test_what_not_every_device_can_play_is_left_out_of_the_ending_too(self):
+        for joined in (False, True):
+            self.source.keys = {114: ("#EXT-X-KEY:METHOD=NONE",) + tuple(both()[:1]), 115: both()}
+            with self.assertLogs("coax.recordings", "WARNING"):
+                one, two = self.shows(joined, {"v-112.mp4"}, window=False)
+            self.assertEqual((self.state(one)[0], self.saved(one)[-3:], self.gaps(one)[-2:]),
+                             ("done", ["v-111.mp4", "v-113.mp4", "v-115.mp4"], [True, True]))
+            self.source.keys = {}
+            self.recorders.stop(two or one)
+
+    def test_a_disk_error_at_the_ending_still_ends_it(self):
+        append = self.store.append
+
+        def failing(rec_id, track, row):
+            if row["file"] == "v0-113.mp4" and self.store.get(rec_id)["end"] < 2000:   # the first show's
+                raise OSError("x")
+            return append(rec_id, track, row)
+        with mock.patch.object(self.store, "append", failing):
+            one, two = self.shows(True, {"v-112.mp4"}, window=False)
+        self.assertEqual((self.state(one), self.state(two)[0]), (("done", ""), "recording"))
+        self.assertEqual((self.saved(one)[-1], self.saved(one, "a0")[-1]), ("v-111.mp4", "a-115.mp4"))
+
+    def test_a_full_disk_at_the_ending_stops_them_all(self):
+        append = self.store.append
+
+        def full(rec_id, track, row):
+            if row["file"] == "v0-113.mp4":
+                raise recorder.Full()
+            return append(rec_id, track, row)
+        with mock.patch.object(self.store, "append", full):
+            one, two = self.shows(True, {"v-112.mp4"}, window=False)
+        self.assertEqual((self.state(one), self.state(two)), (("stopped", recorder.FULL),) * 2)
+
+    def test_two_that_end_together_read_their_ending_once(self):
+        self.source.first, self.source.count, self.source.broken = 100, 6, {"v-112.mp4"}
+        self.step = {}
+        one, two, three = (self.start(seconds=40, program=1), self.start(seconds=40, program=2),
+                           self.start(seconds=6000, program=3))
+        self.poll(one)
+        for _ in range(10):
+            self.go_on(three)
+        self.assertEqual((self.state(one)[0], self.state(two)[0], self.kept(one)), ("done", "done", self.kept(two)))
+        self.assertEqual(self.saved(one)[-3:], ["v-113.mp4", "v-114.mp4", "v-115.mp4"])
+        self.assertEqual(sum("v-114" in url for url in self.source.requests), 1)
+        self.assertEqual(self.inode(one, "v0-114.mp4"), self.inode(two, "v0-114.mp4"))
+
+    def test_one_deleted_during_its_ending_is_read_no_further(self):
+        def delete(url):
+            members = [member for reader in self.recorders._running.values() for member in reader.members]
+            if "v-113" in url and len(members) > 1:
+                self.store.delete(members[0].id)
+        self.source.on_fetch = delete
+        one, two = self.shows(True, {"v-112.mp4"}, window=False)
+        self.assertEqual((self.store.get(one), self.state(two)[0]), (None, "recording"))
+        self.assertFalse(any("v-114" in url for url in self.source.requests))
+
+    def test_an_ending_gives_up_on_a_source_that_answers_slowly(self):
+        """While the second goes on, whose tracks wait for it: one request past AHEAD, not one after another to HOLD."""
+        self.source.count = 1000
+
+        def slow(url):
+            self.clock.now += 100 * (self.clock.now >= 1040 and "v-11" in url)
+        self.source.on_fetch = slow
+        asked = lambda: sum("/v-" in url for url in self.source.requests)   # noqa: E731
+        one, two = self.shows(True, {"v-%d.mp4" % n for n in range(112, 400)}, window=False)
+        self.assertEqual((self.state(one)[0], self.state(two)[0]), ("done", "recording"))
+        self.assertEqual(asked(), 1 + 9 + 3 + 1 + 1)   # init, saved, tried while held, at its end, for its ending
+
+    def test_the_second_still_waits_for_a_segment_the_first_went_without(self):
         one, two = self.shows(True, {"v-112.mp4"})
+        self.assertEqual((self.state(one)[0], self.saved(two)[-1]), ("done", "v-111.mp4"))
         self.source.broken = set()
         self.go_on(two)
-        self.assertEqual((self.state(one)[0], self.kept(one)[0]),
-                         ("done", (["v-%d.mp4" % n for n in range(103, 116)], [False] * 13)))
-        self.assertEqual(self.gaps(two), [False] * 11)
+        self.assertEqual((self.saved(two)[-1], self.gaps(two)), ("v-116.mp4", [False] * 11))
+        self.assertEqual((self.saved(one)[-4:], self.gaps(one)[-4:]),
+                         (["v-111.mp4", "v-113.mp4", "v-114.mp4", "v-115.mp4"], [False, True, False, False]))
 
-    def test_the_first_gives_up_on_a_track_that_never_goes_on(self):
+    def test_the_second_skips_a_segment_that_never_comes_after_the_hold(self):
+        one, two = self.shows(True, {"v-112.mp4"}, window=False)
+        for _ in range(72):   # held from second 28 on
+            self.assertEqual(self.saved(two)[-1], "v-111.mp4")
+            self.assertEqual(self.go_on(two), recorder.POLL)
+        numbers = [n for n in range(106, 116 + 72) if n != 112]
+        self.assertEqual(self.kept(two)[0], (["v-%d.mp4" % n for n in numbers], [n == 113 for n in numbers]))
+
+    def test_the_first_does_not_wait_for_a_track_that_never_goes_on(self):
+        alone, _ = self.shows(False, {"v-%d.mp4" % n for n in range(112, 400)}, window=False)
         one, two = self.shows(True, {"v-%d.mp4" % n for n in range(112, 400)}, window=False)
-        since = self.clock.now
-        while self.state(one)[0] == "recording" and self.clock.now - since <= recorder.HOLD:
-            self.go_on(two)
-        self.assertEqual((self.state(one)[0], self.clock.now - since), ("done", recorder.HOLD))
+        self.assertEqual((self.state(one), self.kept(one)), (("done", ""), self.kept(alone)))
         self.assertEqual((self.saved(one)[-1], self.saved(one, "a0")[-1]), ("v-111.mp4", "a-115.mp4"))
         self.assertEqual(self.state(two)[0], "recording")
-
-    def test_one_left_alone_past_its_end_skips_at_once(self):
-        one, two = self.shows(True, {"v-112.mp4"})
-        self.recorders.stop(two)
-        self.assertIsNone(self.poll(one))
-        self.assertEqual((self.state(one)[0], self.saved(one)[-1], self.gaps(one)[-3:]),
-                         ("done", "v-115.mp4", [True, False, False]))
 
     def test_an_end_moved_while_the_last_poll_runs_is_kept(self):
         rec_id = self.start(seconds=4)
@@ -1493,12 +1571,13 @@ class MemberTests(RecorderCase):
         self.assertEqual(self.masters(), masters)
 
     def test_a_stop_never_moves_an_end_forward(self):
-        """One past its end, waiting with the other for a held segment."""
-        with self.assertLogs("coax.recordings", "WARNING"):
-            one, _ = self.shows(True, {"v-112.mp4"})
+        """One past its end, with segments from before it still to save."""
+        one, two = self.pair(first=30 * 4)
+        self.source.count = 46
+        self.clock.now += 40 * 4
+        self.assertEqual(self.poll(two), 0)
         end = self.store.get(one)["end"]
-        self.clock.now += 1
-        self.assertGreater(self.clock.now, end)
+        self.assertEqual((self.state(one)[0], self.clock.now > end), ("recording", True))
         self.recorders.stop(one, "done")
         self.assertEqual((self.state(one)[0], self.store.get(one)["end"]), ("done", end))
 
