@@ -589,12 +589,8 @@ class App:
         return user and (next(p for p in user["profiles"] if p["owner"])["id"] or user["id"])
 
     def _recording_ended(self, rec):
-        """Tells the profile that started a recording how it ended (Recorders.ended)."""
+        """Tells each profile that started a recording how it ended (Recorders.ended)."""
         if self.health is None:
-            return
-        profile = rec.get("profile") or self.main_profile(rec["owner"])
-        if not profile:
-            log.warning("cannot tell how recording %s ended: its owner has no profile", rec["id"])
             return
         channel, title = rec["channel"], (rec.get("program") or {}).get("title")
         what = "%s on %s" % (title, channel["name"]) if title else channel["name"]
@@ -607,7 +603,18 @@ class App:
             text = "Only %d of %d minutes of %s were saved." % (saved // 60, minutes, what)
         else:
             kind, popup, text = "recording_done", False, what + " is ready."
-        self.health.note(kind, channel["name"], text, to={"profile": profile}, popup=popup, uid=channel["uid"])
+        told = set()
+        for profile in rec.get("profiles") or [None]:
+            try:
+                profile = profile or self.main_profile(rec["owner"])
+                if not profile:
+                    log.warning("cannot tell how recording %s ended: its owner has no profile", rec["id"])
+                elif profile not in told:
+                    told.add(profile)
+                    self.health.note(kind, channel["name"], text, to={"profile": profile}, popup=popup,
+                                     uid=channel["uid"])
+            except Exception as error:  # noqa: BLE001 - one failure must not cost the others their alert
+                log.warning("cannot tell how recording %s ended: %s", rec["id"], type(error).__name__)
 
     def drop_dvr_devices(self):
         """The DVR sync pushed: the lineup view's cached /devices answer is pre-push now. Lock-free:

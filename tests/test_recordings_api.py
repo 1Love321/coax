@@ -750,7 +750,7 @@ class AlertTests(RecordingsCase):
 
     def ended(self, **fields):
         """The note for a recording of 600 seconds that ended like this."""
-        rec = dict({"id": UNKNOWN, "owner": self.app.users.id_of("Sam"), "profile": self.kids,
+        rec = dict({"id": UNKNOWN, "owner": self.app.users.id_of("Sam"), "profiles": [self.kids],
                     "channel": {"uid": 3, "name": "Cat Courtroom"}, "program": {"title": "News"},
                     "start": 1000, "end": 1600, "state": "done", "reason": "", "duration": 600.0}, **fields)
         self.app.health.notes.clear()
@@ -781,10 +781,10 @@ class AlertTests(RecordingsCase):
         self.assertEqual(self.ended(duration=None)[0][0], "recording_done")   # its length is not known
 
     def test_without_a_stored_profile_it_is_the_owners_main_one(self):
-        self.assertEqual(self.ended(profile=None)[0][3], {"profile": self.main_profile("Sam")})
+        self.assertEqual(self.ended(profiles=[])[0][3], {"profile": self.main_profile("Sam")})
 
     def test_nothing_fails_without_someone_to_tell(self):
-        self.assertEqual(self.ended(owner="u_gone", profile=None), [])
+        self.assertEqual(self.ended(owner="u_gone", profiles=[]), [])
         self.app.users.delete_profile("Sam", self.kids)
         self.assertEqual(len(self.ended()), 1)   # nobody has that profile, so nobody sees it
         self.assertEqual(self.alerts(self.sam), [])
@@ -794,7 +794,7 @@ class AlertTests(RecordingsCase):
         self.assertEqual(self.app.recorders.store.get(rec_id)["state"], "done")
         self.next_program()
         rec_id = self.started(self.sam)
-        self.app.recorders.store.update(rec_id, profile=None)
+        self.app.recorders.store.update(rec_id, profiles=[])
         with open(self.app.users.path, "w") as handle:
             handle.write("{")
         self.app.health.notes.clear()
@@ -820,11 +820,59 @@ class AlertTests(RecordingsCase):
             self.assertEqual(status, 201, answer)
             rec = self.app.recorders.store.get(answer["id"])
             user = self.app.users.default()
-            self.assertEqual((rec["owner"], rec["profile"]), (user["id"], profile or self.main_profile(user["name"])))
+            self.assertEqual((rec["owner"], rec["profiles"]), (user["id"], [profile or self.main_profile(user["name"])]))
             self.app.recorders._finish(answer["id"], "done")
             self.assertEqual(tuple(len(self.ask("GET", "/notifications", None, **who)[1]["items"])
                                    for who in ({}, keith)), bells)
             self.next_program()
+
+    def joined(self, *tokens):
+        """The first starts it, the others start the same program. One recording."""
+        first, *rest = [self.start(token) for token in tokens]
+        self.assertEqual([first[0]] + [status for status, _ in rest], [201] + [200] * len(rest), (first, rest))
+        self.assertEqual({answer["id"] for _, answer in rest}, {first[1]["id"]})
+        self.assertNotIn("profiles", first[1])
+        return first[1]["id"]
+
+    def finished(self, rec_id):
+        self.app.recorders._finish(rec_id, "done")
+        return sorted(n["to"]["profile"] for n in self.app.health.notes)
+
+    def test_each_user_who_started_it_is_told(self):
+        rec_id = self.joined(self.child, self.pat)
+        self.assertEqual(self.finished(rec_id), sorted([self.kids, self.main_profile("Pat")]))
+        self.assertEqual([len(self.alerts(t)) for t in (self.child, self.pat, self.sam, self.rae)], [1, 1, 0, 0])
+
+    def test_two_profiles_of_one_user_are_both_told(self):
+        rec_id = self.joined(self.child, self.sam)
+        self.assertEqual(self.finished(rec_id), sorted([self.kids, self.main_profile("Sam")]))
+
+    def test_a_profile_that_starts_it_twice_is_told_once(self):
+        self.assertEqual(self.finished(self.joined(self.child, self.child)), [self.kids])
+
+    def test_the_channel_cut_from_one_of_them(self):
+        rec_id = self.joined(self.child, self.sam)
+        self.finished(rec_id)
+        self.app.users.set_profile("Sam", self.kids, cut=["3"])
+        self.assertEqual((self.alerts(self.child), len(self.alerts(self.sam))), ([], 1))
+
+    def test_a_join_keeps_the_owner_of_a_recording_without_profiles(self):
+        rec_id = self.started(self.child)
+        self.app.recorders.store.update(rec_id, profiles=[])
+        self.assertEqual(self.start(self.pat)[0], 200)
+        self.assertEqual(self.finished(rec_id), sorted([self.main_profile("Sam"), self.main_profile("Pat")]))
+
+    def test_one_failed_alert_does_not_cost_the_others(self):
+        rec_id = self.joined(self.child, self.sam)
+        real, calls = self.app.health.note, []
+
+        def note(*args, **more):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("x")
+            return real(*args, **more)
+        with mock.patch.object(self.app.health, "note", note), self.assertLogs("coax", "WARNING"):
+            self.assertEqual(self.finished(rec_id), [self.main_profile("Sam")])
 
     def test_a_channel_cut_afterwards_takes_the_alert_away(self):
         rec_id = self.started(self.child)

@@ -69,7 +69,7 @@ class Store:
 
     def create(self, owner: str, channel: dict, provider_id: str, stream_id: str, start: float, end: float,
                copy: str, program: dict = None, tracks: list = (), profile: str = None) -> dict:
-        recording = {"id": uuid.uuid4().hex, "owner": owner, "profile": profile,
+        recording = {"id": uuid.uuid4().hex, "owner": owner, "profiles": [profile] if profile else [],
                      "channel": {"uid": channel["uid"], "name": channel["name"]},
                      "provider": provider_id, "stream": stream_id, "start": start, "end": end, "copy": copy,
                      "systems": [], "key_ids": [], "state": "recording", "reason": "", "refused": [],

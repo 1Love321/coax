@@ -725,9 +725,13 @@ class Recorders:
                 with reader.lock:
                     member = next((member for member in reader.members if member.id == rec["id"]), None)
                     if member:
-                        if end > rec["end"]:
-                            rec = self.store.update(rec["id"], end=end)
-                            member.end = end
+                        changed = {"end": end} if end > rec["end"] else {}
+                        told = rec.get("profiles") or [None]   # None: the owner's main profile, none being stored
+                        if profile and profile not in told:
+                            changed["profiles"] = told + [profile]
+                        if changed:
+                            rec = self.store.update(rec["id"], **changed)
+                            member.end = rec["end"]
                         return rec, False
         reader = self._reader_of(wanted, going.get(wanted, ()))
         if reader is None:
