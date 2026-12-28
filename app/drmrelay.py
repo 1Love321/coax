@@ -4,10 +4,15 @@ source's own encrypted stream without reaching FastChannels, at home or away.
 Addresses come only from the provider's server and what fastchannels.resolve stored for the channel, never from the
 request, and no redirect is followed. The video goes from the source to the player: no engine and no line slot.
 
+A source can tell the player to start a live stream in the past (EXT-X-START, Sling). AVPlayer obeys, so coax hands out
+such a stream's playlists itself (/fairplay/live/), without that tag; the video still goes from the source to the player.
+
 With a WARP endpoint a FairPlay channel has a second entry (/fairplay/warp/): the same encrypted stream, its playlists and
 segments read by coax through the WARP endpoint, for a source that refuses the place the player is in.
 """
 import base64
+import logging
+import re
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -18,7 +23,10 @@ import requests
 from app import pvr, renditions
 from app.guide import output
 
+log = logging.getLogger("coax.server")
+
 DEADLINE = 20
+PROBE_DEADLINE = 3   # for each playlist read before a play starts: an app gives up on a start after 30 s
 MAX_KEY_REQUEST = 128 << 10
 MAX_ANSWER = 1 << 20
 MAX_MANIFEST = 4 << 20   # an MPD with an ad period per break
@@ -33,7 +41,8 @@ HELD_FOR = 4 * 3600
 
 # The playlist tags passed on by warp_playlist. Any other can name an address (a date range, a preload hint, a steering
 # server) that the player would then ask itself, and none is needed to play.
-TAGS = renditions.TAGS | {"EXTINF", "EXT-X-STREAM-INF", "EXT-X-MEDIA", "EXT-X-I-FRAME-STREAM-INF", "EXT-X-I-FRAMES-ONLY",
+# Not EXT-X-START: these are live channels, and one plays from live.
+TAGS = (renditions.TAGS - {"EXT-X-START"}) | {"EXTINF", "EXT-X-STREAM-INF", "EXT-X-MEDIA", "EXT-X-I-FRAME-STREAM-INF", "EXT-X-I-FRAMES-ONLY",
                           "EXT-X-SESSION-KEY", "EXT-X-PROGRAM-DATE-TIME"}
 LISTS = ("EXT-X-STREAM-INF", "EXT-X-MEDIA", "EXT-X-I-FRAME-STREAM-INF")   # what they name is a playlist
 
@@ -179,6 +188,36 @@ def _ask(step, method, provider, url, data=None, headers=None):
     if not body:
         raise RelayError("%s: FastChannels sent an empty answer" % step)
     return body
+
+
+def starts_early(provider, url):
+    """Whether the live stream at url tells a player to start somewhere else than live. False whenever that cannot be
+    told, so the player is sent to the source as before; also for a source that sets a cookie, which only the player that
+    reads the playlist itself would get."""
+    jar = requests.cookies.RequestsCookieJar()
+
+    def read(address):
+        _code, body, at, _part = renditions.read(provider, address, url, renditions.MAX_PLAYLIST, cookies=jar,
+                                                 seconds=PROBE_DEADLINE)
+        return body.decode("utf-8-sig", "replace"), at
+
+    try:
+        text, at = read(url)
+        lines = [line.strip() for line in text.splitlines()]
+        version = next((after for tag, after in zip(lines, lines[1:]) if tag.startswith("#EXT-X-STREAM-INF:")), None)
+        if version:
+            text += "\n" + read(urljoin(at, version))[0]   # either can carry the tag, or what coax cannot pass on
+    except (renditions.RenditionError, ValueError) as exc:
+        log.info("could not see where a FairPlay stream starts, so it is played at the source: %s",
+                 exc if isinstance(exc, renditions.RenditionError) else "a broken address")
+        return False
+    if "#EXT-X-ENDLIST" in text or not re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text):
+        return False
+    if jar or "#EXT-X-DEFINE" in text:
+        log.info("a FairPlay stream that starts in the past is played at the source: it needs %s",
+                 "its own cookie" if jar else "playlist variables")
+        return False
+    return True
 
 
 def warp_playlist(text, url, name, limit=None):

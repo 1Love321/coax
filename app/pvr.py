@@ -162,7 +162,7 @@ def _drm_only(provider, ref, catalog_lookup, fc_states):
 
 
 def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=None, output=None, fc_states=None,
-                 warp=False, warp_first=False):
+                 warp=False, warp_first=False, cut=False):
     """Every way to play one channel, in the order of its streams: coax's own clear stream at the place of the first one
     coax can play, and a DRM entry per key system at the place of the first one the relay can play with it (addresses
     under /client/v1/drm). At the same place, of a bridged stream, the DRM ones are first: a player that has the key
@@ -171,7 +171,7 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
 
     hls_served(channel id) is hub.channel_hls_direct. fc_states keeps each FastChannels state read, for a caller with
     many channels. warp: after a FairPlay entry comes the same stream read through WARP (app/drmrelay.py), or
-    before it with warp_first."""
+    before it with warp_first. cut: a clear MPEG-TS stream can be had as HLS too (app/hlscut.py)."""
     base = (base_url or "").rstrip("/")
     refs, providers = _refs(cfg, ch)
     fc_states = {} if fc_states is None else fc_states   # drm_sources fills it
@@ -202,15 +202,19 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
         address = "%s/stream/%s." % (base, ch.get("uuid") or "")
         desc = {"kind": kind, "url": address + ext, "limit_url": address + "ts", "is_realtime": True}
         tuners = importlib.import_module("app.providers.tuners")
+        if cut and kind == "ts":
+            desc["hls_url"] = address[:-1] + "/live.m3u8"
         if str(cfg.get("transcode") or "off") == "off" and any(providers[ref["provider"]].get("type") in tuners.TYPES for ref in refs):
             desc["source_url"] = address + "ts?as_sent=1"
         out.append((clear or 0, desc))
     return [desc for _place, desc in sorted(out, key=lambda row: row[0])]
 
 
-def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=None, warp=False, warp_first=False):
+def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=None, warp=False, warp_first=False,
+             cut=False):
     """Channel records for one lineup: output.numbered() (order, numbers, games) and
-    output.grouped() (group lists) verbatim. A disabled lineup numbers to [] here, so the
+    output.grouped() (group lists) verbatim, except that a lineup with a TV lineup's numbers is
+    listed by number. A disabled lineup numbers to [] here, so the
     answer is 200 []. Unknown lineup: output.numbered raises KeyError (the handler 404s first).
     `base` is the address the caller reaches coax at.
     """
@@ -231,7 +235,7 @@ def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=
         if groups is None:      # game channels are absent from grouped(): their own group only
             groups = [g for g in [ch.get("group") or ""] if g]
         streams = stream_descs(cfg, lineup_id, ch, base, catalog_lookup=catalog_lookup, hls_served=hls_served,
-                               output=output, fc_states=fc_states, warp=warp, warp_first=warp_first)
+                               output=output, fc_states=fc_states, warp=warp, warp_first=warp_first, cut=cut)
         out.append({
             "uid": channel_uid(ch, output),
             "number": "" if number is None else str(number),
@@ -242,7 +246,16 @@ def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=
             "playable": bool(streams),
             "streams": streams,
         })
+    # A TV lineup's numbers say nothing about coax's order, and a client shows the list as it comes.
+    if any(row.get("id") == lineup_id and row.get("number_lineup") for row in cfg.get("lineups") or []):
+        out.sort(key=_by_number)
     return out
+
+
+def _by_number(channel):
+    """"4.1" before "216"; a channel without a number last, in the order it came."""
+    parts = channel["number"].split(".")
+    return (0, [int(part) for part in parts]) if all(part.isdecimal() for part in parts) else (1, [])
 
 
 def epg_uid(channel_uid_value, start):

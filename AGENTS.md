@@ -40,6 +40,7 @@ app/
     store.py         one folder per recording: recording.json, <track>.jsonl rows, segment files, positions.json
     recorder.py      one thread per recorded stream saves the source's segments as sent; Recorders starts, stops, resumes
   hub.py             one playing stream = one Session = one engine process = one line slot; recovery
+  hlscut.py          a playing stream as HLS for players that take nothing else (hls_url): one more Viewer, cut at keyframes, in memory
   share.py           the viewers of one Session: every /stream connection is a Viewer reading its short buffer
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
   channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync;
@@ -69,6 +70,9 @@ app/
                      backup before a signal switch (10 s: a picture size read, fMP4 and AES-128
                      understood, placeholders and DRM fail)
   reports.py         problem reports apps sent, kept in data/reports until a manager marks them posted or an admin discards them
+  invites.py         invite links, /data/invites.json; see "Remote access"
+  mail.py            the mail server of Settings > Access (config key mail): send, and digest/ready for "a test passed
+                     with these settings"
   report.py          Report a problem (web/report.js): the log and the page's words for a public GitHub issue, with
                      logins, header, cookie and key values, addresses, IPs, the names of devices and every provider's name but FastChannels and
                      HDHomeRun hidden (a name or login of "coax" alone is not matched as private)
@@ -159,6 +163,8 @@ app/
                      is the provider priority (Auto-match order, Smart Standby's top-priority main)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
                      login.html/login.js, link.html/link.js (a TV's code is typed there; vendor/qrcode.mjs draws its QR code),
+                     invite.html/invite.js (accept an invite), welcome.html/welcome.js (every way to watch), applinks.js (the
+                     app download addresses APPLE_APP_URL, ANDROID_APP_URL and KODI_ADDON_URL; an empty one hides its section),
                      popover.js, app.css, pages/{channels,guide,sports,status,lineups,users,providers,settings,logs}.js,
                      pages/lineupview.js (the Channels page lineup-view helpers, including planUseFirst and
                      gridRowHtml; channels.js imports it, it is not a page), pages/watch.js (the browser player),
@@ -213,7 +219,7 @@ listeners (time zone, DVR sync). Never write the file directly.
 
 Other files: `users.json` (a list of users: `id`, `name`, `hash`, `role`, `email`, `app`, `default`, `blocked`,
 `grants` `{lineups: "all" or ids, add, cut}` and `profiles` `[{id, name, owner, pin, pin_digits, role, cut}]`;
-passwords and PINs as scrypt hashes; the default user has no `hash`), 0600 and in backups. `sessions.json` and
+passwords and PINs as scrypt hashes; the default user has no `hash`), 0600 and in backups. `invites.json` (below, "Invites"), `sessions.json` and
 `devices.json` (sessions and device tokens as SHA-256; `user` and `linked_by` are user ids, a device's `profile` a
 profile id) and `server.json` (this server's id and signing key, `clientapi.identity`; a new one makes every app see
 another server), all 0600 and never in backups. `auth.migrate` (`main.migrate_users`, before the server listens,
@@ -257,13 +263,16 @@ their last-seen time on the next start).
    a restart) and `Recorders.active()`. A protected play starts on the first stream whose source is not full and whose
    key fields are those the channel list gave, else 409; a new recorded stream is the main one, or the next while its source is full (a start that joins a
    recorded stream takes no place).
-   Both take their place with `Hub.claim` (check and take at once) and may stop a browser watch for it (`Hub.make_room`); a
+   Both take their place with `Hub.claim` (check and take at once) and may end a stream whose viewers have all hung up, then
+   stop a browser watch, for it (`Hub.make_room`); a
    play belongs to the device, whatever its profile (`Relay.viewer`). `output.main_ref` is the main stream in this order.
    A bridge or coax itself (`engine/admarks.py`) may mark ads in the video (an SEI message, *Ad marks* in `docs/client-api/openapi.yaml`): a passthrough must
    keep the SEI messages of the video, or the players cannot mute.
    A failover onto or off a bridge, including between bridges, holds the destination slot once reported.
    The hub starts playback and returns a `Session`
-   (`Hub.open()` returns just that). With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
+   (`Hub.open()` returns just that). With every line busy, it first ends the streams whose viewers have all hung up
+   (`Hub._end_left`: a player changing channel tunes before its old stream has noticed, always so in Kodi) and waits until
+   their engines are dead, then stops a browser watch, then a line hold. With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
    "We've reached our stream limit", paced, then the stream ends); an unknown or disabled channel gets 503.
    Every coax source tells Channels DVR it has `channels_dvr.TUNERS` (6) tuners; older sources are rewritten once.
 3. `Session.iter_bytes()` spawns the engine (`hlsloop.py` or `tsloop.py <url> <ua> <channel_id>`, environment
@@ -1070,7 +1079,7 @@ Stream ids, URLs and credentials never reach the browser.
   on a `/stream` address, or a recording's playlist or file, is its device's account as a viewer; a local request is user `local`, an admin, with no
   cookie check (`self.trusted`); else the `coax_session` cookie. Without any of them: 401 (API and app paths) or a 302
   to `/login.html?next=` (page loads), except `OPEN_PATHS` / `OPEN_PREFIXES` (the sign-in page, its CSS, fonts and
-  brand, `/healthz`, `/tv`, `/api/auth/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
+  brand, `/healthz`, `/tv`, `/api/auth/*`, `/invite.html`, `/invite.js`, `/api/invite/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
 - `/tv/` (`_serve_page`) serves static files the owner put into `<data folder>/tv`, to anybody without a sign-in; coax ships none, and without
   the folder it is a 404. Only files that resolve inside that folder: a name that starts with a dot, `..` in any form, and a link
   that leads out are 404. The folder itself may be no link either. Static files go out in pieces, never whole in memory (`_send_static`).
@@ -1102,7 +1111,8 @@ Stream ids, URLs and credentials never reach the browser.
   splits the header by hand (SimpleCookie stops at another site's JSON cookie). `server.port` may not be 7781, and
   main starts no tunnel when 7781 cannot be bound.
 - Audit (`audit.record`): `login`, `login_failed` (`pin` for a wrong PIN), `logout`, `device_added`, `device_revoked`,
-  `link_started`, `link_approved`, `link_failed`, `change` (every routed POST/PUT/DELETE except `AUTH_EVENTS` and DRM
+  `link_started`, `link_approved`, `link_failed`, `invite_accepted`, `invite_failed` (a wrong or ended invite link),
+  `invite_code_failed` (a wrong mailed code), `change` (every routed POST/PUT/DELETE except `AUTH_EVENTS` and DRM
   key requests, written in `_dispatch`'s `finally` with the status `send_response` saw) and `watch` (`h_watch`, after
   the first chunk, and Xtream Codes plays from outside). What coax's own apps play is not in it. Never a body, query string, cookie,
   header, link code or device code. `GET /api/audit` adds `host` for local rows.
@@ -1121,6 +1131,41 @@ Stream ids, URLs and credentials never reach the browser.
   HDHomeRun. Xtream Codes at home is open without a login but filtered, by the default user's grants or those of the
   app password's user. A refused play is 403. A route that lists or plays channels calls `_need_channel`, `_need_stream`,
   `_allowed` or `_shared`.
+- **Invites** (`app/invites.py`, `app.invites`): `invites.json` (0600, not in backups) is keyed by the SHA-256 of the
+  code, which is never stored. Row: `id` (12 hex, kept when the code is replaced), `made_by` (user id), `created`,
+  `expires`, `name_hint`, `email`, `role`, `grants`. One use, 7 days, at most 50 waiting; expired rows are dropped as
+  the file is read. Admin routes: `GET`, `POST /api/invites` (needs an admin account and a link address; takes whole
+  grant lists only; answers `{invite, link, home_only, invites}`, the link built on the connected tunnel's address,
+  else the Base URL), `DELETE /api/invites/<id>`, `POST /api/invites/<id>/email` (mail ready and the row has an
+  address; `recode` stores a fresh code only after the mail server took the message, expiry unchanged). Open routes:
+  `POST /api/invite/look`, `code` and `accept` (`code`, `name`, `password`, `email_code`; signs the browser in and
+  answers `{next: "/welcome.html"}`). A wrong link or mail code counts with `app.fails`; a refused name or password
+  is refunded and keeps the invite. So does any other failure before the account is written (`atomic_write` raises
+  only when it wrote nothing). A mailed code is forgotten when its invite is used, revoked, expired or dropped with
+  its maker. An invite dies when its maker is deleted, blocked or no longer an admin (the
+  default user, an at-home maker, never ends one), and also when no admin account exists; both are checked again when
+  the link is opened (look, code and accept). A lineup leaves grants in an order that depends on the path: deleting it
+  (`h_lineup_delete`) takes it from users' grants, then invites', before the config write; the config listener
+  (`_lineup_grants`, any swap that makes or removes a lineup, a restore's included) takes invites' first, then users';
+  a restore that brought back `users.json` then takes ids the config lacks from users', then invites'. `GET /api/welcome` (any account) answers `{name, xtream_user, web_player}`.
+- **Invite locks:** `Invites.lock`, then `Users.lock`, never the other way (`take` runs `Users.add` under the invite's
+  lock and puts the invite back if the callback raises, so it must not raise once the account is written; it must not
+  call back into `Invites` except `check_email_code`, which has its own
+  `codes_lock`). No mail is sent while a lock is held. Mail codes are in memory only.
+- **Mail:** config key `mail` (`host`, `port`, `user`, `password`, `sender`, `tested`, `verify_invites`) is admin-only:
+  it is in `ADMIN_SETTINGS`, left out of a manager's config, its `password` and `tested` masked, its password redacted
+  from problem reports, and from logs when it has 6 or more characters. `POST /api/mail/test` (admin) stores `tested`,
+  a digest of the settings it sent with, or clears it, and leaves it alone when the settings changed meanwhile. A save
+  that changes `host`, `port` or `user` without a newly typed password clears the password (`config.mail_moved`, also
+  where `unmask` would restore the mask). A save that changes a setting clears `tested` and leaves `verify_invites` as
+  it was (`_save_mail`), and turning the switch on needs a passed test. `mail.ready` is a passed test with the settings
+  as they are. With the switch on and mail not ready no code is sent, so an invite with an address is accepted only
+  with a code sent earlier that is still good. An email address is one recipient everywhere (`Users._check_email`:
+  no spaces and none of `,;:<>()"`), and `mail.send` names that one address as the envelope recipient.
+- **The welcome page's account:** at home without a sign-in a request is the default user, so `/api/welcome`,
+  `POST`/`DELETE /client/v1/me/app-password` and `POST /client/v1/link/approve` with `own: true` act for the session
+  cookie's account instead (`Handler._cookie_account`, `_as_cookie_account`; a device keeps to its token). With `own`
+  and no such account the approve is a 401, never a link to the default user.
 - **Users web API** (admin unless noted): `GET /api/users` answers `{users, apps, accounts}`, `accounts` being each
   user with grants, profiles, device count and last use, never a hash. `POST /api/users`; `PUT /api/users/<id>` saves
   any of `name`, `role`, `grants`, `blocked`, `password` (role, password and block sign the user out, though not the default
@@ -1224,6 +1269,11 @@ Stream ids, URLs and credentials never reach the browser.
   (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Its playlists
   are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Keys (`skd://`), certificate
   and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`). HLS only: no DASH.
+- A live stream whose playlist says to start in the past (`EXT-X-START` with a positive offset; Sling's RedZone and NFL
+  Network, up to 155 minutes back, Dec 27, 2026) is not redirected to: AVPlayer obeys and the viewer is not live. The
+  direct manifest is then coax's `/fairplay/live/<name>` (`drmrelay.starts_early`): playlists only, read the provider's
+  usual way, without the tag (the WARP ones lose it too), segments named at the source. A master `EXT-X-START` does not
+  override the media playlist's in AVPlayer (tried on a Mac). A source that sets a cookie on the probe stays redirected.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one (with `as=json` the address in a 200). A DASH manifest FastChannels serves itself (NBC, CNN, HLN) is

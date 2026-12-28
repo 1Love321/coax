@@ -255,7 +255,7 @@ def _on_internet(host, resolve):
     return not any(found) if found else not resolve
 
 
-def read(provider, url, source, limit, byte_range=None, proxies=None, cookies=None):
+def read(provider, url, source, limit, byte_range=None, proxies=None, cookies=None, seconds=DEADLINE):
     """(status, body, the address that answered, its Content-Range) of one of the source's addresses.
 
     source: the channel's own stream address. A provider on the internet must not have coax read addresses at home for
@@ -270,7 +270,7 @@ def read(provider, url, source, limit, byte_range=None, proxies=None, cookies=No
     resolve = not net.proxies_for(provider.get("id"), kind=provider.get("type"))
     trusted = _addresses(urlsplit(source).hostname, resolve)
     at_home = bool(trusted) and all(trusted)   # one address on the internet is enough not to trust it
-    end = time.monotonic() + DEADLINE
+    end = time.monotonic() + seconds
     headers = {"Accept-Encoding": "identity"}
     if byte_range:
         headers["Range"] = byte_range

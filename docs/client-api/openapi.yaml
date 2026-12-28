@@ -170,7 +170,7 @@ paths:
     put:
       summary: Change the account's email address.
       description: >-
-        Contact information only: coax sends no mail and nobody signs in with it. 403 without a sign-in, and for a
+        Contact information only: nobody signs in with it. 403 without a sign-in, and for a
         device that is below its account's role, on another profile than the main one, or signed in by another account
         without the PIN.
       requestBody:
@@ -376,6 +376,46 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
+  /client/v1/me/app-password:
+    post:
+      summary: Make the caller's own app password, for IPTV apps (Xtream Codes). It replaces the old one.
+      description: |
+        Asked with a device's token or by the web page `/welcome.html`, whose session cookie counts at home too. A
+        device below its account's role, on another profile, or only switched to the account may not.
+      security: [{device: []}, {}]
+      responses:
+        "200":
+          description: The password, returned this once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [password]
+                properties:
+                  password: {type: string}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403":
+          description: There is no account to change, or this device may not change it.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+    delete:
+      summary: Revoke the caller's app password.
+      security: [{device: []}, {}]
+      responses:
+        "200":
+          description: Revoked. An empty object.
+          content:
+            application/json:
+              schema: {type: object}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403":
+          description: There is no account to change, or this device may not change it.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
   /client/v1/link/start:
     post:
       summary: "Link a TV without typing a password: get a code to show on the screen."
@@ -466,7 +506,8 @@ paths:
         Asked with a device's token or by the web page `/link.html`: the TV goes on the caller's user and open profile.
         Without a token at home while `signin_at_home` is false it goes on the default user, at that user's role; to put
         a TV on a named user, sign in as them. When the default user's main profile has a PIN (`pin` in
-        `/client/v1/profiles`), that approval needs it. A code works once. A device above the role it signed in with, by a PIN,
+        `/client/v1/profiles`), that approval needs it. With `own`, a browser's session counts at home too: the TV goes on
+        that account's main profile. A code works once. A device above the role it signed in with, by a PIN,
         links one that loses that role with it when the PIN changes: read `role` at `/client/v1/me`.
       security: [{device: []}, {}]
       requestBody:
@@ -481,6 +522,7 @@ paths:
                 role:
                   description: The most the TV can do. At most, and by default, the caller's own role (without a sign-in, the default user's).
                   $ref: "#/components/schemas/Role"
+                own: {type: boolean, description: "The welcome page's: link to the account of the browser's session, at home too. Ignored with a token. Without a signed-in account's session it is a 401 and nothing is linked."}
                 pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Without a sign-in only: the PIN of the default user's main profile, when it has one."}
       responses:
         "200":
@@ -743,7 +785,8 @@ paths:
         The three DRM addresses come ready made in a channel's `streams`. Ask for the manifest first: a play stays with the
         source its manifest came from, also for its certificate and keys, and gets a 404 when that one is gone. The video goes from the source to the player.
         A DASH manifest the source's server makes itself is passed on by coax: `Location` is then coax's own
-        `manifest.mpd`, with a `t=` for a signed-in device.
+        `manifest.mpd`, with a `t=` for a signed-in device. A FairPlay stream that says to start in the past is
+        answered with coax's own `fairplay/live/` playlist, so it plays from live.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
         - {$ref: "#/components/parameters/System"}
@@ -764,7 +807,7 @@ paths:
                 properties:
                   location: {type: string}
         "302":
-          description: Go to `Location`, an address on the public internet or coax's own `manifest.mpd`. Do not send it the device's token.
+          description: Go to `Location`, an address on the public internet or coax's own `manifest.mpd` or `fairplay/live/` playlist. Do not send it the device's token.
           headers:
             Location: {schema: {type: string}}
         "400": {$ref: "#/components/responses/Error"}
@@ -826,17 +869,21 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "424": {$ref: "#/components/responses/DrmStep"}
-  /client/v1/drm/{uid}/fairplay/warp/{name}:
+  /client/v1/drm/{uid}/fairplay/{way}/{name}:
     get:
-      summary: A playlist, segment or init file of that stream.
-      description: Only ever reached from the redirect of `warp/manifest`; `t=` stands for the device's token.
+      summary: A playlist, segment or init file of the channel's FairPlay stream, from coax.
+      description: >-
+        Only ever reached from a redirect; `t=` stands for the device's token. `warp` (from `warp/manifest`): all of
+        it is read through WARP. `live` (from `fairplay/manifest`, when the source's playlist says to start in the
+        past): playlists only, without that tag, their segments at the source.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
+        - {name: way, in: path, required: true, schema: {type: string, enum: [warp, live]}}
         - {name: name, in: path, required: true, schema: {type: string}}
         - {name: t, in: query, required: false, schema: {type: string}}
       responses:
         "200":
-          description: The file. Every web address in a playlist is coax's.
+          description: The file. Under `warp` every web address in a playlist is coax's, under `live` only the playlists'.
           content:
             application/octet-stream: {schema: {type: string, format: binary}}
         "206": {description: The part a `Range` asked for.}
@@ -1235,6 +1282,14 @@ components:
           description: |
             The address that takes `max_height` and `max_kbps`, see the top. Always MPEG-TS, with the same token as `url`.
             Absent when coax cannot hold the stream to a limit.
+        hls_url:
+          type: string
+          description: |
+            On a `ts` entry: the same stream as HLS, for a player that takes nothing else, such as AirPlay from Safari. It takes
+            the device's token, a `t=` or `?t=1` like any hls address, and shares the provider's connection with those who
+            watch the channel as MPEG-TS. It holds about a minute. 415 when the picture is not H.264: play `url` then.
+            The first playlist can take 20 seconds; 503 when it cannot play now, such as with no line free.
+            Absent while a quality limit of the server applies to the device; asked for all the same, it answers 404.
         source_url:
           type: string
           description: |

@@ -190,6 +190,8 @@ export function list(data, key) {
 
 export const api = {
   me: () => get("/api/auth/me"),
+  account: () => get("/client/v1/me"),
+  testMail: (body) => post("/api/mail/test", body, { timeout: 90000 }),
   logout: () => post("/api/auth/logout", {}),
   users: () => get("/api/users"),
   addUser: (name, password, role) => post("/api/users", { name, password, role }),
@@ -206,6 +208,10 @@ export const api = {
   userDevices: (id) => get(`/api/devices?user=${encodeURIComponent(id)}`),
   revokeDevice: (id) => del(`/api/devices/${encodeURIComponent(id)}`),
   renameDevice: (id, name) => put(`/api/devices/${encodeURIComponent(id)}`, { name }),
+  invites: () => get("/api/invites"),
+  addInvite: (fields) => post("/api/invites", fields),
+  deleteInvite: (id) => del(`/api/invites/${encodeURIComponent(id)}`),
+  emailInvite: (id) => post(`/api/invites/${encodeURIComponent(id)}/email`, {}, { timeout: 90000 }),   // as testMail
   audit: (limit = 500) => get(`/api/audit?limit=${limit}`),
   tunnel: () => get("/api/tunnel"),
   saveTunnel: (body) => put("/api/tunnel", body),

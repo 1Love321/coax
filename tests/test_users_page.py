@@ -30,7 +30,7 @@ FAKE = r"""
 const CSS = { escape: (s) => s };
 class El {
   constructor() { this.children = []; this.parts = {}; this.dataset = {}; this.html = ""; this.isConnected = true;
-    this.classList = { toggle() {} }; }
+    this.classList = { toggle() {}, add() {}, remove() {} }; }
   get innerHTML() { return this.html; }
   set innerHTML(v) { this.html = v; }
   querySelector(sel) {
@@ -55,6 +55,30 @@ globalThis.clearInterval = () => {};
 NO_CHANGE = {"cut_add": [], "cut_remove": [], "add_add": [], "add_remove": []}
 
 # The channel picker, without a DOM: its change listener and Done button.
+# The dialogs, without a DOM: each openModal keeps its listeners and the parts asked for.
+INVITE = r"""const modals = [];
+openModal = ({ title, body }) => { const listeners = {}, parts = {};
+  const m = { title, body, listeners, parts, close() { this.closed = true; },
+    el: { addEventListener(t, fn) { listeners[t] = fn; }, querySelector: (s) => (parts[s] ||= new El()) } };
+  modals.push(m); return m; };
+confirmDialog = async () => true;
+await mount(page); await settle();
+const hit = (m, dataset) => { const t = { dataset, classList: { add() {}, remove() {} } };
+  t.closest = (s) => (Object.keys(dataset).some((k) => s.includes(`[data-${k}`)) ? t : null);
+  return m.listeners.click({ target: t }); };
+const change = (m, sel, more) => m.listeners.change({ target: { dataset: {}, ...more, matches: (s) => s === sel } });
+const openInvite = async () => { await page.onclick({ target: target(null, { act: "invite" }) }); await settle(); return modals.at(-1); };
+const fill = (m, name, email, role) => { m.el.querySelector("#invName").value = name; m.el.querySelector("#invEmail").value = email;
+  change(m, "#invRole", { value: role }); };
+const create = async (m) => { await hit(m, { save: "" }); await settle(); };
+const list = () => page.querySelector("#uInvites");
+"""
+WAITING = {"id": "0123456789ab", "name_hint": "", "email": "", "role": "recorder", "grants": {}, "made_by": "u_1",
+           "created": 1800000000, "expires": 1800604800}
+LINK = "https://tv.example.com/invite.html?code=" + "x" * 43
+MAIL = {"host": "mail.example.com", "sender": "coax@example.com", "tested": "abc", "verify_invites": False}
+MAILABLE = dict(WAITING, name_hint="Bo", email="bo@example.com")
+
 PICKER = r"""await mount(page);
 const listeners = {}, parts = {}, el = { addEventListener(t, fn) { listeners[t] = fn; }, querySelector: (s) => (parts[s] ||= {}) };
 openModal = () => ({ el, close() {} });
@@ -66,7 +90,7 @@ const done = () => parts["[data-ok]"].onclick();
 
 @unittest.skipUnless(NODE, "node is not installed")
 class UsersPageTests(unittest.TestCase):
-    def run_js(self, body, accounts=(HOME, KEITH, DANA), signin=False):
+    def run_js(self, body, accounts=(HOME, KEITH, DANA), signin=False, invites=(), home_only=False, mail=None):
         # A fake fetch behind the real api.js, so what is sent is what the server would get.
         script = FAKE + r"""
 const SERVER = %s, sent = [];
@@ -75,9 +99,18 @@ globalThis.window = globalThis;
 globalThis.fetch = async (url, opt = {}) => {
   const path = String(url), method = opt.method || "GET";
   if (method !== "GET") sent.push([method, path, opt.body ? JSON.parse(opt.body) : null]);
+  if (path.startsWith("/api/invites")) {
+    let status = 200, got = { invites: SERVER.invites };
+    if (path.endsWith("/email")) { if (SERVER.refuse) { status = 400; got = { error: SERVER.refuse }; } }
+    else if (method === "POST" && SERVER.refuse) { status = 409; got = { error: SERVER.refuse }; }
+    else if (method === "POST") { const invite = { ...JSON.parse(opt.body), id: "ffffffffffff", made_by: "u_1", expires: 1800604800 };
+      SERVER.invites = [...SERVER.invites, invite]; got = { invite, link: SERVER.link, home_only: SERVER.home_only, invites: SERVER.invites }; }
+    else if (method === "DELETE") { SERVER.invites = SERVER.invites.filter((i) => !path.endsWith(i.id)); got = { invites: SERVER.invites }; }
+    return new Response(JSON.stringify(got), { status, headers: { "Content-Type": "application/json" } });
+  }
   const body = path === "/api/users" ? { accounts: SERVER.accounts, users: SERVER.accounts.filter((u) => !u.default).map((u) => u.name) }
     : path === "/api/lineups" ? { lineups: SERVER.lineups } : path === "/api/channels" ? { channels: SERVER.channels }
-    : path === "/api/config" ? { access: { require_signin_at_home: SERVER.signin } }
+    : path === "/api/config" ? { access: { require_signin_at_home: SERVER.signin }, mail: SERVER.mail || undefined }
     : path.startsWith("/api/devices") ? { devices: SERVER.devices } : {};
   return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 };
@@ -97,12 +130,193 @@ const target = (id, dataset, more = {}) => {
 };
 const openRow = async (id) => { await page.onclick({ target: target(id, { open: "" }) }); await settle(); };
 (async () => { const out = await (async () => { %s })(); console.log(JSON.stringify(out)); process.exit(0); })();
-""" % (json.dumps({"accounts": list(accounts), "lineups": LINEUPS, "channels": CHANNELS, "signin": signin, "devices": []}),
+""" % (json.dumps({"accounts": list(accounts), "lineups": LINEUPS, "channels": CHANNELS, "signin": signin, "devices": [],
+                   "invites": list(invites), "home_only": home_only, "link": LINK, "mail": mail}),
        plain(read("ui.js")).replace("const toastError", "let toastError"), plain(read("api.js")), plain(read("pages", "users.js")), body)
         out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
         if out.returncode:
             raise AssertionError(out.stderr)
         return json.loads(out.stdout)
+
+    def test_an_invite_posts_the_pickers_choices_as_whole_lists(self):
+        shown, sent, result, waiting = self.run_js(INVITE + """const m = await openInvite();
+fill(m, " Sam ", "sam@example.com", "recorder");
+change(m, "[data-all]", { checked: false }); await settle();
+change(m, "[data-lineup]", { dataset: { lineup: "main" }, checked: false });
+await hit(m, { pick: "cut" }); await settle();
+const picker = modals.at(-1);
+picker.listeners.change({ target: { type: "checkbox", value: "2", checked: true } });
+picker.parts["[data-ok]"].onclick();
+const shown = m.parts["[data-access]"].innerHTML;
+await create(m); await create(m);   // Enter or a second click makes no second invite
+return [shown, sent, m.parts[".modal-body"].innerHTML, list().innerHTML];""")
+        self.assertIn("Cut channels (1)", shown)
+        self.assertEqual(sent, [["POST", "/api/invites", {
+            "name_hint": "Sam", "email": "sam@example.com", "role": "recorder",
+            "grants": {"lineups": ["friends", "off"], "add": [], "cut": ["2"]}}]])
+        self.assertIn('readonly value="%s"' % LINK, result)
+        self.assertIn("data-copy", result)
+        self.assertNotIn("data-share", result)   # no navigator.share here
+        self.assertNotIn("home network", result)
+        self.assertIn("Sam", waiting)
+
+    HOLD = """const real = globalThis.fetch; let release;
+const hold = (path) => { globalThis.fetch = async (url, opt) => {
+  if (String(url) === path) { globalThis.fetch = real; await new Promise((ok) => { release = ok; }); }
+  return real(url, opt); }; };
+"""
+
+    def test_a_closed_invite_dialogs_late_lineups_stay_out_of_the_next_one(self):
+        sent = self.run_js(INVITE + self.HOLD + """const a = await openInvite();
+hold("/api/lineups"); change(a, "[data-all]", { checked: false }); await settle(); a.close();
+const b = await openInvite(); fill(b, "", "", "viewer");
+change(b, "[data-all]", { checked: false }); await settle();
+for (const id of ["main", "off"]) change(b, "[data-lineup]", { dataset: { lineup: id }, checked: false });
+release(); await settle();
+await create(b);
+return sent;""")
+        self.assertEqual(sent[0][2]["grants"], {"lineups": ["friends"], "add": [], "cut": []})
+
+    def test_a_closed_invite_dialogs_late_channel_picker_does_not_open(self):
+        got = self.run_js(INVITE + self.HOLD + """const a = await openInvite();
+hold("/api/channels"); hit(a, { pick: "cut" }); await settle(); a.close();
+await openInvite(); release(); await settle();
+return modals.length;""")
+        self.assertEqual(got, 2)
+
+    def test_a_link_for_home_only_says_so_and_can_be_shared(self):
+        result, copied, shared = self.run_js(INVITE + """const copied = [], shared = []; copyText = (t) => { copied.push(t); };
+Object.defineProperty(globalThis, "navigator", { value: { share: async (d) => { shared.push(d); } } });
+const m = await openInvite(); fill(m, "", "", "viewer"); await create(m);
+await hit(m, { copy: "" }); await hit(m, { share: "" });
+return [m.parts[".modal-body"].innerHTML, copied, shared];""", home_only=True)
+        self.assertEqual((copied, shared), ([LINK], [{"url": LINK}]))
+        self.assertIn("This link only works on your home network. Connect a tunnel in Settings &gt; Access to invite "
+                      "someone away from home.", result)
+        self.assertIn("data-share", result)
+
+    def test_a_refused_invite_shows_the_servers_message_in_the_dialog(self):
+        got = self.run_js(INVITE + """SERVER.refuse = "Set the Base URL in coax Settings first";
+const m = await openInvite(); fill(m, "", "", "viewer"); await create(m);
+return [m.parts["[data-err]"].textContent, m.parts["[data-err]"].hidden, m.parts[".modal-body"] === undefined];""")
+        self.assertEqual(got, ["Set the Base URL in coax Settings first", False, True])
+
+    def test_the_waiting_list_says_who_made_each_and_revoke_removes_the_row(self):
+        rows = [WAITING, dict(WAITING, id="bbbbbbbbbbbb", name_hint="Ann<", made_by="u_9"),
+                dict(WAITING, id="cccccccccccc", name_hint="Bo", made_by="u_0")]
+        before, after, sent = self.run_js(INVITE + """const before = list().innerHTML;
+await page.onclick({ target: target(null, { act: "revoke", invite: "0123456789ab" }) }); await settle();
+return [before, list().innerHTML, sent];""", invites=rows)
+        for text in ("Waiting invites", "No name", "Recorder · made by Keith · ends ", "Ann&lt;", "made by someone removed",
+                     "made by default", 'data-invite="0123456789ab"'):
+            self.assertIn(text, before)
+        self.assertEqual(sent, [["DELETE", "/api/invites/0123456789ab", None]])
+        self.assertNotIn("0123456789ab", after)
+        self.assertIn("bbbbbbbbbbbb", after)
+
+    def test_the_waiting_list_is_not_rebuilt_by_a_poll_with_the_same_rows(self):
+        got = self.run_js(INVITE + """const el = list(); let writes = 0, html = el.html;
+Object.defineProperty(el, "innerHTML", { get: () => html, set: (v) => { writes++; html = v; } });
+await tick(); await settle(); await tick(); await settle();
+const same = writes;
+SERVER.invites = []; await tick(); await settle();
+return [same, writes, html];""", invites=[WAITING])
+        self.assertEqual(got, [0, 1, ""])
+
+    def test_a_poll_answered_late_does_not_bring_back_a_revoked_invite(self):
+        got = self.run_js(INVITE + """const real = globalThis.fetch; let answer;
+globalThis.fetch = async (url, opt = {}) => { if (String(url) !== "/api/invites" || opt.method !== "GET") return real(url, opt);
+  const old = await real(url, opt); return new Promise((ok) => { answer = () => ok(old); }); };
+await tick(); await settle();
+await page.onclick({ target: target(null, { act: "revoke", invite: "0123456789ab" }) }); await settle();
+answer(); await settle();
+return list().innerHTML;""", invites=[WAITING])
+        self.assertEqual(got, "")
+
+    def test_a_manager_has_no_invite_button_and_asks_for_no_invites(self):
+        got = self.run_js("""const asked = [], real = globalThis.fetch;
+globalThis.fetch = (url, opt) => { asked.push(String(url)); return real(url, opt); };
+const seen = async (role) => { document.body = { dataset: { role } }; await mount(page); await settle();
+  return [page.innerHTML.includes('data-act="invite"'), asked.splice(0).includes("/api/invites")]; };
+return [await seen("manager"), await seen("admin")];""")
+        self.assertEqual(got, [[False, False], [True, True]])
+
+    def test_leaving_the_page_closes_the_invite_dialog(self):
+        # A new mount forgets the dialog's picks: left open, Create would send All lineups under unticked boxes.
+        got = self.run_js(INVITE + """const m = await openInvite();
+change(m, "[data-all]", { checked: false }); await settle();
+unmount(); await mount(page); await settle();
+return [m.closed === true, sent];""")
+        self.assertEqual(got, [True, []])
+
+    def test_create_waits_for_the_lineups_after_all_lineups_is_unticked(self):
+        early, said, late = self.run_js(INVITE + """const real = globalThis.fetch; let answer;
+const m = await openInvite(); fill(m, "", "", "viewer");
+globalThis.fetch = (url, opt) => (String(url) !== "/api/lineups" ? real(url, opt)
+  : new Promise((ok) => { answer = () => ok(real(url, opt)); }));
+change(m, "[data-all]", { checked: false });
+await create(m);
+const early = [...sent], said = m.parts["[data-err]"].textContent;
+answer(); await settle(); await create(m);
+return [early, said, sent];""")
+        self.assertEqual(early, [])
+        self.assertEqual(said, "The lineups are still loading. Try Create again.")
+        self.assertEqual([body["grants"]["lineups"] for _, _, body in late], [["friends", "main", "off"]])
+
+    def test_a_picker_finished_after_the_link_is_shown_does_not_throw(self):
+        got = self.run_js(INVITE + """const m = await openInvite(); fill(m, "", "", "viewer");
+await hit(m, { pick: "cut" }); await settle();
+await create(m);
+const find = m.el.querySelector; m.el.querySelector = (s) => (s === "[data-access]" ? null : find(s));   // body replaced
+modals.at(-1).parts["[data-ok]"].onclick();
+return sent.length;""")
+        self.assertEqual(got, 1)
+
+    def test_email_it_replaces_the_shown_link(self):
+        shown, after, sent = self.run_js(INVITE + """const m = await openInvite(); fill(m, "Bo", "bo@example.com", "viewer"); await create(m);
+const body = m.el.querySelector(".modal-body"), shown = body.innerHTML; sent.length = 0;
+await hit(m, { mail: "" }); await settle(); await create(m);
+return [shown, body.innerHTML, sent];""", mail=MAIL)
+        self.assertIn("data-mail", shown)
+        self.assertIn("x" * 43, shown)
+        self.assertEqual(sent, [["POST", "/api/invites/ffffffffffff/email", {}]])
+        self.assertIn("Mailed to bo@example.com", after)
+        for gone in ("x" * 43, "data-copy", "data-mail", "Copy it now"):
+            self.assertNotIn(gone, after)
+
+    def test_email_it_needs_mail_that_is_ready_and_an_address(self):
+        for mail, email in ((None, "bo@example.com"), (dict(MAIL, tested=""), "bo@example.com"), (MAIL, "")):
+            shown, rows = self.run_js(INVITE + """const m = await openInvite(); fill(m, "Bo", %s, "viewer"); await create(m);
+return [m.el.querySelector(".modal-body").innerHTML, list().innerHTML];""" % json.dumps(email), mail=mail)
+            self.assertIn("invLink", shown)
+            self.assertNotIn("data-mail", shown, (mail, email))
+            self.assertNotIn('data-act="mail"', rows, (mail, email))
+
+    def test_a_failed_email_it_keeps_the_link_and_says_why(self):
+        said, body = self.run_js(INVITE + """const m = await openInvite(); fill(m, "Bo", "bo@example.com", "viewer"); await create(m);
+SERVER.refuse = "Could not connect to the mail server.";
+await hit(m, { mail: "" }); await settle();
+return [m.parts["[data-err]"].textContent, m.el.querySelector(".modal-body").innerHTML];""", mail=MAIL)
+        self.assertEqual(said, "Could not connect to the mail server.")
+        self.assertIn("x" * 43, body)
+
+    def test_email_it_on_a_waiting_row(self):
+        rows, asked, sent = self.run_js(INVITE + """let asked; confirmDialog = async (o) => { asked = o.message; return true; };
+await mount(page); await settle(); const rows = list().innerHTML;
+await page.onclick({ target: target(null, { act: "mail", invite: "0123456789ab" }) }); await settle();
+return [rows, asked, sent];""", invites=[MAILABLE], mail=MAIL)
+        self.assertIn('data-act="mail"', rows)
+        self.assertIn("bo@example.com", asked)
+        self.assertIn("stops working", asked)
+        self.assertEqual(sent, [["POST", "/api/invites/0123456789ab/email", {}]])
+
+    def test_the_email_is_required_while_verification_is_on(self):
+        for verify, label in ((True, ">Email</label>"), (False, ">Email (optional)</label>")):
+            body, said, sent = self.run_js(INVITE + """const m = await openInvite(); fill(m, "Bo", "", "viewer"); await create(m);
+return [m.body, m.parts["[data-err]"]?.textContent || "", sent];""", mail=dict(MAIL, verify_invites=verify))
+            self.assertIn(label, body)
+            self.assertEqual(said, "Add their email address: email verification is on." if verify else "")
+            self.assertEqual(len(sent), 0 if verify else 1)
 
     def test_lists_the_default_user_first(self):
         got = self.run_js("""await mount(page);
