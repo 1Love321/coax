@@ -607,6 +607,10 @@ class NotificationTests(ClientApiCase, PvrCase):
         status, answer = undo(nid)
         item = next(n for n in answer["items"] if n["id"] == nid)
         self.assertEqual((status, item["undone"], item["actions"]), (200, True, []))
+        self.assertTrue(item["read"])
+        self.app.users.add("Mia", PASSWORD, "manager")
+        other = next(n for n in self.notes(self.token("Mia"))["items"] if n["id"] == nid)
+        self.assertEqual((other["undone"], other["read"]), (True, False))
         gone = self.alert()
         self.ask("POST", "/notifications/%s/dismiss" % gone, admin, {})
         self.assertEqual(undo(gone)[0], 404)   # one this profile no longer sees

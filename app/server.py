@@ -8858,7 +8858,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_note_undo(self, note_id):
         try:
-            return self._named(self._feed_health().undo(note_id))
+            return self._named(self._feed_health().undo(note_id, self._note_keep()[0]))
         except ValueError as exc:
             raise ApiError(409, str(exc))
         except KeyError:

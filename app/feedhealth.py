@@ -680,7 +680,8 @@ class FeedHealth:
             self.notes.remove(n)
             _save(self.npath, self.notes)
 
-    def undo(self, nid):
+    def undo(self, nid, me=""):
+        """Undone for everyone, read for `me` alone."""
         with self.lock:
             note = next((n for n in self.notes if n["id"] == str(nid)), None)
             if note is None or note.get("undone") or not note.get("undo"):
@@ -732,7 +733,8 @@ class FeedHealth:
                     if not any(b[1] > now for b in rec["blocks"]):
                         self._forgive(channel_id, key, rec)
             note["undone"] = True
-            note["read"] = True
+            if me not in note.get("read_by", ()):
+                note.setdefault("read_by", []).append(me)
             _save(self.npath, self.notes)
             self._persist(time.time())
-            return self._public(note, "")
+            return self._public(note, me)
