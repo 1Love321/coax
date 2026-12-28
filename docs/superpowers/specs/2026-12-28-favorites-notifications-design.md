@@ -86,12 +86,13 @@ store the favorites, the *first time* mark and the ids already popped up by serv
 | A message | everyone | yes | *Watch <channel>*, if the sender picked one |
 
 - Recording alerts get a Play button with the recordings screens. A recording ended by hand sends nothing.
-- The 90% is needed because a recording whose source died ends as `done`, like a good one. It compares the saved `duration` with `end - start`.
+- The 90% is needed because a recording whose source died ends as `done`, like a good one. It compares the saved `duration` with `end - start`; the text rounds the planned minutes up and the saved ones down.
 - A recording stores its user only. It gains `profile`, the id of the profile that started it; one without it is the user's main profile's.
+  A browser with a session at home without sign-in starts it as that session's profile, though the recording stays the default user's.
   Who may see and delete recordings does not change.
 - **Message:** written by an admin in the web UI's bell (*Send a message*): plain text, up to 280 characters, and optionally a channel (no game channel: its
-  number is another game's before the message is gone). It is
-  written to the audit log. It is gone for everyone after 7 days, or when an admin deletes it. The bell's *Delete for everyone* is on messages only.
+  number is another game's before the message is gone). The audit
+  log records the channel, not the text. It is gone for everyone after 7 days, or when an admin deletes it. The bell's *Delete for everyone* is on messages only.
 - Problem reports stay where they are, in the web UI's bell only.
 
 ### Stored
@@ -100,7 +101,7 @@ store the favorites, the *first time* mark and the ids already popped up by serv
 - `to`: `"managers"`, `"all"`, or `{"profile": id}`. A note without it is from before this and is for managers.
 - `read_by` and `gone_for`: profile ids. `read: true` on an old note means read by everyone. Profile ids are unique across users; a record from
   before ids goes by its user's id.
-- `popup`, `uid` (the channel it is about), and `actions`.
+- `popup` and `uid` (the channel it is about). Actions are not stored: they are worked out for each request.
 
 Read, Dismiss and Clear all act for the caller's profile only. This changes the web UI: today one manager's Clear all clears it for every manager. Undo stays
 one for all: a note undone by one manager reads *Undone* for the others.
@@ -129,7 +130,7 @@ to know no kind. Actions:
 
 Rules for the answer:
 - The role is the request's, so a manager's TV linked as a viewer gets no stream alerts.
-- Names go through `_named`, as in the bell today.
+- Names go through `_named`, as in the bell today. A message's text is shown as the admin wrote it.
 - A recording alert follows `_hidden_recording`: a profile with that channel cut does not get it, also for its own recording.
 - There is no "since": note ids are not in the order notes are saved in. The whole list is small, and the client knows what it has shown.
 

@@ -737,6 +737,21 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     what it has by then. Never timed on a real source;
   - a start of the same program while a recording is past its end with segments still to save extends it, and the
     tracks that were done can have a gap there.
+- Favorites and notifications (`/client/v1/favorites`, `/client/v1/notifications`, the bell's messages), Dec 28: tested
+  offline only, and no client uses either yet. Not run:
+  - with a real client;
+  - with a real recording ending;
+  - on the production server or a real phone;
+  - a manager's view of the bell in a browser, or problem-report cards beside the new entries.
+  Known limits:
+  - at home, apps and browsers without a sign-in are one person: they share favorites and read marks, everyone there
+    sees stream alerts, and anyone can send a message;
+  - a backup restored on a server that has accounts brings back no favorites;
+  - an app's alert can be 30 s late;
+  - dismissed and expired notes stay in the file until their audience's limit pushes them out;
+  - the channel picked for a message shows only as a button in apps, not in the web bell;
+  - the web picker can offer a channel the server refuses (one a TV lineup alone leaves out);
+  - a recording from before owners were stored by id, its owner a name, can alert a newer account of that name.
 - What coax's apps report about their plays (`POST /client/v1/playing`, `app/playing.py`), Dec 27: run offline only (the
   suite, the Status page rendered at phone and desktop width with made-up plays, and one app on a computer against a
   server with scratch data: a play, its 30 s report, pause, a channel change, leaving). Not run:
