@@ -2827,8 +2827,7 @@ class Handler(BaseHTTPRequestHandler):
         what, ended = str(what), report["state"] == "ended"
         target = (report["kind"], what)
         if report["kind"] == "recording":
-            self._check_role("a recording", "recorder")
-            name = (self._own_recording(what).get("channel") or {}).get("name") or ""
+            name = (self._any_recording(what).get("channel") or {}).get("name") or ""   # every user plays them
         else:
             if not re.fullmatch("[0-9]{1,10}", what):
                 raise bad_request("id must be the channel's uid")
