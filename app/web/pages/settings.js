@@ -1873,11 +1873,13 @@ function mailBody(f, saved) {
 async function loadMail() {
   const el = $("#mlBody", root);
   if (!el) return;
-  const draw = (to) => { el.innerHTML = mailForm(cfg.mail || {}, to); };
+  let shown = false;   // what the switch was drawn with: cfg can change under it (another admin, a Settings save)
+  const draw = (to) => { el.innerHTML = mailForm(cfg.mail || {}, to); shown = cfg.mail?.verify_invites === true; };
   const value = (id) => $(id, el).value;
   const save = async (test) => {   // a test leaves the switch to Save: with changed settings it would be refused
     const mail = mailBody({ host: value("#mlHost"), port: value("#mlPort"), user: value("#mlUser"), password: value("#mlPass"),
-      sender: value("#mlFrom"), verify: test ? cfg.mail?.verify_invites === true : $("#mlVerify", el).checked }, cfg.mail || {});
+      sender: value("#mlFrom"), verify: test ? cfg.mail?.verify_invites === true : $("#mlVerify", el).checked },
+      test ? cfg.mail || {} : { verify_invites: shown });
     cfg.mail = (await api.putConfig({ mail })).mail;
     invalidate("config");
   };

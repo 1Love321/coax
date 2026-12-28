@@ -1292,6 +1292,29 @@ const click = (b, key) => { b.dataset[key] = ""; return el.onclick({ target: { c
         self.assertEqual(seen, [every] * 4)   # save; the test's save and send; the failed save
         self.assertEqual((after, redraws, kept), (["#mlVerify"], 0, "typed"))   # the locked switch stays locked
 
+    def test_a_mail_save_leaves_a_switch_someone_else_turned_on(self):
+        src = source("settings.js")
+        fns = "".join(re.search(r"^(?:async )?function %s\(.*?^}\n" % n, src, re.S | re.M).group(0) for n in ("mailBody", "loadMail"))
+        script = r"""const parts = { "#mlVerify": { checked: false } };
+const el = { set innerHTML(v) {} }, root = {};
+const $ = (sel) => (sel === "#mlBody" ? el : parts[sel] || (parts[sel] = { value: "", dataset: {} })), $$ = () => [];
+const busy = (b, call) => call(), mailForm = () => "", invalidate = () => {}, toast = () => {}, toastError = () => {};
+const cfg = { mail: { verify_invites: false } }, sent = [];
+const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: cfg.mail }; } };
+""" + fns + r"""
+(async () => {
+  await loadMail();
+  cfg.mail = { verify_invites: true };   // another admin turned it on; a Settings save refreshed cfg, not the card
+  const b = { dataset: { mlsave: "" } };
+  await el.onclick({ target: { closest: () => b } });
+  parts["#mlVerify"].checked = true;   // drawn on now: switching it off is this admin's own change
+  await el.onclick({ target: { closest: () => b } });
+  parts["#mlVerify"].checked = false;
+  await el.onclick({ target: { closest: () => b } });
+  console.log(JSON.stringify(sent.map((m) => m.verify_invites)));
+})();"""
+        self.assertEqual(run(script), [None, None, False])
+
     def settings_cards(self):
         """Each card of the Settings form as written in the page: (its section, its source text)."""
         js = source("settings.js")
