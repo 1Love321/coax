@@ -41,7 +41,7 @@ class UnlimitedTest(unittest.TestCase):
             for preset, hw, gpu, spa, audio in itertools.product(PRESETS, ("cpu", "vaapi", "nvenc"), (True, False),
                                                                  (1.0, 1.03), AUDIO):
                 out.append(extract(name, {"frs", "ffcmd"}, namespace(name, hw, gpu, spa, audio, preset))["ffcmd"]())
-            ns = dict(namespace(name), TRANSCODE=False, wcur="http://x/1.ts")
+            ns = dict(namespace(name), TRANSCODE=False, wcur="http://x/1.ts", AC4=[False])
             out.append(extract(name, {"ffcmd"}, ns)["ffcmd"]())
             self.assertEqual(hashlib.sha256(json.dumps(out).replace(":mode=fast", "").encode()).hexdigest(), BEFORE[name], name)
 

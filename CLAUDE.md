@@ -441,7 +441,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   `frozen`/`novideo` rank only; blocks 12 h / 24 h / 3 days within a week; proven = 10 clean minutes.
 - **ffmpeg (1.0.6):** input `-dts_delta_threshold 86400 -fflags +discardcorrupt -probesize 1000000
   -analyzeduration 1000000` (tsloop in transcode too since Dec 12, 2026: its 5 MB / 3 s probe is gone; not yet run on a real TS feed), transcode `-drc_scale:a 0` (1.0.7-11); passthrough `-map 0:v? -map 0:a? -c copy
-  -copyts`; transcode `-i pipe:0 -map 0:v:0? -map 0:i:<best audio PID>?`, audio
+  -copyts` (`0:a:u:?` when the program table names AC-4, `known()`); transcode `-i pipe:0 -map 0:v:0? -map 0:i:<best audio PID>?`, audio
   `aresample=async=1:min_hard_comp=0.1`, 48 kHz, AC-3 5.1 640k with the Dolby setting, else AAC stereo 192k, fixed per DVR connection (1.0.7-4); output `-output_ts_offset ... -f mpegts`.
   Presets `1080p60` (6M), `1080p30`/`720p60` (4.5M), `720p30` (3M), plus 50 Hz variants. ffmpeg 9.1, compiled from ffmpeg.org's release (Jellyfin's 8.1.3 until Dec 27, 2026).
 - **Performance:** one 1080p60 VAAPI transcode about 10% of one core for the container; engine memory about
@@ -796,8 +796,10 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - NVENC, and a player across the switch.
 - ffmpeg 9.1 compiled from ffmpeg.org's release (Dec 27, 2026): the engines were run on the CPU only (a Mac, and the arm64
   image). Not run: VAAPI and NVENC, a player, the production server. Jellyfin's package brought its own Intel driver
-  (media-driver 26.3.5); VAAPI now uses Debian's. Gone with its patches: the AC-4 decoder, which only *Watch* in the browser
-  could use (the engines' audio inputs never took AC-4).
+  (media-driver 26.3.5) and Mesa; VAAPI now uses Debian's (Intel 25.2.3), which does not list Panther Lake or newer: those
+  may transcode on the CPU until Debian's is newer. The VAAPI encoder's queue is ffmpeg's own 2 frames (Jellyfin: 4), the
+  9.1 AAC encoder is new and was not listened to. ffmpeg has no AC-4 decoder (ATSC 3.0): passthrough and *Watch* leave an
+  AC-4 track out (tested with an AC-3 track renamed in the program tables, never on a real one).
 - The GPU recheck (`app/engine/gpu.py`, Dec 27, 2026) was tested with a faked check only, not with a GPU that really
   disappears. On the production server the GPU device belonged to root only until Dec 27, so everything transcoded
   there before that ran on the CPU.

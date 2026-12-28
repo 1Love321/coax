@@ -23,12 +23,23 @@ def _verdict(video, sounds, plain):
     return " and ".join(([video + " video"] if video else []) + ([sounds[0] + " sound"] if sounds and not plain else []))
 
 
-def _table(sec):
-    video, sounds, plain = "", [], False
+def _streams(sec):
     j = 12 + ((sec[10] & 15) << 8 | sec[11])
     while j + 5 <= len(sec) - 4:
-        st, n = sec[j], (sec[j + 3] & 15) << 8 | sec[j + 4]
-        desc = bytes(sec[j + 5:j + 5 + n])
+        n = (sec[j + 3] & 15) << 8 | sec[j + 4]
+        yield sec[j], bytes(sec[j + 5:j + 5 + n])
+        j += 5 + n
+
+
+def _ac4(sec):
+    """AC-4 by its registration or by DVB's extension descriptor."""
+    return any(st == 6 and (desc[k] == 5 and desc[k + 2:k + 6] == b"AC-4" or desc[k] == 0x7F and desc[k + 2:k + 3] == b"\x15")
+               for st, desc in _streams(sec) for k in _tags(desc))
+
+
+def _table(sec):
+    video, sounds, plain = "", [], False
+    for st, desc in _streams(sec):
         fam = aslots.family(st, desc)
         reg = next((desc[k + 2:k + 6] for k in _tags(desc) if desc[k] == 5), b"")
         if fam in SOUND:
@@ -37,7 +48,6 @@ def _table(sec):
             plain = True
         else:
             video = video or VIDEO.get(st) or (VIDEO.get(reg) if st in (6, 0xEA) else "") or ""
-        j += 5 + n
     return _verdict(video, sounds, plain)
 
 
@@ -53,10 +63,11 @@ class Unsupported(ValueError):
 
 
 class Look:
-    """Reads a stream's bytes until it knows. see() gives None (not known yet), "" (ordinary), "AV1" or what is unusual."""
+    """Reads a stream's bytes until it knows. see() gives None (not known yet), "" (ordinary), "AV1" or what is unusual.
+    ac4: the program table names an AC-4 track."""
 
     def __init__(self):
-        self.pmt, self.parts, self.said = None, {}, None
+        self.pmt, self.parts, self.said, self.ac4 = None, {}, None, False
 
     def see(self, data):
         if self.said is None:
@@ -98,6 +109,7 @@ class Look:
             if pid == 0 and sec[0] == 0:
                 self.pmt = next(((sec[k + 2] & 31) << 8 | sec[k + 3] for k in range(8, len(sec) - 7, 4) if sec[k] or sec[k + 1]), None)
             elif pid and sec[0] == 2:
+                self.ac4 = _ac4(sec)
                 return _table(sec)
         return None
 

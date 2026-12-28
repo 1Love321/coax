@@ -82,10 +82,11 @@ def audio_track(tracks, language):
     """Which audio track plays (its number among the audio tracks), like the engines' choice (aslots _group and
     _choose): the tracks in the preferred language, else those in the main track's language (untagged counts as it),
     else all; an extra track (audio description...) only when there is nothing else. In the group, the most channels
-    win, then Dolby, then the earlier track. tracks: [{"lang", "main", "channels", "codec"}] in stream order."""
+    win, then Dolby, then the earlier track. AC-4 never wins: ffmpeg cannot decode it. tracks: [{"lang", "main", "channels", "codec"}] in stream order."""
     if not tracks:
         return 0
-    candidates = [i for i, t in enumerate(tracks) if t.get("main", True)] or list(range(len(tracks)))
+    can = [i for i, t in enumerate(tracks) if t.get("codec") != "ac4"] or list(range(len(tracks)))
+    candidates = [i for i in can if tracks[i].get("main", True)] or can
     langs = {i: _canon(tracks[i].get("lang")) for i in candidates}
     want = _canon(language)
     main_lang = langs[candidates[0]]
@@ -117,7 +118,7 @@ def probe(head):
             info["height"] = int(stream.get("height") or 0)
             info["fps"] = _rate(stream.get("avg_frame_rate")) or _rate(stream.get("r_frame_rate"))
         elif kind == "audio":
-            info["audio"] = True
+            info["audio"] = info["audio"] or stream.get("codec_name") != "ac4"     # only AC-4: played without sound
             disposition = stream.get("disposition") or {}
             info["audio_tracks"].append({"lang": str((stream.get("tags") or {}).get("language") or ""),
                                          "main": not any(disposition.get(k) for k in EXTRA),

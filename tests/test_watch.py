@@ -285,6 +285,16 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(watch.audio_track([t("eng", 2, "ac3"), t("eng", 2, "ac3")], ""), 0)
         self.assertEqual(watch.audio_track([t("eng", 2), t("eng", 6), t("spa", 2)], "spa"), 2)   # language first
         self.assertEqual(watch.audio_track([t("eng", 2), t("eng", 6, main=False)], "eng"), 0)  # never an extra track
+        self.assertEqual(watch.audio_track([t("eng", 6, "ac4"), t("eng", 2)], "eng"), 1)       # ffmpeg cannot decode AC-4
+        self.assertEqual(watch.audio_track([t("eng", 6, "ac4"), t("spa", 2)], "eng"), 1)
+
+    def test_only_an_ac4_track_plays_without_sound(self):
+        for codecs, sound in ((["ac4"], False), (["ac4", "aac"], True)):
+            found = {"streams": [{"codec_type": "video", "codec_name": "h264"}] + [{"codec_type": "audio", "codec_name": c} for c in codecs]}
+            with mock.patch.object(watch.subprocess, "run", return_value=mock.Mock(stdout=json.dumps(found).encode())):
+                info = watch.probe(b"")
+            self.assertEqual((info["audio"], len(info["audio_tracks"])), (sound, len(codecs)))
+            self.assertEqual("anullsrc=r=48000:cl=stereo" in watch.command(info, "cpu", "mp4"), not sound)
 
     def test_probe_reads_channels_and_codec_of_each_audio_track(self):
         subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=3",

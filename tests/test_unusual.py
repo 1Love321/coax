@@ -56,6 +56,13 @@ class LookTests(unittest.TestCase):
         look = unusual.Look()
         self.assertEqual([look.see(data[i:i + 188]) for i in range(0, len(data), 188)], [None, None, None, "DTS sound"])
 
+    def test_an_ac4_track(self):
+        h264, aac = (0x1B, b""), (0x0F, b"")
+        for track, found in (((6, b"\5\4AC-4"), True), ((6, b"\x52\1\0\x7f\2\x15\0"), True), ((6, b"\5\4AC-3"), False),
+                             ((6, b"\x7f\2\x06\0"), False), ((6, b"\x7f"), False)):
+            look = unusual.Look()
+            self.assertEqual((look.see(table(h264, track, aac)), look.ac4), ("", found), track)
+
     def test_mp4(self):
         self.assertEqual(unusual.Look().see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0vp09\0stsd\0mp4a"), "VP9 video")
         self.assertEqual(unusual.Look().see(b"\0\0\0\x18ftypiso6" + b"\0" * 600 + b"stsd\0\0av01\0stsd\0dtsc"), "AV1")

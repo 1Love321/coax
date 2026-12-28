@@ -293,7 +293,7 @@ def ffcmd():
         timing = []
         if re.search(r"/play/charon/[0-9]+[.]ts$", up.urlsplit(wcur).path):
             timing = ["-bsf:v", "h264_metadata=tick_rate=120/1"]
-        return b + ["-i", "pipe:0", "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-copyts"] + timing + (["-output_ts_offset", "%.3f" % off] if off else []) + ["-f", "mpegts", "pipe:1"]
+        return b + ["-i", "pipe:0", "-map", "0:v?", "-map", "0:a:u:?" if AC4[0] else "0:a?", "-c", "copy", "-copyts"] + timing + (["-output_ts_offset", "%.3f" % off] if off else []) + ["-f", "mpegts", "pipe:1"]
     # Decode Dolby at the provider's own levels: ffmpeg applies the stream's dynamic range compression by
     # default (drc_scale 1), a gain that rides the program up and down by several dB, heard as the sound going
     # quiet and coming back. A receiver playing the provider's Dolby directly does not do that.
@@ -414,6 +414,7 @@ def remux(why=None):
         QF.add(old.pid)   # replaced before any input: its 'no input' errors are expected
         SK.add(old.pid)
     NB[0] = 0
+    HELD[:] = [b"", unusual.Look()]
     OADJ[0] = ADJ[0]
     ff = sp.Popen(ffcmd(), stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
     FEL[ff.pid] = collections.deque(maxlen=20)
@@ -437,6 +438,8 @@ AQ = {"pid": None, "t0": 0.0, "a": None, "told": False, "ever": False, "n": 0, "
 SK = set()   # encoders coax itself killed (not a GPU decoding failure)
 
 NB = [0]        # bytes sent to the running encoder
+AC4 = [False]   # passthrough: the stream has an AC-4 track, which the running remuxer leaves out
+HELD = [None, None]     # its first bytes, until its unusual.Look knows (None: sent)
 SV = [False]    # this process has fed video to the encoder (rwait's before-first-video cap keys off this, not
                 # tout: tout is restored from the previous engine's state file on a resume)
 OADJ = [0.0]    # the audio lead the running encoder was started with (a rebuild before any input keeps it)
@@ -455,7 +458,7 @@ QD = [0, None]   # step of the newest encoder; the output clock when another was
 QN = {}          # encoder pid -> its step
 
 QF = set()   # encoders replaced before any input; their ffmpeg messages are dropped
-DECN = re.compile(r"^\[(h264|hevc|mpeg2video|aac|ac3|eac3|mp2|mp3) @ 0x[0-9a-f]+\] |\[dec:[a-z0-9_]+ @ 0x[0-9a-f]+\] |^\s*Last message repeated")
+DECN = re.compile(r"^\[(h264|hevc|mpeg2video|aac|ac3|eac3|mp2|mp3) @ 0x[0-9a-f]+\] |\[dec:[a-z0-9_]+ @ 0x[0-9a-f]+\] |^\s*Last message repeated|^Parsed 'usable only'")
 
 FEL = {}   # encoder pid -> its last ffmpeg messages, to tell a GPU decoding failure from any other early exit
 FET = {}   # encoder pid -> the thread reading them
@@ -652,6 +655,25 @@ def gone():
     except Exception:
         return False
 
+def known(b):
+    # Passthrough: ffmpeg cannot read AC-4 and with such a track writes nothing at all, the picture included. So a new
+    # remuxer gets its first bytes once the program table says whether to leave one out. Not for every stream: "usable
+    # only" also leaves out ordinary sound that starts late, for good.
+    if HELD[0] is None or not b:
+        return b
+    HELD[0] += b
+    if HELD[1].see(b) is None and b[:1] == b"G" and len(HELD[0]) < 1000000:
+        return b""
+    b, ac4 = HELD[0], HELD[1].ac4
+    if ac4 != AC4[0]:
+        AC4[0] = ac4
+        if ac4:
+            log("audio: ffmpeg cannot read this stream's AC-4 track; sending the others")
+        ADJ[0] = OADJ[0]
+        remux()   # it has had nothing yet, see put()
+    HELD[0] = None
+    return b
+
 def put(b):
     if b:
         SV[0] = True
@@ -667,6 +689,8 @@ def put(b):
             RP[0] = "no audio reached the encoder for %d s; starting it again on the best track" % aslots.AUDIO_DEAD
             RP[1] = mono()
         b = (FEED.psi() if NB[0] == 0 else b"") + FEED.feed(b)   # a new encoder learns the audio inputs at once
+    if not TRANSCODE:
+        b = known(b)
     NB[0] += len(b)
     try:
         ff.stdin.write(b)
@@ -675,6 +699,7 @@ def put(b):
         if gone():
             bye()
         remux("remuxer rejected data (%s)" % e)
+        HELD[0] = None   # the same bytes go again below
         if FEED:
             b = FEED.psi(fresh=False) + b   # the same bytes again: only the tables, no new start
             NB[0] = len(b)

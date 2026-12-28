@@ -756,7 +756,7 @@ if __name__ == "__main__":
 
 class FfmpegArgsTest(unittest.TestCase):
     def test_only_charon_passthrough_supplies_h264_timing(self):
-        ns = extract("tsloop", {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=0, re=re, up=urllib.parse))
+        ns = extract("tsloop", {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=0, re=re, up=urllib.parse, AC4=[False]))
         for path, charon in [("/play/charon/42.ts?src=test", True), ("/other/42.ts", False),
                              ("/live/charon/42.ts", False), ("/play/charon/42.ts", True)]:
             ns["wcur"] = "http://fc" + path
@@ -770,7 +770,7 @@ class FfmpegArgsTest(unittest.TestCase):
         writer = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "writer")
         switch = next(n for n in ast.walk(writer) if isinstance(n, ast.If) and "wcur" in ast.unparse(n.test))
         code = compile(ast.Module([switch], type_ignores=[]), "tsloop", "exec")
-        ns = extract("tsloop", {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=0, re=re, up=urllib.parse))
+        ns = extract("tsloop", {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=0, re=re, up=urllib.parse, AC4=[False]))
         charon = "http://fc/play/charon/42.ts"
         plain = "http://fc/42.ts"
         commands = []
@@ -799,7 +799,7 @@ class FfmpegArgsTest(unittest.TestCase):
         self.assertEqual(marks(made), 4)
         # tsloop rewrites the headers of Charon's video.
         for name, url in [(name, "http://b/1.ts") for name in ENGINES] + [("tsloop", "http://fc/play/charon/42.ts")]:
-            ns = extract(name, {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=7, re=re, up=urllib.parse, wcur=url))
+            ns = extract(name, {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=7, re=re, up=urllib.parse, wcur=url, AC4=[False]))
             sent = subprocess.run(ns["ffcmd"](), input=made, check=True, stdout=subprocess.PIPE).stdout
             self.assertEqual(marks(sent), marks(made), (name, url))
         info = dict(watch.probe(sent), audio_index=0, browser_hevc=False)
@@ -1015,6 +1015,31 @@ class GpuFallbackTest(unittest.TestCase):
                 self.assertEqual(ns["gpufail"](p), want, (name, lines))
 
 
+class Ac4TrackTest(unittest.TestCase):
+    def test_the_first_bytes_wait_for_the_table(self):
+        """A new passthrough remuxer is built again without the AC-4 track before it gets a byte, and loses none."""
+        from tests.test_unusual import table, unusual
+        null = b"G\x1f\xff\x10" + b"\xff" * 184
+        plain, ac4 = table((0x1B, b""), (0x0F, b"")), table((0x1B, b""), (6, b"\5\4AC-4"))
+        for name in ENGINES:
+            built = []
+            ns = extract(name, {"AC4", "HELD", "known"}, dict(log=lambda m: None, OFS=[0], ADJ=[0], OADJ=[0]))
+
+            def remux(**_kw):
+                built.append(ns["AC4"][0])
+                ns["HELD"][:] = [b"", unusual.Look()]
+            ns["remux"] = remux
+            for first, want in ((plain, [False]), (ac4, [False, True]), (ac4, [True]), (plain, [True, False])):
+                built.clear()
+                remux()
+                sent = [ns["known"](b) for b in (null, b"", first, null)]
+                self.assertEqual((sent, built), ([b"", b"", null + first, null], want), name)
+            remux()
+            self.assertEqual(ns["known"](b"\xff\xf1raw"), b"\xff\xf1raw")          # not MPEG-TS: not held
+            remux()
+            self.assertEqual(sum(len(ns["known"](null * 700)) for _ in range(9)), 188 * 700 * 9)     # no table in 1 MB: sent
+
+
 class SurroundAudioTest(unittest.TestCase):
     def test_transcode_keeps_surround_and_picks_the_richest_track(self):
         import os
@@ -1025,7 +1050,7 @@ class SurroundAudioTest(unittest.TestCase):
             self.assertNotIn('"-ac", "2"', body, name)          # 5.1 is not folded to stereo
             self.assertNotIn('"0:a:0?"', body, name)            # not pinned to the first audio track
             self.assertIn('"-sn", "-dn"', body, name)
-            self.assertIn('"-map", "0:a?"', body, name)          # passthrough still copies every audio track
+            self.assertIn('else "0:a?", "-c", "copy"', body, name)          # passthrough still copies every audio track
 
 
 def _pts_packet(stream_id, pts):

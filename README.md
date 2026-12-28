@@ -3021,6 +3021,9 @@ encoding on the GPU, and logs `transcode: GPU decoding failed on this stream, de
 (encoding stays on the GPU)`. The image compiles ffmpeg from the official release at
 ffmpeg.org, with the VAAPI and CUDA filters this needs.
 
+ffmpeg cannot decode AC-4, the sound of many ATSC 3.0 channels. coax plays such a channel with its other sound tracks,
+or without sound when AC-4 is all it has.
+
 ### Refilling the reserve (3% slower)
 
 > [!IMPORTANT]

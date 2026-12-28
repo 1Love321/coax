@@ -68,6 +68,31 @@ class Feed(http.server.SimpleHTTPRequestHandler):
             super().do_GET()
 
 
+def as_ac4(data):
+    """A transport stream with its AC-3 track named AC-4 in the program tables."""
+    data = bytearray(data)
+    for i in range(0, len(data), 188):
+        if (data[i + 1] & 31) << 8 | data[i + 2] == 0x1000 and data[i + 1] & 64:
+            at = i + 5 + data[i + 4]
+            end = at + 3 + ((data[at + 1] & 15) << 8 | data[at + 2])
+            tag = data.index(b"\x05\x04AC-3", at, end)
+            data[tag - 5], data[tag + 5] = 6, ord("4")
+            crc = 0xFFFFFFFF
+            for byte in data[at:end - 4]:
+                crc ^= byte << 24
+                for _ in range(8):
+                    crc = (crc << 1 ^ (0x04C11DB7 if crc >> 31 else 0)) & 0xFFFFFFFF
+            data[end - 4:end] = crc.to_bytes(4, "big")
+    return bytes(data)
+
+
+def ac4(folder, only):
+    """live.ts with an AC-4 track beside its sound, or in its place."""
+    sound = ["-map", "0:a", "-c:a", "ac3"] if only else ["-map", "0:a", "-map", "0:a", "-c:a:0", "copy", "-c:a:1", "ac3"]
+    return as_ac4(subprocess.run([FFMPEG, "-v", "error", "-copyts", "-i", "live.ts", "-map", "0:v", "-c:v", "copy", *sound, "-f", "mpegts", "-"],
+                                 cwd=folder, capture_output=True, check=True).stdout)
+
+
 class Output:
     """What an engine writes: the times of picture and sound as they come, and the codecs of its program tables."""
 
@@ -289,6 +314,42 @@ class LimitInTheEnginesTest(unittest.TestCase):
         shown = sorted(out.times)
         self.assertLess(max(b - a for a, b in zip(shown, shown[1:])), 0.4)
         self.assertLess(max(max(out.times[:k + 1]) - t for k, t in enumerate(out.times)), 0.3)     # out of order only as encoded
+
+    def test_passthrough_leaves_an_ac4_track_out(self):
+        """ffmpeg cannot read AC-4 and writes nothing at all with such a track: the picture and the other sound still play."""
+        for engine, path, only in (("tsloop", "live.ts", False), ("tsloop", "live.ts", True), ("hlsloop", "ac4.m3u8", False)):
+            with self.subTest(engine=engine, only=only):
+                name = os.path.join(self.dir, "ac4")
+                os.makedirs(name, exist_ok=True)
+                with open(os.path.join(name, "live.ts"), "wb") as f:
+                    f.write(ac4(self.dir, only))
+                if engine == "hlsloop":
+                    subprocess.run([FFMPEG, "-v", "error", "-y", "-i", "ts/live.m3u8", "-map", "0:v", "-map", "0:a", "-map", "0:a", "-c", "copy",
+                                    "-c:a:1", "ac3", "-copyts", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "ac4/ac4.m3u8"], cwd=self.dir, check=True)
+                    for part in glob.glob(os.path.join(name, "ac4*.ts")):
+                        with open(part, "rb") as f:
+                            data = as_ac4(f.read())
+                        with open(part, "wb") as f:
+                            f.write(data)
+                Feed.begun = time.monotonic()
+                self.addCleanup(lambda e=engine: [os.remove(f) for f in glob.glob("/tmp/%s-*.json" % e) if self.mine(f)])
+                out = self.engine(engine, self.base + "ac4/" + path)
+                out.wait(lambda: len(out.times) > 90 and (only or len(out.sound) > 9))
+                self.assertEqual(out.types & {0x0F, 0x81, 0x06}, set() if only else {0x0F})
+                self.assertEqual(sum("AC-4 track" in x for x in out.log), 1)
+                self.assertFalse([x for x in out.log if "usable only" in x])
+                out.proc.terminate()
+
+    def test_passthrough_keeps_sound_that_starts_late(self):
+        """ffmpeg refuses it like AC-4 until it is there; it is never left out for that."""
+        os.makedirs(os.path.join(self.dir, "late"), exist_ok=True)
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-copyts", "-i", "live.ts", "-map", "0", "-c", "copy", "-bsf:a", "noise=drop='lt(pts*tb,%d)'" % (CLOCK + 12),
+                        "-f", "mpegts", "late/live.ts"], cwd=self.dir, check=True)
+        Feed.begun = time.monotonic()
+        self.addCleanup(lambda: [os.remove(f) for f in glob.glob("/tmp/tsloop-*.json") if self.mine(f)])
+        out = self.engine("tsloop", self.base + "late/live.ts")
+        out.wait(lambda: len(out.times) > 90 and len(out.sound) > 9)
+        self.assertFalse([x for x in out.log if "AC-4" in x])
 
     def test_mpegts(self):
         self.play("tsloop", "live.ts")
