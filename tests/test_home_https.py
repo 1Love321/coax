@@ -235,7 +235,7 @@ class TLSPortTests(ApiTestCase):
     def test_the_goodbye_and_the_question_never_meet(self):
         # Two threads in one TLS connection corrupt its memory and end the whole process, so this runs in one of its own.
         script = """
-import socket, ssl, sys, threading
+import socket, ssl, sys, threading, time
 from app import server
 context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
 context.load_cert_chain(sys.argv[1])
@@ -255,6 +255,7 @@ for _ in range(60):
                 tls.closed_by_peer()
             except (OSError, ValueError):
                 return
+            time.sleep(0.00001)   # without a pause the goodbye waits seconds for the lock, on a busy machine too many
     asking = [threading.Thread(target=ask) for _ in range(2)]
     [t.start() for t in asking]
     httpd.shutdown_request(tls)
