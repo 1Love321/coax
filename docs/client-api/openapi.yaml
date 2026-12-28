@@ -772,6 +772,40 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /client/v1/captions:
+    post:
+      summary: The captions of the channel the app plays.
+      description: |
+        Only while `capabilities.captions` is there: it is the number of seconds between two batches. The server's owner
+        turned this on to build the search for ads on. Read the captions also while they are not shown, and send a batch
+        without `lines` too, so that a silence is told from an app that says nothing. No retry, and never let a failed
+        batch touch the playback. coax keeps the channel, the time and the text for 14 days, and not who watched.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [play, id, stream, state, track, at, lines]
+              properties:
+                play: {type: string, pattern: "^[A-Za-z0-9-]{8,64}$", description: "As in /client/v1/playing."}
+                id: {type: string, description: "The channel's uid."}
+                stream: {type: string, enum: [fairplay, widevine, hls, ts]}
+                state: {type: string, enum: [playing, paused, stalled]}
+                track: {type: boolean, description: "Whether any caption came since this stream started."}
+                at: {type: number, description: "The player's position now, seconds."}
+                lines:
+                  type: array
+                  maxItems: 200
+                  description: "New since the last batch: [start, end, text]. Times are positions like `at`; an end that is not known yet is null."
+                  items: {type: array, minItems: 3, maxItems: 3, items: {}}
+      responses:
+        "204": {description: Kept.}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
   /client/v1/capabilities:
     get:
       summary: What this server can do.
@@ -793,6 +827,7 @@ paths:
                   link: {type: boolean}
                   report: {type: boolean, description: "True: apps can send problem reports, see /client/v1/report. Absent from an older server."}
                   playing: {type: integer, description: "Seconds between an app's reports of what it plays, see /client/v1/playing. Absent from an older server, which takes none."}
+                  captions: {type: integer, description: "Seconds between an app's batches of captions, see /client/v1/captions. Absent from a server that takes none."}
                   hls_everywhere: {type: boolean, description: "True: every clear stream is HLS. False: some are MPEG-TS."}
                   abr: {type: boolean, description: "True: the server's own HLS has more than one quality."}
                   quality:

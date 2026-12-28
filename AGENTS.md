@@ -34,6 +34,7 @@ app/
   pvr.py             the lineups, channels (with every way to play each) and EPG /client/v1 answers with
   renditions.py      a direct HLS channel's separate audio and subtitle tracks, read through coax for a signed-in device
   playing.py         /client/v1/playing: what coax's own apps say they play, and how well, for Status
+  captionlog.py      /client/v1/captions: captions of what coax's own apps play, kept to build the search for ads on
   drmrelay.py        /client/v1/drm: a FastChannels channel's manifest, certificate and keys for coax's own apps
   recordings/        recordings of protected channels (/client/v1/recordings), saved encrypted; see "Client API"
     hls.py           reads a source playlist and builds coax's own for one key system; no I/O
@@ -1294,6 +1295,10 @@ Stream ids, URLs and credentials never reach the browser.
   never the report. `playing.join` puts the play of a clear channel on the viewer its device opened, else on one at its address
   (`clients[].app`), or adds a viewer to the channel's session (HLS players share one); protected ones and recordings are rows of `drm_plays`. The program
   is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
+- `POST /client/v1/captions` (`app/captionlog.py`, `server.h_client_captions`): what an app reads of a channel's captions,
+  shown or not, every `captionlog.EVERY` seconds. For building the search for ads: nothing reads them back yet. Only while
+  the owner has made a `captions` folder in the data folder (`capabilities.captions`). One JSONL file a day (UTC) with the
+  channel, the time and the text, never a user, device or address; 10 MB a day, 14 days, older ones dropped at a day's first batch.
 - The log has one line for each step of a protected play (`_drm_step`: manifest, certificate, license), with the channel,
   or the id of the recording, the viewer's address and app (`_log_viewer`: the name and kind the device signed in with, else
   its User-Agent), and why one failed. A report leaves out the device's name. A name goes in without a URL or a login

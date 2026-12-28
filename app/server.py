@@ -39,7 +39,7 @@ from app import clientapi
 from app import config as configmod
 from app import drmrelay
 from app import invites as invitesmod
-from app import playing
+from app import captionlog, playing
 from app.providers import fcsources
 from app import renditions
 from app import viewers
@@ -1481,6 +1481,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/client/v1/report/preview", "h_client_report_preview", "viewer"),
         ("POST", r"/client/v1/report", "h_client_report", "viewer"),
         ("POST", r"/client/v1/playing", "h_client_playing", "viewer"),
+        ("POST", r"/client/v1/captions", "h_client_captions", "viewer"),
         ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest\.mpd", "h_client_drm_mpd", "viewer"),
@@ -2057,7 +2058,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \
                     and not re.fullmatch(KEY_REQUEST, path) and not re.fullmatch(RECORDING_POSITION, path) \
-                    and path not in ("/client/v1/report/preview", "/client/v1/playing")
+                    and path not in ("/client/v1/report/preview", "/client/v1/playing", "/client/v1/captions")
                 self._check_role(name, role)
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
@@ -3029,7 +3030,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_capabilities(self):
         return clientapi.capabilities(self.app.store.get(), self.app.catalogs, self._place,
-                                      self.app.recorders.store.usable())
+                                      self.app.recorders.store.usable(),
+                                      bool(captionlog.folder(self.app.store.data_dir)))
+
+    def h_client_captions(self):
+        """The captions of the channel the caller's app plays, kept to build the search for ads on."""
+        path = captionlog.folder(self.app.store.data_dir)
+        if path is None:
+            raise not_found("this server takes no captions")
+        body = self._body_object(limit=256 * 1024)
+        try:
+            batch = captionlog.read(body)
+        except ValueError as exc:
+            raise bad_request(str(exc))
+        uid = body.get("id")
+        if type(uid) not in (int, str) or not re.fullmatch("[0-9]{1,10}", str(uid)):
+            raise bad_request("id must be the channel's uid")
+        uid = str(int(uid))
+        if lazy("app.pvr").listed_channel(self.app.store.get(), int(uid), lazy("app.guide.output")) is None:
+            raise not_found("unknown channel %s" % uid)
+        self._need_channel(uid)
+        captionlog.keep(path, uid, batch)
+        self._send_no_content()
 
     def h_client_playing(self):
         """What the caller's app plays, how far it is and how well: every playing.EVERY seconds, and at each change."""
