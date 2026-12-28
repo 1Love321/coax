@@ -822,6 +822,8 @@ class AlertTests(RecordingsCase):
                          [("recording_stopped", True, "Only 8 of 10 minutes of News on Cat Courtroom were saved.", to, 3)])
         self.assertEqual(self.ended(end=1350, duration=310.0)[0][2],
                          "Only 5 of 6 minutes of News on Cat Courtroom were saved.")
+        for end, minutes in ((1600.0000002, 10), (1600.1, 11)):
+            self.assertIn("of %d minutes" % minutes, self.ended(end=end, duration=539.0)[0][2])
 
     def test_the_texts(self):
         self.assertEqual(self.ended(state="stopped", reason=recorder.FULL, duration=10.0)[0][:3],

@@ -599,7 +599,7 @@ class App:
         if rec["state"] != "done":
             text = "%s stopped early: %s." % (what, rec["reason"])
         elif saved is not None and saved < 0.9 * planned:   # a source that died ends as done too
-            minutes = math.ceil(round(planned) / 60)   # up: "5 of 5" would read as whole
+            minutes = math.ceil(round(planned, 3) / 60)   # up: "5 of 5" would read as whole; 600.0000002 is 10
             text = "Only %d of %d minutes of %s were saved." % (saved // 60, minutes, what)
         else:
             kind, popup, text = "recording_done", False, what + " is ready."
