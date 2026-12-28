@@ -461,7 +461,8 @@ class NotificationTests(ClientApiCase, PvrCase):
             status, answer = self.send({"text": "Raccoons at 8", "channel": 1})
         self.assertEqual((status, [n["text"] for n in answer["items"]]), (200, ["Raccoons at 8"]))
         row = next(r for r in self.events() if r["event"] == "message_sent")
-        self.assertEqual((row["user"], row["text"], row["channel"]), ("Keith", "Raccoons at 8", 1))
+        self.assertEqual((row["user"], row["channel"]), ("Keith", 1))
+        self.assertNotIn("text", row)
         token = self.token()
         answer = self.notes(token)
         self.assertAnswer(answer, "notifications")
@@ -488,6 +489,20 @@ class NotificationTests(ClientApiCase, PvrCase):
         text = json.dumps(self.notes(tv))
         self.assertNotIn("password", text)
         self.assertIn('"Stream blocked: Channel 1"', text)
+
+    def test_a_message_is_shown_as_written(self):
+        texts = ["username=sam&password=pw", "Scores at http://tv.example/scores tonight"]   # newest last
+        for text in texts:
+            self.assertEqual(self.send({"text": text})[0], 200)
+        self.app.users.add("Mia", PASSWORD, "manager")
+        viewer = self.token()
+        cookie = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Mia")))}
+        with remote():   # at home the bell's request would be an admin's
+            self.assertEqual([n["text"] for n in self.notes(viewer)["items"]], texts[::-1])
+            for method, path in (("GET", ""), ("POST", "/read")):
+                answer = self.request(method, "/api/notifications" + path, {} if method == "POST" else None,
+                                      headers=cookie)[1]
+                self.assertEqual([n["text"] for n in answer["items"]], texts[::-1], path)
 
     def test_titles(self):
         for kind, name, title in (("promoted", "Sports", "New main stream: Sports"), ("reordered", "", "Streams reordered"),

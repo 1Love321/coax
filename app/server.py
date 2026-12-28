@@ -8780,18 +8780,26 @@ class Handler(BaseHTTPRequestHandler):
             return to == "all" or (to == {"profile": me} and str(note.get("uid")) not in cut)
         return me, keep
 
+    def _named_notes(self, found):
+        """_named for FeedHealth's list, but a message keeps its text: it was written for everyone to read."""
+        named = self._named(found)
+        for note, raw in zip(named["items"], found["items"]):
+            if raw.get("kind") == "message":
+                note["text"] = raw["text"]
+        return named
+
     def h_notes(self):
-        return self._named(self._feed_health().list(*self._note_keep()))
+        return self._named_notes(self._feed_health().list(*self._note_keep()))
 
     def h_notes_read(self):
-        return self._named(self._feed_health().mark_read(*self._note_keep()))
+        return self._named_notes(self._feed_health().mark_read(*self._note_keep()))
 
     def h_notes_clear(self):
-        return self._named(self._feed_health().clear(*self._note_keep()))
+        return self._named_notes(self._feed_health().clear(*self._note_keep()))
 
     def h_note_dismiss(self, note_id):
         try:
-            return self._named(self._feed_health().dismiss(note_id, *self._note_keep()))
+            return self._named_notes(self._feed_health().dismiss(note_id, *self._note_keep()))
         except KeyError:
             raise not_found("no notification %s" % note_id)
 
@@ -8817,7 +8825,7 @@ class Handler(BaseHTTPRequestHandler):
                                 pvr.listed_channel(self.app.store.get(), uid, lazy("app.guide.output")) is None):
             raise bad_request("unknown channel")
         health.note("message", "", text, to="all", popup=True, uid=uid)
-        self._audit("message_sent", text=text, channel=uid)
+        self._audit("message_sent", channel=uid)
         return self.h_notes()
 
     def h_note_delete(self, note_id):
@@ -8831,7 +8839,7 @@ class Handler(BaseHTTPRequestHandler):
         """FeedHealth's list as an app gets it, with what this request may do about each."""
         manager = authmod.role_at_least(self.role, "manager")
         cfg, items = self.app.store.get(), []
-        for note in self._named(found["items"]):
+        for note in self._named_notes(found)["items"]:
             watch, uid = None, note.get("uid")
             if note.get("kind") == "message" and uid is not None:
                 channel = lazy("app.pvr").listed_channel(cfg, uid, lazy("app.guide.output"))
