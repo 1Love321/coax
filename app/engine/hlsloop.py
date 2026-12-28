@@ -1907,7 +1907,7 @@ def adplaylist(L, segs):
     if TRANSCODE:       # it drops the marks
         return
     try:
-        ads().playlist(L, segs)
+        ads().playlist(L, [{"n": q["n"], "d": q["d"] or tgt} for q in segs])
     except Exception as x:
         if MARKS[2] != str(x):      # said once, not for each playlist
             MARKS[2] = str(x)
