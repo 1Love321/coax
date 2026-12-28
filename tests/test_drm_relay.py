@@ -561,6 +561,34 @@ seg7.m4s
 START = b"#EXT-X-START:TIME-OFFSET=2.036,PRECISE=YES"
 
 
+class RewindTests(RelayCase):
+    """drm.rewind: what a play that starts in the past teaches about its source."""
+
+    def flags(self):
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        return [s["drm"].get("rewind") for s in row["streams"] if s.get("drm", {}).get("type") == "fairplay"]
+
+    def test_a_play_marks_the_source(self):
+        self.mutate(lambda cfg: cfg["egress"].update(enabled=True, endpoints=[
+            {"id": "w", "kind": "warp", "name": "WARP", "socks": "coax-warp:1080", "enabled": True}]))
+        self.drm("/3/fairplay/manifest")   # starts at live: nothing learned
+        self.assertEqual(self.flags(), [None, None])
+        drmrelay.starts_early.return_value = True
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual(self.flags(), [True, True])   # direct and WARP
+        self.assertEqual([m.split()[1] for m in fastchannels.load_state("fc1")["rewind"]], ["src"])   # on disk, so it survives a restart
+        self.resolve(dict(FAIRPLAY, xmltv_id="src.10"))   # another channel of the source
+        self.assertEqual(self.flags(), [True, True])
+        for other in ("other.9", ""):
+            self.resolve(dict(FAIRPLAY, xmltv_id=other))
+            self.assertEqual(self.flags(), [None, None])
+        fastchannels.mark_rewind({"id": "fc1"}, {"xmltv_id": ""})
+        self.assertEqual(len(fastchannels.load_state("fc1")["rewind"]), 1)   # no source, no mark
+        self.resolve(dict(FAIRPLAY, xmltv_id="src.9"))
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(server="http://other.invalid:5523"))
+        self.assertEqual(self.flags(), [None, None])   # however the server came to change, its marks are not the new one's
+
+
 class WarpTests(RelayCase):
     """The WARP entry of a FairPlay channel: the encrypted stream read through the WARP endpoint."""
     PROXIES = {"http": "socks5h://coax-warp:1080", "https": "socks5h://coax-warp:1080"}

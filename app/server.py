@@ -3208,13 +3208,17 @@ class Handler(BaseHTTPRequestHandler):
         if not own and self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
         step = "manifest update" if own else "manifest"
-        channel, provider, _entry, found = self._drm_source(uid, system, step, starts=not own, repeats=own)
+        channel, provider, entry, found = self._drm_source(uid, system, step, starts=not own, repeats=own)
         with contextlib.nullcontext() if own else self._drm_starting():
             with self._drm_step(channel, system, step, repeats=own):
                 url = self.app.drm.manifest(provider, found)
             early = system == "fairplay" and isinstance(url, str) and drmrelay.starts_early(provider, url)
         self._drm_play(uid, channel, system, self._drm_asked)
         if early:
+            try:
+                lazy("app.providers.fastchannels").mark_rewind(provider, entry)
+            except OSError:   # the play goes on; the next one tries again
+                log.warning("could not save that a source can rewind", exc_info=True)
             url = self._drm_playlist(uid, provider, url, "live")
         if isinstance(url, bytes):
             if own:
