@@ -1,6 +1,6 @@
 # Favorites and notifications in every client: design
 
-Dec 28, 2026. Not approved yet.
+Approved Dec 28, 2026.
 
 ## Goal
 
