@@ -513,7 +513,7 @@ class NotificationTests(ClientApiCase, PvrCase):
                                                      "read": False}, False, None)["title"], title)
 
     def test_what_is_not_a_message(self):
-        for body in ({}, {"text": 5}, {"text": ""}, {"text": "  \n "}, {"text": "r" * 281}, {"text": "a\tb"},
+        for body in ({}, {"text": 5}, {"text": ""}, {"text": "  \n "}, {"text": "r" * 281},
                      {"text": "a\x00"}, {"text": "hi", "channel": 9}, {"text": "hi", "channel": "1"},
                      {"text": "hi", "channel": True}):
             self.assertEqual(self.send(body)[0], 400, body)
@@ -523,6 +523,7 @@ class NotificationTests(ClientApiCase, PvrCase):
         self.assertEqual(self.app.health.list(keep=None)["items"], [])
         self.assertEqual(self.send({"text": "r" * 280})[0], 200)
         self.assertEqual(self.send({"text": "two\r\nlines", "channel": None})[1]["items"][0]["text"], "two\nlines")
+        self.assertEqual(self.send({"text": "\ta\t\tb\t"})[1]["items"][0]["text"], "a  b")   # pasted text
 
     def test_undo(self):
         nid = self.alert()

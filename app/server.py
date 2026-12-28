@@ -8847,7 +8847,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body_object(limit=64 * 1024)   # read before any refusal
         health = self._feed_health()
         text, uid = body.get("text"), body.get("channel")
-        text = text.replace("\r\n", "\n").replace("\r", "\n").strip() if isinstance(text, str) else ""
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ").strip() if isinstance(text, str) else ""
         if not 0 < len(text) <= MESSAGE_MAX or any(c != "\n" and unicodedata.category(c) in ("Cc", "Cs") for c in text):
             raise bad_request("a message is 1 to %d characters of plain text" % MESSAGE_MAX)
         pvr = lazy("app.pvr")
