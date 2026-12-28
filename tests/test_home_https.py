@@ -414,6 +414,24 @@ class HomeHTTPSTests(ApiTestCase):
                 self.home._pass()
                 self.assertEqual(len(self.issued), count, (days, age))
 
+    def test_a_certificate_of_no_use_never_replaces_the_one_in_use(self):
+        chain, key = certificate(begins=-70)
+        path = self.home._file(HOME)
+        configmod.atomic_write(path, chain + key)
+        good, other_key = certificate()[0], certificate()[1]
+        cases = {"no certificate": (b"<html>busy</html>", key), "another name": certificate(("x.example.com",)),
+                 "another key": (good, other_key), "over": certificate(begins=-91), "a cut chain": (certificate()[0][:-40], key)}
+        for what, answer in cases.items():
+            with mock.patch.object(acme.Client, "certificate", lambda *_a: answer), self.subTest(what):
+                self.home._serve_saved()
+                with self.assertRaisesRegex(homehttps.Problem, "cannot use"):
+                    self.home._pass()
+                with open(path, "rb") as handle:
+                    self.assertEqual(handle.read(), chain + key)
+                self.home._serve_saved()
+                self.assertEqual((self.home.status()["state"], self.port_made.closed), ("on", 0))
+                self.assertEqual([n for n in os.listdir(self.home.dir) if n.endswith(".new")], [])
+
     def test_a_record_of_somebody_else_is_never_changed(self):
         for other in ({"type": "A", "content": "203.0.113.9"}, {"type": "CNAME", "content": "example.net"},
                       {"type": "AAAA", "content": "2001:db8::1"}, {"type": "A", "content": LAN, "proxied": True}):

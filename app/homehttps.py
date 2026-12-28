@@ -166,9 +166,27 @@ class HomeHTTPS:
         if not times or time.time() >= times[0] + (times[1] - times[0]) * RENEW_AT:
             chain, key = acme.Client(self._account(), self.directory, self.verify).certificate(
                 host, lambda name, value: cloudflare.txt_record(token, record["zone_id"], name, value))
-            configmod.atomic_write(self._file(host), chain + b"\n" + key)   # one file, so the two always belong together
+            self._save_certificate(host, chain + b"\n" + key)   # one file, so the two always belong together
             log.info("home https: new certificate for %s", host)
             self._serve_saved()
+
+    def _save_certificate(self, host, pem):
+        """Tried before it takes the place of the one in use, which may be good for weeks."""
+        path = self._file(host)
+        fresh = path + ".new"
+        try:
+            configmod.atomic_write(fresh, pem)
+            times = certificate_times(fresh, host)
+            if not times or times[1] <= time.time():
+                raise ValueError("not a certificate for %s that counts now" % host)
+            ssl.create_default_context(ssl.Purpose.CLIENT_AUTH).load_cert_chain(fresh)   # the whole chain, and its own key
+            os.replace(fresh, path)
+        except (ValueError, ssl.SSLError) as exc:
+            log.warning("home https: the new certificate is of no use (%s)", exc)
+            raise Problem("Let's Encrypt sent a certificate that coax cannot use") from None
+        finally:
+            if os.path.exists(fresh):
+                os.remove(fresh)
 
     def _save_record(self, record, name):
         def mutate(cfg):
