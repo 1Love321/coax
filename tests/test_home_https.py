@@ -331,15 +331,18 @@ print("done")
         # The other name saved between a request's look and its save.
         self.store.update(lambda c: (c["home_https"].update(hostname=""), c["tunnel"].update(hostname="")))
         update = self.store.update
-        for method, path, body, other in (("PUT", "/api/tunnel", {"mode": "off", "hostname": HOME}, "home_https"),
-                                          ("POST", "/api/tunnel/connect", {"api_token": TOKEN, "hostname": HOME}, "home_https"),
-                                          ("PUT", "/api/home-https", {"hostname": HOME}, "tunnel")):
+        for method, path, body, why in (("PUT", "/api/tunnel", {"mode": "off", "hostname": HOME}, "at home"),
+                                          ("POST", "/api/tunnel/connect", {"api_token": TOKEN, "hostname": HOME}, "at home"),
+                                          ("PUT", "/api/home-https", {"hostname": HOME}, "tunnel's name")):
+            other = "home_https" if why == "at home" else "tunnel"
+
             def late(mutate):
                 update(lambda c: c[other].update(hostname=HOME))
                 return update(mutate)
             with mock.patch.object(self.store, "update", late), \
                     mock.patch.object(cloudflare, "connect", lambda *_a: dict.fromkeys(configmod.TUNNEL_CONNECT, "x")):
-                self.assertEqual(self.request(method, path, body)[0], 400, path)
+                status, answer, _ = self.request(method, path, body)
+                self.assertEqual((status, why in answer["error"]), (400, True), (path, answer))
             update(lambda c: c[other].update(hostname=""))
         self.assertEqual(put(HOME)[0], 200)
         # Neither a whole-config save nor a restore touches it, and the port stays free for it.
@@ -433,9 +436,9 @@ class HomeHTTPSTests(ApiTestCase):
         chain, key = certificate(begins=-70)
         path = self.home._file(HOME)
         configmod.atomic_write(path, chain + key)
-        good, other_key = certificate()[0], certificate()[1]
+        (good, good_key), (above, other_key) = certificate(), certificate(("ca",))
         cases = {"no certificate": (b"<html>busy</html>", key), "another name": certificate(("x.example.com",)),
-                 "another key": (good, other_key), "over": certificate(begins=-91), "a cut chain": (certificate()[0][:-40], key)}
+                 "another key": (good, other_key), "over": certificate(begins=-91), "a cut chain": (good + above[:-40], good_key)}
         for what, answer in cases.items():
             with mock.patch.object(acme.Client, "certificate", lambda *_a: answer), self.subTest(what):
                 self.home._serve_saved()
