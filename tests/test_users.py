@@ -1,6 +1,8 @@
 """The user record in users.json: ids, profiles, grants, blocking and the default user."""
 import json
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -265,6 +267,34 @@ class FavoriteTests(unittest.TestCase):
             self.users.change_favorites("Sam", None, ["x"], [])
         with self.assertRaisesRegex(ValueError, "no such profile"):
             self.users.favorites("Sam", "p_gone")
+
+    def test_two_devices_changing_them_at_once(self):
+        old = [str(i) for i in range(10)]
+        self.users.change_favorites("Sam", None, old, [])
+        save, start, failed = auth._save, threading.Barrier(2), []
+
+        def slow(path, users):   # between one change's read and its save: without the lock the other's is lost
+            time.sleep(0.01)
+            save(path, users)
+
+        def device(changes):
+            try:
+                start.wait()
+                for add, remove in changes:
+                    self.users.change_favorites("Sam", None, add, remove)
+            except Exception as exc:  # noqa: BLE001 - a thread's failure has to reach the test
+                failed.append(exc)
+
+        # One only adds and one only removes, so every order of the two ends in the same list.
+        phone = threading.Thread(target=device, args=([([str(i)], []) for i in range(10, 20)],))
+        tv = threading.Thread(target=device, args=([([], [i]) for i in old],))
+        with mock.patch.object(auth, "_save", slow):
+            phone.start()
+            tv.start()
+            phone.join()
+            tv.join()
+        self.assertEqual(failed, [])
+        self.assertEqual(self.users.favorites("Sam", None), [str(i) for i in range(10, 20)])
 
     def test_a_record_from_before_ids_goes_by_the_users_id(self):
         with open(self.users.path, "w") as handle:
