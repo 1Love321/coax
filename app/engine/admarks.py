@@ -1,9 +1,10 @@
-"""Finds the ads a channel announces, and marks their pictures so that a player can mute them or leave.
+"""Finds the ads a channel announces, else those its captions are silent in (captions.py), and marks
+their pictures so that a player can mute them or leave.
 
 Announced are ads in the HLS playlist (EXT-X-CUE-OUT and its kin, EXT-X-DATERANGE with SCTE35-OUT) and in the SCTE 35
 track of MPEG-TS. The mark is an H.264 SEI message (user data unregistered) with the UUID below and {"ad": id, "left":
-seconds to the end of the ads, absent while that is not known} on every keyframe in an ad; one without it is in no ad that anybody announced.
-The DRM bridge (fastchannels-wv-bridge, "Ad marks" in its README) writes the same one: it is a contract with the players.
+seconds to the end of the ads, absent while that is not known} on every keyframe in an ad; one without it is in no ad that
+anybody knows of. The DRM bridge writes the same one: it is a contract with the players.
 A mark sits on its picture, so no clock is needed, and players that do not know it ignore it. A transcode loses it.
 """
 import base64
@@ -12,6 +13,7 @@ import re
 from datetime import datetime
 
 import aslots
+import captions
 
 UUID = bytes.fromhex("d2c1a7e65b3f4c8e9a71c63d85f4b92e")
 MOST = 360.0        # seconds an ad without a stated end lasts at most: its end may never be announced
@@ -140,9 +142,12 @@ class Marks:
                                 # seconds after its start at which the program goes on, or None]
         self.waiting = None     # a cue for now, before any video said when that is
         self.cuts = {}          # segment number: where in it marks were put, as it came
+        self.silent = False
+        self.quiet, self.read = captions.Quiet(), None      # ads by the silence of the captions; the clock at the last picture read
         if kept:
             try:
-                of, last, cue, ranges, ads, pids, self.lost = kept
+                of, last, cue, ranges, ads, pids, self.lost, quiet, self.read = kept
+                self.quiet = captions.Quiet(quiet)
                 of = {int(n): [(*a,) for a in all_] for n, all_ in of.items()}
                 (self.pmt, self.video, self.cues), self.of, self.last, self.open, self.ranges, self.ads = pids, of, last, cue, dict(ranges), list(ads)
             except (TypeError, ValueError, AttributeError):
@@ -150,7 +155,7 @@ class Marks:
 
     def keep(self):
         """What a restarted engine goes on with: what opened a break may have left the playlist by then."""
-        return [dict(self.of), self.last, self.open, dict(self.ranges), list(self.ads), [self.pmt, self.video, self.cues], self.lost]
+        return [dict(self.of), self.last, self.open, dict(self.ranges), list(self.ads), [self.pmt, self.video, self.cues], self.lost, self.quiet.keep(), self.read]
 
     def plain(self, n, at):
         """The place in segment n as it came, of a place in it with its marks. Inside a mark: where the mark begins."""
@@ -312,15 +317,21 @@ class Marks:
                 if self.waiting:
                     said, self.waiting = self.waiting, None
                     self._splice(said)
-                if not given and not self.ads:
-                    continue
                 o = 5 + p[4] if p[3] & 0x20 else 4
                 head, cut = self._head(data, i, o + 9 + p[o + 8])
-                if cut is None and n is None and len(data) - i < AHEAD * 188:
+                if cut is None and n is None and len(data) - i < AHEAD * 188 and (self.ads or self.silent):
                     end, self.held = i, data[i:]
                     break
+                self.silent = self.quiet.put(0.0 if self.read is None else _since(at, self.read), captions.pairs(head))
+                self.read = at
+                if not given and not self.ads and not self.silent:
+                    continue
                 key = bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or bool(KEY.search(head)) or _recovers(head)
                 ad = self._ad(at, _since(at, first), given) if key or new else None
+                if ad or UUID in head:  # the channel's own word, or the bridge's, goes before what the captions suggest
+                    self.quiet.announced()
+                elif self.silent and (key or new):
+                    ad = "quiet-%d" % self.quiet.last, None
                 # A PES can begin with the end of the picture before: no telling then whose slice it is.
                 if ad and cut and head.lstrip(b"\0")[:1] == b"\1" and head[:2] == b"\0\0" and UUID not in head:
                     k, x = cut
