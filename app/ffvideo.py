@@ -37,12 +37,12 @@ def video_args(the_plan, way, tonemap):
           "-force_key_frames", "expr:gte(t,n_forced*%d)" % SEGMENT]
     if way == "vaapi":
         chain = ("tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709," if tonemap else "") + \
-            "scale_vaapi=w=-2:h=%d:format=nv12" % height
+            "scale_vaapi=w=-2:h=%d:format=nv12:mode=fast" % height
         return (["-hwaccel", "vaapi", "-hwaccel_device", RENDER_NODE, "-hwaccel_output_format", "vaapi"],
                 ["-vf", chain, "-c:v", "h264_vaapi", "-bf", "0"] + rc)
     if way == "vaapi_upload":
         return (["-init_hw_device", "vaapi=va:%s" % RENDER_NODE, "-filter_hw_device", "va"],
-                ["-vf", "format=nv12,hwupload,scale_vaapi=w=-2:h=%d:format=nv12" % height, "-c:v", "h264_vaapi", "-bf", "0"]
+                ["-vf", "format=nv12,hwupload,scale_vaapi=w=-2:h=%d:format=nv12:mode=fast" % height, "-c:v", "h264_vaapi", "-bf", "0"]
                 + rc)
     if way == "nvenc_upload":
         return (["-init_hw_device", "cuda=cu", "-filter_hw_device", "cu"],

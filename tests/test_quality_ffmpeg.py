@@ -1,5 +1,5 @@
 """A quality limit through the real engines and ffmpeg, offline: an engine is replaced by a limited one, which then changes its
-encoder in place for a new limit and for a slow viewer. Needs the ffmpeg coax ships (8.1.3): 9 runs the engines' audio graph far too slowly."""
+encoder in place for a new limit and for a slow viewer. Needs the ffmpeg coax ships (9.1): Homebrew's 9.0.1 stalls on the engines' audio graph on a Mac."""
 import functools
 import glob
 import http.server
@@ -103,8 +103,7 @@ class Output:
             time.sleep(0.05)
 
 
-@unittest.skipUnless("version 8.1.3" in VERSION, "needs ffmpeg 8.1.3 first in PATH: the jellyfin-ffmpeg release the Dockerfile pins, "
-                     "from github.com/jellyfin/jellyfin-ffmpeg/releases")
+@unittest.skipUnless("version 9.1" in VERSION, "needs ffmpeg 9.1 first in PATH: the release the Dockerfile compiles, from ffmpeg.org")
 class LimitInTheEnginesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

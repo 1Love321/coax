@@ -94,8 +94,10 @@ SOFTWARE.
 
 ## Bundled in the image
 
-- **Jellyfin's ffmpeg** (<https://github.com/jellyfin/jellyfin-ffmpeg>), GPL-3.0: installed unmodified from
-  Jellyfin's package as the image's `ffmpeg` and `ffprobe`. Its source is available from that repository.
+- **FFmpeg** (<https://ffmpeg.org>), GPL-2.0-or-later as built with x264: compiled unmodified from the official release
+  as the image's `ffmpeg` and `ffprobe`. The `Dockerfile` names the exact source archive and the build options.
+  It is built with NVIDIA's codec headers (<https://github.com/FFmpeg/nv-codec-headers>), MIT, Copyright (c) 2010-2022
+  NVIDIA Corporation.
 - **Python packages** from `requirements.txt`: requests (Apache-2.0), urllib3 (MIT), certifi (MPL-2.0),
   charset-normalizer (MIT), idna (BSD-3-Clause), cryptography (Apache-2.0 or BSD-3-Clause), cffi (MIT) and
   pycparser (BSD-3-Clause). Each package's license ships with it in the image.

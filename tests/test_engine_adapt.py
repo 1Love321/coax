@@ -986,7 +986,7 @@ class DownloadDeadlineTest(unittest.TestCase):
 
 class GpuFallbackTest(unittest.TestCase):
     """An encoder that dies early falls back to CPU decoding for a GPU error or an unexplained exit, never for an
-    audio input or filter that failed (ffmpeg 8 messages)."""
+    audio input or filter that failed (ffmpeg 8 messages, the same in 9.1)."""
     CASES = (
         (["[fc#0 @ 0x1] Stream specifier ':i:9999' in filtergraph description [0:i:9999]aresample=async=1[s0] "
           "matches no streams.", "Error binding filtergraph inputs/outputs: Invalid argument"], False),

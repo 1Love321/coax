@@ -301,7 +301,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   once wiped them with `su -`), no auto-discovery of Channels DVR, and no guessing of coax's own Base URL
   (required, verified via `/healthz`; the request-Host fallback was removed).
 - **User agent hard-coded** to `TiviMate/5.1.6 (Android 12)`. Prefix cleanup always on.
-- **Version pinning:** coax pins everything (base image digest, Debian snapshot, pip hashes, Jellyfin ffmpeg by
+- **Version pinning:** coax pins everything (base image digest, Debian snapshot, pip hashes, ffmpeg's source by
   checksum, action SHAs); Gluetun is not pinned (security fixes).
 
 ---
@@ -443,7 +443,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   -analyzeduration 1000000` (tsloop in transcode too since Dec 12, 2026: its 5 MB / 3 s probe is gone; not yet run on a real TS feed), transcode `-drc_scale:a 0` (1.0.7-11); passthrough `-map 0:v? -map 0:a? -c copy
   -copyts`; transcode `-i pipe:0 -map 0:v:0? -map 0:i:<best audio PID>?`, audio
   `aresample=async=1:min_hard_comp=0.1`, 48 kHz, AC-3 5.1 640k with the Dolby setting, else AAC stereo 192k, fixed per DVR connection (1.0.7-4); output `-output_ts_offset ... -f mpegts`.
-  Presets `1080p60` (6M), `1080p30`/`720p60` (4.5M), `720p30` (3M), plus 50 Hz variants. Jellyfin ffmpeg 8.1.3.
+  Presets `1080p60` (6M), `1080p30`/`720p60` (4.5M), `720p30` (3M), plus 50 Hz variants. ffmpeg 9.1, compiled from ffmpeg.org's release (Jellyfin's 8.1.3 until Dec 27, 2026).
 - **Performance:** one 1080p60 VAAPI transcode about 10% of one core for the container; engine memory about
   78 MB. Overnight runs at 0% buffering on both the old profile and coax.
 - **Dispatcharr baseline (history):** 25.5 h with 388 catch-ups, 57 playlist retries, 11 switches.
@@ -794,6 +794,10 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     total loss gives no switch through the DVR; the frozen-engine path still applies), and its answer when all tuners
     are busy;
   - NVENC, and a player across the switch.
+- ffmpeg 9.1 compiled from ffmpeg.org's release (Dec 27, 2026): the engines were run on the CPU only (a Mac, and the arm64
+  image). Not run: VAAPI and NVENC, a player, the production server. Jellyfin's package brought its own Intel driver
+  (media-driver 26.3.5); VAAPI now uses Debian's. Gone with its patches: the AC-4 decoder, which only *Watch* in the browser
+  could use (the engines' audio inputs never took AC-4).
 - The GPU recheck (`app/engine/gpu.py`, Dec 27, 2026) was tested with a faked check only, not with a GPU that really
   disappears. On the production server the GPU device belonged to root only until Dec 27, so everything transcoded
   there before that ran on the CPU.

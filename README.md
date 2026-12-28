@@ -3018,8 +3018,8 @@ With a GPU, the whole transcode stays on it: decoding, deinterlacing, frame rate
 
 If GPU decoding fails on a stream (some codecs or profiles), coax decodes that stream on the CPU and keeps
 encoding on the GPU, and logs `transcode: GPU decoding failed on this stream, decoding on the CPU instead
-(encoding stays on the GPU)`. The image uses Jellyfin's ffmpeg build, which has the full set of VAAPI and
-CUDA filters.
+(encoding stays on the GPU)`. The image compiles ffmpeg from the official release at
+ffmpeg.org, with the VAAPI and CUDA filters this needs.
 
 ### Refilling the reserve (3% slower)
 
@@ -3090,7 +3090,7 @@ it restarts, so restart coax after adding one.
 
 ### Intel
 
-The image includes `intel-media-va-driver-non-free` (Broadwell and newer) and `i965-va-driver` (older
+The image includes `intel-media-va-driver-non-free` (Broadwell to Battlemage; newer chips may use the CPU for now) and `i965-va-driver` (older
 chips). Set `GPU_DEVICE=/dev/dri` in `.env`:
 
 | Variable | Default | Intel or AMD | NVIDIA |
@@ -3114,7 +3114,7 @@ Same as Intel: `GPU_DEVICE=/dev/dri`. The image includes `mesa-va-drivers` (rade
 
 ### NVIDIA
 
-Install the NVIDIA driver and the
+Install the NVIDIA driver (520.56 or newer) and the
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 on the host, then set `DOCKER_RUNTIME=nvidia` in `.env`. `NVIDIA_VISIBLE_DEVICES` and
 `NVIDIA_DRIVER_CAPABILITIES` already default to every GPU and the capabilities NVENC needs. Check with
@@ -3408,7 +3408,7 @@ and then `docker build`. Without a version it stamps `dev-<commit>`, and a plain
 shows `dev`. The version appears at the bottom of the sidebar in the web UI (above the page on a phone) and in the first log lines.
 
 Every build input is pinned: the `python:3.13-slim-trixie` base image by digest, Debian packages from a fixed
-[snapshot.debian.org](https://snapshot.debian.org/) date (`DEBIAN_SNAPSHOT` in the Dockerfile), Python
+[snapshot.debian.org](https://snapshot.debian.org/) date (`DEBIAN_SNAPSHOT` in the Dockerfile), ffmpeg's source and NVIDIA's codec headers by version and SHA-256, Python
 packages by exact version and SHA-256 (`requirements.txt`, installed with `--require-hashes`), and GitHub
 Actions by commit SHA.
 
@@ -3481,7 +3481,7 @@ Actions by commit SHA.
 
 What the image and the compose files bring along:
 
-- [Jellyfin's ffmpeg build](https://github.com/jellyfin/jellyfin-ffmpeg) (GPL-3.0), installed unmodified as the
+- [FFmpeg](https://ffmpeg.org) (GPL-2.0 or later, as built with x264), compiled unmodified from the official release as the
   image's `ffmpeg` and `ffprobe` for live TV transcoding.
 - The [Inter](https://github.com/rsms/inter) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)
   fonts (SIL Open Font License) in the web UI, with their licenses in `app/web/vendor/fonts/`.

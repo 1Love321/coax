@@ -14,7 +14,7 @@ It hides provider stalls with a reserve, fails over between streams, confirms a 
 and keeps each channel's streams in their most stable order (Smart Standby). It does not judge a feed's sound
 against its picture; feeds that are out of sync are disabled by hand.
 
-Stack: Python 3.13, stdlib HTTP server, `requests`, `cryptography` (AES HLS), Jellyfin ffmpeg 8.1.3, vanilla JS
+Stack: Python 3.13, stdlib HTTP server, `requests`, `cryptography` (AES HLS), ffmpeg 9.1, vanilla JS
 web UI with no build step. All state is one folder, `/data`. Runs as uid 1000. Images for amd64 and arm64.
 
 ## Layout
@@ -1484,7 +1484,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   Chromium at `devices["iPhone 13"]` and at desktop size, flag elements past their card or the viewport, and
   look at the screenshots. Mock `/api/status` with `page.route` to get a session card without playing a stream.
   Use the Playwright already in the cache; do not download browsers.
-- Image: `Dockerfile` (python:3.13-slim-trixie by digest, Debian snapshot, Jellyfin ffmpeg pinned by SHA-256; the
+- Image: `Dockerfile` (python:3.13-slim-trixie by digest, Debian snapshot, ffmpeg 9.1 compiled from
+  ffmpeg.org's release, pinned by SHA-256; the
   build fails without `h264_vaapi`, `h264_nvenc` and the VAAPI/CUDA filters).
 - Release: `gh workflow run image.yml -f version=X -f tag=latest`; it tests, smoke-runs the image, then pushes
   `ghcr.io/<owner>/<repo>:X` and `:latest` (amd64 and arm64, each smoke-tested on its own runner). The smoke run includes `scripts/check-ffmpeg-errors.py`
