@@ -1,6 +1,7 @@
 """Recordings of a source whose Widevine stream is a DASH one: app.recordings.dash, and the recorder on it."""
 import base64
 import unittest
+from unittest import mock
 
 from app import drmrelay
 from app.recordings import dash, hls, recorder
@@ -121,6 +122,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual([(s["at"], s["duration"]) for s in self.segments(text, now=19)[1]], [(0, 4), (4, 4), (8, 2), (10, 4), (14, 4)])
         self.assertEqual([(s["at"], s["duration"]) for s in self.segments(text, now=9.5)[1]], [(0, 4), (4, 4)])
         self.assertEqual([s["at"] for s in self.segments(text.replace("<MPD ", '<MPD timeShiftBufferDepth="PT12S" '), now=19)[1]], [8, 10, 14])
+        self.assertEqual([s["at"] for s in self.segments(text.replace("<MPD ", '<MPD timeShiftBufferDepth="PT2S" '), now=19)[1]], [14])
 
     def test_a_hole_in_the_timeline(self):
         text = mpd(program(0, 2).replace('r="1"/>', 'r="1"/><S t="960000" d="240000"/>', 1))
@@ -382,6 +384,8 @@ class DashRecordingTests(RecorderCase):
         now = int(self.clock.now)
         self.source.text = mpd(program(0, 2, start=now).replace('presentationTimeOffset="%d"' % (now * 60000), "").replace(
             'presentationTimeOffset="%d"' % (now * 48000), ""))
+        with mock.patch.object(self.store, "append", side_effect=OSError("full")), self.assertLogs("coax.recordings", "WARNING"):
+            self.go(rec_id, 4)      # tried again after a row that could not be written
         self.go(rec_id, 8)
         self.assertEqual([[row["discontinuity"] for row in self.rows(rec_id, track)] for track in ("v0", "a0")],
                          [[False] * 3 + [True, False]] * 2)

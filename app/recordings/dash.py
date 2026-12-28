@@ -264,7 +264,7 @@ def _times(rep, stated, timeline, now, start, depth):
     count = math.ceil(total / length) if end <= now else math.floor(total / length)     # only those that are over
     oldest = 0 if depth is None else math.ceil((now - depth - start) * scale / length)  # what is gone is not asked for
     return [(first + i, shift + i * length, min(length, total - i * length))
-            for i in range(max(0, count - WINDOW, oldest), count)]
+            for i in range(max(0, count - WINDOW, oldest if end <= now else min(oldest, count - 1)), count)]
 
 
 @_careful

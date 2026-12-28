@@ -583,7 +583,7 @@ class _Reader:
                 if last is None or (number, ended) > (last, through):
                     last, through, newest = number, ended, rows[-1]
         track = _Track(track_id, self.owner.clock.time(), last, through)
-        if last is not None and "at" in newest:
+        if last is not None and "zero" in newest:
             track.known, track.before = [(last, newest["at"], newest["duration"])], (newest["zero"], newest["map"])
         return track
 
@@ -702,14 +702,14 @@ class _Reader:
         body = self._get(track, segment["url"])
         if body is None:
             return False
+        place = None
         if "zero" in segment:   # a new period can be the first thing listed, with nothing before it to tell
             place, before = (segment["zero"], track.init[1] if segment["map"] else ""), track.before
             if before and (abs(place[0] - before[0]) > dash.EDGE or place[1] != before[1]):
                 segment = dict(segment, discontinuity=True)
-            track.before = place
         with self.lock:
             self._each(lambda member: self._keep(member, track, number, segment, body, end))
-            track.last, track.through, track.gap = number, end, False
+            track.last, track.through, track.gap, track.before = number, end, False, place
         track.saved_at = self.owner.clock.time()
         return True
 

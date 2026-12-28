@@ -706,7 +706,10 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     played in Chrome (Shaka, 9 s at several places, one while recording): 30 frames a second, none dropped, sound
     decoded, no error or stall, the change from protected to clear and back included. Whether sound and picture are
     in step was not looked at. The manifest reader read 11 of 12 real sources; ViX, which lists its segments
-    (`SegmentList`), is refused. Such a recording does not play on Apple devices.
+    (`SegmentList`), is refused. Such a recording does not play on Apple devices. The fixes from three reviews came
+    after those recordings: run offline, and the reader once more on 10 real manifests, not recorded or played again.
+    Known limit: a source that states only the length of its segments and keeps few of them, seen by a coax whose clock
+    is 14 s or more behind, can stop saving after one missing segment (each missing one is held 300 s);
   Added for client apps (Dec 27), tested offline only: not run on production, with no client app and with no real
   source. Every user lists and plays every recording (an account's limits still apply to other users' recordings);
   starting needs the recorder role, stop and delete are for the owner or an admin; a recording keeps the program and
