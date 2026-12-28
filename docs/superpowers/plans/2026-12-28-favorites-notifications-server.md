@@ -14,6 +14,8 @@ store; a note gains an audience and per-profile read marks. The handler decides 
 
 The four clients get a plan each, in their own repos, once this one's API is merged.
 
+**Built Dec 28, 2026.** Reviews changed some details on the way. Where this plan and the design differ, the design is right.
+
 ## Global Constraints
 
 - Limits: `MAX_IDS` favorites per profile; notes kept: 200 for managers, 50 messages, 50 per profile; a message is at most 280 characters and is gone after 7 days.
@@ -154,7 +156,7 @@ Test: `tests/test_recordings_recorder.py`, `tests/test_recordings_api.py`.
     - State `done`, 600 s long: saved 540 s gives `recording_done` and `popup` false; 539 s gives `recording_stopped` and `popup` true, text *Only 8 of 10 minutes of <title> on <channel> were saved.*
     - A full disk: *<title> on <channel> stopped early: the recordings disk is full.* Finished: *<title> on <channel> is ready.* Without a program the text has the channel's name alone.
     - A stored recording without `profile` goes to its owner's main profile. With an unknown owner, a deleted profile, `health` None or an unreadable `users.json` nothing fails, and the recording is ended.
-    - A start at home without a sign-in stores the default user's main profile, also with Keith's cookie: the same user as `_recorder_user`.
+    - A start at home without a sign-in stores the default user's main profile, with Keith's cookie Keith's (`_me`). The owner is the default user either way (`_recorder_user`).
     - A profile that has the channel cut afterwards no longer lists the alert.
 - [ ] **Step 2:** `$PY -m unittest tests.test_recordings_recorder tests.test_recordings_api`: the new ones fail.
 - [ ] **Step 3: Implement.** Minutes are rounded down. A recording without a stored `duration` counts as whole: its length is not known. `recording()` in `clientapi` does not get the new field.
