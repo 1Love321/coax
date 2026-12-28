@@ -3238,12 +3238,14 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return self.app.hub.claim(row[3], row[1][1], take, but)
 
-    def _first_free(self, rows, take, name, but=None):
+    def _first_free(self, rows, take, name, but=None, gone=()):
         """What take(row) gives for the first of the rows it gets a place for, or None. A stream nobody watches any more, then
-        a browser watch, gives its place up before all are refused."""
+        a browser watch, gives its place up before all are refused, but not for a stream (its place in the channel) that
+        take() put in gone."""
         got = next(filter(None, map(take, rows)), None)
         if got is None and self.app.hub is not None:
-            got = next(filter(None, (self.app.hub.make_room(row[3], row[1][1], name, but) and take(row) for row in rows)), None)
+            got = next(filter(None, (self.app.hub.make_room(row[3], row[1][1], name, but) and take(row) for row in rows
+                                     if row[0] not in gone)), None)
         return got
 
     def _log_text(self, text):
@@ -3521,27 +3523,29 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("end is needed: the guide has no program on this channel now")
             end = min(program["end"] + cfg["recorder"]["pad"]["post"], now + RECORD_AHEAD)
         mains = list({row[0]: row for row in reversed(rows)}.values())[::-1]   # the first way of each stream
+        mains.sort(key=recorder.reach)
         user, profile = self._recorder_user, self._me()[1]   # at home a browser's session: it reads that bell
-        no_copy = set()
+        asked, why = set(), []
 
         def start(row):
             """(the recording, whether it is a new one), or None when the next stream is to be tried."""
-            if row[0] in no_copy:
-                return None     # asked its source already
+            if row[0] in asked:
+                return None     # its source gave nothing already
             _place, (_provider_id, stream_id), _system, *source = row
             try:
                 return self._recordings_call("start a recording", self.app.recorders.start, user,
                                              {"uid": uid, "name": name}, *source, stream_id, end, program,
                                              lambda take: self._claim(row, take), profile)
             except recorder.Refused as exc:
-                if str(exc) == recorder.NO_COPY:
-                    no_copy.add(row[0])
-                if str(exc) == recorder.SOURCE_FULL or str(exc) == recorder.NO_COPY and row is not mains[0]:
-                    return None
-                raise ApiError(409, str(exc))
-        got = self._first_free(mains, start, name)
+                if str(exc) not in recorder.TRY_NEXT:
+                    raise ApiError(409, str(exc))
+                why.append(str(exc))
+                if str(exc) != recorder.SOURCE_FULL:
+                    asked.add(row[0])
+                return None
+        got = self._first_free(mains, start, name, gone=asked)
         if not got:
-            raise ApiError(409, recorder.SOURCE_FULL)
+            raise ApiError(409, next((text for text in why if text != recorder.NO_COPY), recorder.NO_COPY))
         rec, created = got
         self._send_json(201 if created else 200, self._recording(rec))
 
@@ -3651,7 +3655,7 @@ class Handler(BaseHTTPRequestHandler):
         content_id = system == "fairplay" and self._fairplay_content_id(rec)
         if content_id:
             headers["X-Coax-Fairplay-Content-Id"] = content_id
-        # A quality level with nothing saved (never both key systems) would be a variant no player can play.
+        # A quality level with nothing saved (never with the keys its copy needs) would be a variant no player can play.
         store = self.app.recorders.store
         saved = {track["id"] for track in rec["tracks"] if track["kind"] == "video" and self._recordings_call(
             "read recording " + rec_id, store.has_rows, rec_id, track["id"])}
@@ -3670,12 +3674,18 @@ class Handler(BaseHTTPRequestHandler):
         if not rows and not track.get("target") and rec["state"] == "recording":
             # A playlist now would state a target duration that changes once the source's own is read.
             raise ApiError(503, "nothing of this track is saved yet")
+
+        def others():
+            return [self._recordings_call("read recording " + rec_id, self.app.recorders.store.rows, rec_id, other["id"])
+                    for other in rec["tracks"] if other["id"] != track_id and other.get("url") != ""]
         try:
             body = hls.media(rows, system, rec["state"] != "recording",
                              self._recording_address(rec_id, system, self.media_token),   # the same t= at every reload
-                             track.get("target", 0))
+                             track.get("target", 0), others)
         except ValueError as exc:
             raise not_found(str(exc))
+        if rows and "#EXTINF" not in body:      # only the newest, which is not listed yet: Shaka gives up on an empty playlist
+            raise ApiError(503, "nothing of this track can be played yet")
         self._send_bytes(200, body.encode(), "application/vnd.apple.mpegurl", {"Cache-Control": "no-store"})
 
     def h_client_recordings_file(self, rec_id, name):

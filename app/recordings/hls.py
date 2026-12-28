@@ -1,6 +1,9 @@
 """HLS playlists of protected channels: what a source playlist lists, and coax's own playlist for one key system.
 Nothing here reads or writes anything, and no segment is decrypted."""
+import contextlib
+import math
 import re
+from datetime import datetime, timezone
 from urllib.parse import urljoin
 
 FAIRPLAY = "fairplay"
@@ -10,6 +13,9 @@ KEYFORMATS = {"com.apple.streamingkeydelivery": FAIRPLAY,
 
 _ATTR = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)')
 _NO_KEY = "#EXT-X-KEY:METHOD=NONE"
+_TIME = "#EXT-X-PROGRAM-DATE-TIME:"
+HOLE = 0.5      # seconds without a segment that are more than a break where sound or picture ends early
+SETTLED = 20    # seconds of segments after a hole until the other tracks are taken to have got past it too
 
 
 def _attrs(line: str) -> dict:
@@ -47,8 +53,9 @@ def tracks(master_text: str, base: str) -> list:
 
 
 def segments(media_text: str, base: str) -> list:
-    """The segments of a media playlist, each with the key lines and init segment in force for it."""
-    found, keys, init, duration, discontinuity = [], {}, "", None, False
+    """The segments of a media playlist, each with the key lines and init segment in force for it, and "at", when it
+    starts, once the source has said so."""
+    found, keys, init, duration, discontinuity, at = [], {}, "", None, False, None
     for line in _lines(media_text):
         if line.startswith("#EXT-X-KEY:"):
             # A key line replaces only the one of its own KEYFORMAT; METHOD=NONE ends them all. So does a change
@@ -71,9 +78,14 @@ def segments(media_text: str, base: str) -> list:
             duration = float(line[len("#EXTINF:"):].split(",")[0])
         elif line == "#EXT-X-DISCONTINUITY":
             discontinuity = True
+        elif line.startswith(_TIME):
+            with contextlib.suppress(ValueError, OverflowError):   # one that cannot be read is as good as none
+                time = datetime.fromisoformat(line[len(_TIME):].strip())
+                at = (time if time.tzinfo else time.replace(tzinfo=timezone.utc)).timestamp()
         elif not line.startswith("#") and duration is not None:
             found.append({"url": urljoin(base, line), "duration": duration, "keys": tuple(keys.values()), "map": init,
-                          "discontinuity": discontinuity})
+                          "discontinuity": discontinuity, **({} if at is None else {"at": at})})
+            at = None if at is None else at + duration
             duration, discontinuity = None, False
     return found
 
@@ -93,9 +105,13 @@ def protected(keys: tuple) -> bool:
     return any(_attrs(line).get("METHOD") != "NONE" for line in keys)
 
 
-def on_every_device(keys: tuple, fmp4: bool) -> bool:
-    """Whether segments under these key lines are clear, or play with FairPlay and with Widevine."""
-    return not protected(keys) or systems(keys, fmp4) >= {FAIRPLAY, WIDEVINE}
+# What a recording is a copy for -> the key systems every protected segment of it plays with.
+COPIES = {"shared": {FAIRPLAY, WIDEVINE}, FAIRPLAY: {FAIRPLAY}, WIDEVINE: {WIDEVINE}}
+
+
+def plays(keys: tuple, fmp4: bool, copy: str) -> bool:
+    """Whether segments under these key lines are clear, or play with every key system of this copy."""
+    return not protected(keys) or systems(keys, fmp4) >= COPIES[copy]
 
 
 def key_ids(init: bytes) -> list:
@@ -132,13 +148,52 @@ def target(media_text: str) -> int:
     return int(found.group(1)) if found else 0
 
 
-def media(rows: list, system: str, ended: bool, address, target: int = 0) -> str:
-    # target is the source's own, which may not change while a player reloads the playlist.
+def _lengths(rows: list, ended: bool, target: int, others) -> list:
+    """[(seconds missing before it, its length)] of every segment that can be listed. A player puts what follows a
+    discontinuity where the lengths before it add up to, on each track alone, so both are by when segments start: sound and
+    picture do not end a period at the same time, and one can miss a segment. What every track misses is left out, nobody
+    has to sit through it. others(): the rows of every other track, asked for only when something is missing.
+    None of this may change while a player reloads the playlist, so what is not certain yet is not listed."""
+    found, beside = [[0.0, row["duration"]] for row in rows], None      # beside: when the segments of the others are
+    for i, (row, after) in enumerate(zip(rows, rows[1:])):
+        if not after["discontinuity"] or "at" not in row or "at" not in after:
+            continue
+        end, room = row["at"] + row["duration"], after["at"] - row["at"]
+        if 0 < room < row["duration"] + HOLE:
+            found[i][1] = min(room, max(target, int(row["duration"] + 0.5)) + 0.499)
+            found[i + 1][0] = room - found[i][1]
+        elif room > 0:
+            if beside is None:
+                tracks = [[(other["at"], other["at"] + other["duration"]) for other in track if "at" in other] for track in others()]
+                beside = sorted(span for track in tracks for span in track)
+                reached = min((track[-1][1] if track else 0 for track in tracks), default=math.inf)     # by all of them
+            for start, stop in beside:
+                start, stop = max(start, end), min(stop, after["at"])
+                if stop > start:
+                    found[i + 1][0], end = found[i + 1][0] + stop - start, stop
+            # shortcut: a track further behind than SETTLED can still change a gap, wait for all if one ever does.
+            if not ended and reached < after["at"] and found[i + 1][0] < room - row["duration"] - 0.001 \
+                    and rows[-1].get("at", math.inf) - after["at"] < SETTLED:
+                return found[:i + 1]
+    return found if ended or "at" not in rows[-1] else found[:-1]   # how long the newest is shows with the next one
+
+
+def media(rows: list, system: str, ended: bool, address, target: int = 0, others=list) -> str:
+    # target is the source's own, which may not change either.
+    longest = max([target or 1] + [int(row["duration"] + 0.5) for row in rows])
+    lengths = _lengths(rows, ended, target or longest, others) if rows else []
     out = ["#EXTM3U", "#EXT-X-VERSION:6",
-           "#EXT-X-TARGETDURATION:%d" % max([target or 1] + [int(row["duration"] + 0.5) for row in rows]),
+           "#EXT-X-TARGETDURATION:%d" % longest,
            "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:EVENT"]
-    keys, init = [], ""
-    for row in rows:
+    if lengths and "at" in rows[0]:   # tracks can start a segment apart, and players line them up by this
+        out.append(_TIME + datetime.fromtimestamp(rows[0]["at"], timezone.utc).isoformat(timespec="milliseconds"))
+    keys, init, file = [], "", ""
+    for row, (missing, length) in zip(rows, lengths):
+        while missing > 0.001:      # a player that does not know the tag gets the segment before again
+            part = min(missing, target or longest)
+            out += ["#EXT-X-GAP", "#EXTINF:%.3f," % part, address(file)]
+            missing -= part
+        file = row["file"]
         if row["discontinuity"]:
             out.append("#EXT-X-DISCONTINUITY")
         wanted = [line for line in row["keys"] if _system(line) == system]
@@ -151,7 +206,7 @@ def media(rows: list, system: str, ended: bool, address, target: int = 0) -> str
         if row["map"] and row["map"] != init:
             init = row["map"]
             out.append('#EXT-X-MAP:URI="%s"' % address(init))
-        out += ["#EXTINF:%.3f," % row["duration"], address(row["file"])]
+        out += ["#EXTINF:%.3f," % length, address(file)]
     if ended:
         out.append("#EXT-X-ENDLIST")
     return "\n".join(out) + "\n"

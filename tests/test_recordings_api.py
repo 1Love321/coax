@@ -21,6 +21,7 @@ from app.recordings import recorder, store
 from tests.test_auth_server import remote
 from tests.test_client_api import PASSWORD
 from tests.test_drm_relay import FAIRPLAY, FP, WIDEVINE, RelayCase
+from tests.test_recordings_dash import DashSource
 from tests.test_recordings_recorder import CDN, TOKEN, ByHand, Clock, Source, Usage, reader_of
 
 UNKNOWN = "0" * 32
@@ -329,17 +330,65 @@ class StartTests(RecordingsCase):
         self.assertEqual((self.app.recorders.store.get(theirs)["end"], len(self.source.requests)), (end, asked))
         self.assertIs(reader_of(self.app.recorders, theirs), reader_of(self.app.recorders, answer["id"]))
 
-    def test_a_channel_without_a_shared_copy(self):
-        self.resolve(WIDEVINE)
-        self.assertEqual(self.start(), (409, {"error": "this channel has no copy that plays on every device yet"}))
+    def test_a_channel_without_a_copy(self):
+        self.resolve({key: value for key, value in WIDEVINE.items() if key != "manifest_kind"})     # HLS, Widevine only
+        self.assertEqual(self.start(), (409, {"error": recorder.NO_COPY}))
         self.assertEqual(self.start(channel=1), (409, {"error": recorder.NO_COPY}))   # not from FastChannels at all
         self.assertEqual(self.start(channel=99)[0], 404)
         self.assertEqual(self.list(), [])
 
     def test_a_channel_without_a_widevine_license(self):
-        self.resolve(FAIRPLAY)
-        self.assertEqual(self.start(), (409, {"error": recorder.NO_COPY}))
-        self.assertEqual(self.list(), [])
+        """FairPlay only: recorded, and the apps are told that only FairPlay plays it."""
+        self.resolve(FAIRPLAY, widevine={})
+        rec_id = self.started()
+        self.poll(rec_id)
+        self.assertEqual((self.list()[0]["systems"], self.list()[0]["playable"]),
+                         (["fairplay"], {"fairplay": True, "widevine": False}))
+
+    def test_a_source_with_the_two_copies_apart(self):
+        """Its Widevine copy is recorded, and what an app gets plays with that and nothing else."""
+        clock = Clock()
+        clock.now = time.time()
+        self.source = self.app.recorders._fetch = DashSource(clock)
+        self.fake.set(WIDEVINE["preview_url"], (302, {"Location": "%s/1/live.mpd?t=%s" % (CDN, TOKEN)}, b""))
+        rec_id = self.started()
+        self.poll(rec_id)
+        self.assertEqual((self.list()[0]["systems"], self.list()[0]["playable"]),
+                         (["widevine"], {"fairplay": False, "widevine": True}))
+        status, play = self.ask("GET", "/recordings/%s/play" % rec_id, self.pat)
+        self.assertEqual((status, [(s["kind"], s["drm"]["type"]) for s in play["streams"]]), (200, [("hls", "widevine")]))
+        for system, want in (("widevine", 200), ("fairplay", 404)):
+            for name in ("master", "v0"):
+                self.assertEqual(self.ask("GET", "/recordings/%s/%s/%s.m3u8" % (rec_id, system, name), self.pat)[0], want)
+
+    def test_a_further_stream_that_plays_everywhere_is_recorded(self):
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        both = dict(FAIRPLAY, widevine=BESIDE)
+        rows = [(0, ("fc1", "9"), "fairplay", provider, FAIRPLAY), (1, ("fc1", "10"), "fairplay", provider, both),
+                (1, ("fc1", "10"), "widevine", provider, both)]
+        with mock.patch("app.pvr.drm_sources", lambda cfg, channel: rows):
+            self.assertEqual(self.app.recorders.store.get(self.started())["stream"], "10")
+            rows.pop(0)   # the main stream is not a protected one
+            self.assertEqual(self.start(self.rae), (409, {"error": recorder.NO_COPY}))
+
+    def test_the_next_stream_is_recorded_when_one_gives_nothing(self):
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        rows = [(n, ("fc1", str(9 + n)), "fairplay", provider, dict(FAIRPLAY, widevine=BESIDE)) for n in range(3)]
+        start, tried = self.app.recorders.start, []
+        why = {"9": recorder.NO_COPY, "10": recorder.UNANSWERED}
+
+        def one(*args):
+            tried.append(args[4])
+            if args[4] in why:
+                raise recorder.Refused(why[args[4]])
+            return start(*args)
+        with mock.patch("app.pvr.drm_sources", lambda cfg, channel: rows), mock.patch.object(self.app.recorders, "start", one):
+            self.assertEqual(self.app.recorders.store.get(self.started())["stream"], "11")
+            self.assertEqual(tried, ["9", "10", "11"])
+            why["11"] = recorder.NO_COPY
+            tried.clear()
+            self.assertEqual(self.start(self.rae), (409, {"error": recorder.UNANSWERED}))   # what trying again can change
+            self.assertEqual(tried, ["9", "10", "11"])      # each asked once
 
     def test_the_stream_that_plays_is_the_one_recorded(self):
         """A stream switched off in front of it is not the channel's main one."""
@@ -388,10 +437,10 @@ class StartTests(RecordingsCase):
         self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].extend(
             [{"provider": "p1", "stream_id": "4"}, {"provider": "fc1", "stream_id": "11"}, {"provider": "fc1", "stream_id": "10"}]))
         hub, groups = hubmod.Hub(self.store.get), {"9": "Sling Freestream", "10": "Fubo TV", "11": "Peacock", "12": "Sling Freestream"}
-        real = recorder.shared_copy
+        real = recorder.source_copy
         hub.outside = lambda: self.app.drm.held() + self.app.recorders.active()
         with mock.patch.object(catalog, "find_stream", side_effect=lambda pid, sid: pid == "fc1" and {"stream_id": sid, "group": groups[sid]} or None), \
-                mock.patch.object(recorder, "shared_copy", lambda p, entry, *a: None if entry.get("one_system") else real(p, entry, *a)), \
+                mock.patch.object(recorder, "source_copy", lambda p, entry, *a: None if entry.get("one_system") else real(p, entry, *a)), \
                 mock.patch.object(self.app, "hub", hub):
             first = self.start(channel=other)[1]["id"]
             rec_id = self.started()

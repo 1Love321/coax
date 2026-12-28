@@ -106,6 +106,35 @@ class PlaylistTests(PlaybackCase):
         with mock.patch.object(store, "has_rows", lambda rec_id, track_id: track_id == "a0"):
             self.assertEqual(clientapi.playable(rec, store), {"fairplay": False, "widevine": False})
 
+    def test_sound_that_misses_a_segment_waits_for_the_picture(self):
+        store = self.app.recorders.store
+        for track in ("a0", "v0"):
+            rows = [dict(row, at=100 + 4 * n) for n, row in enumerate(store.rows(self.rec, track))]
+            if track == "a0":
+                rows = [rows[0], dict(rows[2], discontinuity=True)]
+            with open(os.path.join(store.root, self.rec, track + ".jsonl"), "w", encoding="utf-8") as handle:
+                handle.writelines(json.dumps(row) + "\n" for row in rows)
+        path = os.path.join(store.root, self.rec, "recording.json")     # sound in the picture's segments: it is never saved
+        with open(path, encoding="utf-8") as handle:
+            rec = json.load(handle)
+        asked, real = [], store.rows
+        with mock.patch.object(store, "get", return_value=dict(rec, tracks=rec["tracks"] + [dict(rec["tracks"][0], id="a9", url="")])), \
+                mock.patch.object(store, "rows", side_effect=lambda rec_id, track: asked.append(track) or real(rec_id, track)):
+            self.text("widevine/a0.m3u8", self.pat)
+        self.assertNotIn("a9", asked)
+        self.app.recorders.stop(self.rec)
+        sound, picture = (self.text("widevine/%s.m3u8" % track, self.pat) for track in ("a0", "v0"))
+        self.assertEqual((sound.count("#EXT-X-GAP"), picture.count("#EXT-X-GAP")), (1, 0))
+        self.assertEqual(*(re.findall("#EXTINF:(.*),", text) for text in (sound, picture)))
+
+    def test_a_first_segment_is_not_an_empty_playlist(self):
+        store = self.app.recorders.store
+        first = dict(store.rows(self.rec, "a0")[0], at=100)
+        with mock.patch.object(store, "rows", return_value=[first]):
+            self.assertEqual(self.call("widevine/a0.m3u8", self.pat)[0], 503)
+            self.app.recorders.stop(self.rec)
+            self.assertEqual(self.text("widevine/a0.m3u8", self.pat).count("#EXTINF"), 1)
+
     def test_a_track_with_no_target_yet_gives_no_playlist(self):
         store = self.app.recorders.store
         store.add_track(self.rec, {"id": "a9", "kind": "audio", "line": "#EXT-X-MEDIA:TYPE=AUDIO"})
