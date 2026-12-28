@@ -843,6 +843,13 @@ class AlertTests(RecordingsCase):
         self.assertEqual(self.finished(rec_id), sorted([self.kids, self.main_profile("Pat")]))
         self.assertEqual([len(self.alerts(t)) for t in (self.child, self.pat, self.sam, self.rae)], [1, 1, 0, 0])
 
+    def test_a_join_that_leaves_the_end_still_adds_its_profile(self):
+        rec_id = self.started(self.child)
+        end = self.app.recorders.store.get(rec_id)["end"]
+        self.assertEqual(self.start(self.pat, seconds=300)[0], 200)
+        self.assertEqual(self.app.recorders.store.get(rec_id)["end"], end)
+        self.assertEqual(self.finished(rec_id), sorted([self.kids, self.main_profile("Pat")]))
+
     def test_two_profiles_of_one_user_are_both_told(self):
         rec_id = self.joined(self.child, self.sam)
         self.assertEqual(self.finished(rec_id), sorted([self.kids, self.main_profile("Sam")]))
