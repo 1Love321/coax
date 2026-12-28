@@ -45,11 +45,10 @@ class HlsTest(unittest.TestCase):
 
     def test_a_timed_playlist_says_when_its_first_segment_starts(self):
         rows = [dict(row("%d.mp4" % n, (), duration=4), at=at) for n, at in enumerate((100.25, 50))]
-        text = hls.media(rows, hls.WIDEVINE, True, same, 4, True)
+        text = hls.media(rows, hls.WIDEVINE, True, same, 4)
         self.assertEqual(re.findall("DATE-TIME:(.*)", text), ["1970-01-01T00:01:40.250+00:00"])
         self.assertLess(text.index("DATE-TIME"), text.index("#EXTINF"))
-        self.assertNotIn("DATE-TIME", hls.media(rows, hls.WIDEVINE, True, same, 4))
-        self.assertNotIn("DATE-TIME", hls.media([], hls.WIDEVINE, False, same, 4, True))
+        self.assertNotIn("DATE-TIME", hls.media([row("0.mp4", ()), rows[0]], hls.WIDEVINE, True, same, 4))
 
     def test_tracks_reads_variants_and_audio(self):
         found = sorted(hls.tracks(MASTER, BASE), key=lambda t: t["id"])

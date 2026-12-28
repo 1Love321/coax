@@ -145,14 +145,12 @@ def target(media_text: str) -> int:
     return int(found.group(1)) if found else 0
 
 
-def media(rows: list, system: str, ended: bool, address, target: int = 0, timed: bool = False) -> str:
-    """timed: say when the first segment starts. Tracks can start a segment apart, and players line them up by it. Only
-    when every track has it: Kodi waited for good where just one did (see renditions.TAGS)."""
+def media(rows: list, system: str, ended: bool, address, target: int = 0) -> str:
     # target is the source's own, which may not change while a player reloads the playlist.
     out = ["#EXTM3U", "#EXT-X-VERSION:6",
            "#EXT-X-TARGETDURATION:%d" % max([target or 1] + [int(row["duration"] + 0.5) for row in rows]),
            "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:EVENT"]
-    if timed and rows:
+    if rows and "at" in rows[0]:   # tracks can start a segment apart, and players line them up by this
         out.append(_TIME + datetime.fromtimestamp(rows[0]["at"], timezone.utc).isoformat(timespec="milliseconds"))
     keys, init = [], ""
     for row in rows:

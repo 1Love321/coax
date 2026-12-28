@@ -312,6 +312,7 @@ class _Reader:
         self.troubles, self.clean = set(), True
         # Tracks are saved side by side and recordings come and go: what is read and then changed goes under it.
         self.lock = threading.RLock()
+        self.timed = None               # whether every playlist says when its segments start, once they are read
         self.told = False               # the warning about an address inside this network, once per reader
         self.left_out = False           # the warning about segments not every device can play, once per reader
 
@@ -522,6 +523,13 @@ class _Reader:
                     self._each(lambda member: self.store.set_target(member.id, track.id, target))
                 track.target = target   # after the write: one that failed is tried again
             new.append((track, text, segments))
+        if self.copy != hls.WIDEVINE and new:
+            # Start times for every track or for none: Kodi waited for good where just one had them (see renditions.TAGS).
+            if self.timed is None:
+                self.timed = all("at" in segment for _, _, segments in new for segment in segments[-NEWEST:])
+            if not self.timed:
+                for segment in (segment for _, _, segments in new for segment in segments):
+                    segment.pop("at", None)
         now = self.owner.clock.time()   # one for all tracks: a recording that joins meanwhile starts them at one place
         new = [(track, track.new(text, segments, now)) for track, text, segments in new]
         for track, pending in new:

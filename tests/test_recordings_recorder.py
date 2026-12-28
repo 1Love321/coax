@@ -459,21 +459,35 @@ class StartTests(RecorderCase):
 
 
 class PollTests(RecorderCase):
-    def test_sound_that_starts_a_segment_early_says_when_it_starts(self):
+    def dated(self, *tracks):
+        """The source dates these tracks, and lists a segment more of the picture than of the sound."""
         media = self.source.media
 
-        def listed(track):   # the picture's playlist is read once the source has one more
+        def listed(track):
             self.source.first += track == "v"
             try:
                 return media(track).replace("#EXTINF", "#EXT-X-PROGRAM-DATE-TIME:%s\n#EXTINF" % datetime.fromtimestamp(
-                    self.source.first * 4, timezone.utc).isoformat(), 1)
+                    self.source.first * 4, timezone.utc).isoformat() if track in tracks else "#EXTINF", 1)
             finally:
                 self.source.first -= track == "v"
-        self.source.media = listed
-        rec_id = self.start()
-        self.poll(rec_id)
+        return mock.patch.object(self.source, "media", listed)
+
+    def test_sound_that_starts_a_segment_early_says_when_it_starts(self):
+        with self.dated("a", "v"):
+            rec_id = self.start()
+            self.poll(rec_id)
+            self.poll(rec_id, 1)
         self.assertEqual((self.saved(rec_id, "a0")[0], self.saved(rec_id)[0]), ("a-103.mp4", "v-104.mp4"))
-        self.assertEqual([self.store.first_row(rec_id, track)["at"] for track in ("a0", "v0")], [412, 416])
+        self.assertEqual([[row["at"] for row in self.rows(rec_id, track)] for track in ("a0", "v0")],
+                         [[412, 416, 420, 424], [416, 420, 424, 428]])
+
+    def test_start_times_on_one_track_only_are_not_kept(self):
+        with self.dated("v"):
+            rec_id = self.start()
+            self.poll(rec_id)
+        with self.dated("a", "v"):      # decided at the start
+            self.poll(rec_id, 1)
+        self.assertEqual({"at" in row for track in ("a0", "v0") for row in self.rows(rec_id, track)}, {False})
 
     def test_first_poll_takes_newest_three(self):
         rec_id = self.start()

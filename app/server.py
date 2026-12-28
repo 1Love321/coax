@@ -3588,12 +3588,10 @@ class Handler(BaseHTTPRequestHandler):
         if not rows and not track.get("target") and rec["state"] == "recording":
             # A playlist now would state a target duration that changes once the source's own is read.
             raise ApiError(503, "nothing of this track is saved yet")
-        firsts = [self._recordings_call("read recording " + rec_id, self.app.recorders.store.first_row, rec_id, other["id"])
-                  for other in rec["tracks"] if other.get("url") != ""]
         try:
             body = hls.media(rows, system, rec["state"] != "recording",
                              self._recording_address(rec_id, system, self.media_token),   # the same t= at every reload
-                             track.get("target", 0), all("at" in first for first in firsts if first is not None))
+                             track.get("target", 0))
         except ValueError as exc:
             raise not_found(str(exc))
         self._send_bytes(200, body.encode(), "application/vnd.apple.mpegurl", {"Cache-Control": "no-store"})

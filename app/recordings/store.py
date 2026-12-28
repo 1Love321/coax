@@ -216,24 +216,16 @@ class Store:
                 log.warning("skipping a torn row in %s/%s.jsonl", rec_id, track_id)
         return found
 
-    def first_row(self, rec_id: str, track_id: str):
-        """The track's first row, without reading hours of them; {} when it is torn, None when nothing is saved."""
+    def has_rows(self, rec_id: str, track_id: str) -> bool:
+        """Whether a segment of this track is saved, without reading hours of rows."""
         folder = self._folder(rec_id)
         if not folder or not _TRACK.fullmatch(track_id):
-            return None
+            return False
         try:
             with open(os.path.join(folder, track_id + ".jsonl"), "rb") as handle:
-                line = handle.readline()
+                return handle.readline().endswith(b"\n")
         except FileNotFoundError:
-            return None
-        try:
-            return json.loads(line) if line.endswith(b"\n") else None
-        except ValueError:
-            return {}
-
-    def has_rows(self, rec_id: str, track_id: str) -> bool:
-        """Whether a segment of this track is saved."""
-        return self.first_row(rec_id, track_id) is not None
+            return False
 
     def path(self, rec_id: str, name: str):
         """Where a media file of this recording is, or would be; None for any other name."""
