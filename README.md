@@ -1922,7 +1922,8 @@ clearing are your own: the other managers' bells stay as they were, though at ho
 one bell. Undo counts for everyone. A channel with one stream is never changed, and neither is a channel with only one
 stream left enabled. A disabled stream never becomes the main stream.
 
-The bell also tells you how a [recording of a protected channel](#recordings-of-protected-channels) you started ended.
+The bell is for managers and admins. It also tells them how a
+[recording of a protected channel](#recordings-of-protected-channels) they started ended.
 An admin can send a message from it with **Send a message** (up to 280 characters): it shows in every manager's bell
 for 7 days, or until an admin presses **Delete for everyone**.
 

@@ -751,7 +751,12 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - dismissed and expired notes stay in the file until their audience's limit pushes them out;
   - the channel picked for a message shows only as a button in apps, not in the web bell;
   - the web picker can offer a channel the server refuses (one a TV lineup alone leaves out);
-  - a recording from before owners were stored by id, its owner a name, can alert a newer account of that name.
+  - a recording from before owners were stored by id, its owner a name, can alert a newer account of that name;
+  - after going back to an earlier version, every manager sees every profile's recording alerts and all messages, and
+    read marks are shared again;
+  - a restore during a recording can lose its alert;
+  - an account whose grants cut a channel still gets the alert of a recording it started in a browser at home, though
+    its list does not show that recording.
 - What coax's apps report about their plays (`POST /client/v1/playing`, `app/playing.py`), Dec 27: run offline only (the
   suite, the Status page rendered at phone and desktop width with made-up plays, and one app on a computer against a
   server with scratch data: a play, its 30 s report, pause, a channel change, leaving). Not run:
