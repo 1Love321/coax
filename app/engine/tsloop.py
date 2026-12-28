@@ -86,6 +86,7 @@ TC_HEIGHT, TC_FPS, TC_VBITRATE = TCP.get(str(TRANSCODE).lower().strip(), (0, 0, 
 TRANSCODE = TC_HEIGHT > 0
 TC_BUFSIZE, TC_ABITRATE = TC_VBITRATE, ""   # a quality limit sets both (qset)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import admarks  # noqa: E402
 import aslots  # noqa: E402
 import gpu  # noqa: E402
 import quality  # noqa: E402
@@ -738,6 +739,7 @@ def newer(o, x):
         return j if time.time() - j["t"] < RSW and j["t"] > ((k or {}).get("t") or 0) else None
     except Exception:
         return None
+resumed_ads = None
 XJ = newer(st, st.replace("/tmp/tsloop-", "/tmp/hlsloop-", 1)) if os.environ.get("COAX_NEWSTREAM") else None
 try:
     j = XJ or json.load(open(st))
@@ -765,6 +767,7 @@ try:
         vlj = mono() if xb > JB else 0.0
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
         resumed = True
+        resumed_ads = j.get("ads")
         rg = min(max(j.get("gage", 0.0), 0.0), FAILT)
         log("resuming after an engine restart")
     if VIEWER and RST and time.time() - j["t"] < RSW and j.get("lim") == list(LIMIT):
@@ -780,16 +783,18 @@ if os.environ.get("COAX_OUT_END"):
 if os.environ.get("COAX_NEWSTREAM"):
     # The hub switched this channel to another stream by hand: keep the output clock, but none of the old
     # stream's failure clock or stuck flag, so the new stream is not judged by what the old one did.
+    resumed_ads = None
     rg = 0.0
     rstk = False
     rcur = None   # the hub's choice is what plays, not the old engine's last failover stream
 cur = rcur or src
+MARKS = [cur, admarks.Marks(resumed_ads), None]     # the stream whose ads are read, its admarks.Marks, and the last error
 
 def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"dl": {str(k): v for k, v in dl.items()}, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "t": time.time()}, f)
+                json.dump({"dl": {str(k): v for k, v in dl.items()}, "ads": MARKS[1].keep() if MARKS[0] == wcur else None, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1011,6 +1016,21 @@ if os.environ.get("COAX_OUT_END"):
 
 FMTU = [None]
 ADAPT = None if TRANSCODE else os.environ.get("COAX_ADAPT")   # the preset for a stream in a format players cannot decode
+
+def admark(d):
+    """These packets with the pictures of announced ads marked for coax's players, and those that have to come again with the next."""
+    if TRANSCODE:       # it drops the marks
+        return d, b""
+    if MARKS[0] != cur:
+        MARKS[:] = [cur, admarks.Marks(), None]
+    try:
+        return MARKS[1].put(bytes(d)), MARKS[1].held
+    except Exception as x:
+        if MARKS[2] != str(x):      # said once, not for each piece
+            MARKS[2] = str(x)
+            log("could not mark the ads in this stream (%s)" % x)
+        return d, b""
+
 LOOK = [None, None]     # the stream looked at, and its unusual.Look until that knows
 
 def adapt(d):
@@ -1659,6 +1679,9 @@ def conn(r):
         rem = d[k:]
         if (ADAPT or NO_AV1) and LOOK != [cur, None]:
             adapt(d[:k])     # before any of it is prepared for the output
+        d, held = admark(d[:k])
+        rem = held + rem
+        k = len(d)
         pk = [bytearray(d[i:i + 188]) for i in range(0, k, 188)]
         if mode is None:
             pre += pk

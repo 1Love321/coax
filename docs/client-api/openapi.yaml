@@ -40,13 +40,14 @@ info:
     fresh `t=` from `media-token` when it had one, as that may have ended (`?t=1` is for hls addresses). An hls stream ends
     (404 from then on): read the channel list again for its `ts` entry.
 
-    **Ad marks.** A clear stream that comes from a DRM bridge can say which pictures are an ad, so that a player can mute it.
-    coax sends the marks on as they are; muting, and a viewer's choice not to, are the player's. A mark is an H.264 SEI
+    **Ad marks.** A clear stream can say which pictures are an ad, so that a player can mute it: coax marks the ads that a
+    channel announces (H.264 in MPEG-TS only), and a DRM bridge those of its streams, which coax sends on as they are. Muting, and a viewer's choice not to, are the player's. A mark is an H.264 SEI
     message in the video, *user data unregistered* (payload type 5) with the UUID `d2c1a7e6-5b3f-4c8e-9a71-c63d85f4b92e`, then
     ASCII JSON: `{"ad":"17983985102423444_1","left":42.345}`. `ad` names the ad. `left` is the seconds from this picture to
     the end of the break (ads within a second of each other are one break), absent while the end is not known. Ignore keys you do not know.
 
-    - Every keyframe in an ad has a mark, and from a bridge every other picture too.
+    - Every keyframe in an ad has a mark, from coax also the first picture of a source's HLS segment, and from a bridge every other
+      picture too. A keyframe that does not begin its PES packet stays without one.
     - Read it from the video after the demuxer: MPEG-TS packets split some marks, so a search of the raw bytes misses them.
     - Mute from the time a marked picture is shown, not from when it is read: the player reads ahead.
     - Unmute at the first keyframe without a mark. Ads in a row have marks with no gap between them, each with its own `ad`.

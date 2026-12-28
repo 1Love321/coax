@@ -787,6 +787,16 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   hours without a report (an app that does not report, or ended without saying so). A restart of coax forgets it, and a
   report does not bring it back. Not tried with a real app.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
+- Ad marks (`app/engine/admarks.py`), Dec 27: run offline only (both real engines on local HLS and MPEG-TS feeds with made-up
+  cues, and a restart inside a segment of an ad with ffmpeg 8.1.3). Not run: on a real channel through a real break. Known
+  limits:
+  - tuned in the middle of a break whose cue has passed, a channel looks as if it had no ad until the next one;
+  - a transcoded stream has no marks (the encoder drops them), so nothing is known of its ads;
+  - no marks for HEVC, MPEG-2 or fMP4 HLS, nor for a picture that does not begin its PES packet;
+  - an announced length over 30 minutes is taken for a program, and a cue more than 2 minutes ahead for another clock's;
+  - a channel that announces nothing has no marks. Captions with black and silent moments, then transcription, are the next
+    steps, not built. A sample of FastChannels sources had cues on some; the Xtream provider was not measured;
+  - a cue can be a break the provider fills with its own programs, or an ad that is not announced.
 - Shared streams (`app/share.py`), Dec 27: run offline only (real server, hub and engines on local HLS and MPEG-TS feeds:
   a join, the first viewer leaving, an engine killed after that, a Switch, a stalled viewer). Not run: against a real
   Channels DVR, on a player, or a real recording. Known limits:

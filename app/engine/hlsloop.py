@@ -87,6 +87,7 @@ TRANSCODE = TC_HEIGHT > 0
 TC_BUFSIZE, TC_ABITRATE = TC_VBITRATE, ""   # a quality limit sets both (qset)
 TC_LEAD = 4.0
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import admarks  # noqa: E402
 import aslots  # noqa: E402
 import gpu  # noqa: E402
 import quality  # noqa: E402
@@ -1214,6 +1215,7 @@ def newer(o, x):
         return None
 XJ = newer(st, st.replace("/tmp/hlsloop-", "/tmp/tsloop-", 1)) if os.environ.get("COAX_NEWSTREAM") else None
 resumed_store = None   # store_reconcile's arguments from the state file this process resumes, if it does
+resumed_ads = [None, None]     # the stream whose ads were read, and what admarks.Marks kept of them
 resumed_same = None    # (its address then, now) of the stream that goes on, when it is restarted on another line
 try:
     j = XJ or json.load(open(st))
@@ -1243,7 +1245,8 @@ try:
         except Exception:
             pass
         wlast = last
-        rpart = j.get("part")
+        rpart = j.get("part")   # counted without the marks of ads
+        resumed_ads = [j.get("cur"), j.get("ads") if j["hasseq"] else None]
         dep = j.get("dep") or 0.0
         xb = float(j.get("xb", 0.0)) if RST else 0.0   # a new DVR connection has no player lead yet
         pk = max(1, int(j.get("pk", 1)))
@@ -1251,6 +1254,7 @@ try:
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
         resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"), j.get("ssrc"), j.get("sx"), j.get("brk"), j.get("from"), j.get("ns"))
         if RST and not os.environ.get("COAX_NEWSTREAM") and j.get("src") != src:
+            resumed_ads[0] = src
             resumed_same = (j.get("cur"), src)   # the hub says it is the stream that played: only the login in its address changed
         log("resuming after an engine restart")
     if VIEWER and RST and time.time() - j["t"] < RSW and j.get("lim") == list(LIMIT):
@@ -1273,11 +1277,14 @@ if SEGSTORE:
         store_init[0] = False
         store_next[0] = int(time.time())
 
+MARKS = [resumed_ads[0], admarks.Marks(resumed_ads[1]), None]    # the stream whose ads are read, its admarks.Marks, and the last error
+
 def save():
     try:
+        part = wpart            # the writer changes it meanwhile
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": part and [part[0], MARKS[1].plain(*part)], "ads": MARKS[1].keep() if MARKS[0] == cur else None, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1425,7 +1432,8 @@ def rejoin(d, n):
     if not part or part[0] != n:
         return 0
     if d[:1] == b"G":
-        return part[1] - part[1] % 188 if part[1] < len(d) else 0
+        at = ads().marked(n, part[1] - part[1] % 188)
+        return at if at < len(d) else 0
     # fMP4 decodes only from a segment's start. Sent again, the encoder's clock goes on; passed through, the
     # provider's would step back.
     return 0 if TRANSCODE else None
@@ -1889,6 +1897,34 @@ def tpos(ix, x, dur):
 
 FMTU = [None]
 ADAPT = None if TRANSCODE else os.environ.get("COAX_ADAPT")   # the preset for a stream in a format players cannot decode
+
+def ads():
+    if MARKS[0] != cur:
+        MARKS[:] = [cur, admarks.Marks(), None]
+    return MARKS[1]
+
+def adplaylist(L, segs):
+    if TRANSCODE:       # it drops the marks
+        return
+    try:
+        ads().playlist(L, segs)
+    except Exception as x:
+        if MARKS[2] != str(x):      # said once, not for each playlist
+            MARKS[2] = str(x)
+            log("could not read the ad tags of this playlist (%s)" % x)
+
+def admark(d, n):
+    """The segment with the pictures of announced ads marked for coax's players."""
+    if TRANSCODE:
+        return d
+    try:
+        return ads().put(bytes(d), n)
+    except Exception as x:
+        if MARKS[2] != str(x):
+            MARKS[2] = str(x)
+            log("could not mark the ads of segment %d (%s)" % (n, x))
+        return d
+
 LOOK = [None, None]     # the stream looked at, and its unusual.Look until that knows
 
 def adapt(d):
@@ -2238,6 +2274,7 @@ while not gone():
             if rseen:
                 last = max([q["n"] for q in segs if q["p"] in rseen], default=None)
         rseen = None
+        adplaylist(L, segs)
         if not any(x.startswith("#EXT-X-DISCONTINUITY-SEQUENCE:") for x in L):
             store_brk[1] = None
         store_up[0] = tuple((q["n"], q["d"] or tgt) for q in segs)
@@ -2251,6 +2288,8 @@ while not gone():
         elif segs[-1]["n"] < last:
             if not {q["p"].rsplit("/", 1)[-1] for q in segs} & {x.rsplit("/", 1)[-1] for x in seen} or last - segs[-1]["n"] > 50 or (lag is not None and mono() - lag > 4 * tgt):
                 log("provider restarted the channel, rejoining at the live edge")
+                ads().anew()
+                adplaylist(L, segs)
                 store_brk[1] = None
                 bad.clear()
                 k_ = [i for i, q in enumerate(segs) if q["p"] in seen]
@@ -2358,6 +2397,7 @@ while not gone():
                     store_init_put(i_content)
                 enq(["init", i_content, 0])
                 cmap = q["m"]
+            d = admark(d, n)
             p0 = pts0(d)
             if PSK is not None and 3 < abs(PSK) < WR - 60:
                 nsk += 1
