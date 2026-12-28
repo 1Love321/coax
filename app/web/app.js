@@ -121,7 +121,8 @@ const NOTE_BADGE = { promoted: "badge-ok", recording_done: "badge-ok", message: 
 const NOTE_MAX = 280;
 // As the server counts it: code points after trimming (maxlength would count an emoji as two).
 const noteLength = (text) => [...text.trim()].length;
-let draft = { text: "", channel: "" };   // what was typed outlives the dialog, until it is sent
+let draft = { text: "", channel: "", sending: false };   // what was typed outlives the dialog, until it is sent
+let sendForm = null;   // brings the form on screen up to date: a send can outlive the dialog it began in
 // The channels the server takes: listed by a lineup that is on. Game channels are not in /api/channels.
 function noteChannels(channels, lineups) {
   const on = new Set(lineups.filter((l) => l.enabled !== false).map((l) => l.id));
@@ -132,25 +133,28 @@ function noteChannels(channels, lineups) {
 const sendHtml = () => (can("admin") ? `<details class="events note-send" ${draft.text ? "open" : ""}><summary><span>Send a message</span></summary>
   <form>
     <div class="field"><label for="noteText">Message to everyone</label><textarea class="input" id="noteText" data-note-text>${esc(draft.text)}</textarea><span class="hint note-count" data-note-count></span></div>
-    <div class="field"><label for="noteChannel">Channel (optional)</label><select class="input" id="noteChannel" data-note-channel><option value="">No channel</option></select><span class="hint">Apps show a button to watch it.</span></div>
+    <div class="field"><label for="noteChannel">Channel (optional)</label><select class="input" id="noteChannel" data-note-channel><option value="">No channel</option></select><span class="hint" data-note-hint>Apps show a button to watch it.</span></div>
     <button class="btn btn-primary" type="submit" data-note-send>Send</button>
   </form></details>` : "");
 // The form is wired once and never redrawn, so nothing else in the bell can touch what is being typed.
 function wireSend(box, show) {
   const q = (s) => box.querySelector(s);
   const text = q("[data-note-text]"), channel = q("[data-note-channel]"), send = q("[data-note-send]"), count = q("[data-note-count]");
-  let sending = false, loaded = false;
+  let loading = false, listed = false, failed = false;
   const update = () => {
     const n = noteLength(text.value);
     count.textContent = `${n}/${NOTE_MAX}`;
     count.classList.toggle("over", n > NOTE_MAX);
-    send.disabled = sending || !n || n > NOTE_MAX;
+    // A drafted channel waits for its list: an empty select would send the message without it.
+    send.disabled = draft.sending || !n || n > NOTE_MAX || (!!draft.channel && !listed && !failed);
   };
   text.addEventListener("input", () => { draft.text = text.value; update(); });
-  channel.addEventListener("change", () => { draft.channel = channel.value; });
+  channel.addEventListener("change", () => { draft.channel = channel.value; update(); });
   box.addEventListener("toggle", async () => {
-    if (!box.open || loaded) return;
-    loaded = true;
+    if (!box.open || loading || listed) return;
+    loading = true;
+    failed = false;
+    update();
     try {
       const [channels, lineups] = await Promise.all([api.listChannels(), api.listLineups()]);
       channel.innerHTML = `<option value="">No channel</option>` + noteChannels(channels, lineups)
@@ -158,25 +162,39 @@ function wireSend(box, show) {
       channel.value = draft.channel;
       if (channel.selectedIndex < 0) channel.value = "";
       draft.channel = channel.value;   // one that is gone since it was picked
-    } catch (err) { loaded = false; toastError("Could not load the channels", err); }
+      listed = true;
+      q("[data-note-hint]").textContent = "Apps show a button to watch it.";
+    } catch (err) {
+      failed = true;
+      q("[data-note-hint]").textContent = "The channel list could not be loaded. Send sends the message without a channel.";
+      toastError("Could not load the channels", err);
+    }
+    loading = false;
+    update();
   });
   q("form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (send.disabled) return;
-    const was = text.value;
-    sending = true;
+    const was = text.value, to = draft.channel;
+    draft.sending = true;
     await busy(send, async () => {
       try {
         notes = await api.notificationSend(channel.value ? { text: was, channel: Number(channel.value) } : { text: was });   // what is on screen
-        if (text.value === was) { text.value = channel.value = draft.text = draft.channel = ""; }
+        if (draft.text === was && draft.channel === to) draft.text = draft.channel = "";
         toast("Message sent", "", "ok");
-        show();
+        text.focus();   // Send is about to be disabled
         pollNotes();
       } catch (err) { toastError("Could not send", err); }
     });
-    sending = false;
-    update();
+    draft.sending = false;
+    sendForm();
   });
+  sendForm = () => {
+    if (!draft.text) text.value = "";
+    if (!draft.channel) channel.value = "";
+    update();
+    show();
+  };
   update();
 }
 function reportsHtml() {

@@ -13,6 +13,33 @@ def bell():
     return source[source.index("// ---------- Notifications bell"):source.index('$("#bell").addEventListener')]
 
 
+# Two dialogs' worth of Send forms over fake elements, with sends and channel lists answered by hand.
+FORMS = r"""
+let focused = null;
+const el = () => ({ value: "", listeners: {}, classList: { toggle() {}, add() {}, remove() {} },
+  addEventListener(t, fn) { this.listeners[t] = fn; }, focus() { focused = this; } });
+const open = () => {
+  const parts = {}, box = { ...el(), open: true, querySelector: (s) => (parts[s] ||= el()) };
+  const f = { draws: 0, text: box.querySelector("[data-note-text]"), channel: box.querySelector("[data-note-channel]"),
+    send: box.querySelector("[data-note-send]"), hint: box.querySelector("[data-note-hint]") };
+  f.text.value = draft.text;
+  wireSend(box, () => f.draws++);
+  f.load = () => box.listeners.toggle();
+  f.submit = () => box.querySelector("form").listeners.submit({ preventDefault() {} });
+  f.type = (v) => { f.text.value = v; f.text.listeners.input(); };
+  return f;
+};
+const sent = [];
+let answer, refuse, lists, noLists;
+globalThis.api = {
+  notificationSend: (body) => new Promise((ok, no) => { sent.push(body); answer = () => ok({ items: [], unread: 0 }); refuse = () => no(new Error("down")); }),
+  listChannels: () => new Promise((ok, no) => { lists = () => ok([]); noLists = () => no(new Error("down")); }),
+  listLineups: async () => [],
+};
+toast = () => {}; toastError = () => {}; pollNotes = () => {};
+"""
+
+
 def note(nid, kind, text="", **more):
     return {"id": str(nid), "t": 1800000000, "kind": kind, "channel": "", "text": text, "read": False,
             "undone": False, "undo": None, **more}
@@ -64,7 +91,7 @@ class BellTests(unittest.TestCase):
     def test_the_counter_is_the_servers_and_a_failed_send_keeps_the_text(self):
         got = self.run_js(r"""
 const el = () => ({ value: "", listeners: {}, classList: { toggle() {}, add() {}, remove() {} },
-  addEventListener(t, fn) { this.listeners[t] = fn; } });
+  addEventListener(t, fn) { this.listeners[t] = fn; }, focus() {} });
 const parts = {}, box = { ...el(), querySelector: (s) => (parts[s] ||= el()) };
 const sent = [], errors = [], seen = [];
 let fail = true;
@@ -85,6 +112,67 @@ return { seen, sent, errors, kept, after: [text.value, send.disabled] };
         self.assertEqual(got["kept"], " hi\nthere ")
         self.assertEqual(got["sent"], [{"text": " hi\nthere "}, {"text": " hi\nthere ", "channel": 7}])
         self.assertEqual(got["after"], ["", True])
+
+    def test_send_waits_for_a_drafted_channel(self):
+        got = self.run_js(FORMS + r"""
+draft.text = "Dinner"; draft.channel = "7";
+const f = open(), before = f.send.disabled, loading = f.load(), during = f.send.disabled;
+await f.submit();
+const early = sent.length;
+lists(); await loading;
+const after = f.send.disabled, done = f.submit(); answer(); await done;
+return [before, during, early, after, sent];
+""")
+        self.assertEqual(got, [True, True, 0, False, [{"text": "Dinner", "channel": 7}]])
+
+    def test_without_the_channel_list_the_form_says_so_and_sends_without_one(self):
+        got = self.run_js(FORMS + r"""
+draft.text = "Dinner"; draft.channel = "7";
+const f = open(), loading = f.load();
+noLists(); await loading;
+const state = [f.send.disabled, f.hint.textContent, draft.channel];
+const done = f.submit(); answer(); await done;
+return [state, sent];
+""")
+        self.assertEqual(got[0], [False, "The channel list could not be loaded. Send sends the message without a channel.", "7"])
+        self.assertEqual(got[1], [{"text": "Dinner"}])
+
+    def test_a_second_submit_sends_nothing(self):
+        got = self.run_js(FORMS + r"""
+const f = open(); f.type("Dinner");
+const done = f.submit(); await f.submit(); answer(); await done;
+return sent.length;
+""")
+        self.assertEqual(got, 1)
+
+    def test_a_dialog_reopened_during_a_send(self):
+        got = self.run_js(FORMS + r"""
+const out = [];
+for (const [newer, ok] of [["", true], ["Bedtime", true], ["", false]]) {
+  sent.length = 0;
+  const a = open(); a.type("Dinner");
+  const done = a.submit(), b = open();
+  const waiting = b.send.disabled;
+  await b.submit();
+  if (newer) b.type(newer);
+  const still = b.send.disabled;
+  (ok ? answer : refuse)(); await done;
+  out.push([waiting, still, sent.length, b.text.value, b.send.disabled, b.draws, draft.text]);
+  draft.text = "";
+}
+return out;
+""")
+        self.assertEqual(got, [[True, True, 1, "", True, 1, ""],
+                               [True, True, 1, "Bedtime", False, 1, "Bedtime"],
+                               [True, True, 1, "Dinner", False, 1, "Dinner"]])
+
+    def test_after_a_send_the_text_field_has_the_focus(self):
+        got = self.run_js(FORMS + r"""
+const f = open(); f.type("Dinner");
+const done = f.submit(); answer(); await done;
+return focused === f.text;
+""")
+        self.assertIs(got, True)
 
     def test_a_dismiss_redraws_the_list_and_not_the_form(self):
         got = self.run_js(r"""
