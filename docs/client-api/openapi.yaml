@@ -953,6 +953,11 @@ paths:
         A program that is being recorded already on that channel, by anyone, is not recorded twice: the answer is that recording (200), its
         `end` moved to the later of the two, and it stays its owner's. Another program on a channel being recorded is a
         recording of its own.
+        coax saves one copy. A source with one stream for both key systems gives a recording that plays with both. One
+        with a stream for each gives its Widevine stream when that is DASH coax can read: `systems` is then `[widevine]` and
+        `playable.fairplay` stays false. When it does not answer, that source gives nothing (409, try again). One with FairPlay only, or
+        a Widevine stream coax cannot read, gives `[fairplay]`, and `playable.widevine` stays false. An app without the key
+        system of a recording says so instead of trying to play it.
       requestBody:
         required: true
         content:
@@ -988,9 +993,9 @@ paths:
               schema: {$ref: "#/components/schemas/Error"}
         "409":
           description: |
-            It cannot be recorded, and the message says why in words for the user. The channel has no copy that plays with
-            both key systems, its source did not answer, the recordings folder is not there, the channel's service is at
-            its stream limit, or the end passed while the source was read.
+            It cannot be recorded, and the message says why in words for the user. The channel has no copy coax can
+            record, its source did not answer, the recordings folder is not there, the channel's service is at its
+            stream limit, or the end passed while the source was read.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}

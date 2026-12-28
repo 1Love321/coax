@@ -75,6 +75,9 @@ saved-segment test, sources that send DASH only.
 
 ### Which copy is recorded
 
+**Changed Dec 27, 2026 (the maintainer):** a source with separate copies gives its Widevine one, without asking, and
+coax never stores both. Rules 2 and 3 below are not built.
+
 Each source offers one, two or three kinds of copy. coax records exactly one, picked in this order:
 
 1. A copy that serves both systems (Disney's `cbcs` fMP4 today): recorded without asking.
