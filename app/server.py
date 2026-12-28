@@ -3718,10 +3718,10 @@ class Handler(BaseHTTPRequestHandler):
         if mode != "off" and self.app.users.empty():
             raise bad_request("Add an account first: with the tunnel on, nobody could sign in from outside without one")
         hostname = self._tunnel_host(body)
-        self._not_home_name(hostname)
         token = body.get("api_token")
 
         def mutate(cfg):
+            self._not_home_name(cfg, hostname)
             t = cfg["tunnel"]
             t["mode"] = mode
             if "hostname" in body and hostname != t.get("hostname"):
@@ -3740,8 +3740,9 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("Hostname must be a name like coax.example.com, without https:// or a path")
         return hostname
 
-    def _not_home_name(self, hostname):
-        if hostname and hostname == self.app.store.get()["home_https"]["hostname"]:
+    @staticmethod
+    def _not_home_name(cfg, hostname):   # within the save: the other name can be saved at the same moment
+        if hostname and hostname == cfg["home_https"]["hostname"]:
             raise bad_request("%s is the secure address at home. The tunnel needs a name of its own" % hostname)
 
     def _tunnel_token(self, body):
@@ -3764,7 +3765,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.app.users.empty():
             raise bad_request("Add an account first: with the tunnel on, nobody could sign in from outside without one")
         hostname = self._tunnel_host(body, required=True)
-        self._not_home_name(hostname)
+        self._not_home_name(self.app.store.get(), hostname)   # before anything changes at Cloudflare
         token = self._tunnel_token(body)
         cf = lazy("app.cloudflare")
         saved = self.app.store.get()["tunnel"]
@@ -3774,6 +3775,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request(str(exc))
 
         def mutate(cfg):
+            self._not_home_name(cfg, hostname)
             cfg["tunnel"].update(mode="account", api_token=token, hostname=hostname,
                                  **{k: result[k] for k in configmod.TUNNEL_CONNECT})
         self.app.store.update(mutate)
@@ -3792,14 +3794,13 @@ class Handler(BaseHTTPRequestHandler):
     def h_home_https_put(self):
         """Switch the secure address on with a name, off with an empty one. The work goes on in app.homehttps."""
         hostname = self._tunnel_host(self._body_object())
-        cfg = self.app.store.get()
-        if hostname and not cfg["tunnel"]["api_token"]:
-            raise bad_request("Connect your Cloudflare account under Tunnel first: coax uses its API token for this")
-        if hostname and hostname == cfg["tunnel"]["hostname"]:
-            raise bad_request("%s is the tunnel's name. Pick another one, like %s" % (
-                hostname, "coax-home." + (hostname.partition(".")[2] if hostname.count(".") > 1 else hostname)))
 
         def mutate(cfg):
+            if hostname and not cfg["tunnel"]["api_token"]:
+                raise bad_request("Connect your Cloudflare account under Tunnel first: coax uses its API token for this")
+            if hostname and hostname == cfg["tunnel"]["hostname"]:
+                raise bad_request("%s is the tunnel's name. Pick another one, like %s" % (
+                    hostname, "coax-home." + (hostname.partition(".")[2] if hostname.count(".") > 1 else hostname)))
             cfg["home_https"]["hostname"] = hostname
         self.app.store.update(mutate)
         if self.app.home_https is not None:

@@ -327,6 +327,20 @@ print("done")
             self.app.users.add("helper", "longpassword") if self.app.users.empty() else None
             status, answer, _ = self.request(method, path, body)
             self.assertEqual((status, "at home" in answer["error"]), (400, True), answer)
+        # The other name saved between a request's look and its save.
+        self.store.update(lambda c: (c["home_https"].update(hostname=""), c["tunnel"].update(hostname="")))
+        update = self.store.update
+        for method, path, body, other in (("PUT", "/api/tunnel", {"mode": "off", "hostname": HOME}, "home_https"),
+                                          ("POST", "/api/tunnel/connect", {"api_token": TOKEN, "hostname": HOME}, "home_https"),
+                                          ("PUT", "/api/home-https", {"hostname": HOME}, "tunnel")):
+            def late(mutate):
+                update(lambda c: c[other].update(hostname=HOME))
+                return update(mutate)
+            with mock.patch.object(self.store, "update", late), \
+                    mock.patch.object(cloudflare, "connect", lambda *_a: dict.fromkeys(configmod.TUNNEL_CONNECT, "x")):
+                self.assertEqual(self.request(method, path, body)[0], 400, path)
+            update(lambda c: c[other].update(hostname=""))
+        self.assertEqual(put(HOME)[0], 200)
         # Neither a whole-config save nor a restore touches it, and the port stays free for it.
         self.request("PUT", "/api/config", {"home_https": {"hostname": "other.example.com"}})
         self.store.replace(configmod.default_config())
