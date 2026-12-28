@@ -95,6 +95,17 @@ def _save(path, data):
         log.warning("could not save %s: %s", path, exc)
 
 
+def _sound(notes, path):
+    """The entries that can be listed: one damaged one would fail every ask."""
+    kept = [n for n in notes if isinstance(n, dict) and isinstance(n.get("id"), str) and isinstance(n.get("kind"), str)
+            # A comparison, not isfinite: that raises on a huge integer. NaN fails it too.
+            and type(n.get("t")) in (int, float) and abs(n["t"]) < 1e12
+            and all(isinstance(n.get(k, []), list) for k in ("read_by", "gone_for"))]
+    if len(kept) < len(notes):
+        log.warning("%s: dropped %d damaged entries", path, len(notes) - len(kept))
+    return kept
+
+
 def _key(stream):
     return (str(stream.get("provider")), str(stream.get("stream_id")))
 
@@ -144,7 +155,7 @@ class FeedHealth:
         self.lock = threading.RLock()
         data = _load(self.path, {})
         self.feeds = data.get("feeds") if isinstance(data.get("feeds"), dict) else {}
-        self.notes = _load(self.npath, [])
+        self.notes = _sound(_load(self.npath, []), self.npath)
         self.pending = {}           # channel -> (troubled stream, stream switched to, time): promote once proven
 
     # -- state ------------------------------------------------------------------------------

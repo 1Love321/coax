@@ -81,6 +81,23 @@ class AudienceTests(unittest.TestCase):
             self.assertEqual((answer["unread"], answer["items"][0]["read"]), (0, True))
         self.assertEqual(seen, [False, False])
 
+    def test_damaged_entries_are_dropped_on_load(self):
+        good = '{"id": "1", "t": 1.5, "kind": "blocked"}'
+        marked = '{"id": "2", "t": 2, "kind": "promoted", "read_by": ["a"], "gone_for": []}'
+        bad = ["5", "null", '"x"', "[]", "{}", '{"t": 1, "kind": "k"}', '{"id": 3, "t": 1, "kind": "k"}',
+               '{"id": "3", "t": 1}', '{"id": "3", "kind": "k"}', '{"id": "3", "t": 1, "kind": 4}']
+        for field, values in (("t", ('"1"', "true", "null", "NaN", "Infinity", "1" + "0" * 400)),
+                              ("read_by", ("null", "5", '"a"')), ("gone_for", ("null", "{}"))):
+            for value in values:
+                entry = {"id": '"3"', "kind": '"k"', "t": "1", field: value}
+                bad.append("{%s}" % ", ".join('"%s": %s' % item for item in entry.items()))
+        with open(os.path.join(self.tmp.name, "notifications.json"), "w") as f:
+            f.write("[%s]" % ", ".join([good, *bad, marked]))
+        with self.assertLogs("coax.health", "WARNING") as logs:
+            h = self.make()
+        self.assertIn("dropped %d damaged" % len(bad), logs.output[0])
+        self.assertEqual([n["id"] for n in h.list("a")["items"]], ["1", "2"])
+
     def test_a_limit_for_each_audience(self):
         h = self.make()
         h.note("message", "Sam", "Dinner", to="all")
