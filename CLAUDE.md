@@ -700,9 +700,13 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a recording longer than 10 minutes, or two at once;
   - a FairPlay-only recording (Dec 27, MPEG-TS SAMPLE-AES included), from a real source or on an Apple device: made-up
     segments only;
-  - a recording of a separate Widevine DASH copy (Dec 27): made-up segments only, never played in any player. The manifest
-    reader was run on saved manifests of 12 real sources (two reads each, seconds apart), and read 11; ViX, which lists
-    its segments (`SegmentList`), is refused. Such a recording does not play on Apple devices.
+  - a recording of a separate Widevine DASH copy on production, in a coax app or on an Android device, or its license
+    more than a few minutes old. Run Dec 27 on the development machine with this recorder and its client routes: about
+    4 minutes each of a Sling and a Fubo channel, all levels, no gaps, and 10 minutes of Fubo over an ad break. Each
+    played in Chrome (Shaka, 9 s at several places, one while recording): 30 frames a second, none dropped, sound
+    decoded, no error or stall, the change from protected to clear and back included. Whether sound and picture are
+    in step was not looked at. The manifest reader read 11 of 12 real sources; ViX, which lists its segments
+    (`SegmentList`), is refused. Such a recording does not play on Apple devices.
   Added for client apps (Dec 27), tested offline only: not run on production, with no client app and with no real
   source. Every user lists and plays every recording (an account's limits still apply to other users' recordings);
   starting needs the recorder role, stop and delete are for the owner or an admin; a recording keeps the program and
