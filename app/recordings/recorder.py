@@ -661,6 +661,7 @@ class Recorders:
         self._running = {}       # (provider id, stream id) -> _Reader
         self._starting = set()   # (channel uid, provider id, stream id) being looked at by start()
         self._closed = False
+        self.ended = None        # ended(rec): told how a recording ended, unless it was stopped by hand
 
     def fetch(self, url, provider, binary):
         """Every read of the source: a playlist must not make coax read its own network and serve that to a user."""
@@ -668,7 +669,8 @@ class Recorders:
             return PRIVATE, b"" if binary else "", url
         return self._fetch(url, provider, binary)
 
-    def start(self, owner, channel, provider, entry, stream_id, end, program=None, claim=lambda take: take() is None):
+    def start(self, owner, channel, provider, entry, stream_id, end, program=None, claim=lambda take: take() is None,
+              profile=None):
         """(the recording, whether it is a new one), or Refused. The same program of the same channel again, from whatever
         service, is the recording there is, with the later end; any other on a stream being recorded is a new one on the
         same reader. Only a new reader is one more stream on the source, so only that asks claim(take): take() when the
@@ -683,7 +685,7 @@ class Recorders:
             # Also a start of the channel from another service: it can turn out to be this very recording.
             while any(other[0] == starting[0] or other[1:] == wanted for other in self._starting):
                 self._settled.wait()
-            found = self._join(wanted, owner, channel, end, program)
+            found = self._join(wanted, owner, channel, end, program, profile)
             if found:
                 return found
             if not claim(lambda: self._starting.add(starting)):
@@ -699,7 +701,7 @@ class Recorders:
             if copy is None:
                 raise Refused(NO_COPY)
             with self._lock:
-                rec = self._create(wanted, owner, channel, end, program)
+                rec = self._create(wanted, owner, channel, end, program, profile=profile)
                 self._launch([rec], copy, provider, entry)
         finally:
             with self._lock:
@@ -707,7 +709,7 @@ class Recorders:
                 self._settled.notify_all()
         return rec, True
 
-    def _join(self, wanted, owner, channel, end, program):
+    def _join(self, wanted, owner, channel, end, program, profile):
         """start() of a program or on a stream that is being recorded, else None. Called with the lock held."""
         going = {}   # stream -> its recordings in progress
         for rec in self.store.all():
@@ -731,7 +733,7 @@ class Recorders:
         if reader is None:
             return None
         with reader.lock:
-            rec = self._create(wanted, owner, channel, end, program, [dict(track) for track in reader.stored])
+            rec = self._create(wanted, owner, channel, end, program, [dict(track) for track in reader.stored], profile)
             reader.join(rec)
         return rec, True
 
@@ -740,12 +742,12 @@ class Recorders:
         and resume_all has not come to them yet: this goes on with them, and as there no claim is asked."""
         return self._running.get(stream) or self._launch([rec for rec in recs if rec["end"] > self.clock.time()])
 
-    def _create(self, wanted, owner, channel, end, program, tracks=()):
+    def _create(self, wanted, owner, channel, end, program, tracks=(), profile=None):
         now = self.clock.time()   # one reading: the check and the start cannot disagree
         if end <= now:   # the reads before it can take longer than a short recording
             raise Refused(LATE)
         try:
-            rec = self.store.create(owner, channel, *wanted, now, end, "shared", program, tracks)
+            rec = self.store.create(owner, channel, *wanted, now, end, "shared", program, tracks, profile)
         except OSError as error:
             log.warning("cannot create a recording of %s: %s", channel["name"], type(error).__name__)
             raise Refused(NO_FOLDER) from None
@@ -856,7 +858,7 @@ class Recorders:
                 except (OSError, KeyError, TypeError) as error:   # it ends all the same
                     log.warning("cannot read the length of recording %s: %s", rec_id, type(error).__name__)
                 try:
-                    self.store.update(rec_id, state=state, reason=reason, **saved)
+                    rec = self.store.update(rec_id, state=state, reason=reason, **saved)
                 except KeyError:   # deleted meanwhile
                     return None
                 if reader:
@@ -866,4 +868,9 @@ class Recorders:
             else:
                 reader = None
         log.info("recording %s (%s) %s%s", rec_id, rec["channel"]["name"], state, reason and ": " + reason)
+        if self.ended and not cut and (state != "stopped" or reason):
+            try:
+                self.ended(rec)
+            except Exception as error:  # noqa: BLE001 - telling must never break a recording
+                log.warning("cannot tell how recording %s ended: %s", rec_id, type(error).__name__)
         return reader

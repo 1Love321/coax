@@ -10,6 +10,8 @@ import urllib.parse
 from unittest import mock
 
 from app import audit
+from app import auth
+from app import feedhealth
 from app import hub as hubmod
 from app import main
 from app import server as servermod
@@ -727,11 +729,109 @@ class DeleteTests(RecordingsCase):
         self.assertEqual([row["id"] for row in self.list()], [rec_id])
 
 
+class AlertTests(RecordingsCase):
+    """The profile that started a recording is told how it ended."""
+    def setUp(self):
+        super().setUp()
+        self.app.health = feedhealth.FeedHealth(self.store, self.store.data_dir)
+        self.app.recorders.ended = self.app._recording_ended
+        self.app.users.set_role("Sam", "recorder")
+        self.kids = self.app.users.add_profile("Sam", "Kids")
+        self.sam, self.child = (self.login("Sam")[1]["token"] for _ in range(2))
+        self.assertEqual(self.ask("POST", "/profiles/select", self.child, {"name": "Kids"})[0], 200)
+
+    def alerts(self, token):
+        status, answer = self.ask("GET", "/notifications", token)
+        self.assertEqual(status, 200, answer)
+        return answer["items"]
+
+    def main_profile(self, name):
+        return next(p["id"] for p in self.app.users.get(name)["profiles"] if p["owner"])
+
+    def ended(self, **fields):
+        """The note for a recording of 600 seconds that ended like this."""
+        rec = dict({"id": UNKNOWN, "owner": self.app.users.id_of("Sam"), "profile": self.kids,
+                    "channel": {"uid": 3, "name": "Cat Courtroom"}, "program": {"title": "News"},
+                    "start": 1000, "end": 1600, "state": "done", "reason": "", "duration": 600.0}, **fields)
+        self.app.health.notes.clear()
+        self.app._recording_ended(rec)
+        return [(n["kind"], n["popup"] if "popup" in n else False, n["text"], n["to"], n["uid"])
+                for n in self.app.health.notes]
+
+    def test_it_goes_to_the_profile_that_recorded(self):
+        rec_id = self.started(self.child)
+        self.poll(rec_id)
+        self.app.recorders._finish(rec_id, "done")
+        [note] = self.alerts(self.child)
+        self.assertEqual((note["kind"], note["popup"]), ("recording_stopped", True))
+        self.assertEqual((self.alerts(self.sam), self.alerts(self.admin)), ([], []))
+
+    def test_little_saved_is_a_stop(self):
+        to = {"profile": self.kids}
+        self.assertEqual(self.ended(duration=540.0), [("recording_done", False, "News on Cat Courtroom is ready.", to, 3)])
+        self.assertEqual(self.ended(duration=539.0),
+                         [("recording_stopped", True, "Only 8 of 10 minutes of News on Cat Courtroom were saved.", to, 3)])
+
+    def test_the_texts(self):
+        self.assertEqual(self.ended(state="stopped", reason=recorder.FULL, duration=10.0)[0][:3],
+                         ("recording_stopped", True, "News on Cat Courtroom stopped early: the recordings disk is full."))
+        self.assertEqual(self.ended(program=None)[0][2], "Cat Courtroom is ready.")
+        self.assertEqual(self.ended(duration=None)[0][0], "recording_done")   # its length is not known
+
+    def test_without_a_stored_profile_it_is_the_owners_main_one(self):
+        self.assertEqual(self.ended(profile=None)[0][3], {"profile": self.main_profile("Sam")})
+
+    def test_nothing_fails_without_someone_to_tell(self):
+        self.assertEqual(self.ended(owner="u_gone", profile=None), [])
+        self.app.users.delete_profile("Sam", self.kids)
+        self.assertEqual(len(self.ended()), 1)   # nobody has that profile, so nobody sees it
+        self.assertEqual(self.alerts(self.sam), [])
+        rec_id = self.started(self.sam)
+        with mock.patch.object(self.app, "health", None), self.assertNoLogs("coax.recordings", "WARNING"):
+            self.app.recorders._finish(rec_id, "done")
+        self.assertEqual(self.app.recorders.store.get(rec_id)["state"], "done")
+        self.next_program()
+        rec_id = self.started(self.sam)
+        self.app.recorders.store.update(rec_id, profile=None)
+        with mock.patch.object(self.app.users, "get", side_effect=ValueError(auth.UNREADABLE)), \
+                self.assertLogs("coax.recordings", "WARNING"):
+            self.app.recorders._finish(rec_id, "done")
+        self.assertEqual(self.app.recorders.store.get(rec_id)["state"], "done")
+
+    def test_after_a_restart_the_alert_is_written(self):
+        rec_id = self.started(self.child)
+        self.app.recorders.close()
+        self.app.recorders.store.update(rec_id, end=time.time() - 1)
+        self.app.recorders = ByHand(store.Store(self.root), self.app.drm, self.store.get, fetch=self.source)
+        self.app.recorders.ended = self.app._recording_ended
+        self.app.recorders.resume_all()
+        self.assertEqual(len(self.alerts(self.child)), 1)
+
+    def test_at_home_without_a_sign_in_it_is_the_default_users_main_profile(self):
+        cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Keith")))
+        for headers in ({}, {"Cookie": cookie}):
+            status, answer = self.ask("POST", "/recordings", None, {"channel": 3, "end": time.time() + 600}, **headers)
+            self.assertIn(status, (200, 201), answer)
+            rec = self.app.recorders.store.get(answer["id"])
+            user = self.app.users.default()
+            self.assertEqual((rec["owner"], rec["profile"]), (user["id"], self.main_profile(user["name"])))
+            self.app.recorders.stop(answer["id"])
+            self.next_program()
+
+    def test_a_channel_cut_afterwards_takes_the_alert_away(self):
+        rec_id = self.started(self.child)
+        self.app.recorders._finish(rec_id, "done")
+        self.assertEqual(len(self.alerts(self.child)), 1)
+        self.app.users.set_profile("Sam", self.kids, cut=["3"])
+        self.assertEqual(self.alerts(self.child), [])
+
+
 class StartUpTests(RecordingsCase):
     def test_one_store_at_the_configured_folder(self):
         self.mutate(lambda cfg: cfg["recorder"].update(root=self.root))
         app = servermod.App(self.store, self.hub, self.app.log_buffer)
         self.assertEqual((app.recorders.store.root, app.recorders.relay), (self.root, app.drm))
+        self.assertEqual(app.recorders.ended, app._recording_ended)
 
     def test_the_capabilities(self):
         self.assertIs(self.ask("GET", "/capabilities", self.viewer)[1]["recordings"], True)

@@ -336,6 +336,7 @@ class App:
         self.drm = drmrelay.Relay()
         self.playing = playing.Plays()
         self.recorders = recorder.Recorders(Store(store.get()["recorder"]["root"]), self.drm, store.get)
+        self.recorders.ended = self._recording_ended
         if hub is not None:
             hub.outside = lambda: self.drm.held() + self.recorders.active()
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
@@ -580,6 +581,30 @@ class App:
         for ch in cfg["channels"]:
             ch["_pnum"] = self.provider_num(ch)
         return cfg
+
+    def main_profile(self, user_id):
+        """The id of the user's main profile, None without such a user."""
+        user = self.users.get(user_id)
+        return user and (next(p for p in user["profiles"] if p["owner"])["id"] or user["id"])
+
+    def _recording_ended(self, rec):
+        """Tells the profile that started a recording how it ended (Recorders.ended)."""
+        if self.health is None:
+            return
+        profile = rec.get("profile") or self.main_profile(rec["owner"])
+        if not profile:
+            return
+        channel, title = rec["channel"], (rec.get("program") or {}).get("title")
+        what = "%s on %s" % (title, channel["name"]) if title else channel["name"]
+        planned, saved = rec["end"] - rec["start"], rec.get("duration")
+        kind, popup = "recording_stopped", True
+        if rec["state"] != "done":
+            text = "%s stopped early: %s." % (what, rec["reason"])
+        elif saved is not None and saved < 0.9 * planned:   # a source that died ends as done too
+            text = "Only %d of %d minutes of %s were saved." % (saved // 60, planned // 60, what)
+        else:
+            kind, popup, text = "recording_done", False, what + " is ready."
+        self.health.note(kind, channel["name"], text, to={"profile": profile}, popup=popup, uid=channel["uid"])
 
     def drop_dvr_devices(self):
         """The DVR sync pushed: the lineup view's cached /devices answer is pre-push now. Lock-free:
@@ -3415,6 +3440,12 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:   # users.json cannot be read
             raise ApiError(503, str(exc))
 
+    def _recorder_profile(self, user_id):
+        """The profile told how a recording of _recorder_user ends: at home without a sign-in the main one."""
+        if not self.trusted:
+            return self.profile["id"] or user_id
+        return self.app.main_profile(user_id)
+
     def _recording(self, rec):
         """One recording as this caller sees it."""
         return self._named(self._recordings_call("read recording " + rec["id"], clientapi.recording, rec,
@@ -3482,6 +3513,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("end is needed: the guide has no program on this channel now")
             end = min(program["end"] + cfg["recorder"]["pad"]["post"], now + RECORD_AHEAD)
         mains = list({row[0]: row for row in reversed(rows)}.values())[::-1]   # the first way of each stream
+        user = self._recorder_user
+        profile = self._recorder_profile(user)
         no_copy = set()
 
         def start(row):
@@ -3490,9 +3523,9 @@ class Handler(BaseHTTPRequestHandler):
                 return None     # asked its source already
             _place, (_provider_id, stream_id), _system, *source = row
             try:
-                return self._recordings_call("start a recording", self.app.recorders.start, self._recorder_user,
+                return self._recordings_call("start a recording", self.app.recorders.start, user,
                                              {"uid": uid, "name": name}, *source, stream_id, end, program,
-                                             lambda take: self._claim(row, take))
+                                             lambda take: self._claim(row, take), profile)
             except recorder.Refused as exc:
                 if str(exc) == recorder.NO_COPY:
                     no_copy.add(row[0])
