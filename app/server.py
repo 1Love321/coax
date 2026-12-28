@@ -38,6 +38,7 @@ from app import auth as authmod
 from app import clientapi
 from app import config as configmod
 from app import drmrelay
+from app import invites as invitesmod
 from app import playing
 from app.providers import fcsources
 from app import renditions
@@ -76,7 +77,9 @@ TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here mus
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
 # static files the owner put into the data folder's tv folder (_serve_page).
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
-              "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/")
+              "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/",
+              "/invite.html", "/invite.js", "/api/invite/look", "/api/invite/code",
+              "/api/invite/accept")
 # "/tv/" is in both: normpath drops the slash, so the folder's own address never begins with its prefix.
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/", "/tv/")
 # What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
@@ -98,7 +101,9 @@ DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= 
 DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/fairplay/(?:warp|live)/(" + renditions.NAME + ")"   # the same t=
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
-               "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve")
+               "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve",
+               "/api/invite/look", "/api/invite/code", "/api/invite/accept")
+INVITE_ENDED = "This invite has ended or was already used."
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 MIME_TYPES = {
@@ -306,6 +311,7 @@ class App:
         self.started = time.time()
         # sign-in accounts (users.json, outside config)
         self.users = authmod.Users(store.data_dir, lambda: store.get()["access"]["home_device_admin"])
+        self.invites = invitesmod.Invites(store.data_dir)
         store.listeners.append(self._lineup_grants)
         self.sessions = authmod.Sessions(store.data_dir)
         self.devices = authmod.Devices(store.data_dir)
@@ -376,6 +382,7 @@ class App:
         """Config listener: a lineup made or gone (a save, a restore) leaves every user's grants, since its id is used
         again and a new lineup must not be theirs."""
         for lineup_id in {lu["id"] for lu in old.get("lineups") or []} ^ {lu["id"] for lu in new.get("lineups") or []}:
+            self.invites.drop_lineup(lineup_id)   # first: an accept in between must not copy it onto a new user
             self.users.drop_lineup(lineup_id)
 
     @property
@@ -789,7 +796,8 @@ PROVIDER_ADDRESSES = ("server", "m3u_url", "xmltv_url")
 # are the addresses coax asks itself and answers from: at its own port it gets in from 127.0.0.1 without a sign-in, and
 # apps send their token to the Base URL.
 ADMIN_SETTINGS = {"channels_dvr": ("url",), "server": ("base_url", "port"),
-                  "jellyfin": ("url", "api_key", "token", "user"), "emby": ("url", "api_key")}
+                  "jellyfin": ("url", "api_key", "token", "user"), "emby": ("url", "api_key"),
+                  "mail": tuple(configmod.default_mail())}
 
 
 def hide_logins(provider):
@@ -1425,6 +1433,9 @@ class Handler(BaseHTTPRequestHandler):
     ROUTES = [
         ("GET", r"/healthz", "h_healthz", "open"),
         ("POST", r"/api/auth/login", "h_auth_login", "open"),
+        ("POST", r"/api/invite/look", "h_invite_look", "open"),
+        ("POST", r"/api/invite/code", "h_invite_code", "open"),
+        ("POST", r"/api/invite/accept", "h_invite_accept", "open"),
         ("POST", r"/api/auth/logout", "h_auth_logout", "open"),
         ("GET", r"/api/auth/me", "h_auth_me", "open"),
         ("GET", r"/api/users", "h_users_list", "admin"),
@@ -1439,15 +1450,22 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/users/([^/]{1,600})/profiles", "h_users_profile_add", "admin"),
         ("PUT", r"/api/users/([^/]{1,600})/profiles/([A-Za-z0-9_]+)", "h_users_profile_update", "admin"),
         ("DELETE", r"/api/users/([^/]{1,600})/profiles/([A-Za-z0-9_]+)", "h_users_profile_delete", "admin"),
+        ("GET", r"/api/invites", "h_invites_list", "admin"),
+        ("POST", r"/api/invites", "h_invites_add", "admin"),
+        ("DELETE", r"/api/invites/([0-9a-f]{12})", "h_invites_revoke", "admin"),
+        ("POST", r"/api/invites/([0-9a-f]{12})/email", "h_invites_email", "admin"),
         ("GET", r"/api/devices", "h_devices_list", "viewer"),
         ("PUT", r"/api/devices/([A-Za-z0-9]+)", "h_devices_rename", "viewer"),
         ("DELETE", r"/api/devices/([A-Za-z0-9]+)", "h_devices_revoke", "viewer"),   # its own; an admin any
+        ("GET", r"/api/welcome", "h_welcome", "viewer"),
         ("GET", r"/client/v1/server", "h_client_server", "open"),
         ("POST", r"/client/v1/login", "h_client_login", "open"),
         ("POST", r"/client/v1/logout", "h_client_logout", "viewer"),
         ("GET", r"/client/v1/me", "h_client_me", "viewer"),
         ("PUT", r"/client/v1/me", "h_client_me_update", "viewer"),
         ("PUT", r"/client/v1/me/password", "h_client_me_password", "viewer"),
+        ("POST", r"/client/v1/me/app-password", "h_client_app_password", "viewer"),
+        ("DELETE", r"/client/v1/me/app-password", "h_client_app_password_revoke", "viewer"),   # its own
         ("GET", r"/client/v1/profiles", "h_client_profiles", "viewer"),
         ("POST", r"/client/v1/profiles/select", "h_client_profiles_select", "viewer"),
         ("POST", r"/client/v1/profiles", "h_client_profile_add", "viewer"),
@@ -1481,6 +1499,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/recordings/([0-9a-f]{32})/fairplay/certificate", "h_client_recordings_certificate", "recorder"),
         ("POST", RECORDING_LICENSE, "h_client_recordings_license", "recorder"),
         ("GET", r"/api/audit", "h_audit", "admin"),
+        ("POST", r"/api/mail/test", "h_mail_test", "admin"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
         ("POST", r"/api/tunnel/test", "h_tunnel_test", "admin"),
@@ -1719,12 +1738,25 @@ class Handler(BaseHTTPRequestHandler):
         if self.via == "local" and not self._home_signs_in():
             self.user, self.role, self.trusted = "local", "admin", True
             return
+        account = self._cookie_account()
+        if account:
+            self._set_account(account)
+            self.role = account["role"]
+
+    def _cookie_account(self):
+        """The account of the browser's session cookie, or None. At home without a sign-in too."""
         user = self.app.sessions.user_for(self._cookie(authmod.COOKIE))
         account = self.app.users.get(user) if user else None
         # A session whose account is gone (deleted while it signed in) or blocked is no session.
-        if account and not account["blocked"] and not account["default"]:
+        return account if account and not account["blocked"] and not account["default"] else None
+
+    def _as_cookie_account(self):
+        """For the welcome page's calls: act for the browser's account, where home would act for the default user.
+        A device keeps to what its token may do."""
+        account = None if self.device else self._cookie_account()
+        if account:
             self._set_account(account)
-            self.role = account["role"]
+            self.role, self.trusted = account["role"], False
 
     # -- what the request's user may list and play (app/access.py). A request without an account, at home, has no filter.
 
@@ -2224,6 +2256,8 @@ class Handler(BaseHTTPRequestHandler):
                    "X-Content-Type-Options": "nosniff"}
         if ext == ".html":   # no other site may show a page of coax in a frame and have it clicked
             headers.update({"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"})
+        if own and relative == "invite.html":   # its address holds the invite's code
+            headers["Referrer-Policy"] = "no-referrer"
         if self.headers.get("If-None-Match") == etag:
             self.send_response(304)
             for key, value in headers.items():
@@ -2248,13 +2282,18 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ plain routes
     # -- sign-in, accounts, audit
-    def _login_body(self):
-        """The body of a password sign-in, counted as a failed one until _login gives it back."""
+    def _counted_body(self):
+        """The body of an open request that tries a secret, counted as a failed sign-in until the caller gives it
+        back."""
         # Counted before the body is read: an unauthenticated client trickling a near-16MB body
         # must hit the limit (and a small body cap) before any thread time is spent on it.
         if not self.app.fails.attempt(self.client_address[0]):   # checked and counted at once, before the slow check
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
-        body = self._body_object(limit=64 * 1024)
+        return self._body_object(limit=64 * 1024)
+
+    def _login_body(self):
+        """The body of a password sign-in, counted as a failed one until _login gives it back."""
+        body = self._counted_body()
         self._need_accounts()
         return body
 
@@ -2283,9 +2322,83 @@ class Handler(BaseHTTPRequestHandler):
     def h_auth_login(self):
         name, token = self._login(self._login_body(),
                                   lambda name: self.app.sessions.create(self.app.users.id_of(name)))
-        cookie = self._session_cookie(token)
-        body = json.dumps({"user": name}).encode("utf-8")
-        self._send_bytes(200, body, "application/json; charset=utf-8", {"Cache-Control": "no-store", "Set-Cookie": cookie})
+        self._send_signed_in({"user": name}, token)
+
+    def _send_signed_in(self, data, token):
+        self._send_bytes(200, json.dumps(data).encode("utf-8"), "application/json; charset=utf-8",
+                         {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
+
+    # -- accepting an invite
+    def _counted_invite(self):
+        """The open invite of the body's code, its counted try given back; else a 404 that stays counted."""
+        code = self._counted_body().get("code")
+        self._need_accounts_file()   # unreadable accounts must not cost the invite its maker
+        row = self.app.invites.look(code)
+        if row is not None and not self._invite_open(row):
+            self.app.invites.revoke(row["id"])
+            row = None
+        if row is None:
+            self._audit("invite_failed")
+            raise not_found(INVITE_ENDED)
+        self.app.fails.refund(self.client_address[0])
+        return row
+
+    def _needs_code(self, row):
+        """Whether or not mail works right now: broken mail refuses the accept, it does not skip the check."""
+        return bool(row["email"] and self.app.store.get()["mail"]["verify_invites"])
+
+    def h_invite_look(self):
+        row = self._counted_invite()
+        verify = self._needs_code(row)
+        hint = row["email"][0] + "***@" + row["email"].rpartition("@")[2] if verify else ""
+        return {"name_hint": row["name_hint"], "verify": verify, "email_hint": hint}
+
+    def h_invite_code(self):
+        row = self._counted_invite()
+        if not self._needs_code(row):
+            raise bad_request("This invite needs no code.")
+        mail = lazy("app.mail")
+        block = dict(self.app.store.get()["mail"])
+        if not mail.ready(block):
+            raise bad_request("Email is not working on this server. Ask the person who invited you.")
+        send = lambda code: mail.send(block, row["email"], "Your coax code",
+                                      "Your code to accept the coax invite is %s. It works for 10 minutes." % code)
+        try:
+            self._users_call(self.app.invites.email_code, row["id"], None, send)
+        except mail.MailError as exc:
+            log.warning("invite code mail: %s", exc)
+            raise bad_request(str(exc))
+        return {}
+
+    def h_invite_accept(self):
+        body = self._counted_body()
+        self._need_accounts_file()
+
+        verify = self.app.store.get()["mail"]["verify_invites"]   # read before the invite's lock is taken
+
+        def use(row):   # under the invite's lock; nothing may raise once the account is made, or the link works twice
+            if not self._invite_open(row):
+                return None
+            if verify and row["email"] and not self.app.invites.check_email_code(row["id"], body.get("email_code")):
+                raise invitesmod.WrongCode
+            name = self.app.users.add(body.get("name"), body.get("password"), row["role"],
+                                      grants=row["grants"], email=row["email"])
+            return name, row["role"]
+        try:
+            made = self.app.invites.take(body.get("code"), use)
+        except invitesmod.WrongCode:
+            self._audit("invite_code_failed")
+            raise ApiError(403, "That code is wrong.")   # stays counted with the failed sign-ins
+        except ValueError as exc:
+            self.app.fails.refund(self.client_address[0])   # the code was good
+            raise bad_request(str(exc))
+        if made is None:
+            self._audit("invite_failed")
+            raise not_found(INVITE_ENDED)
+        self.app.fails.refund(self.client_address[0])
+        self.user, role = made
+        self._audit("invite_accepted", role=role)
+        self._send_signed_in({"next": "/welcome.html"}, self.app.sessions.create(self.app.users.id_of(self.user)))
 
     def h_auth_logout(self):
         token = self._cookie(authmod.COOKIE)
@@ -2358,17 +2471,24 @@ class Handler(BaseHTTPRequestHandler):
         account = self._account_of(urllib.parse.unquote(key))
         uid = account["id"]
         fields = {k: body[k] for k in ("name", "role", "grants", "blocked", "password") if k in body}
-        grants = fields.get("grants")
-        if isinstance(grants, dict) and isinstance(grants.get("lineups"), list):
-            # A lineup since deleted is dropped, not a reason to refuse the save; its id would go to the next one.
-            known = {lu["id"] for lu in self.app.store.get()["lineups"]}
-            fields["grants"] = dict(grants, lineups=[i for i in grants["lineups"] if not isinstance(i, str) or i in known])
+        if "grants" in fields:
+            fields["grants"] = self._known_lineups(fields["grants"])
         self._users_call(lambda: self.app.users.update(uid, **fields))
         # Home devices are the default user's: a new role already holds on their next request, and signing them out
         # would leave every one at home to be set up again. Nothing else here can be done to the default user.
         if ("role" in fields or "password" in fields or fields.get("blocked")) and not account["default"]:
             self._sign_out(uid)
+        if (fields.get("role", "admin") != "admin" or fields.get("blocked")) and not account["default"]:
+            self.app.invites.drop_maker(uid)
         return self.h_users_list()
+
+    def _known_lineups(self, grants):
+        """grants without the lineups this config does not have: a lineup since deleted is dropped, not a reason to
+        refuse the save; its id would go to the next one."""
+        if isinstance(grants, dict) and isinstance(grants.get("lineups"), list):
+            known = {lu["id"] for lu in self.app.store.get()["lineups"]}
+            return dict(grants, lineups=[i for i in grants["lineups"] if not isinstance(i, str) or i in known])
+        return grants
 
     def h_users_profile_add(self, key):
         name = self._profile_fields().get("name")
@@ -2385,8 +2505,11 @@ class Handler(BaseHTTPRequestHandler):
     def h_users_role(self, name):
         name = urllib.parse.unquote(name)
         stored = self._users_call(self.app.users.set_role, name, self._body_object().get("role"))
-        if not self.app.users.get(stored)["default"]:   # as in h_users_update
+        account = self.app.users.get(stored)
+        if not account["default"]:   # as in h_users_update
             self._sign_out(stored)
+            if account["role"] != "admin":
+                self.app.invites.drop_maker(account["id"])
         return self.h_users_list()
 
     def _need_full_account(self):
@@ -2428,7 +2551,81 @@ class Handler(BaseHTTPRequestHandler):
         uid = self.app.users.id_of(name)   # while there still is one
         deleted = self._users_call(self.app.users.delete, name)
         self._sign_out(uid or deleted)
+        self.app.invites.drop_maker(uid or deleted)
         return {"users": self.app.users.list()}
+
+    def h_invites_list(self):
+        return {"invites": self.app.invites.list()}
+
+    def h_invites_add(self):
+        body = self._body_object()
+        self._need_accounts_file()
+        if not self._has_admin():
+            raise bad_request("Make an admin account first.")
+        if self.app.store.get()["mail"]["verify_invites"] and not str(body.get("email") or "").strip():
+            raise bad_request("Add their email address: email verification is on.")
+        base, home_only = self._invite_base()
+        if not base:   # before the invite: its link is shown this once
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+        wanted = body.get("grants")   # _clean_grants drops changes to a user's grants, which widens a new invite
+        if isinstance(wanted, dict) and any(k in wanted for k in ("cut_add", "cut_remove", "add_add", "add_remove")):
+            raise bad_request("An invite takes whole lists.")
+        grants = self._users_call(self.app.users._clean_grants, self._known_lineups(wanted))
+        row, code = self._users_call(self.app.invites.make, self._recorder_user, body.get("name_hint", ""),
+                                     body.get("email", ""), body.get("role", "viewer"), grants)
+        return {"invite": row, "link": base + "/invite.html?code=" + code, "home_only": home_only,
+                "invites": self.app.invites.list()}
+
+    def h_invites_revoke(self, invite_id):
+        if not self.app.invites.revoke(invite_id):
+            raise not_found("There is no such invite.")
+        return self.h_invites_list()
+
+    def h_invites_email(self, invite_id):
+        """Mails the invite's link. A new one: the old code is not stored, and it works until the mail has gone."""
+        self._body_object()   # read whatever the answer
+        row = next((r for r in self.app.invites.list() if r["id"] == invite_id), None)
+        if row is None:
+            raise not_found("There is no such invite.")
+        if not row["email"]:
+            raise bad_request("That invite has no email address.")
+        mail = lazy("app.mail")
+        block = dict(self.app.store.get()["mail"])
+        if not mail.ready(block):
+            raise bad_request("Set up mail in Settings > Access and send a test first.")
+        base = self._invite_base()[0]
+        if not base:
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+
+        def send(invite, code):
+            mail.send(block, invite["email"], "Your coax invite",
+                      "Open this link to make your coax account: %s/invite.html?code=%s" % (base, code))
+        try:
+            self.app.invites.recode(invite_id, send)
+        except mail.MailError as exc:
+            log.warning("invite mail: %s", exc)
+            raise bad_request(str(exc))
+        except ValueError as exc:   # used or revoked while the mail went out
+            raise not_found(str(exc))
+        return self.h_invites_list()
+
+    def _invite_base(self):
+        """(address, home_only) of a new invite link: the tunnel's when it is connected, else the Base URL."""
+        status = self.app.tunnel.status() if self.app.tunnel is not None else {}
+        url = status.get("url") if status.get("state") == "connected" else ""
+        base = url or self.app.store.get()["server"].get("base_url") or ""
+        return base.strip().rstrip("/"), not url
+
+    def _invite_maker_ok(self, row):
+        """Whether whoever made this invite may still invite: the default user, or an admin who is not blocked."""
+        maker = self.app.users.get(row["made_by"])
+        return bool(maker and (maker["default"] or (maker["role"] == "admin" and not maker["blocked"])))
+
+    def _has_admin(self):
+        return any(u["role"] == "admin" and not u["default"] for u in self.app.users.detail())
+
+    def _invite_open(self, row):
+        return self._has_admin() and self._invite_maker_ok(row)
 
     def h_devices_list(self):
         """Every device for an admin, else the caller's. ?user= asks for one user's, with each profile's name."""
@@ -2547,6 +2744,26 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(403, "The current password is wrong.")
         self.app.fails.refund(ip)
         return {}
+
+    def h_client_app_password(self):
+        self._as_cookie_account()
+        self._need_profile()
+        return {"password": self._users_call(self.app.users.new_app_password, self.account["id"])}
+
+    def h_client_app_password_revoke(self):
+        self._as_cookie_account()
+        self._need_profile()
+        self._users_call(self.app.users.revoke_app_password, self.account["id"])
+        return {}
+
+    def h_welcome(self):
+        """What the welcome page shows the browser's account."""
+        self._as_cookie_account()
+        if not self.account:
+            raise ApiError(401, "Sign in first.")
+        tv = os.path.join(self.app.store.data_dir, "tv")
+        return {"name": self.account["name"], "xtream_user": self.account["name"],
+                "web_player": not os.path.islink(tv) and os.path.isfile(os.path.join(tv, "index.html"))}
 
     def _need_device_or_home(self):
         """The profiles are for a device, and at home for a device about to get its token. Not for a browser."""
@@ -3334,8 +3551,14 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_link_approve(self):
         """Link the device that shows user_code to the caller's account and open profile. At home without a sign-in that
         is the default user, whatever the body names (a TV on a named user takes a sign-in as them), and a PIN on its
-        main profile has to be sent."""
+        main profile has to be sent. "own": the welcome page's, for the account of the browser's session at home too."""
         body = self._body_object(limit=4096)
+        if body.get("own") is True and not self.device:
+            account = self._cookie_account()   # read once: a sign-out between two reads would leave the default user
+            if not account:   # never on to the default user in their place
+                raise ApiError(401, "Sign in first.")
+            self._set_account(account)
+            self.role, self.trusted = account["role"], False
         pin, linked_by, profile = None, None, None
         if self.trusted:
             account = self._caller()
@@ -4206,6 +4429,7 @@ class Handler(BaseHTTPRequestHandler):
             for lineup in cfg["lineups"]:
                 rename_groups(lineup, label)
             cfg.pop("dvr_collections", None)   # coax's own record, by group name: no page reads it
+            cfg.pop("mail", None)   # only an admin's
             logins = lazy("app.guide").Logins(self.app.store.get())   # the masked copy has none to look for
             for channel in cfg["channels"]:
                 hide_text_logins(logins, channel, "Channel %s" % channel["id"])
@@ -4319,6 +4543,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.is_admin:
                 self._keep_for_admin(body, merged)
             configmod.unmask(body, merged)
+            self._save_mail(body.pop("mail", None), merged["mail"])
             keep_vod_blocks(body, merged)
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
@@ -4404,6 +4629,52 @@ class Handler(BaseHTTPRequestHandler):
         if (self.app.store.get().get("gracenote") or {}).get("guide") != gracenote_guide:
             lazy("app.sports.channels").plan(self.app.store.get(), time.time(), self.app.health)    # never raises
         return self._config_view()
+
+    @staticmethod
+    def _save_mail(new, block):
+        """A settings save's mail block into the stored one (in place). Changed settings need a new test."""
+        if not isinstance(new, dict):
+            return
+        mail = lazy("app.mail")
+        before, was_on = mail.digest(block), block["verify_invites"]
+        moved = configmod.mail_moved(new, block)
+        block.update((k, v) for k, v in new.items() if k in configmod.default_mail() and k != "tested")
+        if moved and "password" not in new:   # never send a saved password to a server it was not typed for
+            block["password"] = ""
+        if "sender" in new:
+            try:
+                block["sender"] = authmod.Users._check_email(block["sender"])
+            except ValueError as exc:
+                raise bad_request("From address: %s" % exc)
+        changed = mail.digest(block) != before
+        if changed:
+            block["tested"] = ""
+        if block["verify_invites"] is True and not was_on and not mail.ready(block):
+            raise bad_request("Send a test first.")
+
+    def h_mail_test(self):
+        mail = lazy("app.mail")
+        to = self._users_call(authmod.Users._check_email, self._body_object(limit=64 * 1024).get("to"))
+        if not to:
+            raise bad_request("Enter where to send the test.")
+        block = dict(self.app.store.get()["mail"])   # what is sent with is what counts as tested
+        if not block["host"] or not block["sender"]:
+            raise bad_request("Save a mail server and a From address first.")
+        sent = mail.digest(block)
+
+        def record(tested):   # not onto settings saved while the mail was going out: they have their own test
+            def mutate(cfg):
+                if mail.digest(cfg["mail"]) == sent:
+                    cfg["mail"].update(tested=tested)
+            self.app.store.update(mutate)
+        try:
+            mail.send(block, to, "coax test", "This is a test message from coax.")
+        except mail.MailError as exc:
+            record("")
+            log.warning("mail test: %s", exc)
+            raise bad_request(str(exc))
+        record(sent)
+        return {"ok": True}
 
     @staticmethod
     def _settle_sources(cfg, sources):
@@ -7864,6 +8135,7 @@ class Handler(BaseHTTPRequestHandler):
         # Grants first: if either write fails the lineup is still listed and the delete can be tried again, at worst
         # with fewer people seeing it. The other order could leave grants a new lineup of the same name would inherit.
         self._users_call(self.app.users.drop_lineup, lineup_id)
+        self.app.invites.drop_lineup(lineup_id)
         self.app.store.update(mutate)
         for dest in opted:
             syncer = getattr(self.app, dest + "_live", None)
@@ -8269,6 +8541,10 @@ class Handler(BaseHTTPRequestHandler):
                 for lineup_id in {i for u in self.app.users.detail() if u["grants"]["lineups"] != "all"
                                   for i in u["grants"]["lineups"]} - known:
                     self.app.users.drop_lineup(lineup_id)
+                    self.app.invites.drop_lineup(lineup_id)
+                for row in self.app.invites.list():   # a maker the backup removed, blocked or demoted
+                    if not self._invite_maker_ok(row):
+                        self.app.invites.drop_maker(row["made_by"])
                 # Not only the users of a moment ago: a removed users.json leaves its devices and sessions behind.
                 with self.app.sessions.lock:
                     held = {v.get("user") for v in self.app.sessions.items.values()}

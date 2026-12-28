@@ -758,6 +758,32 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a restore signs out the default user's browser sessions and the devices on its other profiles;
   - the owner pass runs at every start, and a damaged `recording.json` logs an error each time;
   - a tick taken back cancels even when another admin saved the same change meanwhile.
+- Invite links, the welcome page and the mail server, Dec 27: tested offline only: the suite's invite, welcome, mail,
+  Users page and role modules, and the new screens rendered in headless Chromium at phone and desktop width against a
+  server with scratch data, with one invite accepted in a second browser context at each size. No mail was sent from
+  the rendered server. Not run:
+  - a real mail server;
+  - a real phone;
+  - the installed Apple app, Android app or Kodi add-on typing a code from the welcome page;
+  - an invite accepted through a real Cloudflare Tunnel;
+  - the dark theme;
+  - a discarded phone tab restoring the invite;
+  - the Mail card's warning that mail has not passed a test, the Share button, and a long name beside both row buttons (never
+    rendered);
+  - pyflakes.
+  Known limits:
+  - the Android and Kodi sections are hidden until `app/web/applinks.js` has an address for them;
+  - a holder of a valid link can test which account names exist: a taken name is refused, not counted as a failed
+    try, and keeps the invite;
+  - invites are not in backups;
+  - mailed six-digit codes are in memory, so a restart clears them and their limits;
+  - a link holds the address of when it was made, so a free tunnel's restart breaks links already sent;
+  - after a mail setting change, or with a failing test, no new codes are sent while *Verify email on invites* is on,
+    so invites with an address cannot be accepted until a test passes (a code sent earlier works until it runs out);
+  - the welcome page makes an app password but cannot revoke one, and nothing in the web UI links back to it;
+  - at home with sign-in off, a browser that lost its session cannot get back to the welcome page: the sign-in page
+    sends it on to the web UI;
+  - a mail password shorter than 6 characters is not redacted from the log, as with provider logins.
 - Antenna routing, signal and game order (Dec 26, 2026). Run on production Dec 27, one channel, from the server
   itself: 50 s through Channels DVR from coax's own playlist with a coax restart partway, no gap; and through coax,
   MPEG-2 to 1080p60 H.264, 42 s on the CPU (about three cores) with no gap, and 32 s on VAAPI (the log showed no

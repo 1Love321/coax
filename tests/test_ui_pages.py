@@ -1222,6 +1222,99 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         for old in ('data-tab="vod"', 'data-tab="dvr"'):
             self.assertNotIn(old, source("settings.js"))
 
+    def mail_form(self, mail, to=""):
+        fn = re.search(r"^function mailForm\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
+        return run(ui_esc() + fn + "console.log(JSON.stringify(mailForm(%s, %s)))" % (json.dumps(mail), json.dumps(to)))
+
+    def test_the_mail_server_card(self):
+        tab, card = self.card_with('id="mlBody"')
+        self.assertEqual(tab, "access")
+        self.assertIn("<h2>Mail server</h2>", card)
+        empty = self.mail_form({"host": "", "port": 587, "user": "", "password": "", "sender": "", "tested": "",
+                                "verify_invites": False})
+        self.assertRegex(empty, r'id="mlVerify"[^>]*disabled')
+        self.assertIn("Send a test first.", empty)
+        html = self.mail_form({"host": "smtp.example.com", "port": 465, "user": "u", "password": "********",
+                               "sender": "a@example.com", "tested": "********", "verify_invites": False},
+                              "<me>@example.com")
+        self.assertNotIn("********", html)   # the key field is never filled
+        self.assertIn('placeholder="Saved"', html)
+        self.assertNotRegex(html, r'id="mlVerify"[^>]*disabled')
+        self.assertNotIn("Send a test first.", html)
+        self.assertIn('value="&lt;me&gt;@example.com"', html)
+        on = self.mail_form({"tested": "", "verify_invites": True})   # a later test failed: it can still go off
+        self.assertNotRegex(on, r'id="mlVerify"[^>]*disabled')
+        failed = ("Email verification is on, but the mail server has not passed a test. Invites with an email address cannot be "
+                  "accepted until a test passes.")
+        self.assertIn(failed, on)
+        self.assertNotIn(failed, html + empty)
+        self.assertNotIn(failed, self.mail_form({"tested": "********", "verify_invites": True}))
+
+    def test_the_mail_block_sends_only_what_it_should(self):
+        fn = re.search(r"^function mailBody\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
+        body = lambda form, saved: run(fn + "console.log(JSON.stringify(mailBody(%s, %s)))" % (json.dumps(form), json.dumps(saved)))
+        form = {"host": " smtp.example.com ", "port": "465", "user": " u ", "password": "", "sender": " a@b.co ", "verify": False}
+        base = {"host": "smtp.example.com", "port": 465, "user": "u", "sender": "a@b.co"}
+        self.assertEqual(body(form, {"verify_invites": False}), base)   # a blank key keeps the saved one
+        self.assertEqual(body(dict(form, password="pw", verify=True), {"verify_invites": False}),
+                         dict(base, password="pw", verify_invites=True))
+        self.assertEqual(body(dict(form, user=""), {}), dict(base, user="", password=""))
+        # after an edit the switch is still on: a save does not mention it
+        self.assertEqual(body(dict(form, password="pw", verify=True), {"verify_invites": True}), dict(base, password="pw"))
+
+    def test_the_mail_card_is_locked_while_a_request_runs(self):
+        fn = re.search(r"^async function loadMail\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
+        script = r"""const control = (name, disabled = false) => ({ name, disabled, value: "", dataset: {} });
+const names = ["#mlHost", "#mlPort", "#mlUser", "#mlPass", "#mlFrom", "#mlVerify", "#mlTo", "save", "test", "#mlResult"];
+let parts, draws = 0;
+const el = { set innerHTML(v) { draws++; parts = Object.fromEntries(names.map((n) => [n, control(n, n === "#mlVerify")])); } };
+const controls = () => names.slice(0, -1).map((n) => parts[n]);
+const off = () => controls().filter((c) => c.disabled).map((c) => c.name);
+const $ = (sel) => (sel === "#mlBody" ? el : parts[sel]), $$ = () => controls(), root = {};
+const busy = async (b, call) => { b.disabled = true; try { return await call(); } finally { b.disabled = false; } };
+const mailForm = () => "", mailBody = (f) => f, invalidate = () => {}, toast = () => {}, toastError = () => {};
+const cfg = { mail: {} }, seen = [];
+let fail = false;
+const api = { account: async () => ({}), getConfig: async () => ({ mail: {} }), testMail: async () => { seen.push(off()); },
+  putConfig: async () => { seen.push(off()); if (fail) throw new Error("no"); return { mail: {} }; } };
+const click = (b, key) => { b.dataset[key] = ""; return el.onclick({ target: { closest: () => b } }); };
+""" + fn + r"""
+(async () => {
+  await loadMail();
+  await click(parts.save, "mlsave");
+  await click(parts.test, "mltest");
+  fail = true; const before = draws; parts["#mlHost"].value = "typed";
+  await click(parts.save, "mlsave");
+  console.log(JSON.stringify([seen, off(), draws - before, parts["#mlHost"].value]));
+})();"""
+        seen, after, redraws, kept = run(script)
+        every = ["#mlHost", "#mlPort", "#mlUser", "#mlPass", "#mlFrom", "#mlVerify", "#mlTo", "save", "test"]
+        self.assertEqual(seen, [every] * 4)   # save; the test's save and send; the failed save
+        self.assertEqual((after, redraws, kept), (["#mlVerify"], 0, "typed"))   # the locked switch stays locked
+
+    def test_a_mail_save_leaves_a_switch_someone_else_turned_on(self):
+        src = source("settings.js")
+        fns = "".join(re.search(r"^(?:async )?function %s\(.*?^}\n" % n, src, re.S | re.M).group(0) for n in ("mailBody", "loadMail"))
+        script = r"""const parts = { "#mlVerify": { checked: false } };
+const el = { set innerHTML(v) {} }, root = {};
+const $ = (sel) => (sel === "#mlBody" ? el : parts[sel] || (parts[sel] = { value: "", dataset: {} })), $$ = () => [];
+const busy = (b, call) => call(), mailForm = () => "", invalidate = () => {}, toast = () => {}, toastError = () => {};
+const cfg = { mail: { verify_invites: false } }, sent = [];
+const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: cfg.mail }; } };
+""" + fns + r"""
+(async () => {
+  await loadMail();
+  cfg.mail = { verify_invites: true };   // another admin turned it on; a Settings save refreshed cfg, not the card
+  const b = { dataset: { mlsave: "" } };
+  await el.onclick({ target: { closest: () => b } });
+  parts["#mlVerify"].checked = true;   // drawn on now: switching it off is this admin's own change
+  await el.onclick({ target: { closest: () => b } });
+  parts["#mlVerify"].checked = false;
+  await el.onclick({ target: { closest: () => b } });
+  console.log(JSON.stringify(sent.map((m) => m.verify_invites)));
+})();"""
+        self.assertEqual(run(script), [None, None, False])
+
     def settings_cards(self):
         """Each card of the Settings form as written in the page: (its section, its source text)."""
         js = source("settings.js")
@@ -2063,6 +2156,8 @@ console.log(JSON.stringify([dirty, draft]));""" % handler)
             (dict(event="link_started", user="-", name="Den TV", kind="tv"), ["Link started", "Den TV"]),
             (dict(event="link_approved", name="Den TV", kind="tv", role="viewer", account="Sam"), ["Link approved", "Den TV · for Sam · viewer"]),
             (dict(event="link_failed"), ["badge-warn", "Wrong link code"]),
+            (dict(event="invite_failed"), ["badge-warn", "Wrong or ended invite link"]),
+            (dict(event="invite_code_failed"), ["badge-warn", "Wrong email code"]),
             (dict(event="login_failed", name="Kid", pin=True), ["badge-warn", "as Kid (wrong PIN)"]),
         ]
         rows = run(ui_esc() + fn + "console.log(JSON.stringify(%s.map(auditRow)))" % json.dumps([dict(base, **c) for c, _ in cases]))

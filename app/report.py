@@ -75,6 +75,7 @@ def _words(cfg):
             found.add(urllib.parse.urlsplit(url if "//" in url else "//" + url).hostname or "")
         for line in lines:
             found.update(str(line.get(k) or "") for k in ("name", "username", "password"))
+    found.update(str((cfg.get("mail") or {}).get(k) or "") for k in ("host", "user", "password"))
     for source in cfg.get("xmltv_sources") or []:
         labels.add(str(source.get("name") or ""))
         found.add(urllib.parse.urlsplit(str(source.get("url") or "")).hostname or "")

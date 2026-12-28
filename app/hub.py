@@ -163,6 +163,9 @@ def _learn_secrets(cfg):
             for value in (v for pair in _url_logins(str(provider.get(key) or "")) for v in pair):
                 if len(value) >= 6:
                     found.update((value, urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value)))
+    value = str((cfg.get("mail") or {}).get("password") or "")
+    if len(value) >= 6:
+        found.add(value)
     value = str(cfg.get("thesportsdb_key") or "")
     if len(value) >= 6:   # as for logins; a shorter key is still masked in its URL (the pattern above)
         found.add(value)

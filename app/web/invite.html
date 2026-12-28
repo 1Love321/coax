@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#070A16">
+  <title>Your invite · coax</title>
+  <link rel="icon" type="image/svg+xml" href="brand/coax-favicon.svg">
+  <link rel="stylesheet" href="app.css">
+  <script>
+    try {
+      var t = localStorage.getItem("coax.theme");
+      if (!t) t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  </script>
+</head>
+<body class="login-page">
+  <main class="login-wrap">
+    <div class="card card-pad login-card">
+      <div class="login-brand">
+        <img class="wm-dark" src="brand/coax-wordmark-dark.svg" alt="coax" width="128" height="34">
+        <img class="wm-light" src="brand/coax-wordmark-light.svg" alt="coax" width="128" height="34">
+      </div>
+      <p class="login-error" id="inviteError" role="alert" hidden></p>
+      <form class="login-card" id="inviteForm" novalidate hidden>
+        <p class="faint small">You're invited. Pick a name and a password to sign in with.</p>
+        <div class="field">
+          <label for="inviteName">User name</label>
+          <input class="input" id="inviteName" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field">
+          <label for="invitePass">Password (at least 8 characters)</label>
+          <input class="input" id="invitePass" name="password" type="password" autocomplete="new-password" required>
+        </div>
+        <div class="stack" style="gap:10px" id="inviteVerify" hidden>
+          <button class="btn" id="inviteSend" type="button" style="white-space: normal; overflow-wrap: anywhere; height: auto; min-height: 36px; padding-block: 8px">Send code</button>
+          <p class="faint small" id="inviteSent" role="status" hidden>Code sent. It works for 10 minutes.</p>
+          <div class="field">
+            <label for="inviteCode">Code from the email</label>
+            <input class="input" id="inviteCode" inputmode="numeric" autocomplete="one-time-code">
+          </div>
+        </div>
+        <button class="btn btn-primary" id="inviteBtn" type="submit">Accept</button>
+      </form>
+    </div>
+  </main>
+  <script type="module" src="invite.js"></script>
+</body>
+</html>
