@@ -1987,13 +1987,14 @@ export function homeHttpsStatus(d, reach = "") {   // reach: what this browser f
   if (d.state === "starting") lines.push("coax adds the DNS record and gets the certificate. This takes about a minute.");
   if (d.error) lines.push((d.state === "on" ? "The address works, but the last check failed. coax tries again by itself. " : "") + d.error);
   if (d.state === "on") lines.push(`${d.address ? `Points at ${d.address}. ` : ""}Certificate until ${new Date(d.until * 1000).toLocaleDateString()}, renewed by itself.`);
+  if (d.note) lines.push(d.note);
   if (reach === "yes") lines.push("This browser can open it.");
   if (reach === "no") lines.push(`This browser cannot open it. Check two things. Port ${d.port} has to be published in your compose file. And many routers block public names that lead to home addresses ("DNS rebind protection"): allow ${d.hostname} there, or use another DNS server on this device.`);
   return `<div class="tn-status"><span class="badge ${cls}"><span class="dot"></span>${esc(label)}</span>${url}</div>${lines.map((l) => `<p class="faint small">${esc(l)}</p>`).join("")}`;
 }
 
 export function homeHttpsForm(d) {
-  if (!d.token && !d.hostname) return `<p class="faint small">Needs your own domain at Cloudflare: under Tunnel, pick <strong>Your Cloudflare account</strong> and connect it first.</p>${d.state === "off" && !d.error ? "" : `<div id="hsStatus">${homeHttpsStatus(d)}</div>`}`;
+  if (!d.token && !d.hostname) return `<p class="faint small">Needs your own domain at Cloudflare: under Tunnel, pick <strong>Your Cloudflare account</strong> and connect it first.</p>${d.state === "off" && !d.error && !d.note ? "" : `<div id="hsStatus">${homeHttpsStatus(d)}</div>`}`;
   return `<div class="field"><label for="hsHost">Name</label><input class="input" id="hsHost" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${esc(d.suggested || "coax-home.example.com")}" value="${esc(d.hostname || d.suggested)}"><span class="hint">A name of its own on your domain, not the tunnel's.</span></div>
     <p class="faint small"><strong>What becomes public:</strong> anyone can look up this name and will see coax's address on your home network, and the name is listed in public certificate logs. Nobody can reach coax from outside with either. Turning it on accepts the <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener">terms of Let's Encrypt</a>, who make the certificate.</p>
     <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-primary btn-sm" data-hson>${!d.hostname ? "Turn on" : d.error ? "Try again" : "Save"}</button>${d.hostname ? `<button type="button" class="btn btn-sm" data-hsoff>Turn off</button>` : ""}</div>
@@ -2005,7 +2006,10 @@ async function loadHomeHttps() {
   if (!el) return;
   try {
     const d = await api.homeHttps();
+    const old = $("#hsHost", el), typed = old && old.value !== old.defaultValue ? old.value : null, focused = old && old === document.activeElement;
     el.innerHTML = homeHttpsForm(d);
+    if (typed != null && $("#hsHost", el)) $("#hsHost", el).value = typed;   // it can come while a name is being typed
+    if (focused) $("#hsHost", el)?.focus();
     watchHomeHttps(d);
   } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
 }
@@ -2021,10 +2025,10 @@ async function watchHomeHttps(d) {   // while it gets ready; once it is on, this
       } catch { watchHomeHttps(d); }
     }, 2000);
   } else if (d.state === "on" && location.protocol === "http:") {   // from the tunnel's address a browser would ask for permission
+    const el = $("#hsStatus", root);
     let reach = "yes";
     try { await fetch(d.url + "/healthz", { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(8000) }); } catch { reach = "no"; }
-    const el = $("#hsStatus", root);
-    if (el && root.isConnected) el.innerHTML = homeHttpsStatus(d, reach);
+    if (el?.isConnected) el.innerHTML = homeHttpsStatus(d, reach);   // gone when the card was drawn anew meanwhile
   }
 }
 

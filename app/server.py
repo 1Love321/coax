@@ -3779,7 +3779,7 @@ class Handler(BaseHTTPRequestHandler):
         first, _, rest = outside.partition(".")
         state = self.app.home_https.status() if self.app.home_https is not None else {
             "state": "error" if home else "off", "url": "", "address": "", "until": 0,
-            "error": "The secure address is not running (see Logs)" if home else ""}
+            "note": "", "error": "The secure address is not running (see Logs)" if home else ""}
         return dict(state, hostname=home, suggested="%s-home.%s" % (first, rest) if "." in rest else "",
                     port=HTTPS_PORT, token=bool(cfg["tunnel"]["api_token"]))
 
@@ -3790,7 +3790,8 @@ class Handler(BaseHTTPRequestHandler):
         if hostname and not cfg["tunnel"]["api_token"]:
             raise bad_request("Connect your Cloudflare account under Tunnel first: coax uses its API token for this")
         if hostname and hostname == cfg["tunnel"]["hostname"]:
-            raise bad_request("%s is the tunnel's name. Pick another one, like %s" % (hostname, "coax-home." + hostname.partition(".")[2]))
+            raise bad_request("%s is the tunnel's name. Pick another one, like %s" % (
+                hostname, "coax-home." + (hostname.partition(".")[2] if hostname.count(".") > 1 else hostname)))
 
         def mutate(cfg):
             cfg["home_https"]["hostname"] = hostname
@@ -4387,9 +4388,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(503, "the Cloudflare Tunnel has no address yet; try again once it is connected")
         elif self.server.tls:
             name = self.app.store.get()["home_https"]["hostname"]
+            if not name:   # switched off a moment ago
+                raise ApiError(409, "The secure address at home is switched off")
             host, _, port = (self.headers.get("Host") or "").strip().lower().partition(":")
             # The port that was asked, where Docker publishes another one. The name is never the caller's.
-            base = "https://%s:%s" % (name, port if host == name and port.isdigit() else HTTPS_PORT) if name else ""
+            base = "https://%s:%s" % (name, port if host == name and port.isdigit() else HTTPS_PORT)
         else:
             base = self.app.store.get()["server"].get("base_url") or ""
         if not base.strip():
@@ -9343,7 +9346,9 @@ class CoaxHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, address, app, tunnel=False, tls=None):
         self.app = app
-        self.tls = tls         # the SSL context of the secure port at home. Who asks there is judged as on the plain one
+        self.tls = None        # the SSL context of the secure port at home. Who asks there is judged as on the plain one
+        if tls is not None:
+            self.use_tls(tls)
         self.tunnel = tunnel   # the cloudflared port: every request is remote
         super().__init__(address, Handler)
 
@@ -9355,6 +9360,21 @@ class CoaxHTTPServer(ThreadingHTTPServer):
         host, port = self.server_address[:2]
         self.server_name = str(host)
         self.server_port = port
+
+    def use_tls(self, context):
+        """Also with a new certificate, for the connections that come after. A context of its own each time: changing the
+        one in use leaves a moment with the new certificate and the old key."""
+        context.sslsocket_class = TLSConnection
+        self.tls = context
+
+    def shutdown_request(self, request):
+        if self.tls is not None:   # say goodbye in TLS too: without it an answer of no stated length looks cut off
+            try:
+                request.settimeout(0)
+                request.unwrap()
+            except (OSError, ValueError):   # not waiting for the other side's, or the connection is gone
+                pass
+        super().shutdown_request(request)
 
     def get_request(self):
         sock, address = super().get_request()
@@ -9380,6 +9400,4 @@ class CoaxHTTPServer(ThreadingHTTPServer):
 
 
 def make_server(app, host="", port=7780, tunnel=False, tls=None):
-    if tls is not None:
-        tls.sslsocket_class = TLSConnection
     return CoaxHTTPServer((host, port), app, tunnel, tls)

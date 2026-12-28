@@ -74,9 +74,12 @@ class HomeHTTPS:
         self.store, self.make_server, self.port = store, make_server, port
         self.directory, self.verify = directory, verify
         self.dir = os.path.join(store.data_dir, "https")
-        self._server = self._context = self._thread = None
+        self._server = self._thread = None
+        self._serving = ""                # the name the open port has a certificate for
+        self._lock = threading.Lock()     # around opening and closing the port. Never read the store while holding it
+        self._tries = None                # (failures in a row, time of the next try), once read
         self._wake, self._stop, self._again = threading.Event(), threading.Event(), threading.Event()
-        self._status = {"error": "", "address": "", "until": 0}
+        self._status = {"error": "", "note": "", "address": "", "until": 0}
 
     # -- control
     def start(self):
@@ -92,6 +95,8 @@ class HomeHTTPS:
 
     def on_config(self, old_cfg, new_cfg):
         if _wanted(old_cfg) != _wanted(new_cfg):
+            if self._serving and _wanted(new_cfg)[0] != self._serving:
+                self._close()   # now: the thread may be busy with Let's Encrypt for minutes
             self.again()
 
     def again(self):
@@ -102,7 +107,10 @@ class HomeHTTPS:
     def status(self):
         conf = self.store.get()["home_https"]
         host, error = conf["hostname"], self._status["error"]
-        state = ("stopping" if conf["record_id"] and not error else "off") if not host else "on" if self._server else "error" if error else "starting"
+        if host:
+            state = "on" if self._serving == host else "error" if error else "starting"
+        else:
+            state = "stopping" if conf["record_id"] and not error else "off"
         return dict(self._status, state=state, url="https://%s:%d" % (host, self.port) if host else "")
 
     # -- the thread
@@ -112,7 +120,7 @@ class HomeHTTPS:
             if self._again.is_set():
                 self._again.clear()
                 self._save_retry(0, 0)
-                self._status["error"] = ""
+                self._status.update(error="", note="")
             wait = CHECK
             try:
                 self._serve_saved()       # first, and whatever the retry time: a restart needs nobody else
@@ -137,9 +145,10 @@ class HomeHTTPS:
         conf, token = cfg["home_https"], cfg["tunnel"].get("api_token")
         host = conf["hostname"]
         if conf["record_id"] and conf["record_name"] != host:   # switched off, or another name
-            if not token:
-                raise Problem("The DNS record %s is still there: coax has no Cloudflare API token to remove it" % conf["record_name"])
-            cloudflare.forget_home(token, conf)
+            if not token or not cloudflare.forget_home(token, conf):
+                self._status["note"] = ("coax may not remove the DNS record of %s any more (another API token, or none). "
+                                        "Delete it in Cloudflare yourself." % conf["record_name"])
+                log.warning("home https: %s", self._status["note"])
             self._save_record({"zone_id": "", "record_id": "", "record_address": ""}, "")
             conf = self.store.get()["home_https"]
         if not host:
@@ -180,6 +189,11 @@ class HomeHTTPS:
 
     def _retry(self):
         """(failures in a row, time of the next try): kept over restarts, so those never add up to a ban."""
+        if self._tries is None:
+            self._tries = self._read_retry()
+        return self._tries
+
+    def _read_retry(self):
         try:
             with open(os.path.join(self.dir, "retry.json"), encoding="utf-8") as handle:
                 saved = json.load(handle)
@@ -191,11 +205,15 @@ class HomeHTTPS:
             return 0, 0
 
     def _save_retry(self, failures, at, error=""):
+        self._tries = failures, at
         path = os.path.join(self.dir, "retry.json")
-        if failures:
-            configmod.atomic_write(path, json.dumps({"failures": failures, "at": at, "error": error}).encode())
-        elif os.path.exists(path):
-            os.remove(path)
+        try:
+            if failures:
+                configmod.atomic_write(path, json.dumps({"failures": failures, "at": at, "error": error}).encode())
+            elif os.path.exists(path):
+                os.remove(path)
+        except OSError as exc:   # a full disk must not end the thread
+            log.warning("home https: cannot write %s (%s)", path, exc)
 
     # -- the port
     def _serve_saved(self):
@@ -205,22 +223,24 @@ class HomeHTTPS:
         self._status["until"] = int(times[1]) if times else 0
         if not times or times[1] <= time.time():
             return self._close()
-        if self._server is None:
-            context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-            context.load_cert_chain(self._file(host))
-            try:
-                self._server = self.make_server(context)
-            except OSError as exc:
-                raise Problem("coax cannot open port %d (%s)" % (self.port, exc.strerror or exc)) from None
-            self._context = context
-            threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True,
-                             name="https-port").start()
-            log.info("home https: listening on port %d", self.port)
-        else:
-            self._context.load_cert_chain(self._file(host))   # for new connections; the open ones go on
+        context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        context.load_cert_chain(self._file(host))
+        with self._lock:
+            if self._server is not None:
+                self._server.use_tls(context)   # for new connections; the open ones go on
+            else:
+                try:
+                    self._server = self.make_server(context)
+                except OSError as exc:
+                    raise Problem("coax cannot open port %d (%s)" % (self.port, exc.strerror or exc)) from None
+                threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True,
+                                 name="https-port").start()
+                log.info("home https: listening on port %d", self.port)
+            self._serving = host
 
     def _close(self):
-        server, self._server = self._server, None
-        if server is not None:
-            server.shutdown()        # takes no new ones; streams that play go on
-            server.server_close()
+        with self._lock:
+            server, self._server, self._serving = self._server, None, ""
+            if server is not None:
+                server.shutdown()        # takes no new ones; streams that play go on
+                server.server_close()

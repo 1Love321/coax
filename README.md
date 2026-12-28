@@ -185,7 +185,7 @@ services:
       - ${GPU_DEVICE:-/dev/null} # GPU transcoding on Intel or AMD only. Set GPU_DEVICE=/dev/dri. The default /dev/null always exists and does nothing
     ports:
       - ${HOST_PORT:-7780}:7780 # Port for the web UI and the streams. Base URL in coax Settings must use this port
-      - 7782:7782 # The same over https, for Settings > Access > Secure address at home. Nothing listens there while that is off. coax gives out addresses with this port, so leave as is
+      - 7782:7782 # The same over https, for Settings > Access > Secure address at home. Nothing listens there while that is off. coax gives out addresses with this port, so it cannot be another one: if something else here uses 7782, remove this line
       - 65001:65001/udp # HDHomeRun discovery for an app given coax's address. For apps that find coax by themselves, add docker-compose.discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
@@ -479,7 +479,7 @@ services:
       - /dev/net/tun:/dev/net/tun
     ports:
       - ${HOST_PORT:-7780}:7780 # coax shares Gluetun's network, so coax's port is published here. Base URL in coax Settings must use this port
-      - 7782:7782 # The same over https, published here for the same reason, for Settings > Access > Secure address at home. Nothing listens there while that is off. coax gives out addresses with this port, so leave as is
+      - 7782:7782 # The same over https, published here for the same reason, for Settings > Access > Secure address at home. Nothing listens there while that is off. coax gives out addresses with this port, so it cannot be another one: if something else here uses 7782, remove this line
       - 65001:65001/udp # HDHomeRun discovery, published here for the same reason, for an app given coax's address. For apps that find coax by themselves, add docker-compose.vpn-discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
       # ── Your LAN ────────────────────────────────────────────────────────────
@@ -3259,6 +3259,8 @@ home*.
 - *The API token needs Zone > DNS > Edit*: give the token that permission in the Cloudflare dashboard.
 - *The name already has a record*: coax never changes a DNS record it did not make. Pick another name, or delete the
   record in Cloudflare yourself.
+- *coax may not remove the DNS record*: the API token was replaced or taken out before the old name was switched off.
+  Delete that record in Cloudflare yourself.
 - *Cloudflare or Let's Encrypt cannot be reached*: coax tries again by itself, first after an hour, then less often. A
   certificate you already have keeps working meanwhile. *Try again* on the card tries at once.
 - *This browser cannot open it*: either port 7782 is not published, or your router blocks public names that lead to home

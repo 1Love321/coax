@@ -76,7 +76,12 @@ class TLSPortTests(ApiTestCase):
         chain, key = certificate()
         with open(self.pem, "wb") as handle:
             handle.write(chain + key)
-        self.context.load_cert_chain(self.pem)
+        if hasattr(self, "tls"):
+            context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            context.load_cert_chain(self.pem)
+            self.tls.use_tls(context)
+        else:
+            self.context.load_cert_chain(self.pem)
         return chain
 
     def ask(self, port, path, method="GET", body=None, **headers):
@@ -122,6 +127,9 @@ class TLSPortTests(ApiTestCase):
         for asked, want in ((HOME + ":9443", ":9443"), (HOME, ":7782"), ("evil.example.net:1", ":7782"), (HOME + ":x", ":7782")):
             handler.headers = {"Host": asked}
             self.assertEqual(handler._xc_base(), "https://" + HOME + want)
+        self.store.update(lambda c: c["home_https"].update(hostname=""))
+        with self.assertRaisesRegex(servermod.ApiError, "switched off"):
+            handler._xc_base()
         handler.server, handler.headers = self.httpd, {"Host": HOME}
         self.assertEqual(handler._xc_base(), "http://%s:7780" % LAN)
 
@@ -253,7 +261,7 @@ class TLSPortTests(ApiTestCase):
             go.set()
             while chunk := conn.recv(4096):
                 got += chunk
-            conn.close()
+            conn.unwrap()   # raises unless the server said goodbye: a strict client takes the answer for cut off
         self.assertTrue(got.endswith(b"before-after"), got[-40:])
 
     def test_a_connection_that_says_nothing_holds_up_nobody(self):
@@ -287,7 +295,10 @@ class TLSPortTests(ApiTestCase):
 
 class FakeServer:
     """Stands for the TLS port."""
-    made, closed = 0, 0
+    made, closed, renewed = 0, 0, 0
+
+    def use_tls(self, _context):
+        self.renewed += 1
 
     def __call__(self, context):
         self.made += 1
@@ -404,10 +415,67 @@ class HomeHTTPSTests(ApiTestCase):
 
     def test_a_token_that_may_not_edit_dns_says_so(self):
         self.cf.dns_forbidden = True
-        with self.assertRaisesRegex(cloudflare.CloudflareError, "Authentication error"):
+        with self.assertRaisesRegex(cloudflare.CloudflareError, "Authentication error.*Zone > DNS > Edit"):
             self.home._pass()
         with self.assertRaisesRegex(cloudflare.CloudflareError, "Zone > DNS > Edit"):
-            cloudflare._edit(TOKEN, "POST", "/zones/zone1/dns_records", {}, "Adding")
+            cloudflare._dns(TOKEN, "POST", "/zones/zone1/dns_records", {}, "Adding")
+
+    def test_a_check_record_left_behind_is_taken_over(self):
+        # The try before was cut off with the record still there; Let's Encrypt asks for the same value again.
+        self.cf.records.append({"id": "left", "type": "TXT", "name": "_acme-challenge." + HOME, "content": '"proof"'})
+        self.home._pass()
+        self.assertEqual((self.home.status()["state"], self.records("TXT")), ("on", []))
+
+    def test_its_own_record_is_known_without_the_id(self):
+        self.home._pass()
+        self.set(record_id="", record_address="", record_name="")   # the answer or the save got lost
+        self.home._pass()
+        self.set(hostname="")
+        self.home._pass()
+        self.assertEqual(self.records(), [])
+
+    def test_switching_off_a_record_that_is_gone_or_changed(self):
+        for change in (lambda r: self.cf.records.remove(r), lambda r: r.update(proxied=True), lambda r: r.update(type="AAAA"),
+                       lambda r: r.update(name="other.example.com")):
+            self.cf.records.clear()
+            self.set(hostname=HOME)
+            self.home._pass()
+            change(self.records()[0])
+            left = [dict(r) for r in self.cf.records]
+            self.set(hostname="")
+            self.home._pass()
+            self.assertEqual((self.cf.records, self.store.get()["home_https"]["record_id"]), (left, ""))
+
+    def test_an_old_record_the_token_may_not_remove_does_not_block_the_new_name(self):
+        real = cloudflare._call
+        for token, answer in (("", None), (TOKEN, (403, {}))):
+            self.store.update(lambda c: c["tunnel"].update(api_token=TOKEN))
+            self.cf.records.clear()
+            self.set(hostname=HOME)
+            self.home._pass()
+            old = self.store.get()["home_https"]["record_id"]
+            self.store.update(lambda c: (c["tunnel"].update(api_token=token), c["home_https"].update(hostname="tv.example.com" if token else "")))
+            with mock.patch.object(cloudflare, "_call", lambda t, m, path, *a, **k: answer if path.endswith(old) else real(t, m, path, *a, **k)):
+                self.home._pass()
+            self.assertIn(HOME, self.home.status()["note"])
+            self.assertEqual(self.home.status()["state"], "on" if token else "off")
+
+    def test_another_name_closes_the_port_at_once(self):
+        self.home._pass()
+        self.store.listeners.append(self.home.on_config)
+        self.set(hostname="tv.example.com")   # with the thread busy, or not running as here
+        self.assertEqual((self.home.status()["state"], self.port_made.closed), ("starting", 1))
+
+    def test_a_full_disk_does_not_end_the_thread(self):
+        self.home.start()
+        self.addCleanup(self.home.stop)
+        self.assertTrue(eventually(lambda: self.home.status()["state"] == "on"))
+        self.set(hostname="tv.example.com")
+        with mock.patch.object(homehttps.configmod, "atomic_write", side_effect=OSError(28, "No space left on device")):
+            self.home.again()
+            self.assertTrue(eventually(lambda: self.home._retry()[0] == 1))
+        self.home.again()
+        self.assertTrue(eventually(lambda: self.home.status()["state"] == "on"))
 
     def test_failures_wait_and_are_kept_over_a_restart(self):
         self.fail = "Let's Encrypt: no"
@@ -554,6 +622,14 @@ class AcmeTests(unittest.TestCase):
     def test_what_the_server_refuses_is_said(self):
         with self.assertRaisesRegex(acme.AcmeError, "wrong TXT record"):
             acme.Client(acme.new_key(), self.server.base).certificate(HOME, lambda name, _value: self.publish(name, "wrong"))
+
+    def test_maintenance(self):
+        for status, raw in ((503, b"<html>busy"), (503, b'{"detail": "The service is down for maintenance"}'), (200, b"<html>")):
+            resp = acme.requests.Response()
+            resp.status_code, resp._content = status, raw
+            with mock.patch.object(acme.requests.Session, "request", return_value=resp), \
+                    self.assertRaisesRegex(acme.AcmeError, "maintenance" if b"detail" in raw else "HTTP %d" % status):
+                acme.Client(acme.new_key())
 
     def test_no_connection(self):
         with self.assertRaisesRegex(acme.AcmeError, "cannot be reached"):

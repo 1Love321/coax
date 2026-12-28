@@ -94,6 +94,8 @@ class FakeCloudflare:
                         return self._send(403, errors=[{"code": 10000, "message": "Authentication error"}])
                     if method == "GET":
                         return self._send(200, [r for r in fake.records if r["name"] == q.get("name")])
+                    if any(r["type"] == "TXT" and (r["name"], r["content"]) == (body["name"], body["content"]) for r in fake.records):
+                        return self._send(400, errors=[{"code": 81058, "message": "An identical record already exists."}])
                     record = dict(body, id="rec%d" % next(fake.ids))
                     fake.records.append(record)
                     return self._send(200, record)

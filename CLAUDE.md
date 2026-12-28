@@ -808,7 +808,11 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   Known limits:
   - IPv4 only, and the address follows the Base URL: a wrong one there points the name at the wrong place;
   - `http` logos do not show on an https page;
-  - switched off while Cloudflare cannot be reached, the record stays until a later try.
+  - with sign-in at home on, a browser signed in at `https://<name>:7782` may not keep a sign-in at `http://<name>:7780` (same
+    name, one Secure cookie; from browser rules, not tried);
+  - the compose files publish 7782 for everybody, and it cannot be another port;
+  - switched off while Cloudflare cannot be reached, the record stays until a later try; with a token that may not
+    delete it, for good (the card says so).
 - Antenna routing, signal and game order (Dec 26, 2026). Run on production Dec 27, one channel, from the server
   itself: 50 s through Channels DVR from coax's own playlist with a coax restart partway, no gap; and through coax,
   MPEG-2 to 1080p60 H.264, 42 s on the CPU (about three cores) with no gap, and 32 s on VAAPI (the log showed no
