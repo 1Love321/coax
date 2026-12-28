@@ -142,12 +142,12 @@ class Marks:
                                 # seconds after its start at which the program goes on, or None]
         self.waiting = None     # a cue for now, before any video said when that is
         self.cuts = {}          # segment number: where in it marks were put, as it came
-        self.silent = False
+        self.silent, self.again = False, False      # again: a restarted engine can be sent up to its whole reserve again
         self.quiet, self.read = captions.Quiet(), None      # ads by the silence of the captions; the clock at the last picture read
         if kept:
             try:
                 of, last, cue, ranges, ads, pids, self.lost, quiet, self.read = kept
-                self.quiet = captions.Quiet(quiet)
+                self.quiet, self.again = captions.Quiet(quiet), True
                 of = {int(n): [(*a,) for a in all_] for n, all_ in of.items()}
                 (self.pmt, self.video, self.cues), self.of, self.last, self.open, self.ranges, self.ads = pids, of, last, cue, dict(ranges), list(ads)
             except (TypeError, ValueError, AttributeError):
@@ -171,10 +171,10 @@ class Marks:
         return at + sum(cut < at for cut in self.cuts.get(n, ())) * MARK
 
     def anew(self):
-        """The provider numbers its segments anew. The one that is being sent keeps its place."""
-        cuts = self.cuts
+        """The provider numbers its segments anew. The one that is being sent keeps its place, and a silence goes on."""
+        cuts, quiet, read = self.cuts, self.quiet, self.read
         self.__init__()
-        self.cuts = cuts
+        self.cuts, self.quiet, self.read = cuts, quiet, read
 
     # --- the playlist ---
 
@@ -322,13 +322,16 @@ class Marks:
                 if cut is None and n is None and len(data) - i < AHEAD * 188 and (self.ads or self.silent):
                     end, self.held = i, data[i:]
                     break
-                self.silent = self.quiet.put(0.0 if self.read is None else _since(at, self.read), captions.pairs(head))
-                self.read = at
+                self.silent = self.quiet.put(0.0 if self.read is None else _since(at, self.read), captions.pairs(head),
+                                             NEAR if self.again else 30.0 if n is None else 2.0)
+                self.read, self.again = at, False
+                if UUID in head:        # the bridge's word, as the channel's below, goes before what the captions suggest
+                    self.quiet.announced()
                 if not given and not self.ads and not self.silent:
                     continue
                 key = bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or bool(KEY.search(head)) or _recovers(head)
                 ad = self._ad(at, _since(at, first), given) if key or new else None
-                if ad or UUID in head:  # the channel's own word, or the bridge's, goes before what the captions suggest
+                if ad:
                     self.quiet.announced()
                 elif self.silent and (key or new):
                     ad = "quiet-%d" % self.quiet.last, None

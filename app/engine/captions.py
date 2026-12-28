@@ -11,14 +11,15 @@ HINTED = 8.0        # the same after words that lead to a break
 MOST = 300.0        # a longer silence is a program without captions; the longest announced break was 240
 TALK = 200          # characters that came before, so that a program with next to no captions is left alone
 LATE = 1.0          # seconds until all pictures shown before one have come: they are sent out of order
-HINT = re.compile(r"\b(STILL (TO COME|AHEAD)|COMING UP|(WE'?LL|WILL|RIGHT|TO) BE (RIGHT )?BACK|BE RIGHT BACK|RIGHT BACK|WE('LL)? (RETURN|COME BACK)"
-                  r"|AFTER (THIS|THE BREAK|A QUICK|A SHORT)|(IS|ARE|JOINS US|THAT'S|UP) NEXT|STAY (WITH US|TUNED)|DON'T GO (AWAY|ANYWHERE))\b")
+HINT = re.compile(r"\b(STILL (TO COME|AHEAD)|COMING UP|WE('LL| WILL) BE (RIGHT )?BACK|BE RIGHT BACK|WHEN WE (RETURN|COME BACK)"
+                  r"|(BACK|MORE) (RIGHT |JUST )?AFTER THIS|AFTER (THE|THIS|A)( QUICK| SHORT)? BREAK|(IS|ARE|JOINS US|THAT'S|UP) NEXT(?! TO)"
+                  r"|STAY (WITH US|TUNED)|DON'T GO (AWAY|ANYWHERE))\b")
 
 
 def pairs(head):
     """The CEA-608 bytes of the first field in what a picture has ahead of its first slice, without padding."""
     at = head.find(b"GA94\x03")
-    if at < 0:
+    if at < 0 or len(head) < at + 7:
         return b""
     d, out = head[at + 7:at + 7 + (head[at + 5] & 31) * 3], b""
     for i in range(0, len(d) - 2, 3):
@@ -43,11 +44,12 @@ class Quiet:
     def keep(self):
         return [round(self.now, 2), self.last and round(self.last, 2), self.text, self.count]
 
-    def put(self, passed, data):
-        """passed: seconds since the picture before. Whether this one is in ads."""
-        self.now += passed if -30 < passed < 30 else 0.0       # another clock, as at an ad put in: the silence goes on
+    def put(self, passed, data, back=30.0):
+        """passed: seconds since the picture before. back: how far the stream can go back to send something again; further, or
+        30 s ahead, is another clock, as at an ad put in, and the silence goes on. Whether this picture is in ads."""
+        self.now += passed if -back < passed < 30 else 0.0
         if data:
-            self.early.append((self.now, data))
+            self.early = self.early[-200:] + [(self.now, data)]
         ready = sorted((x for x in self.early if x[0] < self.now - LATE), key=lambda x: x[0])
         if ready:
             self.early = [x for x in self.early if x[0] >= self.now - LATE]
@@ -66,4 +68,6 @@ class Quiet:
         """This picture is in ads by the channel's own word. When they end, so has the silence: the captions of a live program
         come 5 to 11 seconds after its sound."""
         if self.last is not None:
+            if self.now - self.last > MOST:     # a program without captions was on
+                self.count = 0
             self.last, self.text = max(self.last, self.now), ""

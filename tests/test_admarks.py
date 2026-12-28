@@ -317,12 +317,50 @@ class QuietTests(unittest.TestCase):
         on, got = self.silence(m, at, 80)
         self.assertEqual(on, list(range(5, 65)), "the captions that are late after it are no more ads")
         self.assertTrue(all("left" in got[k] for k in on))
+
+    def test_the_bridges_marks_go_first(self):
+        m, at = self.start("WE'LL BE RIGHT BACK.")
+        theirs = admarks.Marks()
+        data = theirs.put(tables() + cue(at, 55) + b"".join(picture(at + k) for k in range(55)))
+        self.assertEqual(sum(map(bool, marks(data))), 55)
+        self.assertEqual(m.put(data), data)
+        self.assertEqual(self.silence(m, at + 55, 20)[0], [], "captions come late after a break")
+
+    def test_an_announced_break_in_a_program_without_captions(self):
         m, at = self.start()
-        for k in range(0, 40, 2):       # the bridge marked these: nothing is added
-            data = tables() + cue(at + k, 1) + picture(at + k)
-            data = admarks.Marks().put(data)[-376:]
-            self.assertEqual(m.put(data), data)
-        self.assertEqual(self.silence(m, at + 40, 20)[0], [])
+        self.silence(m, at, 400)
+        m.put(cue(at + 400, 60))
+        self.assertEqual(self.silence(m, at + 400, 200)[0], list(range(60)))
+
+    def test_ads_put_in_that_each_begin_their_clock_anew(self):
+        m, _ = self.start()
+        on = [k for ad in range(5) for k, x in enumerate(marks(m.put(b"".join(picture(10 + s) for s in range(15)), ad)), 15 * ad) if x]
+        self.assertGreater(len(on), 38)
+        self.assertEqual(on, list(range(on[0], 75)), "without a gap")
+
+    def test_segments_numbered_anew_in_a_silence(self):
+        m, at = self.start()
+        self.silence(m, at, 40)
+        m.anew()
+        m.put(tables())
+        self.assertEqual(len(self.silence(m, at + 40, 20)[0]), 20)
+
+    def test_a_restart_that_sends_the_program_again(self):
+        m, at = self.start("WE'LL BE RIGHT BACK.")
+        self.silence(m, at, 40)
+        again = admarks.Marks(json.loads(json.dumps(m.keep())))
+        self.assertEqual(self.silence(again, at - 5, 10)[0], [])
+
+    def test_words_that_only_look_like_the_hosts(self):
+        for said in ("THE TOWN IS NEXT TO THE RIVER.", "HE PLAYS RIGHT BACK FOR SPAIN.", "AFTER THIS THEY MOVED TO OHIO.", "SHE WILL BE BACK ON MONDAY."):
+            self.assertIsNone(captions.HINT.search(said), said)
+
+    def test_only_whole_captions_of_the_first_field_are_read(self):
+        whole = caption("HI")
+        self.assertEqual(captions.words(captions.pairs(whole)), "HI")
+        self.assertEqual(captions.pairs(whole.replace(b"\xfcHI", b"\xfdHI")), b"", "the second field")
+        for k in range(len(whole)):
+            captions.pairs(whole[:k])
 
     def test_another_clock_and_a_restart_in_the_silence(self):
         m, at = self.start()
