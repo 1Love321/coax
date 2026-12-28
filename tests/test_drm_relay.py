@@ -762,6 +762,12 @@ class WarpTests(RelayCase):
         self.assertEqual([p for _, p in self.asked], [None, None])   # not through WARP
         self.assertEqual(self.get(location.replace(".m3u8", ".ts"))[0], 404)
 
+    def test_a_quality_limit_does_not_refuse_a_stream_coax_serves_to_start_it_live(self):
+        self.cookie = False
+        self.source[CDN] = VARIANT.replace(b"#EXTM3U", b"#EXTM3U\n" + START)   # no versions to hold to a limit
+        with mock.patch.object(self.app, "limit_of", return_value=(720, 0)):
+            self.assertEqual(self.get(self.drm("/3/fairplay/manifest")[2])[0], 200)
+
     def test_any_other_stream_is_left_at_the_source(self):
         self.cookie = False
         early = VARIANT.replace(b"#EXTM3U", b"#EXTM3U\n" + START)

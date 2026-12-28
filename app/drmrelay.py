@@ -23,7 +23,7 @@ from app import pvr, renditions
 from app.guide import output
 
 DEADLINE = 20
-PROBE_DEADLINE = 5   # for each playlist read before a play starts: an app gives up on a start after 30 s
+PROBE_DEADLINE = 3   # for each playlist read before a play starts: an app gives up on a start after 30 s
 MAX_KEY_REQUEST = 128 << 10
 MAX_ANSWER = 1 << 20
 MAX_MANIFEST = 4 << 20   # an MPD with an ad period per break

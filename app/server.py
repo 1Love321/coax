@@ -3058,7 +3058,8 @@ class Handler(BaseHTTPRequestHandler):
                                                    else renditions.MAX_SEGMENT, asked, proxies, self.app.drm.cookies(origin))
             if is_list:
                 query = "?t=" + self.media_token if self.media_token else ""
-                limit = self.app.limit_of(*self._viewer())
+                # live: a redirect to the source held a player to nothing either, and an app keeps its own limit
+                limit = None if live else self.app.limit_of(*self._viewer())
                 text, master = drmrelay.warp_playlist(
                     body.decode("utf-8", "replace"), at,
                     lambda address, ending: address if live and ending != "m3u8" else
