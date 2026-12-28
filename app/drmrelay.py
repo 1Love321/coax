@@ -345,10 +345,26 @@ class Relay:
             if play is None or play["uid"] != uid or play["seen"] + PLAY_FOR <= now:
                 play = self._plays[key] = {"uid": uid, "started": now}
             elif not asked:     # started once more: when the first start fails, this one stays (ended)
-                play = self._plays[key] = dict(play)
+                play = self._plays[key] = dict(play, app_before=play.get("app"))
+                play.pop("app", None)
             play.update(user=user, device=device["name"] if device else "", client_ip=ip, channel=channel,
                         system=system, source=source, seen=now)
             return play
+
+    def reported(self, user, device, ip, uid, app_play, ended):
+        """The device's app reports this play itself (app.playing): Status has its report in place of this row, and the
+        play counts toward its source's limit until the app says it is over. app_play: the app's own id of it, so the
+        late end of the play before does not end one started since."""
+        key = self.viewer(user, device, ip)
+        with self._lock:
+            play = self._plays.get(key)
+            if not play or play["uid"] != uid:
+                return
+            if not ended:
+                play.update(app=app_play, app_before=None, seen=time.monotonic())   # the same play goes on
+            elif play.get("app", app_play) == app_play != play.get("app_before"):
+                self._left[key] = time.monotonic()
+                self._plays.pop(key)
 
     def plays(self):
         """The rows of the Status page."""
@@ -356,5 +372,5 @@ class Relay:
         with self._lock:
             self._drop_ended(now)
             return [{"key": "%s~%s" % (p["user"], k[-1]), "seconds": round(now - p["started"], 1),
-                     **{f: v for f, v in p.items() if f not in ("started", "seen", "source")}}
-                    for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now]
+                     **{f: v for f, v in p.items() if f not in ("started", "seen", "source", "app_before")}}
+                    for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now and "app" not in p]

@@ -1941,7 +1941,7 @@ FastChannels is a separate app you run yourself. It collects free TVE and FAST c
 
 Viewers on one [shared stream](#shared-streams) count as one. When a source is full, coax plays the channel's next stream. If every stream of the channel is full, the player gets the stream limit message. Sling, DirecTV and Fubo carry many of the same channels, so coax fills them in the order on that page, whatever order they have on the channel, and moves to the next one when the first is full. Blocked streams still come last, a failover ranks by Smart Standby's score first, and game channels keep their own order. Some channels Sling allows on only one device at a time: ESPN, ESPN2, ESPNEWS, ESPNU, Disney Channel, Disney Jr., Disney XD, Freeform, Discovery Turbo, SEC Network, SEC Network+, ACC Network and ACC Network Extra. coax never plays those from Sling and marks the stream *Never played*.
 
-Protected channels count too, although their video goes from the service straight to the app: a recording for as long as it runs, and a play in a coax app from its start. coax cannot see when an app stops, so a play keeps its place until that device plays something else, or for 4 hours. What you watch in the service's own app is not counted. TVE sources that share one TV provider login are counted one by one, not together.
+Protected channels count too, although their video goes from the service straight to the app: a recording for as long as it runs, and a play in a coax app from its start. A play keeps its place until the app says it has stopped or that device plays something else. coax cannot see when an app that does not report its plays stops, so there it is until the device plays something else, or for 4 hours; the same goes for an app that ends without saying so. What you watch in the service's own app is not counted. TVE sources that share one TV provider login are counted one by one, not together.
 
 **What the catalog shows.** Only channels FastChannels marks as playable are listed: active, approved or still waiting for review in FastChannels, not a duplicate, HLS, and not DRM. A channel in review needs no visit to FastChannels: FastChannels keeps such a channel switched off, and adding it to coax switches it on there, which FastChannels counts as the review; removing it switches it off again. One that is already on in FastChannels plays as it is and stays in its review list. If a channel you already use stops qualifying (FastChannels marks it inactive, sends it back for review, and so on), coax keeps it on the channel and keeps tuning it. The stream shows FastChannels' reason as a warning, and normal failover and Smart Standby handle it if it really stops playing. A DRM channel is marked *DRM, no bridge* when FastChannels has no bridge for it, or *DRM via bridge* when FastChannels plays it through its bridge. coax plays FastChannels' plain route, which never goes through a bridge, so neither plays there, and coax never turns either on in FastChannels. The exception is a channel one of your own DRM bridges plays (below).
 
@@ -2878,7 +2878,15 @@ stream through WARP uses your upload at home and keeps to the quality limits in 
 direct route. WARP usually leaves from your own region, so it does not make a source think you are in another country.
 
 A play straight from the source uses no provider line and has no reserve or failover. The Status
-page shows it as *direct (DRM)* until 2 minutes after its last key.
+page shows it as *direct (DRM)*.
+
+**What an app reports.** While something plays, coax's apps tell your coax server every 30 seconds, and at each change, what
+it is, how far it is, and how well it plays: picture size, bitrate, buffer, measured speed, stalls, dropped frames and errors.
+The names are those of CMCD, the industry's standard for player figures. The Status page shows it with the account and the
+device, for encrypted and other channels alike and for recordings. A play leaves the page when the app says it is over, or
+after 90 seconds without a report. The figures go only to your coax server, are kept only while the play is on, and never
+make coax switch a stream. A figure the player does not know is left out. An app that does not report yet shows a play
+straight from the source until 2 minutes after its last key.
 
 ## GPU transcoding
 

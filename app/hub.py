@@ -3669,7 +3669,7 @@ class Hub:
                 "events": list(s.events),
                 "engine_pid": proc.pid if proc is not None and proc.poll() is None else None,
                 "clients": [{"ip": v.client_ip, "user_agent": v.user_agent, "connected": round(now - v.started_at, 1),
-                             "bytes": v.bytes_out, "channel_id": v.channel_id,
+                             "bytes": v.bytes_out, "channel_id": v.channel_id, "device_id": getattr(v, "device", None),
                              **({"channel": v.name} if v.channel_id != s.channel_id else {}),
                              **({"quality": v.engine.quality} if getattr(v, "limit", None) not in (None, quality.OPEN) and v.engine.quality else {})}
                             for v in s.share.live or [s]],

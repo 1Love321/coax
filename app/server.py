@@ -39,6 +39,7 @@ from app import clientapi
 from app import config as configmod
 from app import drmrelay
 from app import invites as invitesmod
+from app import playing
 from app.providers import fcsources
 from app import renditions
 from app import viewers
@@ -329,6 +330,7 @@ class App:
         self.refresh_pending = set()
         self.dvr = None             # app.channels_dvr.Syncer, set by main (created on demand otherwise)
         self.drm = drmrelay.Relay()
+        self.playing = playing.Plays()
         self.recorders = recorder.Recorders(Store(store.get()["recorder"]["root"]), self.drm, store.get)
         if hub is not None:
             hub.outside = lambda: self.drm.held() + self.recorders.active()
@@ -1478,6 +1480,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/channels/([0-9]{1,10})/media-token", "h_client_media_token", "viewer"),
         ("POST", r"/client/v1/report/preview", "h_client_report_preview", "viewer"),
         ("POST", r"/client/v1/report", "h_client_report", "viewer"),
+        ("POST", r"/client/v1/playing", "h_client_playing", "viewer"),
         ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest\.mpd", "h_client_drm_mpd", "viewer"),
@@ -2052,7 +2055,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \
                     and not re.fullmatch(KEY_REQUEST, path) and not re.fullmatch(RECORDING_POSITION, path) \
-                    and path != "/client/v1/report/preview"
+                    and path not in ("/client/v1/report/preview", "/client/v1/playing")
                 self._check_role(name, role)
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
@@ -3024,6 +3027,59 @@ class Handler(BaseHTTPRequestHandler):
         return clientapi.capabilities(self.app.store.get(), self.app.catalogs, self._place,
                                       self.app.recorders.store.usable())
 
+    def h_client_playing(self):
+        """What the caller's app plays, how far it is and how well: every playing.EVERY seconds, and at each change."""
+        body = self._body_object(limit=8192)
+        try:
+            report = playing.read(body, self._log_text)
+        except ValueError as exc:
+            raise bad_request(str(exc))
+        what = body.get("id")
+        if type(what) not in (int, str) or not re.fullmatch("[0-9]{1,10}|[0-9a-f]{32}", str(what)):
+            raise bad_request("id must be the channel's uid or the recording's id")
+        what, ended = str(what), report["state"] == "ended"
+        target = (report["kind"], what)
+        if report["kind"] == "recording":
+            self._check_role("a recording", "recorder")
+            name = (self._own_recording(what).get("channel") or {}).get("name") or ""
+        else:
+            if not re.fullmatch("[0-9]{1,10}", what):
+                raise bad_request("id must be the channel's uid")
+            what = str(int(what))
+            found = lazy("app.pvr").listed_channel(self.app.store.get(), int(what), lazy("app.guide.output"))
+            if found is None and not ended:   # a game channel can go while it plays, and its play still ends
+                raise not_found("unknown channel %s" % what)
+            if found:
+                self._need_channel(what)
+                target = ("channel", str(found[0]["id"]))   # as the hub knows it: a game channel's uid is another number
+            name = found[1] if found else ""
+        me = (self.user, self.device, self.client_address[0])
+        failed = self.app.playing.note(*me, target, name, report)
+        if failed is not None and report["kind"] == "channel" and report["stream"] in ("fairplay", "widevine"):
+            self.app.drm.reported(*me, int(what), report["play"], ended)
+        if failed:
+            log.warning("[%s] the player gave up for %s: %s", self._log_name(name), self._log_viewer(),
+                        ", ".join(report["quality"].get("ec") or ["no reason given"]))
+        self._send_no_content()
+        if report["kind"] == "channel" and not ended and self.app.playing.needs_program(*me, report["play"]):
+            self.app.playing.set_program(*me, report["play"], target, self._program_now(int(what)))
+
+    def _program_now(self, uid):
+        """{"title", "start", "end"} of what the guide has on a channel now, else None."""
+        pvr, output, cfg, now = lazy("app.pvr"), lazy("app.guide.output"), self.app.store.get(), int(time.time())
+        try:
+            for lineup in cfg.get("lineups") or []:
+                if not any(pvr.channel_uid(ch, output) == uid for ch, _number, _name in output.numbered(cfg, lineup["id"])):
+                    continue
+                rows = pvr.epg(cfg, lineup["id"], self.app.browser.programmes(lineup["id"], now, now + 1) or {},
+                               only_uid=uid, output=output, start=now, end=now + 1)
+                row = next((r for r in rows if r["start"] <= now < r["end"]), None)
+                if row:
+                    return {key: row[key] for key in ("title", "start", "end")}
+        except Exception:  # noqa: BLE001 - the answer is sent already; Status only lacks the program
+            log.warning("the program on channel %s was not read", uid, exc_info=True)
+        return None
+
     def _drm_source(self, uid, system, step, starts=False, repeats=False):
         """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404. A play stays
         with the stream it started with, whatever the first one is by now: another one has other keys. It starts on the
@@ -3788,6 +3844,7 @@ class Handler(BaseHTTPRequestHandler):
         if on_tuned is not None:
             on_tuned()
         session.limit_by(viewer, self.app.limit_of)
+        session.device = self.device and self.device["id"]
         self.close_connection = True
         sent = 0
         # A DVR that vanishes without closing the socket must not hold the line forever.
@@ -8677,6 +8734,7 @@ class Handler(BaseHTTPRequestHandler):
                 log.warning("hub status failed: %s", exc)
         off = {p["id"] for p in cfg["providers"] if p.get("enabled", True) is False}
         shown = [c for c in cfg["channels"] if not switched_off(cfg, c, off)]
+        plays = playing.join(self.app.playing.rows(), sessions)
         # Each viewer's host name and place, once a background lookup has answered (never waited for here).
         for s in sessions:
             for c in s.get("clients") or []:
@@ -8695,12 +8753,13 @@ class Handler(BaseHTTPRequestHandler):
                     # Channels DVR has one connection for all of its people on a channel; an app's or Plex's stays a row.
                     named, on = True, {"channel": seen[0]["channel"]} if seen and seen[0].get("channel") else {}
                     rows += [dict(w, **viewers.describe(w["ip"]), **on) for w in watching[cid]]
-                    dvr = next((c for c in seen if lazy("app.hdhr")._from_dvr(cfg, c.get("ip"))), None) or (seen or [None])[0]
+                    dvr = next((c for c in seen if lazy("app.hdhr")._from_dvr(cfg, c.get("ip"))), None) \
+                        or next((c for c in seen if not c.get("app")), None)
                     seen = [c for c in seen if c is not dvr]
                 rows += seen
             if named:
                 s["watchers"] = rows
-        direct = self.app.drm.plays()
+        direct = plays + self.app.drm.plays()
         for p in direct:
             seen = viewers.describe(p.get("client_ip"))
             if seen:

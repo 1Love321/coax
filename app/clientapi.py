@@ -16,7 +16,7 @@ import uuid
 
 from app import VERSION
 from app import mdns
-from app import pvr
+from app import playing, pvr
 from app.config import atomic_write
 from app.recordings import hls
 
@@ -130,5 +130,6 @@ def capabilities(cfg, catalogs, place, recordings):
     """place: "home" or "away", where the caller is now. recordings: whether coax can save any."""
     limits = cfg.get("quality") or {}
     return dict(pvr.capabilities(cfg, catalogs=catalogs), recordings=recordings, roles=True, profiles=True, link=True, report=True,
+                playing=playing.EVERY,
                 hls_everywhere=False, abr=False,
                 quality={"now": place, "home": limits.get("home"), "away": limits.get("away")})
