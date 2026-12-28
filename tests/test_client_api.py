@@ -396,6 +396,10 @@ class FavoriteTests(ClientApiCase):
         self.app.users.change_favorites("Sam", None, ["999"], [])   # a channel deleted since
         self.assertEqual(self.change(token, remove=[999]), (200, {"favorites": [1]}))
 
+    def test_a_star_is_no_change_in_the_audit_log(self):
+        self.assertEqual(self.change(self.token(), add=[1])[0], 200)
+        self.assertEqual([r["path"] for r in self.events() if r["event"] == "change"], [])
+
     def test_bad_bodies(self):
         token = self.token()
         for body in ([], {"add": "1"}, {"add": [True]}, {"add": ["1"]}, {"remove": [1.0]}):

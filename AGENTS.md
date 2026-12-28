@@ -1312,7 +1312,7 @@ Stream ids, URLs and credentials never reach the browser.
   and up.
 - `GET`/`POST /client/v1/favorites`: channel uids on the profile in users.json, at most `auth.MAX_IDS`. `POST`
   takes `add` and `remove`, never a whole list, and skips an added uid that is no config channel (game channels
-  included). `capabilities.favorites`.
+  included). A star is no change for the audit log. `capabilities.favorites`.
 - `/client/v1/notifications` (list, `read`, `clear`, `<id>/dismiss`, and `<id>/undo` for managers): managers' notes
   need the manager role, a profile's note its profile (and is hidden from a filtered request while the channel is cut
   from it, as `_hidden_recording` does). `title`, `text` and `actions` are made per request (`clientapi.notification`;

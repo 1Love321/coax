@@ -2102,7 +2102,7 @@ class Handler(BaseHTTPRequestHandler):
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \
                     and not re.fullmatch(KEY_REQUEST, path) and not re.fullmatch(RECORDING_POSITION, path) \
                     and not re.fullmatch(NOTE_MARKS, path) \
-                    and path not in ("/client/v1/report/preview", "/client/v1/playing")
+                    and path not in ("/client/v1/report/preview", "/client/v1/playing", "/client/v1/favorites")
                 self._check_role(name, role)
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
