@@ -59,6 +59,7 @@ before it stores or sends favorites.
 - An added uid that is not a channel in the config is skipped, not an error: a device can hold a star of a channel deleted since.
   Config channel ids are never used twice, so a stored star can never come to mean another channel.
 - Game channels (`GAME_UID_BASE` and up) are skipped too: their numbers are used again for other games. Clients show no star on them.
+- A damaged list in `users.json` is read for the strings of digits in it, and the next change repairs it.
 - The list can name channels the profile may not see or that no lineup has now. Clients show only those in the lineup, as today.
 - Any role may change its own favorites, a TV linked as a viewer included.
 
@@ -82,16 +83,18 @@ before it stores or sends favorites.
 | Kind | To | Pops up | Buttons |
 |---|---|---|---|
 | Stream blocked, promoted, reordered; too many games (today's bell) | managers and admins | no | Undo, where there is one today |
-| A recording stopped early (disk full, unreadable stream), or less than 90% of its time was saved | the profile that recorded it | yes | none yet |
-| A recording is finished | the profile that recorded it | no | none yet |
+| A recording stopped early (disk full, unreadable stream), or less than 90% of its time was saved | each profile that started it | yes | none yet |
+| A recording is finished | each profile that started it | no | none yet |
 | A message | everyone | yes | *Watch <channel>*, if the sender picked one |
 
 - Recording alerts get a Play button with the recordings screens. A recording ended by hand sends nothing.
 - The 90% is needed because a recording whose source died ends as `done`, like a good one. It compares the saved `duration` with `end - start`; the text rounds the planned minutes up and the saved ones down.
-- A recording stores its user only. It gains `profile`, the id of the profile that started it; one without it is the user's main profile's.
+- A recording stores its user only. It gains `profiles`, the ids of the profiles that started it: a second start of a program that is
+  already recording adds its own, once. A recording without them goes to the owner's main profile, which a later start keeps.
+  One profile's alert failing does not cost the others theirs.
   A browser with a session at home without sign-in starts it as that session's profile, though the recording stays the default user's.
   Who may see and delete recordings does not change.
-- **Message:** written by an admin in the web UI's bell (*Send a message*): plain text, up to 280 characters, and optionally a channel (no game channel: its
+- **Message:** written by an admin in the web UI's bell (*Send a message*): plain text, up to 280 characters, at least one of them visible, and optionally a channel (no game channel: its
   number is another game's before the message is gone). The audit
   log records the channel, not the text. It is gone for everyone after 7 days, or when an admin deletes it. The bell's *Delete for everyone* is on messages only.
 - Problem reports stay where they are, in the web UI's bell only.
@@ -106,6 +109,11 @@ before it stores or sends favorites.
 
 Read, Dismiss and Clear all act for the caller's profile only. This changes the web UI: today one manager's Clear all clears it for every manager. Undo stays
 one for all: a note undone by one manager reads *Undone* for the others.
+
+When the file is loaded, an entry that is damaged (no string `id` and `kind`, no finite number `t`, or `read_by` or `gone_for` that
+is not a list) is dropped, and the log says how many.
+
+Reading, dismissing and clearing are no change for the audit log, from an app or the web bell. Undo, sending and deleting are.
 
 The limit is kept per audience (200 for managers, 50 messages, 50 for each profile), so a bad night of stream alerts pushes out no message.
 

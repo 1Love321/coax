@@ -660,7 +660,8 @@ Keeps each channel's saved stream order stable and good, acting only on real tro
 - The same file holds every notification. A note's `to` is `"managers"` (the default, and every older note), `"all"`
   (an admin's message) or `{"profile": id}` (a recording's end). `read_by` and `gone_for` hold profile ids (a record
   from before ids goes by its user's id): read, dismiss and clear act for the caller's profile only, Undo for everyone.
-  An old `read: true` is read by all. Kept per audience: 200 for managers (`MAX_NOTES`), 50 messages and 50 per
+  An old `read: true` is read by all. A damaged entry (no string `id` and `kind`, no finite `t`, or `read_by` or
+  `gone_for` not a list) is dropped when the file is loaded, and counted in the log. Kept per audience: 200 for managers (`MAX_NOTES`), 50 messages and 50 per
   profile (`MAX_OTHER_NOTES`). A message is hidden after 7 days (`MESSAGE_FOR`).
 
 ## Channels DVR integration (app/channels_dvr.py)
@@ -1314,18 +1315,19 @@ Stream ids, URLs and credentials never reach the browser.
   and up.
 - `GET`/`POST /client/v1/favorites`: channel uids on the profile in users.json, at most `auth.MAX_IDS`. `POST`
   takes `add` and `remove`, never a whole list, and skips an added uid that is no config channel (game channels
-  included). A star is no change for the audit log. `capabilities.favorites`.
+  included). A star is no change for the audit log. `capabilities.favorites`. Of a damaged list only the strings of
+  digits are read, and a change repairs it.
 - `/client/v1/notifications` (list, `read`, `clear`, `<id>/dismiss`, and `<id>/undo` for managers): managers' notes
   need the manager role, a profile's note its profile (and is hidden from a filtered request while the channel is cut
   from it, as `_hidden_recording` does). `title`, `text` and `actions` are made per request (`clientapi.notification`;
   `actions` are not stored): `undo`, and `channel` only for a profile that may play it. A message's text is not passed
-  through `_named`. Marks are not in the audit log. `capabilities.notifications` is the seconds between asks
+  through `_named`. Marks are not in the audit log, the web bell's (`/api/notifications`) included. `capabilities.notifications` is the seconds between asks
   (`NOTES_EVERY`).
 - `POST /api/notifications` (admin) sends a message: at most `MESSAGE_MAX` 280 characters, optionally a channel a
-  switched-on lineup lists, no game channel. The audit log has the channel, not the text. `DELETE
+  switched-on lineup lists, no game channel. A text with nothing visible (only Unicode C and Z) is refused. The audit log has the channel, not the text. `DELETE
   /api/notifications/<id>` removes a message for everyone.
-- `Recorders.ended` (`App._recording_ended`) notes how a recording ended to the profile that started it
-  (`profile` in recording.json, else the owner's main one): `recording_stopped`, which pops up, when it stopped with a
+- `Recorders.ended` (`App._recording_ended`) notes how a recording ended to each profile that started it
+  (`profiles` in recording.json, a joining start adds its own; without any, the owner's main one): `recording_stopped`, which pops up, when it stopped with a
   reason or saved under 90% of its time, else `recording_done`. One stopped by hand says nothing.
 
 ### Recordings of protected channels (app/recordings/)

@@ -749,6 +749,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a backup restored on a server that has accounts brings back no favorites;
   - an app's alert can be 30 s late;
   - dismissed and expired notes stay in the file until their audience's limit pushes them out;
+  - up to 50 notes of a deleted profile stay in the file;
+  - an admin who dismissed or cleared a message has no *Delete for everyone* for it any more (another admin has);
   - the channel picked for a message shows only as a button in apps, not in the web bell;
   - the web picker can offer a channel the server refuses (one a TV lineup alone leaves out);
   - a recording from before owners were stored by id, its owner a name, can alert a newer account of that name;
