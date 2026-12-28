@@ -191,6 +191,14 @@ class HubTests(SharedCase):
         self.assertIsNotNone(h.view("uuid-2", "ip", "Channels DVR")[0])
         self.assertTrue(wait_for(lambda: c.viewer is None))
 
+    def test_a_line_held_through_a_failover_is_given_back(self):
+        h = self.hub([provider("p1", 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "x")]), channel(2, [("p1", "b")])])
+        c, _ = self.cut(h, 1)
+        first = c.viewer.session
+        first.cur_key = ("p2", "x")      # as _follow leaves it
+        self.assertIsNotNone(h.cut("uuid-2", "ip", "Safari", "phone")[0])
+        self.assertTrue(first.closed)
+
     def test_a_segment_never_tunes(self):
         h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
         self.assertIsNone(h.cut_segment("uuid-1", 7, "phone"))

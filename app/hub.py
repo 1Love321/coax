@@ -2465,7 +2465,8 @@ class Hub:
         """No line is free: end the HLS streams on these providers that only this player read, as it is at another channel
         now, or that nobody has asked for in a while. A player says nothing when it stops. Whether there were any."""
         with self._lock:
-            left = [s for s in self._sessions if s.cur_key[0] in pids and s.share.live and all(
+            # The provider it was tuned on too: its line is held there through a failover to another one.
+            left = [s for s in self._sessions if {s.provider_id, s.cur_key[0]} & pids and s.share.live and all(
                 v.cut and (v.cut.idle() > self.HLS_LEFT or who is not None and v.cut.only_for(who)) for v in s.share.live)]
             for s in left:
                 with s.share.cond:
