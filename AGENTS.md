@@ -1290,12 +1290,14 @@ Stream ids, URLs and credentials never reach the browser.
   is answered unchanged), on a delete, or `stopped` with a reason (the disk under `store.FLOOR`, 5 GB free; a playlist that
   cannot be read). `main.resume_recordings` goes on after a restart.
 - A `widevine` copy is read by `app/recordings/dash.py`, which gives a manifest as the tracks and segments `hls` gives of
-  a playlist, so saving and playing are the same code; what a player gets is HLS with `SAMPLE-AES-CTR` key lines made from
+  a playlist, so saving and playing are the same code; what a player gets is HLS with `SAMPLE-AES-CTR` (`cenc`) or `SAMPLE-AES` (`cbcs`) key lines made from
   the manifest's Widevine data, or the init segment's when it has none (`with_pssh`). One manifest a poll serves
   all tracks; one FastChannels serves itself is asked of it each time. Tracks are those of the newest protected period, one
   codec for sound (AAC first); in any other period (an ad break) each takes the nearest level (`_same`), and every
   period change is a discontinuity. DASH counts segments anew per period, so coax numbers them by when they start
-  (`first_number`); a row keeps that time (`at`), so a restart goes on at the next segment. Refused: `SegmentList`,
+  (`first_number`); a row keeps that time (`at`), so a restart goes on at the next segment, and when the source's own clock was 0
+  (`zero`), so a new period after one is still a discontinuity. An older manifest from a cache changes no numbers for `BEHIND_FOR`. A manifest that
+  is no manifest, lists nothing or nothing protected (an ad break) is no answer at a start. Refused: `SegmentList`,
   `SegmentBase`, open-ended timelines, encryption other than `cenc` and `cbcs`.
 - The folder is `recorder.root` (default `/recordings`, the compose mount `RECORDINGS_FOLDER`; no UI sets it). Not a
   writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.

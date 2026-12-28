@@ -3,6 +3,7 @@ recording is made and played the same way. The key lines are those HLS has for W
 anything, and no segment is decrypted."""
 import base64
 import bisect
+import functools
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -17,8 +18,19 @@ EDGE = 0.1              # seconds: sound and pictures do not end at quite the sa
 MOST = 20000            # segments of one track in one manifest: more is no live window
 SCAN = 1 << 20          # an init segment is a few KB
 
-_DURATION = re.compile(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?")
+_DURATION = re.compile(r"P(?:0+Y)?(?:0+M)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?")
 _FIELD = re.compile(r"\$(?:(RepresentationID|Number|Bandwidth|Time)(?:%0(\d{1,2})([dxX]))?)?\$")
+
+
+def _careful(read):
+    """A manifest with a value that makes no sense (a time scale of 0, a segment without a length) is a ValueError."""
+    @functools.wraps(read)
+    def wrapped(*args):
+        try:
+            return read(*args)
+        except (ArithmeticError, TypeError, LookupError):
+            raise ValueError("a manifest that cannot be read") from None
+    return wrapped
 
 
 def _name(element):
@@ -145,9 +157,13 @@ def _key(protections):
         WIDEVINE)
 
 
+def lacks_data(keys):
+    return any('URI=""' in line for line in keys)
+
+
 def with_pssh(keys, init):
     """The key lines, with the Widevine data of the init segment where the manifest gave none."""
-    if not any('URI=""' in line for line in keys):
+    if not lacks_data(keys):
         return keys
     at, system = init.find(b"pssh", 0, SCAN), bytes.fromhex(WIDEVINE.rpartition(":")[2].replace("-", ""))
     while at >= 4:
@@ -165,6 +181,7 @@ def _number(text):
     return float(top) / float(under or 1)
 
 
+@_careful
 def tracks(text, base):
     """The quality levels and one sound track per language, of the newest protected period: an ad break has levels of
     its own. "url" says which one it is, for playlist()."""
@@ -225,8 +242,9 @@ def _fill(template, rep, number=0, time=0):
     return urljoin(rep.base, _FIELD.sub(one, template))
 
 
-def _times(rep, stated, timeline, now, start):
-    """[(number, time, duration)] of the segments of one track in one period, in the track's own time scale."""
+def _times(rep, stated, timeline, now, start, depth):
+    """[(number, time, duration)] of the segments of one track in one period, in the track's own time scale. depth: the
+    seconds the source keeps a segment, None when it does not say."""
     scale, first = int(stated.get("timescale", "1")), int(stated.get("startNumber", "1"))
     shift = int(stated.get("presentationTimeOffset", "0"))
     if timeline is not None:
@@ -241,18 +259,22 @@ def _times(rep, stated, timeline, now, start):
     length = int(stated["duration"]) if "duration" in stated else 0
     if length <= 0:
         raise ValueError("segments without a length")
-    until = now if rep.period.end is None else min(now, start - rep.period.start + rep.period.end)
-    whole = math.floor((until - start) * scale / length)   # only those that are over
-    return [(first + i, shift + i * length, length) for i in range(max(0, whole - WINDOW), whole)]
+    end = math.inf if rep.period.end is None else start - rep.period.start + rep.period.end
+    total = (min(now, end) - start) * scale
+    count = math.ceil(total / length) if end <= now else math.floor(total / length)     # only those that are over
+    oldest = 0 if depth is None else math.ceil((now - depth - start) * scale / length)  # what is gone is not asked for
+    return [(first + i, shift + i * length, min(length, total - i * length))
+            for i in range(max(0, count - WINDOW, oldest), count)]
 
 
+@_careful
 def playlist(text, base, wanted, now):
     """(target duration, segments) of a track named by tracks(), as hls.segments() gives them, each with "at": when it
-    starts, a unix time. ValueError for a form coax cannot record."""
+    starts, a unix time, and "zero": when the source's own clock was 0, which changes where that starts over. ValueError for a form coax cannot record."""
     root = _root(text)
     if root.get("type") != "dynamic" or not root.get("availabilityStartTime"):
         raise ValueError("not a live manifest")
-    began, out, target = _when(root.get("availabilityStartTime")), [], 0
+    began, out, depth = _when(root.get("availabilityStartTime")), [], _seconds(root.get("timeShiftBufferDepth"))
     for period in _periods(root):
         rep = _same(_reps(period, _base(root, base)), wanted)
         if rep is None:
@@ -269,16 +291,19 @@ def playlist(text, base, wanted, now):
         scale, shift = int(stated.get("timescale", "1")), int(stated.get("presentationTimeOffset", "0"))
         init = _fill(stated["initialization"], rep) if stated.get("initialization") else ""
         keys, turn = (rep.key,) if rep.key else (), True
-        for number, time, length in _times(rep, stated, timeline, now, began + period.start):
+        zero = began + period.start - shift / scale
+        for number, time, length in _times(rep, stated, timeline, now, began + period.start, depth):
             if period.end is not None and period.start + (time - shift) / scale > period.end - EDGE:
                 break       # some sources go on listing: the next period has it too
-            at = began + period.start + (time - shift) / scale
+            at = zero + time / scale
             if out and at < out[-1]["at"] + min(length / scale, out[-1]["duration"]) / 2:
                 continue    # a break inside a segment: both periods list it
+            hole = bool(out) and at > out[-1]["at"] + out[-1]["duration"] + length / scale / 2
             out.append({"url": _fill(stated["media"], rep, number, time), "duration": length / scale, "keys": keys,
-                        "map": init, "discontinuity": turn and bool(out),
-                        "at": at})
+                        "map": init, "discontinuity": turn and bool(out) or hole, "at": at, "zero": zero})
             turn = False
+        if len(out) > MOST:
+            raise ValueError("a segment timeline coax does not know")
     return max((math.ceil(segment["duration"]) for segment in out), default=0), out
 
 

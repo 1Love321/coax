@@ -2064,7 +2064,8 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
   - One stream for both FairPlay (Apple) and Widevine (Android, Chrome): the recording plays on every device. When
     a channel has several FastChannels streams, coax tries those that may be like this first.
   - Two separate streams: coax saves the Widevine one. It plays on Android and in Chrome, never on an iPhone, iPad or
-    Apple TV. When the Widevine stream does not answer, the recording is refused and can be tried again.
+    Apple TV. When the Widevine stream does not answer, coax tries the channel's next
+    FastChannels stream, and without one the recording is refused and can be tried again.
   - FairPlay only, or a Widevine stream in a form coax cannot read: it plays on Apple devices only.
   - Neither in a form coax can read: refused, with the reason.
 - **Who:** every signed-in user sees and plays every recording of a channel they may watch, and their own; a manager or an admin also sees who made it. Starting

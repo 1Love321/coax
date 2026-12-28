@@ -114,6 +114,23 @@ class ManifestTests(unittest.TestCase):
         self.assertAlmostEqual(found[1]["at"], 62.048)
         self.assertEqual(len(self.segments(mpd(period), now=9000)[1]), dash.WINDOW)
 
+    def test_only_what_the_source_still_keeps_is_listed(self):
+        period = '<Period start="PT0S">%s</Period><Period start="PT10S">%s</Period>' % ((group(
+            "video", VIDEO, '<SegmentTemplate duration="4" startNumber="0" initialization="i" media="$Number$"/>', protection()),) * 2)
+        text = mpd(period)
+        self.assertEqual([(s["at"], s["duration"]) for s in self.segments(text, now=19)[1]], [(0, 4), (4, 4), (8, 2), (10, 4), (14, 4)])
+        self.assertEqual([(s["at"], s["duration"]) for s in self.segments(text, now=9.5)[1]], [(0, 4), (4, 4)])
+        self.assertEqual([s["at"] for s in self.segments(text.replace("<MPD ", '<MPD timeShiftBufferDepth="PT12S" '), now=19)[1]], [8, 10, 14])
+
+    def test_a_hole_in_the_timeline(self):
+        text = mpd(program(0, 2).replace('r="1"/>', 'r="1"/><S t="960000" d="240000"/>', 1))
+        self.assertEqual([(s["at"], s["discontinuity"]) for s in self.segments(text)[1]], [(0, False), (4, False), (16, True)])
+
+    def test_a_duration_with_everything_in_it(self):
+        self.assertEqual([dash._seconds(text) for text in ("P0Y0M0DT0H0M1.500S", "P1DT2H", "PT0S")], [1.5, 93600, 0])
+        for text in ("P1Y", "P1M", "1"):
+            self.assertRaises(ValueError, dash._seconds, text)
+
     def test_what_a_level_states_itself(self):
         """Protection and template inside the Representation."""
         inner = '<SegmentTemplate media="m$Number$" initialization="i"><SegmentTimeline><S t="0" d="4"/></SegmentTimeline></SegmentTemplate>'
@@ -139,7 +156,9 @@ class ManifestTests(unittest.TestCase):
         good = mpd(program(0, 1))
         for text in ("#EXTM3U", "<html/>", good.replace('type="dynamic"', 'type="static"'), good.replace('r="0"', 'r="-1"'),
                      good.replace("SegmentTemplate", "SegmentList"), mpd(program(0, 1, protection(scheme="cbc1"))),
-                     good.replace('r="0"', 'r="99999999"'), mpd(program(0, 1, protection('x"y')))):
+                     good.replace('r="0"', 'r="99999999"'), good.replace('timescale="60000"', 'timescale="0"'),
+                     good.replace("60000/1001", "30/0"), good.replace(' d="240000"', ""),
+                     mpd(*[program(9999 * n, 9999, start=39996 * n) for n in range(3)]), mpd(program(0, 1, protection('x"y')))):
             with self.assertRaises(ValueError):
                 self.segments(text)
 
@@ -163,7 +182,7 @@ class DashSource(Source):
         super().__init__()
         self.keys = {0: both()[:1]}
         self.clock, self.own, self.dash_down = clock, False, False
-        self.text, self.reads = None, 0
+        self.text, self.reads, self.bare = None, 0, False
 
     def dash(self):
         self.reads += 1
@@ -184,7 +203,7 @@ class DashSource(Source):
             self.requests.append(url)
             return (403, "", url) if self.session in self.expired or self.dash_down else (200, self.dash(), url)
         if "-init-" in name:
-            return 200, name.encode() + PSSH + b"tenc" + bytes(8) + bytes.fromhex(KID), url
+            return 200, name.encode() + (b"" if self.bare else PSSH) + b"tenc" + bytes(8) + bytes.fromhex(KID), url
         return super().__call__(url, provider, binary)
 
 
@@ -323,6 +342,70 @@ class DashRecordingTests(RecorderCase):
         self.poll(rec_id)
         self.assertEqual(self.rows(rec_id)[0]["keys"], [LINE])
 
+    def test_a_level_without_key_data_does_not_stop_the_others(self):
+        whole, call = self.source.dash, self.source.__call__
+        self.source.dash = lambda: whole().replace(DATA, "")
+        rec_id = self.start()
+        self.recorders._fetch = lambda url, provider, binary: (200, b"sd init", url) if "/sd-init-" in url else call(url, provider, binary)
+        self.poll(rec_id)
+        self.go(rec_id, 12)
+        self.assertEqual([len(self.rows(rec_id, track)) for track in ("a0", "v0", "v1")], [6, 6, 0])
+
+    def test_an_old_manifest_after_a_restart_repeats_nothing(self):
+        rec_id = self.start()
+        first = int(self.clock.now) // 4 - 3
+        self.poll(rec_id)
+        self.go(rec_id, 12)
+        self.recorders.close()
+        self.recorders = self.make()
+        self.recorders.resume_all()
+        self.source.text = mpd(program(int(self.clock.now) // 4 - 7, 6))    # one segment behind
+        self.poll(rec_id)
+        self.source.text = None
+        self.poll(rec_id)
+        self.go(rec_id, 8)
+        self.assertEqual(self.names(rec_id), ["hd-%d.mp4" % n for n in range(first, first + 8)])
+
+    def test_a_clock_set_back_is_followed(self):
+        rec_id = self.start()
+        self.poll(rec_id)
+        whole = self.source.dash
+        self.source.dash = lambda: whole().replace("1970-01-01T00:00:00Z", "1969-12-31T23:00:00Z")
+        self.go(rec_id, 60)
+        rows = self.rows(rec_id)
+        self.assertGreater(len(rows), 10)
+        self.assertEqual([i for i, row in enumerate(rows) if row["discontinuity"]], [3])
+
+    def test_a_new_period_listed_alone_leaves_a_mark(self):
+        rec_id = self.start()
+        self.poll(rec_id)
+        now = int(self.clock.now)
+        self.source.text = mpd(program(0, 2, start=now).replace('presentationTimeOffset="%d"' % (now * 60000), "").replace(
+            'presentationTimeOffset="%d"' % (now * 48000), ""))
+        self.go(rec_id, 8)
+        self.assertEqual([[row["discontinuity"] for row in self.rows(rec_id, track)] for track in ("v0", "a0")],
+                         [[False] * 3 + [True, False]] * 2)
+
+    def test_a_source_that_keeps_little_does_not_hold_the_recording_up(self):
+        """Segments known only by their length: one that never comes, then an outage longer than the source keeps them."""
+        template = '<SegmentTemplate duration="4" startNumber="0" initialization="$RepresentationID$-init-17.mp4" media="$RepresentationID$-$Number$.mp4"/>'
+        self.source.dash = lambda: mpd('<Period start="PT0S">%s%s</Period>' % (
+            group("video", VIDEO, template, protection()), group("audio", AUDIO, template, protection()))).replace("<MPD ", '<MPD timeShiftBufferDepth="PT60S" ')
+        call, lost = self.source.__call__, int(self.clock.now) // 4 + 2
+
+        def fetch(url, provider, binary):
+            number = url.partition("?")[0].rpartition("-")[2].partition(".")[0]
+            gone = binary and "-init-" not in url and (int(number) == lost or int(number) * 4 < self.clock.now - 60)
+            return (404, b"", url) if gone else call(url, provider, binary)
+        self.recorders._fetch = fetch
+        rec_id = self.begin(3600)[0]["id"]
+        self.go(rec_id, 1200)
+        self.clock.now += 180
+        self.go(rec_id, 600)
+        rows = self.rows(rec_id)
+        self.assertGreater(len(rows), 350)
+        self.assertEqual(len(set(self.names(rec_id))), len(rows))
+
     def test_which_copy(self):
         def copy(entry=APART):
             return recorder.source_copy(PROVIDER, entry, self.source, self.source, self.clock)
@@ -343,7 +426,15 @@ class DashRecordingTests(RecorderCase):
         self.assertEqual(copy()[1], "fairplay")     # a form coax cannot read
         self.assertRaises(ValueError, copy, ALONE)
         self.source.dash_down, self.source.text = False, mpd(advert(0, 3))
-        self.assertIsNone(copy(ALONE))              # nothing protected in it
+        for text in (mpd(advert(0, 3)), mpd(program(0, 1).replace('r="0"/>', 'r="0"/>').replace("<S ", "<X ")), "<html><p>busy</p></html>", "busy"):
+            self.source.text = text                 # a break, nothing listed yet, an error page: no answer
+            for entry in (APART, ALONE):
+                self.assertRaises(recorder.Refused, copy, entry)
+        self.source.text = mpd(program(0, 3, protection("")))
+        self.assertEqual(copy()[1], "widevine")
+        self.source.bare = True                     # no data for the key anywhere
+        self.assertEqual(copy()[1], "fairplay")
+        self.assertRaises(ValueError, copy, ALONE)
 
     def test_streams_that_can_play_everywhere_are_tried_first(self):
         fairplay = {key: value for key, value in ENTRY.items() if key != "widevine"}

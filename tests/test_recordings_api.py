@@ -369,6 +369,25 @@ class StartTests(RecordingsCase):
             rows.pop(0)   # the main stream is not a protected one
             self.assertEqual(self.start(self.rae), (409, {"error": recorder.NO_COPY}))
 
+    def test_the_next_stream_is_recorded_when_one_gives_nothing(self):
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        rows = [(n, ("fc1", str(9 + n)), "fairplay", provider, dict(FAIRPLAY, widevine=BESIDE)) for n in range(3)]
+        start, tried = self.app.recorders.start, []
+        why = {"9": recorder.NO_COPY, "10": recorder.UNANSWERED}
+
+        def one(*args):
+            tried.append(args[4])
+            if args[4] in why:
+                raise recorder.Refused(why[args[4]])
+            return start(*args)
+        with mock.patch("app.pvr.drm_sources", lambda cfg, channel: rows), mock.patch.object(self.app.recorders, "start", one):
+            self.assertEqual(self.app.recorders.store.get(self.started())["stream"], "11")
+            self.assertEqual(tried, ["9", "10", "11"])
+            why["11"] = recorder.NO_COPY
+            tried.clear()
+            self.assertEqual(self.start(self.rae), (409, {"error": recorder.UNANSWERED}))   # what trying again can change
+            self.assertEqual(tried, ["9", "10", "11"])      # each asked once
+
     def test_the_stream_that_plays_is_the_one_recorded(self):
         """A stream switched off in front of it is not the channel's main one."""
         self.mutate(lambda cfg: cfg["channels"][-1]["streams"].insert(0, {"provider": "p1", "stream_id": "4", "disabled": True}))

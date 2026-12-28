@@ -48,7 +48,7 @@ LEFT_OUT = {"shared": "not every device can play", "fairplay": "FairPlay cannot 
 PLAYS_ON = {"shared": "", "fairplay": ", for Apple devices only", "widevine": ", not for Apple devices"}
 LATE = "the end time passed while the stream was read, try again"
 
-_SEQUENCE = re.compile(r"^#EXT-X-MEDIA-SEQUENCE:\s*(\d+)", re.MULTILINE)
+_SEQUENCE = re.compile(r"^#EXT-X-MEDIA-SEQUENCE:\s*(-?\d+)", re.MULTILINE)
 
 
 class Refused(Exception):
@@ -157,11 +157,25 @@ def _dash_copy(provider, entry, fetch, relay, clock):
         status, text, base = fetch(url, provider, False)
         if status != 200:
             raise Refused(UNANSWERED)
+    try:
+        dash.location(text, base)
+    except ValueError:      # an error page, say
+        raise Refused(UNANSWERED) from None
     listed = dash.tracks(text, base)
+    if not listed:          # all in the clear, as in an ad break: it does not say how the program is protected
+        raise Refused(UNANSWERED)
     for track in listed:
         _target, segments = dash.playlist(text, base, track["url"], clock.time())
-        if not segments or not all(hls.plays(segment["keys"], bool(segment["map"]), hls.WIDEVINE) for segment in segments):
+        if not segments:
+            raise Refused(UNANSWERED)
+        if not all(hls.plays(segment["keys"], bool(segment["map"]), hls.WIDEVINE) for segment in segments):
             return None
+        last = next((segment for segment in reversed(segments) if segment["keys"]), None)
+        if last and dash.lacks_data(last["keys"]):
+            status, init, _ = fetch(last["map"], provider, True)
+            if status != 200:
+                raise Refused(UNANSWERED)
+            dash.with_pssh(last["keys"], init)      # ValueError when it is not there either
     return (url, hls.WIDEVINE) if any(track["kind"] == "video" for track in listed) else None
 
 
@@ -223,6 +237,8 @@ class _Track:
         self.held = (None, 0)   # (number, since when) of a segment that does not come
         self.behind = self.unreadable = None   # since when the numbering is lower, or the playlist cannot be read
         self.known = []         # dash.first_number's: the segments last listed, of a DASH track
+        self.stale = None       # since when a DASH track's manifest ends before those
+        self.before = None      # ("zero", init file) of a DASH track's last segment saved
         self.target = 0         # the source's target duration, once it is kept with the track
 
     def new(self, text, segments, now):
@@ -487,9 +503,20 @@ class _Reader:
             return media[0], hls.segments(*media)
         target, segments = dash.playlist(*media, track.url, self.owner.clock.time())
         first = dash.first_number(segments, track.known)
+        if segments and track.known and segments[-1]["at"] < track.known[-1][1] - dash.EDGE:
+            # An old manifest from a cache says nothing about the numbers, unless the source has set its clock back.
+            now = self.owner.clock.time()
+            if now - _since(track, "stale", now) < BEHIND_FOR:
+                return self._numbered(target, first), segments
+            track.gap = True
+        track.stale = None
         if segments:
             track.known = [(first + i, segment["at"], segment["duration"]) for i, segment in enumerate(segments)]
-        return "#EXTM3U\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:%d" % (target, first), segments
+        return self._numbered(target, first), segments
+
+    @staticmethod
+    def _numbered(target, first):
+        return "#EXTM3U\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:%d" % (target, first)
 
     def _source(self, system):
         """The source's address for one key system, its manifest (bytes) when FastChannels serves it, or None."""
@@ -557,7 +584,7 @@ class _Reader:
                     last, through, newest = number, ended, rows[-1]
         track = _Track(track_id, self.owner.clock.time(), last, through)
         if last is not None and "at" in newest:
-            track.known = [(last, newest["at"], newest["duration"])]
+            track.known, track.before = [(last, newest["at"], newest["duration"])], (newest["zero"], newest["map"])
         return track
 
     def _ask(self):
@@ -619,11 +646,7 @@ class _Reader:
             if track.through >= self.end:
                 return math.inf
             if not hls.plays(segment["keys"], bool(segment["map"]), self.copy):
-                if self._once("left_out"):
-                    log.warning("recording %s (%s): segments that %s are left out", self.id, self.name,
-                                LEFT_OUT[self.copy])
-                track.last, track.through, track.gap = number, ended, True
-                track.saved_at = self.owner.clock.time()   # the source is not idle, new addresses would not help
+                self._leave_out(track, number, ended)
                 continue
             if self._save(track, number, segment, ended):
                 continue
@@ -639,6 +662,13 @@ class _Reader:
                 return math.inf
             track.last, track.through, track.gap = number, ended, True
         return track.through if len(new) > BATCH else math.inf
+
+    def _leave_out(self, track, number, ended):
+        """Goes on after a segment that the copy's key systems cannot play."""
+        if self._once("left_out"):
+            log.warning("recording %s (%s): segments that %s are left out", self.id, self.name, LEFT_OUT[self.copy])
+        track.last, track.through, track.gap = number, ended, True
+        track.saved_at = self.owner.clock.time()   # the source is not idle, new addresses would not help
 
     def _get(self, track, url):
         """The bytes at a source address, or None. Also None once stopped: nothing is written after that."""
@@ -656,17 +686,27 @@ class _Reader:
         return body
 
     def _save(self, track, number, segment, end):
-        """Whether the segment is now on disk, with a row in every recording it is part of."""
+        """Whether the segment is done with: on disk, with a row in every recording it is part of, or left out."""
         if segment["map"] and segment["map"] != track.init[0]:
             body = self._get(track, segment["map"])
             if body is None:
                 return False
             track.init = (segment["map"], "%s-init-%s.mp4" % (track.id, hashlib.sha1(body).hexdigest()[:8]), body)
         if segment["map"]:
-            segment = dict(segment, keys=dash.with_pssh(segment["keys"], track.init[2]))
+            try:
+                segment = dict(segment, keys=dash.with_pssh(segment["keys"], track.init[2]))
+            except ValueError:      # no data for its key: nothing could play it
+                track.init = ("", "", b"")      # read again for the next one
+                self._leave_out(track, number, end)
+                return True
         body = self._get(track, segment["url"])
         if body is None:
             return False
+        if "zero" in segment:   # a new period can be the first thing listed, with nothing before it to tell
+            place, before = (segment["zero"], track.init[1] if segment["map"] else ""), track.before
+            if before and (abs(place[0] - before[0]) > dash.EDGE or place[1] != before[1]):
+                segment = dict(segment, discontinuity=True)
+            track.before = place
         with self.lock:
             self._each(lambda member: self._keep(member, track, number, segment, body, end))
             track.last, track.through, track.gap = number, end, False
@@ -700,7 +740,7 @@ class _Reader:
         self.store.append(member.id, track.id, {
             "file": name, "duration": segment["duration"], "keys": keys, "map": init,
             "discontinuity": segment["discontinuity"] or track.gap or number != track.last + 1
-            or before not in (None, number - 1), **({"at": segment["at"]} if "at" in segment else {})})
+            or before not in (None, number - 1), **{key: segment[key] for key in ("at", "zero") if key in segment}})
         member.last[track.id], member.keys[track.id] = number, keys
 
     def _put(self, member, name, body, having):
