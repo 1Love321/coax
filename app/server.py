@@ -8835,8 +8835,9 @@ class Handler(BaseHTTPRequestHandler):
     def _named_notes(self, found):
         """_named for FeedHealth's list, but a message keeps its text: it was written for everyone to read."""
         named = self._named(found)
+        logins = lazy("app.guide").Logins(self.app.store.get())
         for note, raw in zip(named["items"], found["items"]):
-            if raw.get("kind") == "message":
+            if raw.get("kind") == "message" and not logins.shown_in(raw["text"]):   # the login of a provider added since
                 note["text"] = raw["text"]
         return named
 
@@ -8872,6 +8873,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(text) > MESSAGE_MAX or any(c != "\n" and unicodedata.category(c) in ("Cc", "Cs") for c in text) \
                 or all(unicodedata.category(c)[0] in "CZ" for c in text):   # nothing to see: it would pop up blank
             raise bad_request("a message is 1 to %d characters of plain text" % MESSAGE_MAX)
+        if lazy("app.guide").Logins(self.app.store.get()).shown_in(text):
+            raise bad_request("the message has a provider's login in it, and everyone could read it")
         pvr = lazy("app.pvr")
         # Not a game channel: its number is another game's before the message is gone.
         if uid is not None and (type(uid) is not int or uid > pvr.GAME_UID_BASE or

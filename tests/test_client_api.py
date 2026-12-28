@@ -546,6 +546,21 @@ class NotificationTests(ClientApiCase, PvrCase):
                                       headers=cookie)[1]
                 self.assertEqual([n["text"] for n in answer["items"]], texts[::-1], path)
 
+    def test_a_providers_login_is_in_no_message(self):
+        texts = ["http://tv.example/live/raccoon/trashcan9/1.ts", "The password is trashcan9"]
+        self.assertEqual(self.send({"text": texts[0]})[0], 200)   # no login of a provider yet
+        self.store.update(lambda cfg: cfg.update(providers=[
+            {"id": "p1", "name": "P", "type": "xtream", "server": "http://tv.example",
+             "lines": [{"id": "l1", "username": "raccoon", "password": "trashcan9"}]}]))
+        for text in texts:
+            status, answer = self.send({"text": text})
+            self.assertEqual(status, 400, text)
+            self.assertIn("login", json.dumps(answer))
+        self.assertEqual(self.send({"text": "The raccoon is at http://tv.example/scores"})[0], 200)
+        shown = json.dumps(self.notes(self.token()))
+        self.assertNotIn("trashcan9", shown)
+        self.assertIn("The raccoon is at http://tv.example/scores", shown)
+
     def test_titles(self):
         for kind, name, title in (("promoted", "Sports", "New main stream: Sports"), ("reordered", "", "Streams reordered"),
                                   ("overflow", "Sports", "Over the game channel limit"), ("message", "", "Message"),

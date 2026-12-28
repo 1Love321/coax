@@ -91,6 +91,12 @@ class Logins:
                 return ""
         return text
 
+    def shown_in(self, text):
+        """Whether one of these logins is in the text, which can have other addresses in it."""
+        return any(any(p in form for p in self._paths) and self._path.search(form)
+                   or self._long_parts is not None and self._long_parts.search(form)
+                   or self._secrets and _LOGIN.search(form) and self._parts.search(form) for form in _forms(text))
+
     def link(self, url):
         """The address of a picture, "" when it has a login in it."""
         url = url or ""
