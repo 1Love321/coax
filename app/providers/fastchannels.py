@@ -21,6 +21,7 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
    "sync": {"at": iso, "error": str, "enabled": int, "disabled": int, "owned": int},
    "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes),
    "plain_guide": true when FC's native output is off (see GUIDE),
+   "rewind": [source] a play found to keep history before live (see mark_rewind),
    "drm": {fc_id: when} coax's engine found DRM-protected, for DRM_FOR seconds (see mark_drm),
    "bridged": {fc_id: play URL at the bridge} from the last catalog read that reached the bridge,
    "bridge_lines": {fc_id: line id} (defaults to BRIDGE_LINE for old caches),
@@ -560,12 +561,13 @@ def rewind_source(entry):
     return (entry.get("xmltv_id") or "").partition(".")[0]
 
 
-def mark_rewind(provider, entry):
-    """A play saw this source keep history before live: its channels are listed with drm.rewind from now on."""
+def mark_rewind(provider, entry, gen):
+    """A play saw this source keep history before live: its channels are listed with drm.rewind from now on.
+    gen: resets() before the play asked; a play of a server the provider has since left marks nothing."""
     pid, source = provider.get("id"), rewind_source(entry)
     with state_lock(pid):
         state = load_state(pid)
-        if source and source not in state["rewind"]:
+        if source and resets(pid) == gen and source not in state["rewind"]:
             state["rewind"].append(source)
             save_state(pid, state)
 

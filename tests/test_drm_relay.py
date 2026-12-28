@@ -582,8 +582,17 @@ class RewindTests(RelayCase):
         for other in ("other.9", ""):
             self.resolve(dict(FAIRPLAY, xmltv_id=other))
             self.assertEqual(self.flags(), [None, None])
-        fastchannels.mark_rewind({"id": "fc1"}, {"xmltv_id": ""})
+        fastchannels.mark_rewind({"id": "fc1"}, {"xmltv_id": ""}, fastchannels.resets("fc1"))
         self.assertEqual(fastchannels.load_state("fc1")["rewind"], ["src"])   # no source, no mark
+
+    def test_a_play_of_a_server_since_left_marks_nothing(self):
+        def repointed(*_):
+            fastchannels.new_server("fc1")   # the provider was saved with another server while the playlist was read
+            return True
+
+        drmrelay.starts_early.side_effect = repointed
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual(fastchannels.load_state("fc1")["rewind"], [])
 
 
 class WarpTests(RelayCase):
