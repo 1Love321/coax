@@ -182,7 +182,8 @@ function wireSend(box, show) {
         notes = await api.notificationSend(channel.value ? { text: was, channel: Number(channel.value) } : { text: was });   // what is on screen
         if (draft.text === was && draft.channel === to) draft.text = draft.channel = "";
         toast("Message sent", "", "ok");
-        text.focus();   // Send is about to be disabled
+        // Send is about to be disabled. Not away from what was opened meanwhile, such as a confirmation.
+        if (!document.activeElement || document.activeElement === document.body) text.focus();
         pollNotes();
       } catch (err) { toastError("Could not send", err); }
     });

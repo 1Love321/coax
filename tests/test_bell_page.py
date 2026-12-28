@@ -184,6 +184,14 @@ return focused === f.text;
 """)
         self.assertIs(got, True)
 
+    def test_after_a_send_an_open_confirmation_keeps_the_focus(self):
+        got = self.run_js(FORMS + r"""
+const f = open(); f.type("Dinner");
+const done = f.submit(); document.activeElement = el(); answer(); await done;
+return focused === null;
+""")
+        self.assertIs(got, True)
+
     def test_a_dismiss_redraws_the_list_and_not_the_form(self):
         got = self.run_js(r"""
 const list = { innerHTML: "" }, box = { addEventListener() {}, querySelector: () => ({ value: "", classList: { toggle() {} },
