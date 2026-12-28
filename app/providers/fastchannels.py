@@ -21,6 +21,7 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
    "sync": {"at": iso, "error": str, "enabled": int, "disabled": int, "owned": int},
    "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes),
    "plain_guide": true when FC's native output is off (see GUIDE),
+   "rewind": [server and source] a play found to keep history before live (see rewind_mark),
    "drm": {fc_id: when} coax's engine found DRM-protected, for DRM_FOR seconds (see mark_drm),
    "bridged": {fc_id: play URL at the bridge} from the last catalog read that reached the bridge,
    "bridge_lines": {fc_id: line id} (defaults to BRIDGE_LINE for old caches),
@@ -111,7 +112,8 @@ def state_lock(provider_id):
 
 def _empty_state():
     return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False,
-            "drm": {}, "bridged": {}, "bridge_lines": {}, "bridge_spare": {}, "capture_cursor": 0, "no_server_reported": False}
+            "drm": {}, "bridged": {}, "bridge_lines": {}, "bridge_spare": {}, "capture_cursor": 0, "no_server_reported": False,
+            "rewind": []}
 
 
 def load_state(provider_id):
@@ -552,6 +554,23 @@ def resets(provider_id):
 def new_server(provider_id):
     """The provider points at another FC server (call under state_lock): a sync or DRM mark begun before is stale."""
     RESETS[str(provider_id)] = resets(provider_id) + 1
+
+
+def rewind_mark(provider, entry):
+    """What is kept of a source that can rewind: "<server> <source>" ("sling" of "sling.abc"), "" when the entry names no
+    source. The server is in it, so what one server's source did says nothing after the provider points at another."""
+    source = (entry.get("xmltv_id") or "").partition(".")[0]
+    return "%s %s" % (base(provider), source) if source else ""
+
+
+def mark_rewind(provider, entry):
+    """A play saw this source keep history before live: its channels are listed with drm.rewind from now on."""
+    pid, mark = provider.get("id"), rewind_mark(provider, entry)
+    with state_lock(pid):
+        state = load_state(pid)
+        if mark and mark not in state["rewind"]:
+            state["rewind"].append(mark)
+            save_state(pid, state)
 
 
 def unmarks(provider, fc_id):

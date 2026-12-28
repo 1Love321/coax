@@ -697,7 +697,19 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - playing it again a day and a week later. The week-old play is the gate for a release: nobody has played a
     protected recording made through coax that is older than a few minutes (saved segments of two sources played
     with fresh Widevine licenses about 24 hours later, outside coax);
-  - a recording longer than 10 minutes, or two at once.
+  - a recording longer than 10 minutes, or two at once;
+  - a FairPlay-only recording (Dec 27, MPEG-TS SAMPLE-AES included), from a real source or on an Apple device: made-up
+    segments only;
+  - a recording of a separate Widevine DASH copy on production, in a coax app or on an Android device, or its license
+    more than a few minutes old. Run Dec 27 on the development machine with this recorder and its client routes: about
+    4 minutes each of a Sling and a Fubo channel, all levels, no gaps, and 10 minutes of Fubo over an ad break. Each
+    played in Chrome (Shaka, 9 s at several places, one while recording): 30 frames a second, none dropped, sound
+    decoded, no error or stall, the change from protected to clear and back included. Whether sound and picture are
+    in step was not looked at. The manifest reader read 11 of 12 real sources; ViX, which lists its segments
+    (`SegmentList`), is refused. Such a recording does not play on Apple devices. The fixes from three reviews came
+    after those recordings: run offline, and the reader once more on 10 real manifests, not recorded or played again.
+    Known limit: a source that states only the length of its segments and keeps few of them, seen by a coax whose clock
+    is 14 s or more behind, can stop saving after one missing segment (each missing one is held 300 s);
   Added for client apps (Dec 27), tested offline only: not run on production, with no client app and with no real
   source. Every user lists and plays every recording (an account's limits still apply to other users' recordings);
   starting needs the recorder role, stop and delete are for the owner or an admin; a recording keeps the program and
@@ -709,9 +721,13 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   Needs FastChannels: its FairPlay license proxy answers 502 for every source failure, so a FairPlay refusal is never
   marked; a source whose FairPlay server wants the content ID without `skd://` needs `fairplay_content_id` sent.
   To settle before a release:
-  - tracks are not lined up with each other: each starts at its own newest three segments, every playlist starts at
-    sequence 0 and no `EXT-X-PROGRAM-DATE-TIME` is kept. A player that syncs audio and video by sequence number rather
-    than by timestamps could be a segment off; not checked on any player;
+  - tracks can start a segment apart (each starts at its own newest three). Seen Dec 28: a Fubo recording played its sound
+    4 s late in Chrome (Shaka). Playlists now say when they start (`EXT-X-PROGRAM-DATE-TIME`), which put a Fubo
+    recording started that way on purpose in step in Chrome, by the timestamps in its segments. Not run in ExoPlayer, in Kodi or on an Apple device. A plain
+    HLS source has to send the tag: 9 of 9 that answered did. A recording saved from one before this has no times;
+  - a play in Chrome of a recording still being made can stop for good at the newest segment with Shaka 5.3.10 (Dec 28: 4 of
+    4 started in the recording's first seconds, 3 of 14 before that), with and without the tag. The player asks for no more
+    segments. With Shaka 5.4.0 it was 0 of 4: the web client needs that version;
   - every track's playlist is checked at the start (Dec 26), so one more request per quality level and audio track
     before a recording begins, and one track that does not answer refuses the start. A source that goes to one key
     system for good after the start gives a recording that ends done with only its first segments, the one sign being
@@ -724,7 +740,11 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a stalled track asks FastChannels for the manifest again every 60 s until the end.
   Known limits:
   - a gap is marked per track, so one in only the audio or only the video of separate tracks can put them out of line
-    on some players;
+    on some players, when the source gives no start times. With them the other track's playlist time is kept (`EXT-X-GAP`)
+    and lengths end where the next period starts (`hls._lengths`): Dec 28 in Chrome, a lost 4 s sound segment and breaks of
+    Fubo and CNN stayed in step, by the timestamps in the segments. A player passes over the time where one is missing.
+    `EXT-X-GAP` was not run in ExoPlayer, in Kodi or on an Apple device. While recording, a track more than 20 s behind
+    (`hls.SETTLED`) that then fills a hole changes a playlist already loaded;
   - the FairPlay content ID header is never sent until `fastchannels.resolve` keeps the field;
   - a key group with both systems and a third key line keeps that line as sent, an https key address included;
   - an unreadable FastChannels state answers 410;
