@@ -95,7 +95,7 @@ MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts
 RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
 RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
 DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
-DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/fairplay/warp/(" + renditions.NAME + ")"   # the same t=
+DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/fairplay/(?:warp|live)/(" + renditions.NAME + ")"   # the same t=
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
                "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve")
@@ -2983,7 +2983,10 @@ class Handler(BaseHTTPRequestHandler):
         with contextlib.nullcontext() if own else self._drm_starting():
             with self._drm_step(channel, system, step, repeats=own):
                 url = self.app.drm.manifest(provider, found)
+            early = system == "fairplay" and isinstance(url, str) and drmrelay.starts_early(provider, url)
         self._drm_play(uid, channel, system, self._drm_asked)
+        if early:
+            url = self._drm_playlist(uid, provider, url, "live")
         if isinstance(url, bytes):
             if own:
                 return self._send_bytes(200, url, "application/dash+xml", {"Cache-Control": "no-store"})
@@ -3023,22 +3026,28 @@ class Handler(BaseHTTPRequestHandler):
                 raise not_found("no WARP endpoint can be used")
             with self._drm_step(channel, "fairplay", step):
                 url = self.app.drm.manifest(provider, found)
-        token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
-        name = self.app.renditions.name("drm/" + uid, url, (provider["id"], url), "m3u8")
-        url = "%s/client/v1/drm/%s/fairplay/warp/%s%s" % (self._xc_base(), uid, name, "?t=" + token if token else "")
+        url = self._drm_playlist(uid, provider, url, "warp")
         if "as" in self.query:
             return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
 
+    def _drm_playlist(self, uid, provider, url, way):
+        """coax's own address of the playlist at url, of the channel's way "warp" or "live"."""
+        token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
+        name = self.app.renditions.name("drm/" + uid, url, (provider["id"], url), "m3u8")
+        return "%s/client/v1/drm/%s/fairplay/%s/%s%s" % (self._xc_base(), uid, way, name, "?t=" + token if token else "")
+
     def h_client_drm_warp_file(self, uid, name):
         """A playlist, segment or init file of the channel's encrypted stream, read through WARP. Only an address coax
-        itself named for this channel."""
+        itself named for this channel. Under /fairplay/live/ only the playlists, read the provider's usual way, and they
+        name the segments at the source (drmrelay.starts_early)."""
+        live = "/fairplay/live/" in self.path
         channel, provider, _entry, _found = self._drm_source(uid, "fairplay", "stream", repeats=True)
-        found, proxies = self.app.renditions.url("drm/" + uid, name), self._warp()
-        if found is None or found[1][0] != provider["id"]:
+        found, proxies = self.app.renditions.url("drm/" + uid, name), None if live else self._warp()
+        if found is None or found[1][0] != provider["id"] or (live and not name.endswith(".m3u8")):
             self._drm_failed(channel, "fairplay", "stream", "coax no longer knows this address; the play has to start again", True)
             raise not_found("no such file")
-        if proxies is None:   # never by another way: the source would see the address change
+        if proxies is None and not live:   # never by another way: the source would see the address change
             self._drm_failed(channel, "fairplay", "stream", "no WARP endpoint can be used", True)
             raise not_found("no WARP endpoint can be used")
         (url, origin), is_list = found, name.endswith(".m3u8")
@@ -3047,17 +3056,21 @@ class Handler(BaseHTTPRequestHandler):
         try:
             code, body, at, part = renditions.read(provider, url, origin[1], renditions.MAX_PLAYLIST if is_list
                                                    else renditions.MAX_SEGMENT, asked, proxies, self.app.drm.cookies(origin))
+            if is_list and live and b"#EXT-X-DEFINE" in body:   # one only the first version was looked at for
+                return self._send_bytes(302, b"", "text/plain", {"Location": at, "Cache-Control": "no-store"})
             if is_list:
                 query = "?t=" + self.media_token if self.media_token else ""
-                limit = self.app.limit_of(*self._viewer())
+                # live: a redirect to the source held a player to nothing either, and an app keeps its own limit
+                limit = None if live else self.app.limit_of(*self._viewer())
                 text, master = drmrelay.warp_playlist(
                     body.decode("utf-8", "replace"), at,
-                    lambda address, ending: self.app.renditions.name("drm/" + uid, address, origin, ending) + query, limit)
+                    lambda address, ending: address if live and ending != "m3u8" else
+                    self.app.renditions.name("drm/" + uid, address, origin, ending) + query, limit)
                 if limit and not master and url == origin[1]:
                     raise drmrelay.RelayError("playlist: it names no versions to hold to the quality limit")
                 code, part, body = 200, None, text.encode()
         except (renditions.RenditionError, drmrelay.RelayError) as exc:
-            self._drm_failed(channel, "fairplay", "stream", "not read through WARP: %s" % exc, True)
+            self._drm_failed(channel, "fairplay", "stream", "not read%s: %s" % ("" if live else " through WARP", exc), True)
             raise ApiError(404 if getattr(exc, "status", 0) == 404 else 424, str(exc))
         headers = {"X-Content-Type-Options": "nosniff", **({"Content-Range": part} if part else {})}
         if is_list:

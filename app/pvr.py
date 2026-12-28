@@ -210,7 +210,8 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
 
 def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=None, warp=False, warp_first=False):
     """Channel records for one lineup: output.numbered() (order, numbers, games) and
-    output.grouped() (group lists) verbatim. A disabled lineup numbers to [] here, so the
+    output.grouped() (group lists) verbatim, except that a lineup with a TV lineup's numbers is
+    listed by number. A disabled lineup numbers to [] here, so the
     answer is 200 []. Unknown lineup: output.numbered raises KeyError (the handler 404s first).
     `base` is the address the caller reaches coax at.
     """
@@ -242,7 +243,16 @@ def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=
             "playable": bool(streams),
             "streams": streams,
         })
+    # A TV lineup's numbers say nothing about coax's order, and a client shows the list as it comes.
+    if any(row.get("id") == lineup_id and row.get("number_lineup") for row in cfg.get("lineups") or []):
+        out.sort(key=_by_number)
     return out
+
+
+def _by_number(channel):
+    """"4.1" before "216"; a channel without a number last, in the order it came."""
+    parts = channel["number"].split(".")
+    return (0, [int(part) for part in parts]) if all(part.isdecimal() for part in parts) else (1, [])
 
 
 def epg_uid(channel_uid_value, start):

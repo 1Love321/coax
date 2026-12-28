@@ -249,6 +249,22 @@ class PvrLineupsTests(PvrChannelsCase):
         self.assertEqual(status, 200)
         self.assertEqual([c["number"] for c in data], ["2.1", ""])   # no cached numbers: own numbers, "" stays ""
 
+    def test_tv_lineup_lists_channels_by_number(self):
+        def seed(cfg):
+            cfg["lineups"].append({"id": "tv", "name": "TV", "guide": "per-channel", "channels": [1, 2],
+                                   "enabled": True, "number_lineup": "X-1"})
+        self.mutate(seed)
+
+        def numbered(cfg, lineup_id):
+            return [(ch, number, "") for number, ch in zip(("1205", "216", "", "4.1", "1103"),
+                                                          [cfg["channels"][0]] * 5)]
+        with mock.patch.object(self.stubs["app.guide.output"], "numbered", numbered):
+            status, data = self.channels("tv")
+            self.assertEqual(status, 200)
+            self.assertEqual([c["number"] for c in data], ["4.1", "216", "1103", "1205", ""])
+            status, data = self.channels("main")     # no TV lineup: coax's own order
+            self.assertEqual([c["number"] for c in data], ["1205", "216", "", "4.1", "1103"])
+
     def test_game_channel_row_and_uid_range(self):
         self.store_game(6000)
         status, data = self.channels()
