@@ -327,6 +327,9 @@ paths:
         Use only when `capabilities` has `favorites`. Without a token, at home while `signin_at_home` is false, the
         default user's main profile (a browser signed in there: its account's).
 
+        The login and link answers have no `profile_id`. After either one, ask /client/v1/me before you store or send
+        favorites.
+
         Keep the list on the device by the server's id and `profile_id`. Without a token, keep it by the server's id
         alone. Ask for it with the channels and when the app comes back to the front. The answer replaces the stored
         copy. The list may name channels that the profile may not see or that no lineup has. Show only the ones that

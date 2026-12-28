@@ -42,8 +42,9 @@ A browser signed in at home while home needs no sign-in is `trusted` too, and it
 managers signed in at home each have their own bell. Only whose marks they are changes, not what the request may do.
 
 **In the apps:** Apple, Android and the web client name a viewer by server and *account* today, and read no profile id, so all profiles of an account on
-one device share their stars. They have to read `profile_id` (in the answers to login, link, profile select and `/me`) and
-store the favorites, the *first time* mark and the ids already popped up by server and profile id.
+one device share their stars. They have to read `profile_id` and store the favorites, the *first time* mark and the ids already
+popped up by server and profile id. Only the profile select answer and `/me` have it: after a login or a link an app asks `/me`
+before it stores or sends favorites.
 
 ## Favorites
 
