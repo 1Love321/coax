@@ -422,6 +422,8 @@ export const api = {
   notificationUndo: (id) => post(`/api/notifications/${encodeURIComponent(id)}/undo`, {}),
   notificationDismiss: (id) => post(`/api/notifications/${encodeURIComponent(id)}/dismiss`, {}),
   notificationsClear: () => post("/api/notifications/clear", {}),
+  notificationSend: (body) => post("/api/notifications", body),
+  notificationDelete: (id) => del(`/api/notifications/${encodeURIComponent(id)}`),
   network: (fresh = false) => get(routes.network() + (fresh ? "?refresh=1" : ""), { timeout: 15000 }),
   version: () => get("/api/version"),
   languages: () => get("/api/languages"),

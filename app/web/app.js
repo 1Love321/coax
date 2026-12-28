@@ -1,7 +1,7 @@
 import { initPopovers } from "./popover.js";
 // coax web UI entry: router, theme, server health. Pages live in pages/*.js.
 import { api } from "./api.js";
-import { $, can, icon, esc, flag, openModal, toast, toastError } from "./ui.js";
+import { $, busy, can, confirmDialog, icon, esc, flag, openModal, toast, toastError } from "./ui.js";
 
 const PAGES = [
   { id: "channels", label: "Channels", icon: "channels", load: () => import("./pages/channels.js") },
@@ -115,33 +115,130 @@ async function pollNotes() {
   $("#bell").classList.toggle("has", !!count);
 }
 const NOTE_KIND = { blocked: "Stream blocked", promoted: "New main stream", reordered: "Streams reordered",
-  removed: "Stream removed", flagged: "Bad stream seen", desync: "Out of sync", overflow: "Over the game channel limit" };
+  removed: "Stream removed", flagged: "Bad stream seen", desync: "Out of sync", overflow: "Over the game channel limit",
+  message: "Message", recording_stopped: "Recording incomplete", recording_done: "Recording finished" };
+const NOTE_BADGE = { promoted: "badge-ok", recording_done: "badge-ok", message: "badge-info" };
+const NOTE_MAX = 280;
+// As the server counts it: code points after trimming (maxlength would count an emoji as two).
+const noteLength = (text) => [...text.trim()].length;
+let draft = { text: "", channel: "", sending: false };   // what was typed outlives the dialog, until it is sent
+let sendForm = null;   // brings the form on screen up to date: a send can outlive the dialog it began in
+// The channels the server takes: listed by a lineup that is on. Game channels are not in /api/channels.
+function noteChannels(channels, lineups) {
+  const on = new Set(lineups.filter((l) => l.enabled !== false).map((l) => l.id));
+  return channels.filter((c) => c.enabled !== false && !c.event && c.lineups.some((id) => on.has(id))
+      && !(c.streams.length && c.streams.every((r) => r.provider_off)))
+    .sort((a, b) => `${a.number} ${a.name}`.localeCompare(`${b.number} ${b.name}`, undefined, { numeric: true }));
+}
+const sendHtml = () => (can("admin") ? `<details class="events note-send" ${draft.text ? "open" : ""}><summary><span>Send a message</span></summary>
+  <form>
+    <div class="field"><label for="noteText">Message to everyone</label><textarea class="input" id="noteText" data-note-text>${esc(draft.text)}</textarea><span class="hint note-count" data-note-count></span></div>
+    <div class="field"><label for="noteChannel">Channel (optional)</label><select class="input" id="noteChannel" data-note-channel><option value="">No channel</option></select><span class="hint" data-note-hint>Apps show a button to watch it.</span></div>
+    <button class="btn btn-primary" type="submit" data-note-send>Send</button>
+  </form></details>` : "");
+// The form is wired once and never redrawn, so nothing else in the bell can touch what is being typed.
+function wireSend(box, show) {
+  const q = (s) => box.querySelector(s);
+  const text = q("[data-note-text]"), channel = q("[data-note-channel]"), send = q("[data-note-send]"), count = q("[data-note-count]");
+  let loading = false, listed = false, failed = false;
+  const update = () => {
+    const n = noteLength(text.value);
+    count.textContent = `${n}/${NOTE_MAX}`;
+    count.classList.toggle("over", n > NOTE_MAX);
+    // A drafted channel waits for its list: an empty select would send the message without it.
+    send.disabled = draft.sending || !n || n > NOTE_MAX || (!!draft.channel && !listed && !failed);
+  };
+  text.addEventListener("input", () => { draft.text = text.value; update(); });
+  channel.addEventListener("change", () => { draft.channel = channel.value; update(); });
+  box.addEventListener("toggle", async () => {
+    if (!box.open || loading || listed) return;
+    loading = true;
+    failed = false;
+    update();
+    try {
+      const [channels, lineups] = await Promise.all([api.listChannels(), api.listLineups()]);
+      channel.innerHTML = `<option value="">No channel</option>` + noteChannels(channels, lineups)
+        .map((c) => `<option value="${esc(c.id)}">${esc([c.number, c.name].filter(Boolean).join(" "))}</option>`).join("");
+      channel.value = draft.channel;
+      if (channel.selectedIndex < 0) channel.value = "";
+      draft.channel = channel.value;   // one that is gone since it was picked
+      listed = true;
+      q("[data-note-hint]").textContent = "Apps show a button to watch it.";
+    } catch (err) {
+      failed = true;
+      q("[data-note-hint]").textContent = "The channel list could not be loaded. Send sends the message without a channel.";
+      toastError("Could not load the channels", err);
+    }
+    loading = false;
+    update();
+  });
+  q("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (send.disabled) return;
+    const was = draft.text = text.value, to = draft.channel;   // a redrawn textarea drops a leading line break
+    draft.sending = true;
+    await busy(send, async () => {
+      try {
+        notes = await api.notificationSend(channel.value ? { text: was, channel: Number(channel.value) } : { text: was });   // what is on screen
+        if (draft.text === was && draft.channel === to) draft.text = draft.channel = "";
+        toast("Message sent", "", "ok");
+        // Send is about to be disabled. Not away from what was opened meanwhile, such as a confirmation.
+        if (!document.activeElement || document.activeElement === document.body) text.focus();
+        pollNotes();
+      } catch (err) { toastError("Could not send", err); }
+    });
+    draft.sending = false;
+    sendForm();
+  });
+  sendForm = () => {
+    if (!draft.text) text.value = "";
+    if (!draft.channel) channel.value = "";
+    update();
+    show();
+  };
+  update();
+}
 function reportsHtml() {
   return reports.length ? `<ol class="notes">${reports.map((r) => `<li class="note unread">
     <div class="note-head"><span class="badge badge-warn">Problem report</span><b>${esc([r.app, r.device].filter(Boolean).join(", ") || r.account || "An app")}</b><span class="faint small">${esc(new Date(r.t * 1000).toLocaleString())}</span></div>
     <div class="note-text">${esc(r.what || "No description")}</div>
     <button class="btn btn-sm" data-report="${esc(r.id)}">Review</button></li>`).join("")}</ol>` : "";
 }
-function notesHtml() {
+const notesHtml = () => `${sendHtml()}<div data-notes>${noteList()}</div>`;
+function noteList() {
   if (!notes.items?.length) return reportsHtml() || `<p class="faint">Nothing yet. When coax removes a bad stream from a channel or makes a more reliable backup the main stream, it shows up here.</p>`;
   return reportsHtml() + `<ol class="notes">${notes.items.map((x) => `<li class="note ${x.read ? "" : "unread"} ${x.undone ? "undone" : ""}">
-    <div class="note-head"><span class="badge ${x.kind === "promoted" ? "badge-ok" : "badge-warn"}">${esc(NOTE_KIND[x.kind] || x.kind)}</span><b>${esc(x.channel || "")}</b><span class="faint small">${esc(new Date(x.t * 1000).toLocaleString())}</span><button class="btn btn-ghost btn-sm btn-icon note-x" data-dismiss="${esc(x.id)}" aria-label="Dismiss" title="Dismiss">${icon("x")}</button></div>
+    <div class="note-head"><span class="badge ${NOTE_BADGE[x.kind] || "badge-warn"}">${esc(NOTE_KIND[x.kind] || x.kind)}</span><b>${esc(x.channel || "")}</b><span class="faint small">${esc(new Date(x.t * 1000).toLocaleString())}</span><button class="btn btn-ghost btn-sm btn-icon note-x" data-dismiss="${esc(x.id)}" aria-label="Dismiss" title="Dismiss">${icon("x")}</button></div>
     <div class="note-text">${esc(x.text)}</div>
-    ${x.undone ? `<div class="faint small">Undone</div>` : x.undo ? `<button class="btn btn-sm" data-undo="${esc(x.id)}">Undo</button>` : ""}</li>`).join("")}</ol>`;
+    ${x.undone ? `<div class="faint small">Undone</div>` : x.undo ? `<button class="btn btn-sm" data-undo="${esc(x.id)}">Undo</button>` : ""}
+    ${x.kind === "message" && can("admin") ? `<button class="btn btn-sm" data-delete="${esc(x.id)}">Delete for everyone</button>` : ""}</li>`).join("")}</ol>`;
 }
 async function openNotes() {
   await pollNotes();
   const m = openModal({ title: "Notifications", wide: true, body: notesHtml(),
-    foot: `<button class="btn" data-clear>Clear all</button><button class="btn btn-primary" data-close>Close</button>` });
+    foot: `<button class="btn" data-clear>Clear all</button><button class="btn btn-primary" data-close autofocus>Close</button>` });
+  const show = () => { m.body.querySelector("[data-notes]").innerHTML = noteList(); };
+  const box = m.body.querySelector(".note-send");
+  if (box) wireSend(box, show);
   m.el.addEventListener("click", async (e) => {
     const x = e.target.closest("[data-dismiss]");
     const c = e.target.closest("[data-clear]");
     if (x || c) {
       try {
         notes = x ? await api.notificationDismiss(x.dataset.dismiss) : await api.notificationsClear();
-        m.body.innerHTML = notesHtml();
+        show();
         pollNotes();
       } catch (err) { toastError("Could not clear", err); }
+      return;
+    }
+    const d = e.target.closest("[data-delete]");
+    if (d) {
+      if (!await confirmDialog({ title: "Delete for everyone", message: "Everyone loses this message.", confirm: "Delete", danger: true })) return;
+      try {
+        notes = await api.notificationDelete(d.dataset.delete);
+        show();
+        pollNotes();
+      } catch (err) { toastError("Could not delete", err); }
       return;
     }
     const r = e.target.closest("[data-report]");
@@ -160,8 +257,8 @@ async function openNotes() {
       await api.notificationUndo(b.dataset.undo);
       toast("Undone", "The channel's streams are back the way they were.", "ok");
       await pollNotes();
-      m.body.innerHTML = notesHtml();
-    } catch (err) { b.disabled = false; toastError("Could not undo", err); await pollNotes(); m.body.innerHTML = notesHtml(); }
+      show();
+    } catch (err) { b.disabled = false; toastError("Could not undo", err); await pollNotes(); show(); }
   });
   if (notes.unread) {
     try { notes = await api.notificationsRead(); } catch {}

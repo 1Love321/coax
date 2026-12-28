@@ -8,6 +8,8 @@
   "link": true,
   "report": true,
   "playing": 30,
+  "favorites": true,
+  "notifications": 30,
   "hls_everywhere": false,
   "abr": false,
   "quality": {

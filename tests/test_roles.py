@@ -120,7 +120,9 @@ MATRIX = {
         "GET /client/v1/me", "PUT /client/v1/me", "PUT /client/v1/me/password", "POST /client/v1/logout",
         "GET /api/welcome", "POST /client/v1/me/app-password", "DELETE /client/v1/me/app-password", "GET /client/v1/profiles", "POST /client/v1/profiles/select",
         "POST /client/v1/profiles", "PUT /client/v1/profiles/p_1", "DELETE /client/v1/profiles/p_1",
-        "POST /client/v1/link/approve", "GET /client/v1/lineups", "GET /client/v1/lineups/main/channels",
+        "POST /client/v1/link/approve", "GET /client/v1/favorites", "POST /client/v1/favorites", "GET /client/v1/notifications",
+        "POST /client/v1/notifications/read", "POST /client/v1/notifications/clear",
+        "POST /client/v1/notifications/1/dismiss", "GET /client/v1/lineups", "GET /client/v1/lineups/main/channels",
         "GET /client/v1/lineups/main/epg", "GET /client/v1/channels/1/media-token", "GET /client/v1/capabilities", "GET /client/v1/drm/1/widevine/manifest",
         "GET /client/v1/drm/1/fairplay/certificate", "POST /client/v1/drm/1/fairplay/license",
         # A t= is a viewer; without one the handler reads any recording (tests/test_recordings_playback.py).
@@ -141,14 +143,14 @@ MATRIX = {
         "GET /api/config", "PUT /api/config", "GET /api/providers", "PUT /api/providers/p1", "POST /api/channels",
         "PUT /api/channels/1", "POST /api/lineups", "PUT /api/lineups/main", "POST /api/guide/add", "GET /api/sports",
         "POST /api/sports/guide", "POST /api/sports/record", "PUT /api/suggestions", "POST /api/automatch/start",
-        "POST /api/notifications/clear", "GET /api/reports",
+        "POST /api/notifications/clear", "POST /client/v1/notifications/1/undo", "GET /api/reports",
         "POST /api/reports/0123456789abcdef0123456789abcdef/posted",
         "GET /api/egress", "POST /api/lineups/main/dvr",
         "GET /api/guide/zap2it", "GET /api/guide/zap2it/providers",   # a lineup's key holds the postal code
         "POST /api/lineups/main/jellyfin", "GET /api/backups", "POST /api/backups"],
     "admin": [
         "POST /api/egress/test", "POST /api/egress/endpoint/test", "POST /api/egress/apply",   # provider logins go there
-        "DELETE /api/channels/1", "POST /api/channels/bulk-delete", "DELETE /api/lineups/main",
+        "DELETE /api/channels/1", "POST /api/channels/bulk-delete", "POST /api/notifications", "DELETE /api/notifications/1", "DELETE /api/lineups/main",
         "DELETE /api/providers/p1", "DELETE /api/reports/0123456789abcdef0123456789abcdef",
         "DELETE /api/xmltv/sources/x1", "DELETE /api/backups/config-1.json",
         "POST /api/backups/config-1.json/restore",
@@ -543,7 +545,7 @@ class NamedTests(PvrCase):
             "feeds": [dict(named, provider="p1", stream_id="77")], "events": [{"t": now, "kind": "x", "text": "Playing " + url}]}]
         self.app.drm.note("Mia", None, "127.0.0.1", 1, url, "widevine")
         notes = {"items": [{"id": "1", "t": now, "channel_id": 1, "channel": url, "stream_id": "77", "text": url + " is blocked"}], "unread": 1}
-        self.app.health = types.SimpleNamespace(list=lambda: notes, mark_read=lambda: notes)
+        self.app.health = types.SimpleNamespace(list=lambda *a: notes, mark_read=lambda *a: notes)
         found = {"1": {"guide": [], "backups": [dict(named, provider="p1", stream_id="77", reason="same name")]}}
         self.app.suggestions = {"rev": 1, "pending": found}
         self.app.automatch_job = dict.fromkeys(servermod.JOB_KEYS, None) | {"state": "done", "result": found}

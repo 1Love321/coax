@@ -26,6 +26,11 @@ API = 1
 MEDIA_FOR = 6 * 3600   # a media token's life
 RECORDING = "recording"   # the kind of a recording's media token
 MEDIA_GAP = 120        # one in use when it ends goes on until it is unused this long: a player keeps its address
+NOTES_EVERY = 30       # seconds between an app's asks for notifications
+NOTE_TITLES = {"blocked": "Stream blocked", "promoted": "New main stream", "reordered": "Streams reordered",
+               "overflow": "Over the game channel limit", "message": "Message",
+               "recording_stopped": "Recording incomplete", "recording_done": "Recording finished"}
+STREAM_NOTES = ("blocked", "promoted", "reordered")   # their title names the channel
 
 
 def identity(data_dir):
@@ -138,11 +143,28 @@ def recording(rec, store, user, owner=None):
     return out
 
 
+def notification(note, undo, watch):
+    """One of FeedHealth's notes as an app gets it. undo: the caller may undo. watch: the name of the channel to offer,
+    or None."""
+    kind = note.get("kind")
+    title = NOTE_TITLES.get(kind, "Notification")
+    if kind in STREAM_NOTES and note.get("channel"):
+        title += ": " + note["channel"]
+    actions = []
+    if undo and note.get("undo") and not note.get("undone"):
+        actions.append({"type": "undo", "label": "Undo"})
+    if watch:
+        actions.append({"type": "channel", "label": "Watch " + watch, "uid": note["uid"]})
+    return {"id": note["id"], "t": int(note["t"]), "kind": kind, "title": title, "text": note.get("text") or "",
+            "popup": bool(note.get("popup")), "read": note["read"], "undone": bool(note.get("undone")),
+            "actions": actions}
+
+
 def capabilities(cfg, catalogs, place, recordings):
     """place: "home" or "away", where the caller is now. recordings: whether coax can save any."""
     limits = cfg.get("quality") or {}
     return dict(pvr.capabilities(cfg, catalogs=catalogs), recordings=recordings, roles=True, profiles=True, link=True, report=True,
-                playing=playing.EVERY,
+                playing=playing.EVERY, favorites=True, notifications=NOTES_EVERY,
                 hls_everywhere=False, abr=False,
                 quality={"now": place, "home": limits.get("home"), "away": limits.get("away")},
                 **({"captions": captionlog.EVERY} if cfg["access"]["collect_captions"] else {}))

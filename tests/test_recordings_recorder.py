@@ -1039,6 +1039,60 @@ class EndTests(RecorderCase):
             self.assertIsNone(self.poll(rec_id, 1))
         self.assertEqual((os.listdir(self.root), self.recorders._running), ([], {}))
 
+    def heard(self):
+        """What Recorders.ended is called with, each time without the lock."""
+        heard = []
+
+        def ended(rec):
+            self.assertTrue(self.recorders._lock.acquire(timeout=1))
+            self.recorders._lock.release()
+            heard.append((rec["id"], rec["state"], rec["reason"], "duration" in rec))
+        self.recorders.ended = ended
+        return heard
+
+    def test_ended_is_told_once_at_the_end(self):
+        heard, rec_id = self.heard(), self.start(seconds=6)
+        self.poll(rec_id)
+        self.assertEqual(heard, [])
+        self.poll(rec_id, 2)
+        self.recorders.stop(rec_id)
+        self.recorders.resume_all()
+        self.assertEqual(heard, [(rec_id, "done", "", True)])
+
+    def test_ended_is_told_of_a_full_disk(self):
+        heard, rec_id = self.heard(), self.start()
+        self.poll(rec_id)
+        self.usage.return_value = Usage(9, 9, 0)
+        self.poll(rec_id, 1)
+        self.assertEqual(heard, [(rec_id, "stopped", recorder.FULL, True)])
+
+    def test_ended_is_told_of_an_unreadable_stream(self):
+        heard, rec_id = self.heard(), self.start()
+        self.poll(rec_id)
+        self.source.extra = "#EXT-X-BYTERANGE:100@0"
+        self.poll(rec_id)
+        self.wait(rec_id, 300)
+        self.assertEqual(heard, [(rec_id, "stopped", recorder.UNREADABLE, True)])
+
+    def test_ended_is_not_told_of_a_stop_by_hand_or_a_delete(self):
+        heard = self.heard()
+        stopped, done = self.start(program=1), self.start(program=2)
+        self.recorders.stop(stopped)
+        self.recorders.stop(done, "done")
+        deleted = self.start(program=3)
+        self.store.delete(deleted)
+        self.recorders.stop(deleted)
+        self.assertEqual(heard, [])
+
+    def test_ended_that_fails_is_logged_and_changes_nothing(self):
+        rec_id = self.start(seconds=4)
+        self.recorders.ended = mock.Mock(side_effect=RuntimeError("x"))
+        self.poll(rec_id)
+        with self.assertLogs("coax.recordings", "WARNING") as logs:
+            self.assertIsNone(self.poll(rec_id, 1))
+        self.assertIn("cannot tell how recording %s ended: RuntimeError" % rec_id, logs.output[0])
+        self.assertEqual((self.state(rec_id), self.recorders._running), (("done", ""), {}))
+
 
 class ResumeTests(RecorderCase):
     def test_resume_after_restart(self):
@@ -1073,9 +1127,11 @@ class ResumeTests(RecorderCase):
     def test_resume_marks_ended_ones_done(self):
         rec_id, other = self.start(seconds=10, program=1), self.start(program=2)
         self.recorders = self.make()
+        self.recorders.ended = mock.Mock()
         self.clock.now += 11
         self.recorders.resume_all()
         self.assertEqual(self.store.get(rec_id)["state"], "done")
+        self.assertEqual([call.args[0]["id"] for call in self.recorders.ended.call_args_list], [rec_id])
         self.assertEqual([m.id for m in reader_of(self.recorders, other).members], [other])
 
     def test_a_stopped_one_stays_stopped(self):

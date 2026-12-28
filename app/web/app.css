@@ -953,12 +953,20 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .note.unread { border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
 .note.undone { opacity: .6; }
 .note-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-send { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+.note-send form { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; align-items: flex-start; }
+.note-send .field { align-self: stretch; }
+.note-count.over { color: var(--bad); }
 
 .feed-note { cursor: help; }
 .pop-sub { white-space: pre-line; }
 
 .note-head { width: 100%; }
-.note-head .note-x { margin-left: auto; }
+/* Dismiss stays in the corner: a long badge and date must not push it to a row of its own. */
+.note { position: relative; }
+.note-head { padding-right: 34px; }
+.note-head .note-x { position: absolute; top: 6px; right: 8px; }
 .src-fmt { display: flex; gap: 8px; align-items: flex-start; }
 .src-fmt-lines { display: flex; flex-direction: column; gap: 2px; color: var(--text-2); padding-top: 3px; min-width: 0; }
 .feeds { display: flex; flex-direction: column; gap: 4px; }
