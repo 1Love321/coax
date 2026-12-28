@@ -1,14 +1,19 @@
-"""Recording a protected channel: one thread per recording reads the source's playlists and saves the encrypted segments
-exactly as sent. Nothing is decrypted.
+"""Recording a protected channel: one thread per recorded stream reads the source's playlists and saves the encrypted
+segments exactly as sent, for every recording of that stream. Nothing is decrypted.
+
+Lock order: Recorders._lock, then a reader's lock, then the store's.
 
 Source addresses carry signed tokens: they stay in memory, and no log line has one or the text of an error that could.
 """
+import copy
 import hashlib
 import logging
+import math
 import re
 import threading
 import time
 import traceback
+from contextlib import nullcontext
 from urllib.parse import urljoin
 
 from app import drmrelay
@@ -20,6 +25,7 @@ log = logging.getLogger("coax.recordings")
 POLL = 4.0                  # seconds between playlist reads
 NEWEST = 3                  # segments a recording starts with
 WORKERS = 4                 # tracks saved at the same time: one request at a time fell behind a real source
+AHEAD = 10                  # seconds the recordings that end may take from the others for their last segments
 BATCH = 10                  # segments of one track per poll, so a long backlog cannot starve the other tracks
 HOLD = 300                  # seconds a segment that does not come holds up its track before it is skipped
 UNREADABLE_FOR = 300        # seconds a playlist cannot be read before the recording stops
@@ -35,7 +41,6 @@ PRIVATE = -1                # the status of an address that is not on the public
 
 NO_COPY = "this channel has no copy that plays on every device yet"
 NO_FOLDER = "the recordings folder is not available"
-DUPLICATE = "you are already recording this channel"
 UNREADABLE = "this channel's stream is in a form coax cannot record yet"
 UNANSWERED = "this channel's stream did not answer, try again"
 FULL = "the recordings disk is full"
@@ -149,11 +154,13 @@ class _Track:
         self.url = None         # None until a master lists this track
         self.last = last        # the number of the last segment saved
         self.through = through  # about when that segment ended on the source
+        self.ends = {}          # number -> about when it ended, of the segments last listed
         self.offset = 0         # file number minus the source's, once the source has started over
         self.gap = False        # the next segment does not follow the last one
-        self.init = ("", "")    # (address, file name) of the init segment last saved
+        self.init = ("", "", b"")   # (address, file name, bytes) of the init segment last read
         self.saved_at = now     # when a segment was last saved or left out
         self.held = (None, 0)   # (number, since when) of a segment that does not come
+        self.pending = []       # what new() gave at the last poll, saved or not
         self.behind = self.unreadable = None   # since when the numbering is lower, or the playlist cannot be read
         self.target = 0         # the source's target duration, once it is kept with the track
 
@@ -168,8 +175,11 @@ class _Track:
         newest = first + len(segments) - 1
         if not segments:
             return []
+        if self.last is None or newest >= self.last:   # listed again later, a segment did not end later
+            ends = [min(end, self.ends.get(first + i, end)) for i, end in enumerate(ends)]
         if self.last is not None and first <= self.last + 1 <= newest + 1:
             self.behind = None
+            self.ends = dict(enumerate(ends, first))
             return [(first + i, segments[i], ends[i]) for i in range(self.last + 1 - first, len(segments))]
         if self.last is None:
             at = max(0, len(segments) - NEWEST)
@@ -182,29 +192,74 @@ class _Track:
                 self.offset += self.last + 2 - (first + at)
                 first = self.last + 2 - at
             self.gap, self.behind = True, None
+        self.ends = dict(enumerate(ends, first))
         self.last, self.through = first + at - 1, ends[at] - segments[at]["duration"]
         return [(first + i, segments[i], ends[i]) for i in range(at, len(segments))]
 
 
-class _Reader:
-    """One recording. poll_once() is the whole of its work; the thread only waits between calls."""
+class _Member:
+    """One recording that a reader feeds."""
 
-    def __init__(self, recorders, rec, url, provider, entry):
+    def __init__(self, rec):
+        self.id, self.start, self.end = rec["id"], rec["start"], rec["end"]
+        self.joined = rec["start"]      # what ended by then is not part of it; -inf: it began with the reader
+        self.listed = {track["id"] for track in rec["tracks"]}
+        self.last, self.keys = {}, {}   # track id -> the number and the key lines of its last segment here
+        self.inits = set()              # the init segments put in its folder
+        self.known = (set(rec["systems"]), set(rec["key_ids"]), rec.get("rotating", False))
+        self.written = self.known       # what recording.json has of it
+
+
+class _Reader:
+    """One recorded stream. poll_once() is the whole of its work; the thread only waits between calls."""
+
+    def __init__(self, recorders, recs, url, provider, entry):
         self.owner, self.store = recorders, recorders.store
-        self.id, self.name = rec["id"], rec["channel"]["name"]
-        self.provider_id, self.stream = rec["provider"], rec["stream"]
-        self.end = rec["end"]
+        self.members, self.name = [_Member(rec) for rec in recs], recs[0]["channel"]["name"]   # replaced, never changed
+        self.provider_id, self.stream = recs[0]["provider"], recs[0]["stream"]
         self.url = url         # the source address start() got, used once: a second ask could be a second stream
         self.stopped = threading.Event()
         self.thread = None
         self.provider, self.entry = provider, entry   # None after a restart, until _ask looks them up
+        self.stored = []                # the tracks as every recording lists them
+        for track in (track for rec in recs for track in rec["tracks"]):
+            if track["id"] not in [other["id"] for other in self.stored]:
+                self.stored.append(track)
         self.tracks = None              # the _Tracks with a playlist, once read from the store
-        self.systems, self.key_ids = set(rec["systems"]), set(rec["key_ids"])
         self.ask, self.ask_at, self.ask_wait = True, 0.0, POLL
         self.troubles, self.clean = set(), True
-        self.lock = threading.Lock()    # tracks are saved side by side: what they read and then change goes under it
-        self.told = False               # the warning about an address inside this network, once per recording
-        self.left_out = False           # the warning about segments not every device can play, once per recording
+        # Tracks are saved side by side and recordings come and go: what is read and then changed goes under it.
+        self.lock = threading.RLock()
+        self.told = False               # the warning about an address inside this network, once per reader
+        self.left_out = False           # the warning about segments not every device can play, once per reader
+
+    @property
+    def end(self):
+        """The latest end of its recordings."""
+        return max((member.end for member in self.members), default=0)
+
+    @property
+    def id(self):
+        return ", ".join(member.id for member in self.members)
+
+    def join(self, rec):
+        with self.lock:
+            self.members = self.members + [_Member(rec)]
+
+    def leave(self, member_id):
+        """Nothing is written to the recording after this."""
+        with self.lock:
+            self.members = [member for member in self.members if member.id != member_id]
+
+    def _each(self, write):
+        """write(member) for every recording. One that was deleted meanwhile leaves, which is no trouble of the others."""
+        for member in self.members:
+            try:
+                write(member)
+            except KeyError as error:
+                if error.args != (member.id,):
+                    raise
+                self.leave(member.id)
 
     def _fetch(self, url, provider, binary):
         answer = self.owner.fetch(url, provider, binary)
@@ -229,48 +284,109 @@ class _Reader:
         log.warning("recording %s (%s): %s", self.id, self.name, text)
 
     def poll_once(self):
-        """Seconds until the next poll, None when the recording is over."""
+        """Seconds until the next poll, None when no recording is left."""
         try:
-            return self._step()
+            wait = self._step()
         except Exception as error:  # noqa: BLE001 - nothing ends a recording but its end; tried again at the next poll
-            if not (isinstance(error, KeyError) and error.args == (self.id,)):   # else deleted: get() says so next
-                self._failed(error)
-            return POLL
+            self._failed(error)
+            wait = POLL
+        if self.stopped.is_set() or (not self.members and self.owner._retire(self)):
+            return None
+        return wait
 
     def _failed(self, error):
         at = traceback.extract_tb(error.__traceback__)[-1]
         self._trouble("%s in %s, trying again" % (type(error).__name__, at.name))
 
     def _step(self):
-        rec = self.store.get(self.id)
-        if rec is None or rec["state"] != "recording":
-            return None
-        self.end = rec["end"]
-        now = self.owner.clock.time()
-        last, more = now >= self.end, False
         self.clean = True
+        self._refresh()
+        if not self.members:
+            return 0
+        now, backlog = self.owner.clock.time(), math.inf
+        due = {member.id: member.end for member in self.members if now >= member.end}
         try:
-            more = self._poll(rec)
+            backlog = self._poll()
         except Full:
-            self.owner._finish(self.id, "stopped", FULL)
-            return None
+            return self._finish({member.id: None for member in self.members}, "stopped", FULL)
         except _Unreadable:
-            self.owner._finish(self.id, "stopped", UNREADABLE)
-            return None
+            return self._finish({member.id: None for member in self.members}, "stopped", UNREADABLE)
         except Exception as error:  # noqa: BLE001 - a failing source must not keep an ended recording open
-            if not last:
-                raise
             self._failed(error)
         if self.stopped.is_set():
             return None
         if self.clean:
             self.troubles.clear()
-        if more:
-            return 0
-        if last:
-            self.owner._finish(self.id, "done")
+        ending = {member_id: end for member_id, end in due.items() if backlog >= end}
+        try:
+            self._tail([member for member in self.members if member.id in ending])
+        except Full:
+            return self._finish({member.id: None for member in self.members}, "stopped", FULL)
+        if self.stopped.is_set():
             return None
-        return min(POLL, max(0, self.end - self.owner.clock.time()))
+        self._finish(ending, "done")
+        if backlog < self.end:
+            return 0
+        now = self.owner.clock.time()
+        return min([POLL] + [max(0, member.end - now) for member in self.members if member.id not in due])
+
+    def _tail(self, members):
+        """The recordings that end take what is listed from before their end and not saved yet, as they would alone. A
+        segment that does not come holds the others back, and a playlist can have moved past the rest by then."""
+        began = self.owner.clock.time()
+        try:
+            self._side_by_side([(members, track, began) for track in self.tracks or () if members and track.pending],
+                               self._ahead)
+        except Full:
+            raise
+        except Exception as error:  # noqa: BLE001 - as in _step: trouble must not keep an ended recording open
+            self._failed(error)
+
+    def _ahead(self, members, track, began):
+        ahead, end = copy.copy(track), max(member.end for member in members)   # the reader's own place stays
+        for number, segment, ended in track.pending:
+            if number <= ahead.last:
+                continue
+            now = self.owner.clock.time()
+            if ahead.through >= end or self.stopped.is_set() or not any(member in self.members for member in members) \
+                    or now - max(end, ahead.saved_at) >= HOLD \
+                    or (now - began >= AHEAD and len(self.members) > len(members)):
+                break   # as _save_new gives up; sooner while others go on, whose tracks wait for this
+            body = hls.on_every_device(segment["keys"], bool(segment["map"])) and self._body(ahead, segment)
+            if body:
+                with self.lock:
+                    self._each(lambda other: other in members
+                               and self._keep(other, ahead, number, segment, body, ended))
+                ahead.saved_at = self.owner.clock.time()
+            ahead.last, ahead.through, ahead.gap = number, ended, not body
+
+    def _refresh(self):
+        """Reads the ends as they are now. One that cannot be read goes on as it was last known, beside others."""
+        errors = []
+        with self.lock:
+            for member in self.members:
+                try:
+                    rec = self.store.get(member.id)
+                except (OSError, ValueError) as error:
+                    errors.append(error)
+                    continue
+                if rec is None or rec["state"] != "recording":
+                    self.leave(member.id)
+                else:
+                    member.end = rec["end"]
+        if errors and len(errors) == len(self.members):
+            raise errors[0]
+        if errors:
+            self._failed(errors[0])
+
+    def _finish(self, ends, state, reason=""):
+        """Ends these recordings (id -> the end it was judged by). One the store refuses is tried again later."""
+        for member_id, end in ends.items():
+            try:
+                self.owner._finish(member_id, state, reason, end)
+            except (OSError, ValueError) as error:
+                self._failed(error)
+        return POLL
 
     def _look_up(self):
         """The provider and the channel's entry as FastChannels has them now, or the last ones known."""
@@ -280,16 +396,24 @@ class _Reader:
             self.provider = provider
             self.entry = _load_state(self.provider_id)["resolved"].get(self.stream) or self.entry
 
-    def _poll(self, rec):
-        """Reads every playlist, then saves what is new. Whether there is more to save right away."""
+    def _poll(self):
+        """Reads every playlist, then saves what is new. The time up to which everything is saved when there is more to
+        save right away, else infinity."""
         if self.tracks is None:
-            self.tracks = [self._track(rec, track["id"]) for track in rec["tracks"] if track.get("url") != ""]
+            self.tracks = [self._track(track["id"]) for track in self.stored if track.get("url") != ""]
+        for track in self.tracks:
+            track.pending = []
         if self.ask:
-            self._ask(rec)
+            self._ask()
+        with self.lock:
+            self._each(self._list)
+            if all(track.last is None for track in self.tracks):   # nothing read yet: these all start with NEWEST
+                for member in self.members:
+                    member.joined = -math.inf
         failed, new = not self.tracks, []
         for track in self.tracks:
             if self.stopped.is_set():
-                return False
+                return math.inf
             media = _playlist(self._fetch, track.url, self.provider) if track.url else None
             if media is None:
                 failed, track.unreadable, track.behind = True, None, None
@@ -307,19 +431,26 @@ class _Reader:
             track.unreadable = None
             target = not track.target and hls.target(media[0])
             if target:
-                self.store.set_target(self.id, track.id, target)
+                with self.lock:
+                    kept = next(other for other in self.stored if other["id"] == track.id)
+                    target = kept.setdefault("target", target)   # a recording that joins later gets it too
+                    self._each(lambda member: self.store.set_target(member.id, track.id, target))
                 track.target = target   # after the write: one that failed is tried again
-            new.append((track, track.new(media[0], segments, self.owner.clock.time())))
+            new.append((track, media[0], segments))
+        now = self.owner.clock.time()   # one for all tracks: a recording that joins meanwhile starts them at one place
+        new = [(track, track.new(text, segments, now)) for track, text, segments in new]
+        for track, pending in new:
+            track.pending = pending
         more = self._side_by_side(new)
         now = self.owner.clock.time()
         self.ask = failed or any(now - track.saved_at >= IDLE for track in self.tracks)
         if not self.ask:
             self.ask_at, self.ask_wait = 0.0, POLL
-        return any(more)
+        return min(more, default=math.inf)
 
-    def _side_by_side(self, new):
-        """_save_new of every track, WORKERS at a time; the first error is raised once every thread is back. The threads
-        are daemons (a pool's are not): one still in a request at exit never holds coax up."""
+    def _side_by_side(self, new, save=None):
+        """_save_new (or save) of every track, WORKERS at a time; the first error is raised once every thread is back. The
+        threads are daemons (a pool's are not): one still in a request at exit never holds coax up."""
         todo, more, errors = list(new), [], []
 
         def work():
@@ -329,8 +460,8 @@ class _Reader:
                 except IndexError:   # another thread took the last one
                     return
                 try:
-                    more.append(self._save_new(*pair))
-                except BaseException as error:  # noqa: BLE001 - raised below, in the recording's own thread
+                    more.append((save or self._save_new)(*pair))
+                except BaseException as error:  # noqa: BLE001 - raised below, in the reader's own thread
                     errors.append(error)
         threads = [threading.Thread(target=work, daemon=True) for _ in range(min(WORKERS, len(new)))]
         for thread in threads:
@@ -341,15 +472,27 @@ class _Reader:
             raise errors[0]
         return more
 
-    def _track(self, rec, track_id):
-        rows = self.store.rows(self.id, track_id)
-        if not rows:
-            return _Track(track_id, self.owner.clock.time())
-        last = int(rows[-1]["file"].rpartition("-")[2].partition(".")[0])
-        return _Track(track_id, self.owner.clock.time(), last,
-                      rec["start"] + sum(row["duration"] for row in rows[NEWEST:]))
+    def _list(self, member):
+        """The recording lists every track the reader has."""
+        for track in self.stored:
+            if track["id"] not in member.listed:
+                self.store.add_track(member.id, track)
+                member.listed.add(track["id"])
 
-    def _ask(self, rec):
+    def _track(self, track_id):
+        """The track's place: after the newest segment that any of the recordings has."""
+        last, through = None, 0.0
+        for member in self.members:
+            rows = self.store.rows(member.id, track_id)
+            if rows:
+                number = int(rows[-1]["file"].rpartition("-")[2].partition(".")[0])
+                member.last[track_id], member.keys[track_id] = number, rows[-1]["keys"]
+                ended = member.start + sum(row["duration"] for row in rows[NEWEST:])
+                if last is None or (number, ended) > (last, through):
+                    last, through = number, ended
+        return _Track(track_id, self.owner.clock.time(), last, through)
+
+    def _ask(self):
         """Asks FastChannels for the source's addresses, less and less often while that does not help."""
         now = self.owner.clock.time()
         if now < self.ask_at:
@@ -370,24 +513,23 @@ class _Reader:
         if not listed:
             self._trouble("the source gave no playlist, trying again")
             return
-        stored = list(rec["tracks"])
         if all(track.last is None for track in self.tracks):
-            known = {track["id"] for track in stored}
+            known = {track["id"] for track in self.stored}
             for track in listed:
                 if track["id"] not in known:
                     kept = {key: track[key] for key in ("id", "kind", "line")}
                     if not track["url"]:
                         kept["url"] = ""
-                    self.store.add_track(self.id, kept)
-                    stored.append(kept)
+                    with self.lock:
+                        self.stored.append(kept)
                     if track["url"]:
                         self.tracks.append(_Track(track["id"], now))
-        self._address(stored, listed)
+        self._address(listed)
 
-    def _address(self, stored, listed):
+    def _address(self, listed):
         """Gives each track its playlist: the one with its own line first, the master may list them in a new order."""
         left = [track for track in listed if track["url"]]
-        lines = {track["id"]: track["line"] for track in stored}
+        lines = {track["id"]: track["line"] for track in self.stored}
         tracks = list(self.tracks)
         for same in (lambda track, other: lines[track.id] == other["line"],
                      lambda track, other: track.id == other["id"]):
@@ -399,10 +541,11 @@ class _Reader:
                     tracks.remove(track)
 
     def _save_new(self, track, new):
-        """Saves the next few segments in order. Whether there are more to save right away."""
+        """Saves the next few segments in order. When there are more to save right away, about when the last one ended,
+        else infinity."""
         for number, segment, ended in new[:BATCH]:
             if track.through >= self.end:
-                return False
+                return math.inf
             if not hls.on_every_device(segment["keys"], bool(segment["map"])):
                 if self._once("left_out"):
                     log.warning("recording %s (%s): segments that not every device can play are left out",
@@ -413,17 +556,17 @@ class _Reader:
             if self._save(track, number, segment, ended):
                 continue
             if self.stopped.is_set():
-                return False
+                return math.inf
             now = self.owner.clock.time()
             if track.held[0] != number:
                 track.held = (number, now)
             if now < self.end:
                 if now - track.held[1] < HOLD:
-                    return False
+                    return math.inf
             elif now - max(self.end, track.saved_at) >= HOLD:   # nothing comes any more: the recording has to end
-                return False
+                return math.inf
             track.last, track.through, track.gap = number, ended, True
-        return len(new) > BATCH and track.through < self.end
+        return track.through if len(new) > BATCH else math.inf
 
     def _get(self, track, url):
         """The bytes at a source address, or None. Also None once stopped: nothing is written after that."""
@@ -440,36 +583,71 @@ class _Reader:
             return None
         return body
 
-    def _save(self, track, number, segment, end):
-        """Whether the segment is now on disk with its row."""
+    def _body(self, track, segment):
+        """The segment's bytes, after its init segment when that is a new one. None when either does not come."""
         if segment["map"] and segment["map"] != track.init[0]:
             body = self._get(track, segment["map"])
             if body is None:
-                return False
-            name = "%s-init-%s.mp4" % (track.id, hashlib.sha1(body).hexdigest()[:8])
-            self.store.write(self.id, name, body)
-            self._learn(set(), set(hls.key_ids(body)))
-            track.init = (segment["map"], name)
-        body = self._get(track, segment["url"])
+                return None
+            track.init = (segment["map"], "%s-init-%s.mp4" % (track.id, hashlib.sha1(body).hexdigest()[:8]), body)
+        return self._get(track, segment["url"])
+
+    def _save(self, track, number, segment, end):
+        """Whether the segment is now on disk, with a row in every recording it is part of."""
+        body = self._body(track, segment)
         if body is None:
             return False
-        name = "%s-%d.mp4" % (track.id, number)
-        self.store.write(self.id, name, body)
-        self._learn(hls.systems(segment["keys"], bool(segment["map"])), set())
-        self.store.append(self.id, track.id, {
-            "file": name, "duration": segment["duration"], "keys": list(segment["keys"]),
-            "map": track.init[1] if segment["map"] else "",
-            "discontinuity": segment["discontinuity"] or track.gap or number != track.last + 1})
-        track.last, track.through, track.gap = number, end, False
+        with self.lock:
+            self._each(lambda member: self._keep(member, track, number, segment, body, end))
+            track.last, track.through, track.gap = number, end, False
         track.saved_at = self.owner.clock.time()
         return True
 
-    def _learn(self, systems, key_ids):
-        with self.lock:
-            systems, key_ids = self.systems | systems, self.key_ids | key_ids
-            if (systems, key_ids) != (self.systems, self.key_ids):
-                self.store.update(self.id, systems=sorted(systems), key_ids=sorted(key_ids))
-                self.systems, self.key_ids = systems, key_ids
+    def _keep(self, member, track, number, segment, body, ended):
+        """Puts the segment in one recording, if it ends after the recording joined and begins before its end."""
+        before, held = member.last.get(track.id), member.keys.get(track.id)
+        if ended <= member.joined or track.through >= member.end \
+                or (before is not None and before >= number):   # there from a try cut short
+            return
+        name, init, keys = "%s-%d.mp4" % (track.id, number), "", list(segment["keys"])
+        systems, key_ids, rotating = member.known
+        if segment["map"]:
+            _, init, init_body = track.init
+            if init not in member.inits:
+                self._put(member, init, init_body, [other for other in self.members if init in other.inits])
+                member.inits.add(init)
+            key_ids = key_ids | set(hls.key_ids(init_body))
+        self._put(member, name, body, [other for other in self.members if other.last.get(track.id) == number])
+        known = (systems | hls.systems(segment["keys"], bool(segment["map"])), key_ids,
+                 rotating or (held is not None and held != keys))
+        member.known = known
+        if known != member.written:
+            try:
+                self.store.update(member.id, systems=sorted(known[0]), key_ids=sorted(known[1]),
+                                  **({"rotating": True} if known[2] else {}))
+                member.written = known
+            except (OSError, ValueError) as error:   # as in _refresh: beside the others, written with a later segment
+                self._failed(error)
+        self.store.append(member.id, track.id, {
+            "file": name, "duration": segment["duration"], "keys": keys, "map": init,
+            "discontinuity": segment["discontinuity"] or track.gap or number != track.last + 1
+            or before not in (None, number - 1)})
+        member.last[track.id], member.keys[track.id] = number, keys
+
+    def _put(self, member, name, body, having):
+        """The file in the recording's folder: the one another recording has, else written."""
+        for other in having:
+            try:
+                return self.store.link(other.id, member.id, name)
+            except KeyError as error:
+                if error.args != (other.id,):   # else the other one was deleted, and its file with it
+                    raise
+        self.store.write(member.id, name, body)
+
+
+def _show(program):
+    """What tells one program on a channel from the next."""
+    return (program or {}).get("start")
 
 
 class Recorders:
@@ -479,8 +657,9 @@ class Recorders:
         self.store, self.relay, self.config_get = store, relay, config_get
         self._fetch, self.clock = fetch or fetch_source, clock
         self._lock = threading.Lock()
-        self._running = {}       # recording id -> _Reader
-        self._starting = set()   # (owner, channel uid, provider id, stream id) being looked at by start()
+        self._settled = threading.Condition(self._lock)   # a stream has left _starting
+        self._running = {}       # (provider id, stream id) -> _Reader
+        self._starting = set()   # (channel uid, provider id, stream id) being looked at by start()
         self._closed = False
 
     def fetch(self, url, provider, binary):
@@ -489,20 +668,25 @@ class Recorders:
             return PRIVATE, b"" if binary else "", url
         return self._fetch(url, provider, binary)
 
-    def start(self, owner, channel, provider, entry, stream_id, end, claim=lambda take: take() is None):
-        """The new recording, or Refused. claim(take): take() when the source has room for one more stream, else False."""
-        wanted = (owner, channel["uid"], provider["id"], str(stream_id))
+    def start(self, owner, channel, provider, entry, stream_id, end, program=None, claim=lambda take: take() is None):
+        """(the recording, whether it is a new one), or Refused. The same program of the same channel again, from whatever
+        service, is the recording there is, with the later end; any other on a stream being recorded is a new one on the
+        same reader. Only a new reader is one more stream on the source, so only that asks claim(take): take() when the
+        source has room for it, else False."""
+        wanted = (provider["id"], str(stream_id))
+        starting = (channel["uid"], *wanted)
         if not self.store.usable():
             raise Refused(NO_FOLDER)
         if self.store.full():
             raise Refused(FULL)
         with self._lock:
-            # The same channel from another service is a second copy too, and so is the same stream on another channel.
-            going = [(rec.get("owner"), (rec.get("channel") or {}).get("uid"), rec["provider"], rec["stream"])
-                     for rec in self.store.all() if rec["state"] == "recording"]
-            if any(w[0] == owner and (w[1] == wanted[1] or w[2:] == wanted[2:]) for w in [*self._starting, *going]):
-                raise Refused(DUPLICATE)
-            if not claim(lambda: self._starting.add(wanted)):
+            # Also a start of the channel from another service: it can turn out to be this very recording.
+            while any(other[0] == starting[0] or other[1:] == wanted for other in self._starting):
+                self._settled.wait()
+            found = self._join(wanted, owner, channel, end, program)
+            if found:
+                return found
+            if not claim(lambda: self._starting.add(starting)):
                 raise Refused(SOURCE_FULL)
         try:
             try:
@@ -514,40 +698,75 @@ class Recorders:
                 raise Refused(UNREADABLE) from None
             if copy is None:
                 raise Refused(NO_COPY)
-            now = self.clock.time()   # one reading: the check and the start cannot disagree
-            if end <= now:   # the reads above can take longer than a short recording
-                raise Refused(LATE)
-            try:
-                rec = self.store.create(owner, channel, provider["id"], str(stream_id), now, end,
-                                        "shared")
-            except OSError as error:
-                log.warning("cannot create a recording of %s: %s", channel["name"], type(error).__name__)
-                raise Refused(NO_FOLDER) from None
-            self._launch(rec, copy, provider, entry)
+            with self._lock:
+                rec = self._create(wanted, owner, channel, end, program)
+                self._launch([rec], copy, provider, entry)
         finally:
             with self._lock:
-                self._starting.discard(wanted)
+                self._starting.discard(starting)
+                self._settled.notify_all()
+        return rec, True
+
+    def _join(self, wanted, owner, channel, end, program):
+        """start() of a program or on a stream that is being recorded, else None. Called with the lock held."""
+        going = {}   # stream -> its recordings in progress
+        for rec in self.store.all():
+            if rec["state"] == "recording":
+                going.setdefault((rec["provider"], rec["stream"]), []).append(rec)
+        for stream in sorted(going, key=lambda stream: stream != wanted):   # its own stream first
+            for rec in going[stream]:
+                if (rec.get("channel") or {}).get("uid") != channel["uid"] or _show(rec.get("program")) != _show(program):
+                    continue
+                reader = self._reader_of(stream, going[stream])
+                if reader is None:
+                    break
+                with reader.lock:
+                    member = next((member for member in reader.members if member.id == rec["id"]), None)
+                    if member:
+                        if end > rec["end"]:
+                            rec = self.store.update(rec["id"], end=end)
+                            member.end = end
+                        return rec, False
+        reader = self._reader_of(wanted, going.get(wanted, ()))
+        if reader is None:
+            return None
+        with reader.lock:
+            rec = self._create(wanted, owner, channel, end, program, [dict(track) for track in reader.stored])
+            reader.join(rec)
+        return rec, True
+
+    def _reader_of(self, stream, recs):
+        """The reader of a stream with these recordings in progress, or None. Without one they are from before a restart
+        and resume_all has not come to them yet: this goes on with them, and as there no claim is asked."""
+        return self._running.get(stream) or self._launch([rec for rec in recs if rec["end"] > self.clock.time()])
+
+    def _create(self, wanted, owner, channel, end, program, tracks=()):
+        now = self.clock.time()   # one reading: the check and the start cannot disagree
+        if end <= now:   # the reads before it can take longer than a short recording
+            raise Refused(LATE)
+        try:
+            rec = self.store.create(owner, channel, *wanted, now, end, "shared", program, tracks)
+        except OSError as error:
+            log.warning("cannot create a recording of %s: %s", channel["name"], type(error).__name__)
+            raise Refused(NO_FOLDER) from None
         log.info("recording %s (%s) started", rec["id"], channel["name"])
         return rec
 
     def active(self):
-        """[(key, channel name, provider id, stream id)] of what is read from a source now (Hub.outside). Without the
-        lock: start() and _finish() hold it while they wait for the disk. The starting ones are read first: one that
-        goes on to run meanwhile is counted twice for a moment, never missed."""
-        starting = list(self._starting)
-        return [(("recording", r.id), r.name, r.provider_id, r.stream) for r in list(self._running.values())] \
-            + [(("recording", *wanted), "starting", *wanted[2:]) for wanted in starting]
+        """[(key, channel name, provider id, stream id)] of what is read from a source now (Hub.outside): one for each
+        stream, however many recordings it feeds. Without the lock: start() and _finish() hold it while they wait for the
+        disk. The starting ones are read first: one that goes on to run meanwhile is never missed."""
+        names = {starting[1:]: "starting" for starting in list(self._starting)}
+        names.update((stream, reader.name) for stream, reader in list(self._running.items()))
+        return [(("recording", *stream), name, *stream) for stream, name in names.items()]
 
-    def stop(self, rec_id):
-        """Ends a recording before its end, keeping what is saved. Nothing to do for one that is over or unknown."""
-        # The state goes first: if it cannot be written the thread goes on, and stop() can be called again.
-        self._finish(rec_id, "stopped")
-        with self._lock:
-            reader = self._running.pop(rec_id, None)
-        if reader:
-            reader.stopped.set()
-            if reader.thread:
-                reader.thread.join(STOP_WAIT)
+    def stop(self, rec_id, state="stopped"):
+        """Ends a recording before its end, keeping what is saved. Nothing to do for one that is over or unknown. "done"
+        is a user's stop: its end becomes now."""
+        # One whose state cannot be written goes on, and can be stopped again.
+        reader = self._finish(rec_id, state, cut=state == "done")
+        if reader and reader.thread:
+            reader.thread.join(STOP_WAIT)
 
     def resume_all(self):
         """After a restart: goes on with every recording whose end is ahead, and marks the others done."""
@@ -556,16 +775,20 @@ class Recorders:
         except OSError as error:
             log.warning("cannot list the recordings: %s", type(error).__name__)
             return
+        streams = {}
         for rec in found:
             if rec["state"] != "recording":
                 continue
             if rec["end"] > self.clock.time():
-                self._launch(rec)
+                streams.setdefault((rec["provider"], rec["stream"]), []).append(rec)
                 continue
             try:
                 self._finish(rec["id"], "done")
             except (OSError, ValueError) as error:
                 log.warning("cannot mark recording %s done: %s", rec["id"], type(error).__name__)
+        for recs in streams.values():
+            with self._lock:
+                self._launch(recs)
 
     def close(self):
         """Stops every thread. The recordings stay in state recording, for resume_all."""
@@ -580,12 +803,16 @@ class Recorders:
             if reader.thread:
                 reader.thread.join(max(0, until - time.monotonic()))
 
-    def _launch(self, rec, url=None, provider=None, entry=None):
-        with self._lock:
-            if self._closed or rec["id"] in self._running:
-                return
-            reader = self._running[rec["id"]] = _Reader(self, rec, url, provider, entry)
-            self._spawn(reader)
+    def _launch(self, recs, *source):
+        """The reader of these recordings of one stream, None when there are none or coax is closing. source is what
+        start() found: address, provider, entry. Called with the lock held."""
+        if self._closed or not recs:
+            return None
+        stream = (recs[0]["provider"], recs[0]["stream"])
+        if stream not in self._running:
+            self._running[stream] = _Reader(self, recs, *(source or (None, None, None)))
+            self._spawn(self._running[stream])
+        return self._running[stream]
 
     def _spawn(self, reader):
         reader.thread = threading.Thread(target=self._run, args=(reader,), name="recording", daemon=True)
@@ -595,17 +822,48 @@ class Recorders:
         wait = 0
         while wait is not None and not reader.stopped.wait(wait):
             wait = reader.poll_once()
-        with self._lock:
-            self._running.pop(reader.id, None)
 
-    def _finish(self, rec_id, state, reason=""):
-        """The one way a recording ends: whoever comes second changes nothing."""
+    def _retire(self, reader):
+        """Whether the reader has no recording left. No start can join it after that."""
+        with self._lock:
+            if reader.members:
+                return False
+            self._remove(reader)
+            return True
+
+    def _remove(self, reader):
+        """Called with the lock held. A stream recorded again can have a new reader by now, which stays."""
+        reader.stopped.set()
+        stream = (reader.provider_id, reader.stream)
+        if self._running.get(stream) is reader:
+            del self._running[stream]
+
+    def _finish(self, rec_id, state, reason="", end=None, cut=False):
+        """The one way a recording ends: whoever comes second changes nothing. With an end only if that is still its end.
+        cut moves an end that is still ahead to now. The reader when this was its last recording."""
         with self._lock:
             rec = self.store.get(rec_id)
-            if rec is None or rec["state"] != "recording":
-                return
-            try:
-                self.store.update(rec_id, state=state, reason=reason)
-            except KeyError:   # deleted meanwhile
-                return
+            if rec is None or rec["state"] != "recording" or (end is not None and rec["end"] > end):
+                return None
+            reader = self._running.get((rec["provider"], rec["stream"]))
+            with reader.lock if reader else nullcontext():   # no row comes between the length and the end
+                rec = self.store.get(rec_id) or rec   # the reader can have added its tracks while this waited
+                saved = {"end": min(rec["end"], self.clock.time())} if cut else {}
+                try:
+                    tracks = [track for track in rec["tracks"] if track["kind"] == "video"] or rec["tracks"]
+                    saved["duration"] = max((sum(row["duration"] for row in self.store.rows(rec_id, track["id"]))
+                                             for track in tracks), default=0)
+                except (OSError, KeyError, TypeError) as error:   # it ends all the same
+                    log.warning("cannot read the length of recording %s: %s", rec_id, type(error).__name__)
+                try:
+                    self.store.update(rec_id, state=state, reason=reason, **saved)
+                except KeyError:   # deleted meanwhile
+                    return None
+                if reader:
+                    reader.leave(rec_id)
+            if reader and not reader.members:
+                self._remove(reader)
+            else:
+                reader = None
         log.info("recording %s (%s) %s%s", rec_id, rec["channel"]["name"], state, reason and ": " + reason)
+        return reader

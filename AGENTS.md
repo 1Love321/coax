@@ -39,7 +39,7 @@ app/
   recordings/        recordings of protected channels (/client/v1/recordings), saved encrypted; see "Client API"
     hls.py           reads a source playlist and builds coax's own for one key system; no I/O
     store.py         one folder per recording: recording.json, <track>.jsonl rows, segment files, positions.json
-    recorder.py      one thread per recording saves the source's segments as sent; Recorders starts, stops, resumes
+    recorder.py      one thread per recorded stream saves the source's segments as sent; Recorders starts, stops, resumes
   hub.py             one playing stream = one Session = one engine process = one line slot; recovery
   hlscut.py          a playing stream as HLS for players that take nothing else (hls_url): one more Viewer, cut at keyframes, in memory
   share.py           the viewers of one Session: every /stream connection is a Viewer reading its short buffer
@@ -229,7 +229,8 @@ another server), all 0600 and never in backups. `auth.migrate` (`main.migrate_us
 when a user lacks an id or there is no default user) writes `users.json.bak`, `devices.json.bak` and
 `sessions.json.bak` once, and `users-migrating.json` (the ids and the name to id map), which stays for good:
 `main.reown_recordings` moves recording owners at every start (a share mounted later can still hold names), and
-non-admins miss older recordings until theirs are moved. A restore takes the backup's `users.json` only on a server
+until theirs are moved,
+non-admins cannot delete their older recordings. A restore takes the backup's `users.json` only on a server
 with no account (`snapshots._restore_users`), then migrates it, all or nothing.
 Also `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (static files the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
@@ -263,7 +264,8 @@ their last-seen time on the next start).
    `Hub.outside`, set by `server.App`: `Relay.held()` (an app's protected play, from its manifest request until the
    device plays something else or `HELD_FOR`, 4 h: players ask for a key once, so there is no later sign of life; lost on
    a restart) and `Recorders.active()`. A protected play starts on the first stream whose source is not full and whose
-   key fields are those the channel list gave, else 409; a recording takes the main stream, or the next while it is full.
+   key fields are those the channel list gave, else 409; a new recorded stream is the main one, or the next while its source is full (a start that joins a
+   recorded stream takes no place).
    Both take their place with `Hub.claim` (check and take at once) and may end a stream whose viewers have all hung up, then
    stop a browser watch, for it (`Hub.make_room`); a
    play belongs to the device, whatever its profile (`Relay.viewer`). `output.main_ref` is the main stream in this order.
@@ -1077,7 +1079,7 @@ Stream ids, URLs and credentials never reach the browser.
   address is true (loopback, RFC 1918, link-local, fc00::/7, fe80::/10, 100.64.0.0/10 for Tailscale) and it has no
   `X-Forwarded-For` or `X-Real-IP` (a proxy in front): a header can only take trust away. Every 7781 request is remote.
   In this order: a bearer token is that device's account (a bad one is 401, never local or the cookie); a valid `t=`
-  on a `/stream` address, or a recording's track or file, is its device's account as a viewer; a local request is user `local`, an admin, with no
+  on a `/stream` address, or a recording's playlist or file, is its device's account as a viewer; a local request is user `local`, an admin, with no
   cookie check (`self.trusted`); else the `coax_session` cookie. Without any of them: 401 (API and app paths) or a 302
   to `/login.html?next=` (page loads), except `OPEN_PATHS` / `OPEN_PREFIXES` (the sign-in page, its CSS, fonts and
   brand, `/healthz`, `/tv`, `/api/auth/*`, `/invite.html`, `/invite.js`, `/api/invite/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
@@ -1089,7 +1091,7 @@ Stream ids, URLs and credentials never reach the browser.
   HDHomeRun root. It does nothing while there is no account, and cannot be turned on then; a
   `users.json` that cannot be read refuses instead (`Users.none_made`), and sign-ins, link starts and new accounts answer 503. *Open in VLC* plays
   `/api/watch`, so it stops working with it.
-- Roles (`auth.ROLES`): viewer, recorder (a viewer plus recordings of protected channels), manager, admin. The fourth column of
+- Roles (`auth.ROLES`): viewer, recorder (a viewer plus starting, stopping and deleting recordings of protected channels), manager, admin. The fourth column of
   `ROUTES` is the least role, `open`, or `machine` (any account; an Xtream Codes login is checked by its handler).
   `_check_role` runs before the handler, for HEAD too; a route without a role is refused with 500, and
   `tests/test_roles.py` fails. An account without a stored role is an admin (it is from before roles); an unknown role
@@ -1126,7 +1128,7 @@ Stream ids, URLs and credentials never reach the browser.
   profile, or `lineups: "all"` with nothing cut, is unfiltered; a profile's cut holds under any role and a cut only
   removes. Source-only event channels are not shared with a filtered user, and game channels go by their lineup
   (`Handler._shared`). Enforced for every signed-in list and play: the client API, `t=` media addresses, the DRM and
-  recording-start routes, Xtream Codes, and the viewer web routes (`/api/watch*`, `/api/guide*`, `/livetv`; a cookie
+  recording routes (`_hidden_recording`), Xtream Codes, and the viewer web routes (`/api/watch*`, `/api/guide*`, `/livetv`; a cookie
   acts as the main profile). A filtered user below manager also gets no provider or Channels DVR rows on the Guide
   page (`_guide_keep`). Not filtered: requests at home without a sign-in, `/output`,
   HDHomeRun. Xtream Codes at home is open without a login but filtered, by the default user's grants or those of the
@@ -1310,34 +1312,55 @@ Stream ids, URLs and credentials never reach the browser.
 ### Recordings of protected channels (app/recordings/)
 
 - Start (`POST /client/v1/recordings`, `server.h_client_recordings_start`): the channel's main stream from FastChannels
-  (`pvr.drm_sources`, the main stream only), an end at most 12 hours ahead (`RECORD_AHEAD`). A disk already under `store.FLOOR` (5 GB free) is
+  (`pvr.drm_sources`), or the next the relay plays while its source is full (409 when all are), an end at most 12 hours ahead (`RECORD_AHEAD`); without `end`, the end
+  of the program on now plus `recorder.pad.post`, capped there, and 400 when the guide has none. The program's EPG row is
+  kept in `recording.json` (`program`), and `duration` (the longest video track's row durations) is added when it ends. A disk already under `store.FLOOR` (5 GB free) is
   refused before the source is asked. `recorder.shared_copy` needs a license address for FairPlay and for Widevine in the
   FastChannels entry, then asks the relay for the FairPlay play address and takes it only when every protected segment of
   every track's playlist (each quality level, and each audio track with a playlist of its own) has both a FairPlay and
   a Widevine key on fMP4; a quality level needs at least one protected segment, and a playlist that lists nothing yet
-  is no copy. Else 409 with the reason. The same owner and
-  stream is refused while the first is still recording; two owners get two recordings.
-- The recorder thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
+  is no copy. Else 409 with the reason. A stream that is being
+  recorded is not asked for again, whoever starts: the same program (the same channel, on any service, and equal `program.start` or both without one) is the
+  recording there is, with the later of the two ends and its owner (200, not 201), and another program or channel is a new recording
+  on the running reader. Only a new reader asks `claim` (`Hub.claim`) for a place on the source, or is refused with
+  `SOURCE_FULL`; `resume_all` asks nothing. Two starts at once for one stream or one channel wait for each other.
+  `Recorders.active()` has one entry for each stream read or being started.
+- One reader per recorded stream (`Recorders._running`, by provider and stream id) feeds every recording of it
+  (`_Reader.members`). Each recording has its own folder, rows and `recording.json`: a segment is fetched once, written for the
+  first and hard-linked into the others (`Store.link`, a copy where the disk has no hard links). One that joins gets the reader's track
+  list and target durations when it is made, the init segments, and on every track the segments that end after it joined. Each ends at its own `end`,
+  a stop or a delete (one that ends before the others, while a missing segment holds up a track, takes what is listed from
+  before its end right then, as it would alone, `_tail`: it does not wait, and while others go on it stops reading `AHEAD` in); the reader ends with its last one. A full disk or a playlist that cannot be read ends them all. A
+  segment whose key lines differ from the recording's last one on that track sets `rotating`. Lock order:
+  `Recorders._lock`, the reader's lock, the store's.
+- The reader's thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
   segments with their key lines, four tracks at a time (`WORKERS`; one request at a time fell behind a real source), starting with the newest 3 and going on by media sequence number. A missing segment
   and a window that moved past what is saved become a discontinuity. So does a protected segment that arrives later
   without both keys on fMP4 (`hls.on_every_device`): it is not fetched and its key lines are not written; clear segments
-  are saved. It asks FastChannels for fresh addresses when a playlist fails or nothing is new for 60 s. It ends at
-  `end` (`done`), on a delete, or `stopped` with a reason (the disk under `store.FLOOR`, 5 GB free; a playlist that
+  are saved. It asks FastChannels for fresh addresses when a playlist fails or nothing is new for 60 s. A recording ends at
+  its `end` (`done`), on a stop (`POST <id>/stop`: `done`, `end` moved to now but never later, files kept; one that is over
+  is answered unchanged), on a delete, or `stopped` with a reason (the disk under `store.FLOOR`, 5 GB free; a playlist that
   cannot be read). `main.resume_recordings` goes on after a restart.
 - The folder is `recorder.root` (default `/recordings`, the compose mount `RECORDINGS_FOLDER`; no UI sets it). Not a
   writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.
-  `recorder.enabled`, `max_gb`, `keep_days` and `pad` are not read by this code. Not in backups.
-- Playback: `<system>/master.m3u8`, then track playlists and files. `hls.media` lists only that system's key lines and
+  Of `recorder.pad` only `post` is read;
+  `recorder.enabled`, `max_gb`, `keep_days` and `pad.pre` are not. Not in backups.
+- Playback: `GET <id>/play` names, per playable key system (FairPlay first), the master, certificate and license
+  addresses with the position and length; then `<system>/master.m3u8`, track playlists and files. `hls.media` lists only that system's key lines and
   has `#EXT-X-ENDLIST` once the recording is over. With a device token the addresses carry a `t=` of the recording's
-  own kind (`clientapi.RECORDING`), good for the recording's length plus 6 hours. The resume position is stored per user.
+  own kind (`clientapi.RECORDING`), good for the recording's length plus 6 hours; the master takes it too, and writes
+  the one it was asked with, so a `t=` never renews itself. It does not reach `play`, the certificate or the license.
+  The resume position is stored per user.
   The master leaves out a quality level with nothing saved, and a track playlist's target duration is the source's as
   first read (`Store.set_target`), so it does not change under a player.
 - License and certificate (`<system>/license`, `fairplay/certificate`) go through the relay with the FastChannels entry
   of the recorded provider and stream id, listed or not. Gone from FastChannels is 410, and the message says so; a
   provider that is switched off gets the same answer. A 4xx from the license relay is noted; two refusals (from two
   users, or more than `ONE_PLAY`, 120 s, apart) make `unlicensed_since`, and a later license clears it.
-- Owner: the user's id, the default user's for a request at home with no sign-in and no token. Recorder role and above; an admin
-  plays, deletes and lists every recording.
+- Owner: the user's id, the default user's for a request at home with no sign-in and no token. Recordings are household-wide:
+  viewer and up lists and plays all of them (`_hidden_recording`: a channel cut from the open profile stays hidden, and an
+  account's limits hide other users' recordings of channels it may not play, 404), starting, stopping and deleting need
+  recorder, a stop or a delete is for the owner or an admin, and a manager or above also gets the owner's name.
 
 ## Web UI (app/web)
 
@@ -1535,10 +1558,11 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - The recorder never decrypts, and stores no key or license.
 - No source playlist or segment address is written to disk or logged (the key lines of a saved segment are stored
   verbatim, their URI included).
-- One reader, so one stream on the source, per recording; never an engine or a provider line.
+- One reader, so one stream on the source, per recorded stream, however many recordings it feeds; never an engine or a
+  provider line.
 - A recording's media token is signed with a key of its own.
 - The recorder's give-up limits count clock time, never polls: a segment that does not come is skipped after 300 s
-  (`HOLD`; after the recording's end it is skipped at once, and the track gives up 300 s after the later of the end
+  (`HOLD`; after the end of the reader's last recording it is skipped at once, and the track gives up 300 s after the later of the end
   and the last save), a playlist that cannot be read stops the recording after 300 s (`UNREADABLE_FOR`). A source that does not
   answer is retried until the end.
 - The recorder fetches the source's addresses, redirects included, from public addresses only.

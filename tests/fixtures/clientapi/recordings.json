@@ -20,7 +20,75 @@
       },
       "unlicensed_since": null,
       "position": 1284.5,
-      "mine": true
+      "mine": true,
+      "title": "News",
+      "program": {
+        "epg_uid": 3402869316,
+        "channel_uid": 3,
+        "start": 1700000000,
+        "end": 1700003600,
+        "title": "News",
+        "subtitle": "Morning",
+        "plot": "The news",
+        "season": 1,
+        "episode": 4,
+        "year": 0,
+        "category": "news",
+        "genres": [
+          "News",
+          "Talk"
+        ],
+        "image": ""
+      },
+      "duration": 3600.0,
+      "rotating": false,
+      "timer": null,
+      "owner": "Mia"
+    },
+    {
+      "id": "9a1b7c3d5e2f40618a9b0c1d2e3f4a5b",
+      "channel": {
+        "uid": 3,
+        "name": "Raccoon Network HD"
+      },
+      "start": 1700000000,
+      "end": 1700003600,
+      "state": "done",
+      "reason": "",
+      "systems": [
+        "fairplay",
+        "widevine"
+      ],
+      "playable": {
+        "fairplay": true,
+        "widevine": true
+      },
+      "unlicensed_since": null,
+      "position": 1284.5,
+      "mine": false,
+      "title": "News",
+      "program": {
+        "epg_uid": 3402869316,
+        "channel_uid": 3,
+        "start": 1700000000,
+        "end": 1700003600,
+        "title": "News",
+        "subtitle": "Morning",
+        "plot": "The news",
+        "season": 1,
+        "episode": 4,
+        "year": 0,
+        "category": "news",
+        "genres": [
+          "News",
+          "Talk"
+        ],
+        "image": ""
+      },
+      "duration": 3600.0,
+      "rotating": false,
+      "timer": null,
+      "owner": "Sam"
     }
   ]
 }

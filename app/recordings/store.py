@@ -8,7 +8,7 @@ import shutil
 import threading
 import uuid
 
-from app.config import atomic_write
+from app.config import _fsync_dir, atomic_write
 
 log = logging.getLogger("coax.recordings")
 
@@ -68,11 +68,12 @@ class Store:
         return folder
 
     def create(self, owner: str, channel: dict, provider_id: str, stream_id: str, start: float, end: float,
-               copy: str) -> dict:
+               copy: str, program: dict = None, tracks: list = ()) -> dict:
         recording = {"id": uuid.uuid4().hex, "owner": owner,
                      "channel": {"uid": channel["uid"], "name": channel["name"]},
                      "provider": provider_id, "stream": stream_id, "start": start, "end": end, "copy": copy,
-                     "systems": [], "key_ids": [], "state": "recording", "reason": "", "refused": [], "tracks": []}
+                     "systems": [], "key_ids": [], "state": "recording", "reason": "", "refused": [],
+                     "tracks": list(tracks), "program": program}
         folder = os.path.join(self.root, recording["id"])
         os.mkdir(folder)   # not makedirs: a root that is not mounted must fail, not be created
         _write_json(os.path.join(folder, "recording.json"), recording)
@@ -243,6 +244,24 @@ class Store:
             if self.full():
                 raise Full()
             atomic_write(path, body)
+
+    def link(self, from_id: str, to_id: str, name: str):
+        """The file of one recording in another one too: the same file, or a copy where that cannot be."""
+        with self._lock:
+            self._require(from_id)
+            self._require(to_id)
+            source, path = self.path(from_id, name), self.path(to_id, name)
+            if source is None or path is None:
+                raise ValueError("bad file name %r" % name)
+            if self.full():
+                raise Full()
+            try:
+                os.link(source, path)
+            except OSError:   # no hard links on this disk, or the name is there already
+                with open(source, "rb") as handle:
+                    atomic_write(path, handle.read())
+            else:
+                _fsync_dir(os.path.dirname(path))
 
     def _positions(self, folder) -> dict:
         try:

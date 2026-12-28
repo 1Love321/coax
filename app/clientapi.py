@@ -115,15 +115,27 @@ def playable(rec, store):
     return {system: saved and system in rec["systems"] for system in (hls.FAIRPLAY, hls.WIDEVINE)}
 
 
-def recording(rec, store, user):
-    """One recording as user sees it. store is app.recordings.store.Store; it can raise OSError."""
-    refused = rec["refused"]
-    return {"id": rec["id"], "channel": rec["channel"], "start": int(rec["start"]), "end": int(rec["end"]),
-            "state": rec["state"], "reason": rec["reason"], "systems": rec["systems"],
-            "playable": playable(rec, store),
-            # One refusal can be a hiccup of the source.
-            "unlicensed_since": int(refused[0]["time"]) if len(refused) > 1 else None, "position": store.position(rec["id"], user),
-            "mine": rec.get("owner") == user}
+def recording(rec, store, user, owner=None):
+    """One recording as user sees it, with the owner's name when one is given. store is app.recordings.store.Store; it can
+    raise OSError."""
+    refused, program = rec["refused"], rec.get("program")
+    if rec["state"] == "recording":
+        duration = max(0.0, time.time() - rec["start"])
+    else:
+        duration = rec.get("duration")
+        if duration is None:   # ended before the length was stored
+            duration = rec["end"] - rec["start"]
+    out = {"id": rec["id"], "channel": rec["channel"], "start": int(rec["start"]), "end": int(rec["end"]),
+           "state": rec["state"], "reason": rec["reason"], "systems": rec["systems"],
+           "playable": playable(rec, store),
+           # One refusal can be a hiccup of the source.
+           "unlicensed_since": int(refused[0]["time"]) if len(refused) > 1 else None, "position": store.position(rec["id"], user),
+           "mine": rec.get("owner") == user,
+           "title": (program or {}).get("title") or rec["channel"]["name"], "program": program,
+           "duration": float(duration), "rotating": rec.get("rotating", False), "timer": None}
+    if owner is not None:
+        out["owner"] = owner
+    return out
 
 
 def capabilities(cfg, catalogs, place, recordings):

@@ -728,6 +728,7 @@ class RecordingOwnerTests(RecordingsCase):
     def test_recording_owner_is_the_user_id(self):
         mine = self.started(self.rae)
         self.assertEqual(self.app.recorders.store.get(mine)["owner"], self.app.users.id_of("Rae"))
+        self.next_program()
         status, answer = self.ask("POST", "/recordings", None, {"channel": 3, "end": time.time() + 600})
         self.assertEqual(status, 201, answer)
         self.assertEqual(self.app.recorders.store.get(answer["id"])["owner"], self.app.users.default()["id"])

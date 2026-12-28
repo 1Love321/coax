@@ -111,7 +111,6 @@ class UserRoleTests(unittest.TestCase):
 
 
 # The spec's role table (docs/superpowers/specs/2026-12-22-coax-clients-design.md, Roles): the least role, then requests.
-# Recordings have no routes yet, so nothing needs a recorder.
 MATRIX = {
     "viewer": [
         "GET /api/guide", "GET /api/guide/grid", "GET /api/guide/watch", "GET /api/watch", "GET /api/watch.m3u",
@@ -124,15 +123,18 @@ MATRIX = {
         "POST /client/v1/link/approve", "GET /client/v1/lineups", "GET /client/v1/lineups/main/channels",
         "GET /client/v1/lineups/main/epg", "GET /client/v1/channels/1/media-token", "GET /client/v1/capabilities", "GET /client/v1/drm/1/widevine/manifest",
         "GET /client/v1/drm/1/fairplay/certificate", "POST /client/v1/drm/1/fairplay/license",
-        # A t= is a viewer; without one the handler wants a recorder (tests/test_recordings_playback.py).
+        # A t= is a viewer; without one the handler reads any recording (tests/test_recordings_playback.py).
         "GET /client/v1/recordings/%s/widevine/v0.m3u8" % ("0" * 32), "GET /client/v1/recordings/%s/files/v0-1.mp4" % ("0" * 32),
+        "GET /client/v1/recordings", "PUT /client/v1/recordings/%s/position" % ("0" * 32),
+        "GET /client/v1/recordings/%s/widevine/master.m3u8" % ("0" * 32),
+        "GET /client/v1/recordings/%s/play" % ("0" * 32),
+        "GET /client/v1/recordings/%s/fairplay/certificate" % ("0" * 32),
+        "POST /client/v1/recordings/%s/fairplay/license" % ("0" * 32),
         "PUT /api/users/Sam/pin", "DELETE /api/users/Sam/pin",   # its own; an admin any (tests/test_client_api.py)
         "DELETE /api/devices/abc"],         # its own devices only (tests/test_devices.py)
-    "recorder": [   # its own; an admin any (tests/test_recordings_api.py)
-        "GET /client/v1/recordings", "POST /client/v1/recordings", "DELETE /client/v1/recordings/" + "0" * 32,
-        "PUT /client/v1/recordings/%s/position" % ("0" * 32), "GET /client/v1/recordings/%s/widevine/master.m3u8" % ("0" * 32),
-        "GET /client/v1/recordings/%s/fairplay/certificate" % ("0" * 32),
-        "POST /client/v1/recordings/%s/fairplay/license" % ("0" * 32)],
+    "recorder": [   # a stop and a delete are its own; an admin any (tests/test_recordings_api.py)
+        "POST /client/v1/recordings", "DELETE /client/v1/recordings/" + "0" * 32,
+        "POST /client/v1/recordings/%s/stop" % ("0" * 32)],
     "manager": [
         "GET /api/status", "GET /api/log", "POST /api/status/stop", "POST /api/channels/1/switch",
         "POST /api/channels/1/feed", "POST /api/channels/1/unblock", "POST /api/dvr/monitor/stop",

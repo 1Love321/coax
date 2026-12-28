@@ -1942,7 +1942,7 @@ FastChannels is a separate app you run yourself. It collects free TVE and FAST c
 
 Viewers on one [shared stream](#shared-streams) count as one. When a source is full, coax plays the channel's next stream. If every stream of the channel is full, the player gets the stream limit message. Sling, DirecTV and Fubo carry many of the same channels, so coax fills them in the order on that page, whatever order they have on the channel, and moves to the next one when the first is full. Blocked streams still come last, a failover ranks by Smart Standby's score first, and game channels keep their own order. Some channels Sling allows on only one device at a time: ESPN, ESPN2, ESPNEWS, ESPNU, Disney Channel, Disney Jr., Disney XD, Freeform, Discovery Turbo, SEC Network, SEC Network+, ACC Network and ACC Network Extra. coax never plays those from Sling and marks the stream *Never played*.
 
-Protected channels count too, although their video goes from the service straight to the app: a recording for as long as it runs, and a play in a coax app from its start. A play keeps its place until the app says it has stopped or that device plays something else. coax cannot see when an app that does not report its plays stops, so there it is until the device plays something else, or for 4 hours; the same goes for an app that ends without saying so. What you watch in the service's own app is not counted. TVE sources that share one TV provider login are counted one by one, not together.
+Protected channels count too, although their video goes from the service straight to the app: a channel being recorded counts once for as long as that runs, however many recordings of it are in progress, and a play in a coax app from its start. A play keeps its place until the app says it has stopped or that device plays something else. coax cannot see when an app that does not report its plays stops, so there it is until the device plays something else, or for 4 hours; the same goes for an app that ends without saying so. What you watch in the service's own app is not counted. TVE sources that share one TV provider login are counted one by one, not together.
 
 **What the catalog shows.** Only channels FastChannels marks as playable are listed: active, approved or still waiting for review in FastChannels, not a duplicate, HLS, and not DRM. A channel in review needs no visit to FastChannels: FastChannels keeps such a channel switched off, and adding it to coax switches it on there, which FastChannels counts as the review; removing it switches it off again. One that is already on in FastChannels plays as it is and stays in its review list. If a channel you already use stops qualifying (FastChannels marks it inactive, sends it back for review, and so on), coax keeps it on the channel and keeps tuning it. The stream shows FastChannels' reason as a warning, and normal failover and Smart Standby handle it if it really stops playing. A DRM channel is marked *DRM, no bridge* when FastChannels has no bridge for it, or *DRM via bridge* when FastChannels plays it through its bridge. coax plays FastChannels' plain route, which never goes through a bridge, so neither plays there, and coax never turns either on in FastChannels. The exception is a channel one of your own DRM bridges plays (below).
 
@@ -2089,17 +2089,18 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
   keeps what it saved.
 - **Which channels:** only one whose source has a single copy that both FairPlay devices (Apple) and Widevine
   devices can play. Any other channel is refused, with the reason.
-- **Who:** an account with the Recorder role or higher. A recording runs from now until a set time, at most 12
-  hours ahead, and belongs to the account that started it. An admin sees all of them. At home, while *Require
-  sign-in at home* is off, any app can record with no account, and can list, play and delete every recording,
+- **Who:** every signed-in user sees and plays every recording of a channel they may watch, and their own; a manager or an admin also sees who made it. Starting
+  one takes the Recorder role or higher, and only its owner or an admin can stop or delete it (a stop keeps what is saved). A recording runs from now until a
+  set time, at most 12 hours ahead, or without one until 2 minutes after the program on now ends. At home, while *Require
+  sign-in at home* is off, any app can record with no account, and can list, play, stop and delete every recording,
   everyone's included. A device signed in as a user, the default user included, records as that user. With it
   on, an app has to sign in before it can record.
 - **Playing it:** each play asks the source for a license, so a recording plays only as long as the source keeps
   licensing it. How long that is depends on the source. A recording the source has refused on two plays is listed
   as no longer licensed, not deleted. coax can tell only when FastChannels passes the refusal on, which it does
   not do for FairPlay.
-- **On your source account:** each recording is one more stream while it runs, also when two people record the
-  same channel. It uses none of your provider lines.
+- **On your source account:** a channel being recorded is one more stream while it runs, however many recordings
+  of it are in progress. It uses none of your provider lines.
 
 ## Guide
 
@@ -2765,7 +2766,8 @@ limit does not get the source-only channels of event groups, and on the Guide pa
 providers' streams or your Channels DVR channels.
 
 A change counts from the next request. A stream that is playing may go on until the app asks coax for something
-again. Recordings someone made stay theirs to play.
+again. These limits apply to [recordings](#recordings-of-protected-channels) too: someone does not see another user's
+recording of a channel they may not watch. The recordings they made themselves stay theirs to play.
 
 **The default user** stands for people at home who do not sign in: an app that picks a profile without signing in, a
 TV linked at home without a sign-in, and an IPTV app at home with a login that is not an app password. You can rename
@@ -3155,8 +3157,8 @@ minutes. For IPv6 the whole /64 network counts as one address, so devices sharin
 
 | Role | What it can do |
 | --- | --- |
-| Viewer | The Guide and Watch |
-| Recorder | What a Viewer can, and [recordings of protected channels](#recordings-of-protected-channels) in coax's own apps |
+| Viewer | The Guide and Watch, and see and play [recordings of protected channels](#recordings-of-protected-channels) in coax's own apps |
+| Recorder | What a Viewer can, and start recordings of protected channels in coax's own apps, and stop or delete their own |
 | Manager | Every page and most settings: channels, lineups, matching, guide sources, provider groups. Not deleting these, adding a provider or changing its address, changing the Base URL, the port or the Channels DVR address, seeing or changing provider logins, downloading, deleting or restoring backups, connecting Plex, Jellyfin or Emby, stopping recordings or doing maintenance in Channels DVR, downloading the log, Settings > VPN, Settings > Access, the Users page or the audit |
 | Admin | Everything |
 

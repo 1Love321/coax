@@ -77,8 +77,14 @@ class ReportTests(RelayCase):
         self.assertNotIn("abc", line)
         self.assertEqual(self.rows()[0]["state"], "error")
 
-    def test_a_recording_is_the_owners(self):
-        self.assertEqual(self.send(dict(report(), kind="recording", id="0" * 32))[0], 403)   # Sam is a viewer
+    def test_a_viewer_reports_a_recording_someone_else_made(self):
+        store, rec = self.app.recorders.store, {"id": "1" * 32, "owner": "someone", "channel": {"uid": 3, "name": "Cat Courtroom"}}
+        with mock.patch.object(store, "usable", return_value=True), mock.patch.object(store, "get", side_effect=[None, rec, None]):
+            self.assertEqual(self.send(dict(report(), kind="recording", id="0" * 32))[0], 404)
+            self.assertEqual(self.send(dict(report(), kind="recording", id="1" * 32))[0], 204)   # Sam is a viewer
+            self.assertEqual(self.app.playing.rows()[0]["channel"], "Cat Courtroom")
+            self.assertEqual(self.send(dict(report("e"), kind="recording", id="1" * 32))[0], 204)   # deleted meanwhile
+        self.assertEqual(self.app.playing.rows(), [])
 
     def test_the_program_is_read_once(self):
         now = int(time.time())
