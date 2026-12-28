@@ -1302,7 +1302,7 @@ Stream ids, URLs and credentials never reach the browser.
 - `POST /client/v1/captions` (`app/captionlog.py`, `server.h_client_captions`): what an app reads of a channel's captions,
   shown or not, every `captionlog.EVERY` seconds. For building the search for ads: nothing reads them back yet. Only while
   an admin has `access.collect_captions` on (Settings > Access > Collect captions, off by default; `capabilities.captions`). One JSONL file a day (UTC) in `captions` in the data folder, with the
-  channel, the time and the text, never a user, device or address; 10 MB a day, 14 days, older ones dropped at a day's first batch.
+  channel, the time and the text, never a user, device or address; 10 MB a day, 14 days, older ones dropped by the daily cleanup (`app/cleanup.py`).
 - The log has one line for each step of a protected play (`_drm_step`: manifest, certificate, license), with the channel,
   or the id of the recording, the viewer's address and app (`_log_viewer`: the name and kind the device signed in with, else
   its User-Agent), and why one failed. A report leaves out the device's name. A name goes in without a URL or a login

@@ -52,6 +52,13 @@ def read(body):
             "at": _seconds(body.get("at")), "lines": kept}
 
 
+def old(data_dir, now):
+    """The days that are over their time, for the daily cleanup: they go also when nobody sends anything any more."""
+    path, oldest = os.path.join(data_dir, "captions"), time.strftime("%Y%m%d.jsonl", time.gmtime(now - DAYS * 86400))
+    names = os.listdir(path) if os.path.isdir(path) else ()
+    return [os.path.join(path, name) for name in names if re.fullmatch(r"\d{8}\.jsonl", name) and name <= oldest]
+
+
 def keep(data_dir, uid, batch):
     """Add a batch to the day's file. A full day takes no more."""
     now, path = time.time(), os.path.join(data_dir, "captions")
@@ -61,11 +68,6 @@ def keep(data_dir, uid, batch):
         os.makedirs(path, exist_ok=True)
         file = os.path.join(path, name)
         size = os.path.getsize(file) if os.path.exists(file) else 0
-        if not size:
-            oldest = time.strftime("%Y%m%d.jsonl", time.gmtime(now - DAYS * 86400))
-            for other in os.listdir(path):
-                if re.fullmatch(r"\d{8}\.jsonl", other) and other <= oldest:
-                    os.remove(os.path.join(path, other))
         if size + len(line) <= DAY_MOST:
             with open(file, "ab") as out:
                 out.write(line)

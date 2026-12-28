@@ -4,7 +4,7 @@ import os
 import time
 from unittest import mock
 
-from app import audit, captionlog, config
+from app import audit, captionlog, cleanup, config, server
 from tests.test_auth_server import remote
 from tests.test_drm_relay import RelayCase
 
@@ -62,6 +62,11 @@ class CaptionTests(RelayCase):
             self.assertEqual(self.send(batch(), token=None), 401)
         self.assertEqual(self.kept(), [])
 
+    def test_a_channel_that_is_not_shared_with_the_sender(self):
+        with mock.patch.object(server.Handler, "_filtered", return_value=True), mock.patch.object(server.Handler, "_may_play", return_value=False):
+            self.assertEqual(self.send(batch()), 403)
+        self.assertEqual(self.kept(), [])
+
     def test_it_is_off_until_an_admin_turns_it_on(self):
         self.assertIs(config.default_config()["access"]["collect_captions"], False)
         self.assertEqual(self.request("PUT", "/api/config", {"access": {"collect_captions": "yes"}})[0], 400)
@@ -73,6 +78,7 @@ class CaptionTests(RelayCase):
         os.mkdir(self.path)
         for name in (day(captionlog.DAYS), day(captionlog.DAYS - 1), "mine.jsonl"):
             open(os.path.join(self.path, name), "w").close()
+        cleanup.run(self.store.get(), self.store.data_dir, tmp_dir=self.path)
         self.assertEqual(self.send(batch()), 204)
         self.assertEqual(sorted(os.listdir(self.path)), sorted([day(captionlog.DAYS - 1), day(0), "mine.jsonl"]))
         with mock.patch.object(captionlog, "DAY_MOST", 10):

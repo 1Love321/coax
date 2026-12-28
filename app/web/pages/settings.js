@@ -1722,6 +1722,8 @@ async function save() {
     Object.assign(d, accessOf(cfg));   // they may have been changed on another page meanwhile
     const home = $("[data-signinhome]", root);
     if (home) home.checked = d.signin_home;
+    const captions = $("[data-captions]", root);
+    if (captions) captions.checked = d.captions;
     // The key fields empty again: a saved key is never shown back.
     d.thesportsdb_key = ""; d.thesportsdb_clear = false;
     const tclear = $("[data-tsdbclear]", root);

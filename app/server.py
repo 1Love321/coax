@@ -3049,10 +3049,11 @@ class Handler(BaseHTTPRequestHandler):
         if type(uid) not in (int, str) or not re.fullmatch("[0-9]{1,10}", str(uid)):
             raise bad_request("id must be the channel's uid")
         uid = str(int(uid))
-        if lazy("app.pvr").listed_channel(self.app.store.get(), int(uid), lazy("app.guide.output")) is None:
+        found = lazy("app.pvr").listed_channel(self.app.store.get(), int(uid), lazy("app.guide.output"))
+        if found is None:
             raise not_found("unknown channel %s" % uid)
         self._need_channel(uid)
-        captionlog.keep(self.app.store.data_dir, uid, batch)
+        captionlog.keep(self.app.store.data_dir, str(found[0]["id"]), batch)   # a game channel's uid is another game's later
         self._send_no_content()
 
     def h_client_playing(self):

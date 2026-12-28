@@ -755,7 +755,7 @@ paths:
       description: |
         Only while `capabilities.captions` is there: it is the number of seconds between two batches. An admin
         turned this on (Settings > Access > Collect captions), to build the search for ads on. Read the captions also while they are not shown, and send a batch
-        without `lines` too, so that a silence is told from an app that says nothing. No retry, and never let a failed
+        with empty `lines` too, so that a silence is told from an app that says nothing. No retry, and never let a failed
         batch touch the playback. coax keeps the channel, the time and the text for 14 days, and not who watched.
       requestBody:
         required: true

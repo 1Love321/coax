@@ -873,7 +873,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   only (the suite). Known limits:
   - nothing reads them back: a protected channel (FairPlay, Widevine) that goes to the player as it is still has no ads found;
   - an app has to be built for it, and sends nothing to a server with the switch off;
-  - switched off, the days already kept stay in `captions` until they are deleted by hand.
+  - switched off, the days already kept stay in `captions` until they are 14 days old.
 - Ads by their words, Dec 28: not in coax, measured on recorded captions only. A word model trained on podcast ads, as it is, told FXX's
   and NFL Network's captioned ads from FXX's film at AUC 0.87 and from news and sport at 0.94 (20 s of captions, 1.0 is perfect). With the
   silence and ad phrases beside it, 69 to 79% of the hand-labelled breaks was muted, where silence alone had 16%. In 9.7 hours of

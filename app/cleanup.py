@@ -10,6 +10,7 @@ and then every CLEANUP_INTERVAL, remove:
   caches and guide indexes for providers, XMLTV sources and lineups that no longer exist, health history for deleted
   channels, and Gracenote region indexes not used for STALE_DAYS.
 - <data>/hlsseg: a direct-HLS lineup's stored segments of a channel not played for a day.
+- <data>/captions: days of collected captions older than captionlog.DAYS.
 
 Config backups are handled by app.snapshots and are not touched here. Never raises.
 """
@@ -146,6 +147,12 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
             if os.path.isdir(path) and _age(path, now) > DAY:
                 shutil.rmtree(path, ignore_errors=True)
                 removed += 0 if os.path.exists(path) else 1
+    except OSError:
+        pass
+
+    from app import captionlog
+    try:
+        removed += sum(_remove(path) for path in captionlog.old(data_dir, now))
     except OSError:
         pass
 
