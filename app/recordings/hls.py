@@ -1,6 +1,8 @@
 """HLS playlists of protected channels: what a source playlist lists, and coax's own playlist for one key system.
 Nothing here reads or writes anything, and no segment is decrypted."""
+import contextlib
 import re
+from datetime import datetime, timezone
 from urllib.parse import urljoin
 
 FAIRPLAY = "fairplay"
@@ -10,6 +12,7 @@ KEYFORMATS = {"com.apple.streamingkeydelivery": FAIRPLAY,
 
 _ATTR = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)')
 _NO_KEY = "#EXT-X-KEY:METHOD=NONE"
+_TIME = "#EXT-X-PROGRAM-DATE-TIME:"
 
 
 def _attrs(line: str) -> dict:
@@ -47,8 +50,9 @@ def tracks(master_text: str, base: str) -> list:
 
 
 def segments(media_text: str, base: str) -> list:
-    """The segments of a media playlist, each with the key lines and init segment in force for it."""
-    found, keys, init, duration, discontinuity = [], {}, "", None, False
+    """The segments of a media playlist, each with the key lines and init segment in force for it, and "at", when it
+    starts, once the source has said so."""
+    found, keys, init, duration, discontinuity, at = [], {}, "", None, False, None
     for line in _lines(media_text):
         if line.startswith("#EXT-X-KEY:"):
             # A key line replaces only the one of its own KEYFORMAT; METHOD=NONE ends them all. So does a change
@@ -71,9 +75,14 @@ def segments(media_text: str, base: str) -> list:
             duration = float(line[len("#EXTINF:"):].split(",")[0])
         elif line == "#EXT-X-DISCONTINUITY":
             discontinuity = True
+        elif line.startswith(_TIME):
+            with contextlib.suppress(ValueError, OverflowError):   # one that cannot be read is as good as none
+                time = datetime.fromisoformat(line[len(_TIME):].strip())
+                at = (time if time.tzinfo else time.replace(tzinfo=timezone.utc)).timestamp()
         elif not line.startswith("#") and duration is not None:
             found.append({"url": urljoin(base, line), "duration": duration, "keys": tuple(keys.values()), "map": init,
-                          "discontinuity": discontinuity})
+                          "discontinuity": discontinuity, **({} if at is None else {"at": at})})
+            at = None if at is None else at + duration
             duration, discontinuity = None, False
     return found
 
@@ -136,11 +145,15 @@ def target(media_text: str) -> int:
     return int(found.group(1)) if found else 0
 
 
-def media(rows: list, system: str, ended: bool, address, target: int = 0) -> str:
+def media(rows: list, system: str, ended: bool, address, target: int = 0, timed: bool = False) -> str:
+    """timed: say when the first segment starts. Tracks can start a segment apart, and players line them up by it. Only
+    when every track has it: Kodi waited for good where just one did (see renditions.TAGS)."""
     # target is the source's own, which may not change while a player reloads the playlist.
     out = ["#EXTM3U", "#EXT-X-VERSION:6",
            "#EXT-X-TARGETDURATION:%d" % max([target or 1] + [int(row["duration"] + 0.5) for row in rows]),
            "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:EVENT"]
+    if timed and rows:
+        out.append(_TIME + datetime.fromtimestamp(rows[0]["at"], timezone.utc).isoformat(timespec="milliseconds"))
     keys, init = [], ""
     for row in rows:
         if row["discontinuity"]:

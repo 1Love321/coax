@@ -1,4 +1,5 @@
 """HLS reading and playlist building for recordings, on made-up playlists."""
+import re
 import unittest
 
 from app.recordings import hls
@@ -35,6 +36,21 @@ def row(file, keys, init="", discontinuity=False, duration=6.006):
 
 
 class HlsTest(unittest.TestCase):
+    def test_start_times_are_kept_and_counted_on(self):
+        text = "\n".join(["#EXTM3U", "#EXTINF:4,", "1.ts", "#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:01:40.21Z", "#EXTINF:4,", "2.ts",
+                          "#EXT-X-DISCONTINUITY", "#EXTINF:4,", "3.ts", "#EXT-X-PROGRAM-DATE-TIME:soon", "#EXTINF:4,", "4.ts",
+                          "#EXT-X-PROGRAM-DATE-TIME:1970-01-01T02:03:20+02:00", "#EXTINF:4,", "5.ts",
+                          "#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:05:00", "#EXTINF:4,", "6.ts"])
+        self.assertEqual([segment.get("at") for segment in hls.segments(text, "https://h/")], [None, 100.21, 104.21, 108.21, 200, 300])
+
+    def test_a_timed_playlist_says_when_its_first_segment_starts(self):
+        rows = [dict(row("%d.mp4" % n, (), duration=4), at=at) for n, at in enumerate((100.25, 50))]
+        text = hls.media(rows, hls.WIDEVINE, True, same, 4, True)
+        self.assertEqual(re.findall("DATE-TIME:(.*)", text), ["1970-01-01T00:01:40.250+00:00"])
+        self.assertLess(text.index("DATE-TIME"), text.index("#EXTINF"))
+        self.assertNotIn("DATE-TIME", hls.media(rows, hls.WIDEVINE, True, same, 4))
+        self.assertNotIn("DATE-TIME", hls.media([], hls.WIDEVINE, False, same, 4, True))
+
     def test_tracks_reads_variants_and_audio(self):
         found = sorted(hls.tracks(MASTER, BASE), key=lambda t: t["id"])
         self.assertEqual([(t["id"], t["kind"], t["url"]) for t in found], [

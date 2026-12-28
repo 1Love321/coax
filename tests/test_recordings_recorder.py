@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from collections import namedtuple
+from datetime import datetime, timezone
 from unittest import mock
 
 from app import drmrelay
@@ -458,6 +459,22 @@ class StartTests(RecorderCase):
 
 
 class PollTests(RecorderCase):
+    def test_sound_that_starts_a_segment_early_says_when_it_starts(self):
+        media = self.source.media
+
+        def listed(track):   # the picture's playlist is read once the source has one more
+            self.source.first += track == "v"
+            try:
+                return media(track).replace("#EXTINF", "#EXT-X-PROGRAM-DATE-TIME:%s\n#EXTINF" % datetime.fromtimestamp(
+                    self.source.first * 4, timezone.utc).isoformat(), 1)
+            finally:
+                self.source.first -= track == "v"
+        self.source.media = listed
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.assertEqual((self.saved(rec_id, "a0")[0], self.saved(rec_id)[0]), ("a-103.mp4", "v-104.mp4"))
+        self.assertEqual([self.store.first_row(rec_id, track)["at"] for track in ("a0", "v0")], [412, 416])
+
     def test_first_poll_takes_newest_three(self):
         rec_id = self.start()
         self.assertEqual(self.poll(rec_id), recorder.POLL)

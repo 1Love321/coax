@@ -106,6 +106,18 @@ class PlaylistTests(PlaybackCase):
         with mock.patch.object(store, "has_rows", lambda rec_id, track_id: track_id == "a0"):
             self.assertEqual(clientapi.playable(rec, store), {"fairplay": False, "widevine": False})
 
+    def test_playlists_say_when_they_start_only_when_all_can(self):
+        """With a start time on one track and none on the other, Kodi waits for good."""
+        def dated():
+            return ["DATE-TIME" in self.text("widevine/%s.m3u8" % track, self.pat) for track in ("a0", "v0")]
+        store = self.app.recorders.store
+        self.assertEqual(dated(), [False, False])
+        for track, expected in (("a0", [False, False]), ("v0", [True, True])):
+            rows = [dict(row, at=100 + 4 * n) for n, row in enumerate(store.rows(self.rec, track))]
+            with open(os.path.join(store.root, self.rec, track + ".jsonl"), "w", encoding="utf-8") as handle:
+                handle.writelines(json.dumps(row) + "\n" for row in rows)
+            self.assertEqual(dated(), expected)
+
     def test_a_track_with_no_target_yet_gives_no_playlist(self):
         store = self.app.recorders.store
         store.add_track(self.rec, {"id": "a9", "kind": "audio", "line": "#EXT-X-MEDIA:TYPE=AUDIO"})

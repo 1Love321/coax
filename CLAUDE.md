@@ -721,9 +721,12 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   Needs FastChannels: its FairPlay license proxy answers 502 for every source failure, so a FairPlay refusal is never
   marked; a source whose FairPlay server wants the content ID without `skd://` needs `fairplay_content_id` sent.
   To settle before a release:
-  - tracks are not lined up with each other: each starts at its own newest three segments, every playlist starts at
-    sequence 0 and no `EXT-X-PROGRAM-DATE-TIME` is kept. A player that syncs audio and video by sequence number rather
-    than by timestamps could be a segment off; not checked on any player;
+  - tracks can start a segment apart (each starts at its own newest three). Seen Dec 28: a Fubo recording played its sound
+    4 s late in Chrome (Shaka). Playlists now say when they start (`EXT-X-PROGRAM-DATE-TIME`), which put a Fubo
+    recording started that way on purpose in step in Chrome, by the timestamps in its segments. Not run in ExoPlayer, in Kodi or on an Apple device. A plain
+    HLS source has to send the tag: 9 of 9 that answered did. A recording saved from one before this has no times;
+  - a play in Chrome (Shaka 5.3.10) of a recording still being made stopped for good in 3 of 14 tries, with and without the
+    tag: the playlists kept coming, the player asked for no more segments. Cause not found, perhaps the test's own proxy;
   - every track's playlist is checked at the start (Dec 26), so one more request per quality level and audio track
     before a recording begins, and one track that does not answer refuses the start. A source that goes to one key
     system for good after the start gives a recording that ends done with only its first segments, the one sign being
@@ -736,7 +739,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a stalled track asks FastChannels for the manifest again every 60 s until the end.
   Known limits:
   - a gap is marked per track, so one in only the audio or only the video of separate tracks can put them out of line
-    on some players;
+    on some players. Seen Dec 28 in Chrome: after a lost 4 s sound segment the sound stayed 4 s ahead, the start times
+    did not help;
   - the FairPlay content ID header is never sent until `fastchannels.resolve` keeps the field;
   - a key group with both systems and a third key line keeps that line as sent, an https key address included;
   - an unreadable FastChannels state answers 410;
