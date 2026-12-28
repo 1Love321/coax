@@ -924,6 +924,46 @@ class StatusTests(RelayCase):
         relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"), asked)      # One's license
         self.assertEqual([p[1] for p in relay.held()], ["Two"])
 
+    def test_a_play_its_app_reports_counts_until_the_app_ends_it(self):
+        relay, tv = self.app.drm, {"id": "tv", "name": "TV"}
+        me = ("Sam", tv, "ip")
+        start = lambda: relay.note(*me, 3, "One", "widevine", ("fc1", "9"))
+        start()
+        relay.reported(*me, 3, "play-1", False)
+        self.assertEqual((relay.plays(), len(relay.held())), ([], 1))   # Status has the app's report instead
+        relay._plays[("tv",)]["seen"] -= drmrelay.HELD_FOR - 1
+        relay.reported(*me, 3, "play-1", False)
+        relay._plays[("tv",)]["seen"] -= 60
+        self.assertEqual(len(relay.held()), 1)                          # longer than a play nobody reports
+        relay.reported(*me, 4, "play-0", True)                          # another channel's end
+        start()                                                         # the same channel again
+        relay.reported(*me, 3, "play-1", True)                          # the end of the play before, late
+        self.assertEqual(len(relay.held()), 1)
+        relay.reported(*me, 3, "play-2", True)                          # its app's first report came ahead of its start
+        self.assertEqual(relay.held(), [])
+        start()
+        relay.reported(*me, 3, "play-2", False)
+        asked = drmrelay.time.monotonic()
+        relay.reported(*me, 3, "play-2", True)
+        relay.note(*me, 3, "One", "widevine", ("fc1", "9"), asked)      # its license, on the way meanwhile
+        self.assertEqual(relay.held(), [])
+        for _ in range(2):                                              # one play that tries another key system
+            start()
+            relay.reported(*me, 3, "play-3", False)
+        relay.reported(*me, 3, "play-3", True)
+        self.assertEqual(relay.held(), [])
+
+    def test_an_app_that_reports_its_play_takes_and_gives_back_a_place(self):
+        self.limit_one()
+        report = lambda sta: self.assertEqual(self.ask("POST", "/playing", self.token, {
+            "play": "11111111-2222", "kind": "channel", "id": "3", "stream": "fairplay", "elapsed": 1,
+            "cmcd": {"sta": sta}})[0], 204)
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        report("p")
+        self.assertStep(self.drm("/3/fairplay/manifest", token=self.other), 409, recorder.SOURCE_FULL)
+        report("q")
+        self.assertEqual(self.drm("/3/fairplay/manifest", token=self.other)[0], 302)
+
     def test_a_failed_start_leaves_the_retry_of_the_same_channel(self):
         relay, tv = self.app.drm, {"id": "tv", "name": "TV"}
         first = relay.note("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"))

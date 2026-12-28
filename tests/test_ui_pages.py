@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import shutil
 import subprocess
 import unittest
@@ -139,7 +140,7 @@ class UiPageTests(unittest.TestCase):
         js = source("status.js")
         fn = re.search(r"^const DRM_NAMES = .*?^function drmCardInner\(.*?^}\n", js, re.S | re.M).group(0)
         stubs = ("const esc = (s) => String(s).replaceAll('<', '&lt;'); const icon = () => ''; const viewerAbout = () => '';"
-                 "const fmtDuration = (s) => s + ' s';")
+                 "const fmtDuration = (s) => s + ' s'; const appPlayHtml = () => '';")
         play = {"key": "Sam~d1", "channel": "Cat <Courtroom>", "user": "Sam", "device": "Den TV", "client_ip": "192.168.1.9",
                 "system": "fairplay", "seconds": 65}
         got = run(stubs + fn + "console.log(JSON.stringify([drmCardInner(%s), drmCardInner(%s)]))"
@@ -148,6 +149,33 @@ class UiPageTests(unittest.TestCase):
             self.assertIn(part, got[0])
         self.assertNotIn("data-stop", got[0])
         self.assertIn(">Sam<", got[1])
+
+    def test_what_an_app_reports(self):
+        js = source("status.js")
+        fns = re.search(r"^const APP_STATES = .*?^function appPlayHtml\(.*?^}\n", js, re.S | re.M).group(0) + "".join(
+            re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in ("viewerRows", "viewerHtml", "progressHtml"))
+        stubs = ("const esc = (s) => String(s).replaceAll('<', '&lt;'); const icon = () => ''; const viewerAbout = () => '';"
+                 "const fmtDuration = (s) => s + ' s'; const clock = (s) => 't' + Math.round(s); const fmtRate = (b) => b / 1e6 + ' Mbps';")
+        now = time.time()
+        full = {"kind": "channel", "state": "playing", "height": 1080, "user": "<Sam>", "device": "Den TV",
+                "program": {"title": "The <Game>", "start": now - 600, "end": now + 3000},
+                "quality": {"br": 7800, "bl": 24000, "ltc": 12000, "bsa": 1, "bsda": 2000, "dfa": 0}}
+        client = {"ip": "10.0.0.5", "app": full}
+        got = run(stubs + fns + "console.log(JSON.stringify([%s].map(appPlayHtml).concat(viewerHtml({c: %s}),"
+                  "viewerRows({clients: [%s, {ip: '172.18.0.1'}]}, [{coax_id: 1, client: 'Den'}]).map((r) => r.c.ip || r.c.name))))"
+                  % (", ".join(map(json.dumps, (full, {"kind": "channel", "state": "paused", "quality": {}}, {"channel": "old app"},
+                                                {"kind": "recording", "state": "error", "position": 60, "duration": 600,
+                                                 "quality": {"ec": ["-11800 <x>"]}}))), json.dumps(client), json.dumps(client)))
+        for part in ("The &lt;Game>", "t600 / t3600", "Playing · 12 s behind live", "1080p · 7.8 Mbps · buffer 24 s · 1 stall (2 s)<"):
+            self.assertIn(part, got[0])
+        self.assertIn(">Paused<", got[1])
+        self.assertNotIn("faint", got[1])          # no figure it does not know
+        self.assertEqual(got[2], "")
+        self.assertIn("t60 / t600", got[3])
+        self.assertIn("Stopped with an error · -11800 &lt;x>", got[3])
+        self.assertIn("<b>&lt;Sam></b>", got[4])
+        self.assertIn("Den TV", got[4])
+        self.assertEqual(got[5:], ["10.0.0.5", "Den"])   # the app beside Channels DVR's viewer; not the DVR's own connection
 
     def test_live_channels_leave_out_browser_watches(self):
         js = source("status.js")

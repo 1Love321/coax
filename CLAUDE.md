@@ -733,6 +733,15 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     recording alone would not;
   - a start of the same program while a recording waits past its end extends it, and the tracks that were not waiting
     have a gap there.
+- What coax's apps report about their plays (`POST /client/v1/playing`, `app/playing.py`), Dec 27: run offline only (the
+  suite, the Status page rendered at phone and desktop width with made-up plays, and one app on a computer against a
+  server with scratch data: a play, its 30 s report, pause, a channel change, leaving). Not run:
+  - on the production server, on a phone or a TV, or in a real Kodi;
+  - with a protected channel or a recording really playing.
+  Known limits:
+  - an app sends only what its player measures: MPEG-TS plays have no bitrate, network speed or delay behind live;
+  - an app that ends without its last report stays on Status for up to 90 s;
+  - an app from before this is shown as before: a protected play until 2 minutes after its last key request.
 - Users, profiles and grants (the Users page), Dec 26: tested offline only: the suite, and the Users page rendered and clicked through in
   headless Chromium at phone and desktop width against a server with scratch data. Not run:
   - the installed Apple app and Kodi add-on against a profile picker that lists one user's profiles;
@@ -785,8 +794,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - FastChannels source limits (Dec 27, 2026): tested offline only, never against a real service's limit. TVE sources that
   share a TV provider's login are counted one by one; what each network allows is still to be found out. A TVE stream
   opened with Sling credentials counts as one of Sling's own, which coax does not add up. An app's
-  protected play has no end coax can see: it counts until the device plays something else, or 4 hours, and a restart
-  forgets it. An end signal from the apps would fix both; not tried with a real app.
+  protected play counts until the app reports its end (`/client/v1/playing`), the device plays something else, or 4
+  hours without a report (an app that does not report, or ended without saying so). A restart of coax forgets it, and a
+  report does not bring it back. Not tried with a real app.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Shared streams (`app/share.py`), Dec 27: run offline only (real server, hub and engines on local HLS and MPEG-TS feeds:
   a join, the first viewer leaving, an engine killed after that, a Switch, a stalled viewer). Not run: against a real

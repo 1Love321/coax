@@ -226,6 +226,8 @@ function refocus(card, f) {
 function skey(x) { return `${x.uuid || x.channel_id}~${x.instance || 0}`; }
 const DRM_NAMES = { fairplay: "FairPlay", widevine: "Widevine" };
 function drmCardInner(x) {
+  const drm = x.kind !== "recording" && DRM_NAMES[x.system || x.stream];   // a recording comes from coax
+  const badge = drm ? `<span class="badge badge-copper" title="The player gets the video from the source itself, with its ${drm} key through coax. It uses no provider line. ${x.state ? "Its app reports the play every 30 seconds" : "It leaves this page 2 minutes after its last key"}">direct (DRM)</span>` : "";
   return `<div class="head"><span class="play-icon" aria-hidden="true">${icon("signal")}</span><div style="min-width:0;flex:1"><div class="title ellip" data-pop="${esc(x.channel)}">${esc(x.channel)}</div>
       <div class="faint small ellip">${esc([x.user, x.device].filter(Boolean).join(" · "))}</div></div>
 </div>
@@ -233,8 +235,28 @@ function drmCardInner(x) {
       <div><div class="stat-label">Viewer</div><div class="stat-value num" style="font-size:15px">${esc(x.client_ip)}</div></div>
       <div><div class="stat-label">Playing for</div><div class="stat-value">${fmtDuration(x.seconds)}</div></div>
     </div>
+    ${appPlayHtml(x)}
     ${viewerAbout(x.client_host, x.client_location).replace('class="faint viewer-about"', 'class="faint small viewer-about"')}
-    <div class="row row-wrap" style="gap:6px"><span class="badge badge-copper" title="The player gets the video from the source itself, with its ${DRM_NAMES[x.system]} key through coax. It uses no provider line. It leaves this page 2 minutes after its last key">direct (DRM)</span></div>`;
+    ${badge || x.kind === "recording" ? `<div class="row row-wrap" style="gap:6px">${x.kind === "recording" ? `<span class="badge">recording</span>` : ""}${badge}</div>` : ""}`;
+}
+const APP_STATES = { starting: "Starting", playing: "Playing", seeking: "Seeking", rebuffering: "Buffering", paused: "Paused", error: "Stopped with an error" };
+// What a coax app reports of its own play: how far it is, then how well (CMCD's figures: kbps and ms). A figure the
+// player does not know is not shown.
+function appPlayHtml(x) {
+  if (!x.state) return "";
+  const q = x.quality || {}, secs = (ms) => `${Math.round(ms / 100) / 10} s`;
+  const far = [APP_STATES[x.state] || "", q.ltc != null ? `${Math.round(q.ltc / 1000)} s behind live` : "",
+    q.ec ? q.ec.join(", ") : ""].filter(Boolean);
+  const well = [x.height ? `${x.height}p` : "", q.br ? fmtRate(q.br * 1000) : "", q.bl != null ? `buffer ${Math.round(q.bl / 1000)} s` : "",
+    q.mtp ? `speed ${fmtRate(q.mtp * 1000)}` : "", q.msd != null ? `started in ${secs(q.msd)}` : "",
+    q.bsa ? `${q.bsa} stall${q.bsa === 1 ? "" : "s"}${q.bsda ? ` (${secs(q.bsda)})` : ""}` : "",
+    q.dfa ? `${q.dfa} dropped frame${q.dfa === 1 ? "" : "s"}` : ""].filter(Boolean);
+  const p = x.program, now = Date.now() / 1000;
+  const at = x.kind === "recording" ? (x.duration && x.position != null ? [x.position, x.duration] : null)
+    : p && p.end > p.start ? [Math.min(Math.max(now - p.start, 0), p.end - p.start), p.end - p.start] : null;
+  return `<div class="app-play small">${p?.title ? `<span class="ellip" data-pop="${esc(p.title)}">${esc(p.title)}</span>` : ""}
+    ${at ? progressHtml({ kind: x.kind === "recording" ? "recording" : "live", position: at[0], duration: at[1] }) : ""}
+    <span${x.state === "rebuffering" || x.state === "error" ? ` style="color:var(--bad)"` : ""}>${esc(far.join(" · "))}</span>${well.length ? `<span class="faint">${esc(well.join(" · "))}</span>` : ""}</div>`;
 }
 // The host name a viewer's address resolves to and, for a public address, where it is ("🇺🇸 Mountain View,
 // California, US"), one line each, written out in full. Empty until the server's background lookup has answered.
@@ -259,16 +281,16 @@ function viewerRows(x, plays) {
   });
   // Channels DVR's own connection says nothing once its plays name the people behind it.
   // A tuner play is not behind those connections, nor is any play of a channel the DVR plays itself (direct_play).
-  const named = x.direct_play || x.watchers?.length || !plays.some((d) => d.coax_id != null) ? rows : [];
+  const named = x.direct_play || x.watchers?.length || !plays.some((d) => d.coax_id != null) ? rows : rows.filter(({ c }) => c.app);
   return [...named, ...[...left].map((d) => ({ c: { name: d.client, device: d.device, platform: d.platform, ip: d.ip }, d }))];
 }
 function viewerHtml({ c, d }) {
-  const about = [c.device, c.platform].filter(Boolean).join(" · ");
+  const who = c.name || c.app?.user, about = (c.app ? [c.app.device] : [c.device, c.platform]).filter(Boolean).join(" · ");
   const conn = c.connected ? fmtDuration(c.connected > 1e9 ? Date.now() / 1000 - c.connected : c.connected) : "";
-  return `<div class="viewer-row" title="${esc(c.name ? "Watching through Channels DVR" : c.user_agent || "")}">
+  return `<div class="viewer-row" title="${esc(c.app ? "Watching in a coax app" : c.name ? "Watching through Channels DVR" : c.user_agent || "")}">
     ${d ? brandIcon(d.brand) : icon("users", 'class="brand-ic"')}
-    <div class="viewer-who">${c.name ? `<span><b>${esc(c.name)}</b>${about ? ` <span class="faint">${esc(about)}</span>` : ""}</span>` : ""}
-      <span><span class="num">${esc(c.ip)}</span>${conn ? ` <span class="faint">${conn}</span>` : ""}</span>${c.channel ? `<span class="faint">On ${esc(c.channel)}</span>` : ""}${c.quality ? `<span class="faint">Limited to ${esc(c.quality)}</span>` : ""}${viewerAbout(c.host, c.location)}
+    <div class="viewer-who">${who ? `<span><b>${esc(who)}</b>${about ? ` <span class="faint">${esc(about)}</span>` : ""}</span>` : ""}
+      <span><span class="num">${esc(c.ip)}</span>${conn ? ` <span class="faint">${conn}</span>` : ""}</span>${c.channel ? `<span class="faint">On ${esc(c.channel)}</span>` : ""}${c.quality ? `<span class="faint">Limited to ${esc(c.quality)}</span>` : ""}${viewerAbout(c.host, c.location)}${c.app ? appPlayHtml(c.app) : ""}
       ${d ? `<span class="row row-wrap" style="gap:6px">${playBadges(d)}</span>` : ""}</div>
     ${d ? dvrStopButton(d) : ""}</div>`;
 }
