@@ -421,6 +421,25 @@ class FavoriteTests(ClientApiCase):
         for body in ([], {"add": "1"}, {"add": [True]}, {"add": ["1"]}, {"remove": [1.0]}):
             self.assertEqual(self.ask("POST", "/favorites", token, body)[0], 400, body)
 
+    def test_a_damaged_list_is_read_for_what_is_good_and_a_change_repairs_it(self):
+        token = self.token()
+        sam = self.app.users.id_of("Sam")
+
+        def stored():
+            with open(self.app.users.path) as handle:
+                return next(u for u in json.load(handle) if u.get("id") == sam)
+
+        for damaged, good in ((["abc"], []), ([None], []), (5, []), ("12", []), ({"1": 1}, []),
+                              (["2", "²", "-1", 1, "9" * 5000], [2])):
+            with open(self.app.users.path) as handle:
+                users = json.load(handle)
+            next(u for u in users if u.get("id") == sam)["profiles"][0]["favorites"] = damaged
+            with open(self.app.users.path, "w") as handle:
+                json.dump(users, handle)
+            self.assertEqual(self.stars(token), (200, {"favorites": good}), damaged)
+            self.assertEqual(self.change(token, add=[1]), (200, {"favorites": [*good, 1]}), damaged)
+            self.assertEqual(stored()["profiles"][0]["favorites"], [str(i) for i in [*good, 1]])
+
     def test_at_home_without_a_token(self):
         self.assertEqual(self.change(add=[1]), (200, {"favorites": [1]}))
         default = self.app.users.default()["id"]
