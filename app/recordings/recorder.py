@@ -16,7 +16,7 @@ from contextlib import nullcontext
 from urllib.parse import urljoin
 
 from app import drmrelay
-from app.recordings import hls
+from app.recordings import dash, hls
 from app.recordings.store import Full
 
 log = logging.getLogger("coax.recordings")
@@ -44,6 +44,8 @@ UNANSWERED = "this channel's stream did not answer, try again"
 FULL = "the recordings disk is full"
 SOURCE_FULL = "this channel's service is at its stream limit"
 TRY_NEXT = (NO_COPY, UNREADABLE, UNANSWERED, SOURCE_FULL)   # what another stream of the channel may not have
+LEFT_OUT = {"shared": "not every device can play", "fairplay": "FairPlay cannot play", "widevine": "Widevine cannot play"}
+PLAYS_ON = {"shared": "", "fairplay": ", for Apple devices only", "widevine": ", not for Apple devices"}
 LATE = "the end time passed while the stream was read, try again"
 
 _SEQUENCE = re.compile(r"^#EXT-X-MEDIA-SEQUENCE:\s*(\d+)", re.MULTILINE)
@@ -107,17 +109,64 @@ def _playlist(fetch, url, provider):
     return (text, base) if status == 200 and text.lstrip("\ufeff \r\n").startswith("#EXTM3U") else None
 
 
+def _apart(provider, entry):
+    """Whether the source's Widevine stream is a DASH one beside, or without, the FairPlay one."""
+    beside = entry.get("widevine") or entry
+    return beside.get("manifest_kind") == "dash" and bool(drmrelay.addresses(provider, entry, hls.WIDEVINE))
+
+
 def reach(row):
-    """The order in which a channel's streams (rows of pvr.drm_sources) are tried: one that can have a copy for every
-    device first. The stored fields say it, so no source is asked."""
-    return 0 if drmrelay.addresses(row[3], row[4], hls.FAIRPLAY) and drmrelay.addresses(row[3], row[4], hls.WIDEVINE) else 1
+    """The order in which a channel's streams (rows of pvr.drm_sources) are tried: first one that can have a copy for
+    every device, last one with FairPlay alone. The stored fields say it, so no source is asked."""
+    if _apart(row[3], row[4]):
+        return 1
+    return 0 if drmrelay.addresses(row[3], row[4], hls.WIDEVINE) else 2
 
 
-def source_copy(provider, entry, fetch, relay):
-    """(the source playlist address, what it is a copy for), or None when FairPlay cannot play every track. "shared":
-    both key systems have a license address and every protected segment of every track has both on fMP4. "fairplay":
-    the rest, which plays on Apple devices only. Refused or RelayError when the source does not answer, ValueError when
-    it cannot be read."""
+def source_copy(provider, entry, fetch, relay, clock=time):
+    """(the source's address, what it is a copy for), or None when there is nothing coax can record. "shared": one HLS
+    stream with both keys, for every device. "widevine": the DASH stream of a source that has the two apart, not for
+    Apple devices; its address is None when FastChannels serves the manifest itself. "fairplay": Apple devices only, for
+    a source known to have nothing else coax can read. Refused or RelayError when the source does not answer, ValueError
+    when it cannot be read."""
+    if not _apart(provider, entry):
+        found = _hls_copy(provider, entry, fetch, relay)
+        if found and found[1] == hls.FAIRPLAY and "widevine" not in entry:   # {}: it has none; missing: not known yet
+            raise Refused(UNANSWERED)
+        return found
+    try:
+        found = _hls_copy(provider, entry, fetch, relay, shared_only=True)
+    except (Refused, drmrelay.RelayError, ValueError):
+        found = None    # Widevine's stream may do better
+    if found:
+        return found
+    try:
+        found = _dash_copy(provider, entry, fetch, relay, clock)
+    except ValueError:
+        found = _hls_copy(provider, entry, fetch, relay)
+        if found is None:
+            raise
+    return found or _hls_copy(provider, entry, fetch, relay)
+
+
+def _dash_copy(provider, entry, fetch, relay, clock):
+    url = relay.manifest(provider, drmrelay.addresses(provider, entry, hls.WIDEVINE))
+    if isinstance(url, bytes):
+        text, base, url = url.decode("utf-8", "replace"), "", None
+    else:
+        status, text, base = fetch(url, provider, False)
+        if status != 200:
+            raise Refused(UNANSWERED)
+    listed = dash.tracks(text, base)
+    for track in listed:
+        _target, segments = dash.playlist(text, base, track["url"], clock.time())
+        if not segments or not all(hls.plays(segment["keys"], bool(segment["map"]), hls.WIDEVINE) for segment in segments):
+            return None
+    return (url, hls.WIDEVINE) if any(track["kind"] == "video" for track in listed) else None
+
+
+def _hls_copy(provider, entry, fetch, relay, shared_only=False):
+    """source_copy() of the stream FairPlay plays. shared_only: None as soon as a track is seen to lack Widevine."""
     found = drmrelay.addresses(provider, entry, hls.FAIRPLAY)
     if not found:
         return None
@@ -139,13 +188,15 @@ def source_copy(provider, entry, fetch, relay):
         segments = hls.segments(*media)
         groups = {(segment["keys"], bool(segment["map"])) for segment in segments if hls.protected(segment["keys"])}
         # Nothing listed yet says nothing about its keys; clear sound beside protected pictures plays everywhere.
-        if not segments or not all(hls.plays(keys, fmp4, False) for keys, fmp4 in groups) \
+        if not segments or not all(hls.plays(keys, fmp4, hls.FAIRPLAY) for keys, fmp4 in groups) \
                 or (track["kind"] == "video" and not groups):
             return None
-        shared = shared and all(hls.plays(keys, fmp4, True) for keys, fmp4 in groups)
+        shared = shared and all(hls.plays(keys, fmp4, "shared") for keys, fmp4 in groups)
+        if shared_only and not shared:
+            return None
     if not any(track["kind"] == "video" for track in listed):
         return None
-    return url, "shared" if shared else "fairplay"
+    return url, "shared" if shared else hls.FAIRPLAY
 
 
 def _since(track, name, now):
@@ -171,6 +222,7 @@ class _Track:
         self.saved_at = now     # when a segment was last saved or left out
         self.held = (None, 0)   # (number, since when) of a segment that does not come
         self.behind = self.unreadable = None   # since when the numbering is lower, or the playlist cannot be read
+        self.known = []         # dash.first_number's: the segments last listed, of a DASH track
         self.target = 0         # the source's target duration, once it is kept with the track
 
     def new(self, text, segments, now):
@@ -229,7 +281,8 @@ class _Reader:
         self.stopped = threading.Event()
         self.thread = None
         self.provider, self.entry = provider, entry   # None after a restart, until _ask looks them up
-        self.copy = recs[0]["copy"]     # "fairplay": only FairPlay's keys count, on MPEG-TS too
+        self.copy = recs[0]["copy"]     # hls.COPIES: only the keys of its systems count
+        self.address = self.manifest = None     # of a DASH source: its address, and the manifest _ask read
         self.stored = []                # the tracks as every recording lists them
         for track in (track for rec in recs for track in rec["tracks"]):
             if track["id"] not in [other["id"] for other in self.stored]:
@@ -382,24 +435,28 @@ class _Reader:
         save right away, else infinity."""
         if self.tracks is None:
             self.tracks = [self._track(track["id"]) for track in self.stored if track.get("url") != ""]
-        if self.ask:
-            self._ask()
+        asked = self.ask and self._ask()
         with self.lock:
             self._each(self._list)
             if all(track.last is None for track in self.tracks):   # nothing read yet: these all start with NEWEST
                 for member in self.members:
                     member.joined = -math.inf
         failed, new = not self.tracks, []
+        manifest, self.manifest = self.manifest, None   # what _ask has just read
+        if self.copy == hls.WIDEVINE and not asked:     # at every poll, however seldom the addresses are asked for
+            manifest = self._read_manifest()
         for track in self.tracks:
             if self.stopped.is_set():
                 return math.inf
-            media = _playlist(self._fetch, track.url, self.provider) if track.url else None
+            media = manifest if track.url else None
+            if self.copy != hls.WIDEVINE:
+                media = _playlist(self._fetch, track.url, self.provider) if track.url else None
             if media is None:
                 failed, track.unreadable, track.behind = True, None, None
                 self._trouble("the playlist of %s did not answer, trying again" % track.id)
                 continue
             try:
-                segments = hls.segments(*media)
+                text, segments = self._read(track, media)
             except ValueError:
                 now = self.owner.clock.time()
                 if now - _since(track, "unreadable", now) >= UNREADABLE_FOR:
@@ -408,14 +465,14 @@ class _Reader:
                 self._trouble("the playlist of %s cannot be read, trying again" % track.id)
                 continue
             track.unreadable = None
-            target = not track.target and hls.target(media[0])
+            target = not track.target and hls.target(text)
             if target:
                 with self.lock:
                     kept = next(other for other in self.stored if other["id"] == track.id)
                     target = kept.setdefault("target", target)   # a recording that joins later gets it too
                     self._each(lambda member: self.store.set_target(member.id, track.id, target))
                 track.target = target   # after the write: one that failed is tried again
-            new.append((track, media[0], segments))
+            new.append((track, text, segments))
         now = self.owner.clock.time()   # one for all tracks: a recording that joins meanwhile starts them at one place
         more = self._side_by_side([(track, track.new(text, segments, now)) for track, text, segments in new])
         now = self.owner.clock.time()
@@ -423,6 +480,38 @@ class _Reader:
         if not self.ask:
             self.ask_at, self.ask_wait = 0.0, POLL
         return min(more, default=math.inf)
+
+    def _read(self, track, media):
+        """(the playlist, its segments) of one track. A DASH one's playlist is just what is asked of it later."""
+        if self.copy != hls.WIDEVINE:
+            return media[0], hls.segments(*media)
+        target, segments = dash.playlist(*media, track.url, self.owner.clock.time())
+        first = dash.first_number(segments, track.known)
+        if segments:
+            track.known = [(first + i, segment["at"], segment["duration"]) for i, segment in enumerate(segments)]
+        return "#EXTM3U\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:%d" % (target, first), segments
+
+    def _source(self, system):
+        """The source's address for one key system, its manifest (bytes) when FastChannels serves it, or None."""
+        found = self.entry and drmrelay.addresses(self.provider, self.entry, system)
+        try:
+            return self.owner.relay.manifest(self.provider, found) if found else None
+        except drmrelay.RelayError as error:   # its text never has an address
+            self._trouble(str(error))
+            return None
+
+    def _read_manifest(self):
+        """(text, address) of a DASH source's manifest as it is now, or None. One that FastChannels serves itself has no
+        address and is asked of it every time."""
+        url = self.address or self._source(hls.WIDEVINE)
+        if not url or isinstance(url, bytes):
+            return (url.decode("utf-8", "replace"), "") if url else None
+        status, text, base = self._fetch(url, self.provider, False)
+        try:
+            self.address = status == 200 and dash.location(text, base) or url
+        except ValueError:
+            return None
+        return (text, base) if status == 200 else None
 
     def _side_by_side(self, new):
         """_save_new of every track, WORKERS at a time; the first error is raised once every thread is back. The threads
@@ -465,30 +554,36 @@ class _Reader:
                 member.last[track_id], member.keys[track_id] = number, rows[-1]["keys"]
                 ended = member.start + sum(row["duration"] for row in rows[NEWEST:])
                 if last is None or (number, ended) > (last, through):
-                    last, through = number, ended
-        return _Track(track_id, self.owner.clock.time(), last, through)
+                    last, through, newest = number, ended, rows[-1]
+        track = _Track(track_id, self.owner.clock.time(), last, through)
+        if last is not None and "at" in newest:
+            track.known = [(last, newest["at"], newest["duration"])]
+        return track
 
     def _ask(self):
-        """Asks FastChannels for the source's addresses, less and less often while that does not help."""
+        """Asks FastChannels for the source's addresses, less and less often while that does not help. Whether it did."""
         now = self.owner.clock.time()
         if now < self.ask_at:
-            return
+            return False
         self.ask_at, self.ask_wait = now + self.ask_wait, min(2 * self.ask_wait, ASK_MOST)
         url, self.url = self.url, None
         if not url:
             self._look_up()
-            found = self.entry and drmrelay.addresses(self.provider, self.entry, hls.FAIRPLAY)
+        if self.copy == hls.WIDEVINE:
+            before, self.address = self.address, url
+            self.manifest = self._read_manifest()
+            self.address = self.address or (None if self.manifest else before)
             try:
-                url = found and self.owner.relay.manifest(self.provider, found)
-                url = None if isinstance(url, bytes) else url
-            except drmrelay.RelayError as error:   # its text never has an address
-                self._trouble(str(error))
-                return
-        master = _playlist(self._fetch, url, self.provider) if url else None
-        listed = hls.tracks(*master) if master else []
+                listed = dash.tracks(*self.manifest) if self.manifest else []
+            except ValueError:
+                listed = []
+        else:
+            url = url or self._source(hls.FAIRPLAY)
+            master = _playlist(self._fetch, url, self.provider) if url and not isinstance(url, bytes) else None
+            listed = hls.tracks(*master) if master else []
         if not listed:
             self._trouble("the source gave no playlist, trying again")
-            return
+            return True
         if all(track.last is None for track in self.tracks):
             known = {track["id"] for track in self.stored}
             for track in listed:
@@ -501,6 +596,7 @@ class _Reader:
                     if track["url"]:
                         self.tracks.append(_Track(track["id"], now))
         self._address(listed)
+        return True
 
     def _address(self, listed):
         """Gives each track its playlist: the one with its own line first, the master may list them in a new order."""
@@ -522,10 +618,10 @@ class _Reader:
         for number, segment, ended in new[:BATCH]:
             if track.through >= self.end:
                 return math.inf
-            if not hls.plays(segment["keys"], bool(segment["map"]), self.copy == "shared"):
+            if not hls.plays(segment["keys"], bool(segment["map"]), self.copy):
                 if self._once("left_out"):
                     log.warning("recording %s (%s): segments that %s are left out", self.id, self.name,
-                                "not every device can play" if self.copy == "shared" else "FairPlay cannot play")
+                                LEFT_OUT[self.copy])
                 track.last, track.through, track.gap = number, ended, True
                 track.saved_at = self.owner.clock.time()   # the source is not idle, new addresses would not help
                 continue
@@ -566,6 +662,8 @@ class _Reader:
             if body is None:
                 return False
             track.init = (segment["map"], "%s-init-%s.mp4" % (track.id, hashlib.sha1(body).hexdigest()[:8]), body)
+        if segment["map"]:
+            segment = dict(segment, keys=dash.with_pssh(segment["keys"], track.init[2]))
         body = self._get(track, segment["url"])
         if body is None:
             return False
@@ -582,7 +680,7 @@ class _Reader:
                 or (before is not None and before >= number):   # there from a try cut short
             return
         # shortcut: packed AC-3 is named .aac too; look at its sync word if a player minds the content type.
-        ending = "mp4" if segment["map"] or self.copy == "shared" else "ts" if body[:1] == b"G" else "aac"
+        ending = "mp4" if segment["map"] or self.copy != hls.FAIRPLAY else "ts" if body[:1] == b"G" else "aac"
         name, init, keys = "%s-%d.%s" % (track.id, number, ending), "", list(segment["keys"])
         systems, key_ids, rotating = member.known
         plays = hls.systems(segment["keys"], bool(segment["map"]))
@@ -593,7 +691,7 @@ class _Reader:
                 member.inits.add(init)
             key_ids = key_ids | set(hls.key_ids(init_body))
         self._put(member, name, body, [other for other in self.members if other.last.get(track.id) == number])
-        known = (systems | (plays if self.copy == "shared" else plays & {hls.FAIRPLAY}), key_ids,
+        known = (systems | (plays & hls.COPIES[self.copy]), key_ids,
                  rotating or (held is not None and held != keys))
         if known != member.known:
             self.store.update(member.id, systems=sorted(known[0]), key_ids=sorted(known[1]),
@@ -602,7 +700,7 @@ class _Reader:
         self.store.append(member.id, track.id, {
             "file": name, "duration": segment["duration"], "keys": keys, "map": init,
             "discontinuity": segment["discontinuity"] or track.gap or number != track.last + 1
-            or before not in (None, number - 1)})
+            or before not in (None, number - 1), **({"at": segment["at"]} if "at" in segment else {})})
         member.last[track.id], member.keys[track.id] = number, keys
 
     def _put(self, member, name, body, having):
@@ -661,7 +759,7 @@ class Recorders:
                 raise Refused(SOURCE_FULL)
         try:
             try:
-                found = source_copy(provider, entry, self.fetch, self.relay)
+                found = source_copy(provider, entry, self.fetch, self.relay, self.clock)
             except drmrelay.RelayError as error:
                 log.warning("cannot record %s: %s", channel["name"], error)   # its text never has an address
                 raise Refused(UNANSWERED) from None
@@ -721,7 +819,7 @@ class Recorders:
             log.warning("cannot create a recording of %s: %s", channel["name"], type(error).__name__)
             raise Refused(NO_FOLDER) from None
         log.info("recording %s (%s) started from stream %s%s", rec["id"], channel["name"], wanted[1],
-                 "" if copy == "shared" else ", for Apple devices only")
+                 PLAYS_ON[copy])
         return rec
 
     def active(self):

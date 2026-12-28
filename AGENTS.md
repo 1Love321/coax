@@ -1258,13 +1258,14 @@ Stream ids, URLs and credentials never reach the browser.
   (`pvr.drm_sources`; the main stream must be one of them), an end at most 12 hours ahead (`RECORD_AHEAD`); without `end`, the end
   of the program on now plus `recorder.pad.post`, capped there, and 400 when the guide has none. The program's EPG row is
   kept in `recording.json` (`program`), and `duration` (the longest video track's row durations) is added when it ends. A disk already under `store.FLOOR` (5 GB free) is
-  refused before the source is asked. `recorder.source_copy` needs a license address for FairPlay in the
-  FastChannels entry, then asks the relay for the FairPlay play address and reads every track's playlist (each quality
-  level, and each audio track with a playlist of its own). Its copy is `shared` when the entry has a Widevine license
-  address too and every protected segment has both a FairPlay and a Widevine key on fMP4, else `fairplay` when each has
-  a FairPlay key (MPEG-TS SAMPLE-AES included; saved as `.ts`, packed audio as `.aac`, plays on Apple devices only).
-  The streams whose stored fields name both systems are tried first (`recorder.reach`), then the others, each until one
-  has a copy, answers and has room (`TRY_NEXT`); the answer is `copy` in
+  refused before the source is asked. `recorder.source_copy` says what a stream can be a copy for (`hls.COPIES`). It asks
+  the relay for the FairPlay play address and reads every track's playlist (each quality
+  level, and each audio track with a playlist of its own): `shared` when the entry has a Widevine license
+  address too and every protected segment has both a FairPlay and a Widevine key on fMP4. Else `widevine` when the entry's
+  Widevine stream is a DASH one that can be read (`_apart`, `_dash_copy`), not for Apple devices. One that does not answer, or that FastChannels was not asked about yet (no `widevine` in the entry; `{}` is none), is refused, not recorded for Apple devices. Else `fairplay` when
+  every protected segment has a FairPlay key (MPEG-TS SAMPLE-AES included; saved as `.ts`, packed audio as `.aac`, Apple devices only).
+  Streams whose stored fields allow `shared` are tried first, then those with a DASH Widevine stream, then FairPlay alone
+  (`recorder.reach`), until one has a copy, answers and has room (`TRY_NEXT`); the answer is `copy` in
   `recording.json`, and every recording on one reader has the same. A quality level needs at least one protected segment, and a playlist that lists nothing yet
   is no copy. Else 409 with the reason. A stream that is being
   recorded is not asked for again, whoever starts: the same program (the same channel, on any service, and equal `program.start` or both without one) is the
@@ -1288,6 +1289,14 @@ Stream ids, URLs and credentials never reach the browser.
   its `end` (`done`), on a stop (`POST <id>/stop`: `done`, `end` moved to now but never later, files kept; one that is over
   is answered unchanged), on a delete, or `stopped` with a reason (the disk under `store.FLOOR`, 5 GB free; a playlist that
   cannot be read). `main.resume_recordings` goes on after a restart.
+- A `widevine` copy is read by `app/recordings/dash.py`, which gives a manifest as the tracks and segments `hls` gives of
+  a playlist, so saving and playing are the same code; what a player gets is HLS with `SAMPLE-AES-CTR` key lines made from
+  the manifest's Widevine data, or the init segment's when it has none (`with_pssh`). One manifest a poll serves
+  all tracks; one FastChannels serves itself is asked of it each time. Tracks are those of the newest protected period, one
+  codec for sound (AAC first); in any other period (an ad break) each takes the nearest level (`_same`), and every
+  period change is a discontinuity. DASH counts segments anew per period, so coax numbers them by when they start
+  (`first_number`); a row keeps that time (`at`), so a restart goes on at the next segment. Refused: `SegmentList`,
+  `SegmentBase`, open-ended timelines, encryption other than `cenc` and `cbcs`.
 - The folder is `recorder.root` (default `/recordings`, the compose mount `RECORDINGS_FOLDER`; no UI sets it). Not a
   writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.
   Of `recorder.pad` only `post` is read;

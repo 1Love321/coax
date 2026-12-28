@@ -93,9 +93,13 @@ def protected(keys: tuple) -> bool:
     return any(_attrs(line).get("METHOD") != "NONE" for line in keys)
 
 
-def plays(keys: tuple, fmp4: bool, everywhere: bool) -> bool:
-    """Whether segments under these key lines are clear, or play with FairPlay, and with Widevine too for everywhere."""
-    return not protected(keys) or systems(keys, fmp4) >= ({FAIRPLAY, WIDEVINE} if everywhere else {FAIRPLAY})
+# What a recording is a copy for -> the key systems every protected segment of it plays with.
+COPIES = {"shared": {FAIRPLAY, WIDEVINE}, FAIRPLAY: {FAIRPLAY}, WIDEVINE: {WIDEVINE}}
+
+
+def plays(keys: tuple, fmp4: bool, copy: str) -> bool:
+    """Whether segments under these key lines are clear, or play with every key system of this copy."""
+    return not protected(keys) or systems(keys, fmp4) >= COPIES[copy]
 
 
 def key_ids(init: bytes) -> list:

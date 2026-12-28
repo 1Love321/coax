@@ -18,7 +18,7 @@ PROVIDER = {"id": "fc1", "type": "fastchannels", "server": "http://127.0.0.1:500
 FP = "/play/src/9/fairplay"
 ENTRY = {"license_type": "fairplay", "xmltv_id": "src.9", "preview_url": FP + ".m3u8", "license_url": FP + "/license",
          "server_certificate_url": FP + "/certificate",
-         "widevine": {"license_type": "widevine", "preview_url": "/play/src/9.mpd", "manifest_kind": "dash",
+         "widevine": {"license_type": "widevine", "preview_url": "/play/src/9.m3u8",
                       "license_url": "/play/src/license/9"}}
 FAIRPLAY_KEY = '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://%s",KEYFORMAT="com.apple.streamingkeydelivery"'
 WIDEVINE_KEY = ('#EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,%s",'
@@ -250,7 +250,10 @@ class SharedCopyTests(RecorderCase):
 
     def test_no_widevine_license_address(self):
         """The playlist has a Widevine key all the same."""
-        without = {key: value for key, value in ENTRY.items() if key != "widevine"}
+        without = dict(ENTRY, widevine={})
+        self.assertRaises(recorder.Refused, recorder.source_copy, PROVIDER,     # not known yet
+                          {key: value for key, value in ENTRY.items() if key != "widevine"}, self.source, self.source)
+        self.source.keys = {0: both()[:1]}
         for entry in (without, dict(without, widevine=dict(ENTRY["widevine"], license_url=""))):
             self.assertEqual(recorder.source_copy(PROVIDER, entry, self.source, self.source)[1], "fairplay")
 

@@ -699,7 +699,10 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     with fresh Widevine licenses about 24 hours later, outside coax);
   - a recording longer than 10 minutes, or two at once;
   - a FairPlay-only recording (Dec 27, MPEG-TS SAMPLE-AES included), from a real source or on an Apple device: made-up
-    segments only. A separate Widevine DASH copy is not recorded, so such a channel's recording is Apple only.
+    segments only;
+  - a recording of a separate Widevine DASH copy (Dec 27): made-up segments only, never played in any player. The manifest
+    reader was run on saved manifests of 12 real sources (two reads each, seconds apart), and read 11; ViX, which lists
+    its segments (`SegmentList`), is refused. Such a recording does not play on Apple devices.
   Added for client apps (Dec 27), tested offline only: not run on production, with no client app and with no real
   source. Every user lists and plays every recording (an account's limits still apply to other users' recordings);
   starting needs the recorder role, stop and delete are for the owner or an admin; a recording keeps the program and

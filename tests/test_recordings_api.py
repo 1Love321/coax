@@ -19,6 +19,7 @@ from app.recordings import recorder, store
 from tests.test_auth_server import remote
 from tests.test_client_api import PASSWORD
 from tests.test_drm_relay import FAIRPLAY, FP, WIDEVINE, RelayCase
+from tests.test_recordings_dash import DashSource
 from tests.test_recordings_recorder import CDN, TOKEN, ByHand, Clock, Source, Usage, reader_of
 
 UNKNOWN = "0" * 32
@@ -328,7 +329,7 @@ class StartTests(RecordingsCase):
         self.assertIs(reader_of(self.app.recorders, theirs), reader_of(self.app.recorders, answer["id"]))
 
     def test_a_channel_without_a_copy(self):
-        self.resolve(WIDEVINE)
+        self.resolve({key: value for key, value in WIDEVINE.items() if key != "manifest_kind"})     # HLS, Widevine only
         self.assertEqual(self.start(), (409, {"error": recorder.NO_COPY}))
         self.assertEqual(self.start(channel=1), (409, {"error": recorder.NO_COPY}))   # not from FastChannels at all
         self.assertEqual(self.start(channel=99)[0], 404)
@@ -336,11 +337,27 @@ class StartTests(RecordingsCase):
 
     def test_a_channel_without_a_widevine_license(self):
         """FairPlay only: recorded, and the apps are told that only FairPlay plays it."""
-        self.resolve(FAIRPLAY)
+        self.resolve(FAIRPLAY, widevine={})
         rec_id = self.started()
         self.poll(rec_id)
         self.assertEqual((self.list()[0]["systems"], self.list()[0]["playable"]),
                          (["fairplay"], {"fairplay": True, "widevine": False}))
+
+    def test_a_source_with_the_two_copies_apart(self):
+        """Its Widevine copy is recorded, and what an app gets plays with that and nothing else."""
+        clock = Clock()
+        clock.now = time.time()
+        self.source = self.app.recorders._fetch = DashSource(clock)
+        self.fake.set(WIDEVINE["preview_url"], (302, {"Location": "%s/1/live.mpd?t=%s" % (CDN, TOKEN)}, b""))
+        rec_id = self.started()
+        self.poll(rec_id)
+        self.assertEqual((self.list()[0]["systems"], self.list()[0]["playable"]),
+                         (["widevine"], {"fairplay": False, "widevine": True}))
+        status, play = self.ask("GET", "/recordings/%s/play" % rec_id, self.pat)
+        self.assertEqual((status, [(s["kind"], s["drm"]["type"]) for s in play["streams"]]), (200, [("hls", "widevine")]))
+        for system, want in (("widevine", 200), ("fairplay", 404)):
+            for name in ("master", "v0"):
+                self.assertEqual(self.ask("GET", "/recordings/%s/%s/%s.m3u8" % (rec_id, system, name), self.pat)[0], want)
 
     def test_a_further_stream_that_plays_everywhere_is_recorded(self):
         provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")

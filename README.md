@@ -2060,11 +2060,13 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
   Docker created for it. A folder that already holds something must be owned by user 1000 (coax) or be writable by
   its group, which cannot be root. It is outside the data folder, so it is not in backups. When less than 5 GB is free on it, a recording stops and
   keeps what it saved.
-- **Which channels:** one whose source has a FairPlay (Apple) copy. When that copy also plays with Widevine, the
-  recording plays on every device. When it does not, coax looks through the channel's other FastChannels streams, in
-  their order, for one that does and records that. If there is none, it records the FairPlay copy, which plays on
-  Apple devices only, never on Android or in Chrome, also when the source has a separate Widevine copy. A channel
-  with no FairPlay copy is refused, with the reason.
+- **Which channels, and where they play:** coax saves one copy, and which one depends on the source.
+  - One stream for both FairPlay (Apple) and Widevine (Android, Chrome): the recording plays on every device. When
+    a channel has several FastChannels streams, coax tries those that may be like this first.
+  - Two separate streams: coax saves the Widevine one. It plays on Android and in Chrome, never on an iPhone, iPad or
+    Apple TV. When the Widevine stream does not answer, the recording is refused and can be tried again.
+  - FairPlay only, or a Widevine stream in a form coax cannot read: it plays on Apple devices only.
+  - Neither in a form coax can read: refused, with the reason.
 - **Who:** every signed-in user sees and plays every recording of a channel they may watch, and their own; a manager or an admin also sees who made it. Starting
   one takes the Recorder role or higher, and only its owner or an admin can stop or delete it (a stop keeps what is saved). A recording runs from now until a
   set time, at most 12 hours ahead, or without one until 2 minutes after the program on now ends. At home, while *Require
