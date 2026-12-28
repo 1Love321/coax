@@ -323,10 +323,16 @@ paths:
   /client/v1/favorites:
     get:
       summary: The open profile's favorite channels.
-      description: >-
+      description: |
         Use only when `capabilities` has `favorites`. Without a token, at home while `signin_at_home` is false, the
-        default user's main profile (a browser signed in there: its account's). The list may name channels that the
-        profile may not see or that no lineup has: show those in the lineup.
+        default user's main profile (a browser signed in there: its account's).
+
+        Keep the list on the device by the server's id and `profile_id`. Without a token, keep it by the server's id
+        alone. Ask for it with the channels and when the app comes back to the front. The answer replaces the stored
+        copy. The list may name channels that the profile may not see or that no lineup has. Show only the ones that
+        are in the lineup.
+
+        A game channel is one whose `uid` is above 1000000000. Show no star on it.
       security: [{device: []}, {}]
       responses:
         "200":
@@ -338,10 +344,18 @@ paths:
         "503": {$ref: "#/components/responses/Error"}
     post:
       summary: Add and remove favorites.
-      description: >-
+      description: |
         Use only when `capabilities` has `favorites`. Send only the changes, never the whole list, so two devices
         never undo each other. An added `uid` that is not a configured channel (deleted since, or a game channel) is
-        skipped without an error. A profile holds at most 5000.
+        skipped without an error. A profile holds at most 5000. An `add` that would pass that limit is refused with
+        400. Nothing of a refused request is applied.
+
+        Show a tap at once. The answer replaces the stored copy. Undo the star on screen if the request fails, and
+        say so.
+
+        The first time, send the stars the device stored before as one `add`. Do this only while the account's main
+        profile is open. The main profile is the one with `owner` true in /client/v1/profiles. /client/v1/me does not
+        say which one it is. Save that this is done only after a 200.
       security: [{device: []}, {}]
       requestBody:
         required: true
@@ -378,6 +392,9 @@ paths:
         viewer (the server's id and `profile_id`, the server's id alone without a token), also those that came while the app was closed. Several at once are one
         pop-up: the newest, and how many more. Never pop up an id twice: keep the ids shown for as long as the server
         lists them.
+
+        On a TV during a play, a pop-up is text only. It never takes the focus. Do not mark it read: its buttons wait
+        in the list.
 
         Mark items as read when the person has seen them: opened the list, or closed the pop-up.
       security: [{device: []}, {}]
