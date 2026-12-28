@@ -1917,9 +1917,16 @@ take its place.
 block ends, does not move back on its own, so channels do not flip back and forth.
 
 **6. Every change is under the bell.** Each entry says what happened, to which stream and why, with **Undo**
-(restores the order and lifts the block), an **X** to dismiss it, and **Clear all**. A channel with one stream is
-never changed, and neither is a channel with only one stream left enabled. A disabled stream never becomes the
-main stream.
+(restores the order and lifts the block), an **X** to dismiss it, and **Clear all**. Reading, dismissing and
+clearing are your own: the other managers' bells stay as they were, though at home without a sign-in everyone shares
+one bell. Undo counts for everyone. A channel with one stream is never changed, and neither is a channel with only one
+stream left enabled. A disabled stream never becomes the main stream.
+
+The bell is for managers and admins. It also tells them how a
+[recording of a protected channel](#recordings-of-protected-channels) they started ended.
+An admin can send a message from it with **Send a message** (up to 280 characters). A message is for everyone, not
+only for managers. Today it shows in the web UI's bell, which managers and admins have, for 7 days, or until an admin
+presses **Delete for everyone**.
 
 **With transcoding off,** coax does not fail over on its own once a channel is playing, so Smart Standby mostly works at the next tune:
 the channel starts on the best stream, and offline slates still block a stream at once. Blocks for streams

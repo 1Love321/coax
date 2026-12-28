@@ -1,6 +1,7 @@
 """Feed health: block bad streams, only checked streams become main, never rubber-band, bell X / Clear all."""
 
 import copy
+import os
 import tempfile
 import unittest
 from unittest import mock
@@ -30,6 +31,117 @@ def ids(store):
 
 def K(s):
     return ("p1", s)
+
+
+class AudienceTests(unittest.TestCase):
+    """Who a note is for, and each profile reading and dismissing for itself."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def make(self):
+        return fh.FeedHealth(Store({"channels": []}), self.tmp.name)
+
+    def test_read_dismiss_and_clear_are_per_profile(self):
+        h = self.make()
+        first = h.note("message", "Sam", "Dinner", to="all")
+        second = h.note("message", "Sam", "Dessert", to="all")
+        self.assertEqual(h.mark_read("a", ids=[first, "nope"])["unread"], 1)
+        self.assertEqual(h.mark_read("a", ids=[])["unread"], 1)
+        self.assertEqual(h.mark_read("a")["unread"], 0)
+        self.assertEqual(h.list("b")["unread"], 2)
+        self.assertEqual([n["id"] for n in h.dismiss(first, "a")["items"]], [second])
+        with self.assertRaises(KeyError):
+            h.dismiss(first, "a")
+        self.assertEqual(h.clear("a"), {"items": [], "unread": 0})
+        for again in (h, self.make()):
+            self.assertEqual(again.list("a"), {"items": [], "unread": 0})
+            self.assertEqual((len(again.list("b")["items"]), again.list("b")["unread"]), (2, 2))
+
+    def test_keep_limits_every_action(self):
+        h = self.make()
+        mine = h.note("recording", "Cat Courtroom", "Done", to={"profile": "a"}, popup=True, uid=5)
+        h.note("too many", "Sports", "Too many games")
+        keep = lambda n: n.get("to") == {"profile": "a"}
+        self.assertEqual([n["id"] for n in h.list("a", keep)["items"]], [mine])
+        self.assertEqual((h.list("a", keep)["items"][0]["popup"], h.list("a", keep)["items"][0]["uid"]), (True, 5))
+        h.mark_read("a", keep)
+        h.clear("a", keep)
+        self.assertEqual(h.list("a")["unread"], 1)
+        with self.assertRaises(KeyError):
+            h.dismiss(h.list("a")["items"][0]["id"], "a", keep)
+
+    def test_a_note_from_before_audiences(self):
+        with open(os.path.join(self.tmp.name, "notifications.json"), "w") as f:
+            f.write('[{"id": "1", "t": 1, "kind": "blocked", "text": "x", "read": true}]')
+        h = self.make()
+        seen = []
+        for me in ("a", "b"):
+            answer = h.list(me, lambda n: seen.append("to" in n) or True)
+            self.assertEqual((answer["unread"], answer["items"][0]["read"]), (0, True))
+        self.assertEqual(seen, [False, False])
+
+    def test_damaged_entries_are_dropped_on_load(self):
+        good = '{"id": "1", "t": 1.5, "kind": "blocked"}'
+        marked = '{"id": "2", "t": 2, "kind": "promoted", "read_by": ["a"], "gone_for": []}'
+        bad = ["5", "null", '"x"', "[]", "{}", '{"t": 1, "kind": "k"}', '{"id": 3, "t": 1, "kind": "k"}',
+               '{"id": "3", "t": 1}', '{"id": "3", "kind": "k"}', '{"id": "3", "t": 1, "kind": 4}']
+        for field, values in (("t", ('"1"', "true", "null", "NaN", "Infinity", "1" + "0" * 400)),
+                              ("read_by", ("null", "5", '"a"')), ("gone_for", ("null", "{}"))):
+            for value in values:
+                entry = {"id": '"3"', "kind": '"k"', "t": "1", field: value}
+                bad.append("{%s}" % ", ".join('"%s": %s' % item for item in entry.items()))
+        with open(os.path.join(self.tmp.name, "notifications.json"), "w") as f:
+            f.write("[%s]" % ", ".join([good, *bad, marked]))
+        with self.assertLogs("coax.health", "WARNING") as logs:
+            h = self.make()
+        self.assertIn("dropped %d damaged" % len(bad), logs.output[0])
+        self.assertEqual([n["id"] for n in h.list("a")["items"]], ["1", "2"])
+
+    def test_a_limit_for_each_audience(self):
+        h = self.make()
+        h.note("message", "Sam", "Dinner", to="all")
+        h.note("recording", "Cat Courtroom", "Done", to={"profile": "a"})
+        for i in range(210):
+            h.note("too many", "Sports", "n%d" % i)
+        kept = lambda to: [n for n in h.notes if n.get("to") == to]
+        self.assertEqual((len(kept("managers")), len(kept("all")), len(kept({"profile": "a"}))), (200, 1, 1))
+        for i in range(51):
+            h.note("message", "Sam", "m%d" % i, to="all")
+            h.note("recording", "Cat Courtroom", "r%d" % i, to={"profile": "a"})
+        h.note("recording", "Cat Courtroom", "Done", to={"profile": "b"})
+        self.assertEqual((len(kept("managers")), len(kept("all")), len(kept({"profile": "a"})), len(kept({"profile": "b"}))),
+                         (200, 50, 50, 1))
+        self.assertEqual(kept("all")[0]["text"], "m50")
+
+    def test_a_message_is_gone_after_a_week(self):
+        h = self.make()
+        now = 10 * fh.MESSAGE_FOR
+        old = now - 7 * fh.DAY - 1
+        h.note("message", "Sam", "Dinner", old, to="all")
+        h.note("too many", "Sports", "Too many games", old)
+        self.assertEqual([n["kind"] for n in h.list(now=now)["items"]], ["too many"])
+
+    def test_remove_is_for_messages_only(self):
+        h = self.make()
+        message = h.note("message", "Sam", "Dinner", to="all")
+        blocked = h.note("blocked", "Bravo", "Blocked")
+        for nid in (blocked, "nope"):
+            with self.assertRaises(KeyError):
+                h.remove(nid)
+        h.remove(message)
+        self.assertEqual([n["id"] for n in self.make().list("b")["items"]], [blocked])
+
+    def test_no_private_field_leaves(self):
+        st = Store({"channels": [{"id": 5, "name": "Bravo", "streams": [
+            {"provider": "p1", "stream_id": "main"}, {"provider": "p1", "stream_id": "b2"}]}]})
+        h = fh.FeedHealth(st, self.tmp.name)
+        h.problem(5, K("main"), "placeholder", now=1000)
+        self.assertFalse({"popup", "uid"} & set(h.list()["items"][0]))
+        h.mark_read("a")
+        h.dismiss(h.note("message", "Sam", "Dinner", to="all"), "b")
+        for item in h.list("a")["items"] + [h.undo(h.list("a")["items"][-1]["id"])]:
+            self.assertFalse({"to", "read_by", "gone_for"} & set(item), item)
 
 
 class FeedHealthTest(unittest.TestCase):

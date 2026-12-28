@@ -218,7 +218,7 @@ Always change config through `ConfigStore.update(mutate)`: it deep-copies, valid
 listeners (time zone, DVR sync). Never write the file directly.
 
 Other files: `users.json` (a list of users: `id`, `name`, `hash`, `role`, `email`, `app`, `default`, `blocked`,
-`grants` `{lineups: "all" or ids, add, cut}` and `profiles` `[{id, name, owner, pin, pin_digits, role, cut}]`;
+`grants` `{lineups: "all" or ids, add, cut}` and `profiles` `[{id, name, owner, pin, pin_digits, role, cut, favorites}]`;
 passwords and PINs as scrypt hashes; the default user has no `hash`), 0600 and in backups. `invites.json` (below, "Invites"), `sessions.json` and
 `devices.json` (sessions and device tokens as SHA-256; `user` and `linked_by` are user ids, a device's `profile` a
 profile id) and `server.json` (this server's id and signing key, `clientapi.identity`; a new one makes every app see
@@ -229,7 +229,7 @@ when a user lacks an id or there is no default user) writes `users.json.bak`, `d
 until theirs are moved,
 non-admins cannot delete their older recordings. A restore takes the backup's `users.json` only on a server
 with no account (`snapshots._restore_users`), then migrates it, all or nothing.
-Also `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (static files the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
+Also `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (static files the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell and apps' notifications), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
 guide refresh, numbers channels left, source-clash refused parts and their held numbers, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
 as a renumber anyway, and refused parts are re-judged against the restored config), `cache/` (catalogs, XMLTV,
@@ -654,9 +654,15 @@ Keeps each channel's saved stream order stable and good, acting only on real tro
   below a lower-priority provider's stream. Only a proven stream of its own provider may replace it, and it then
   stays right behind. Channels with one provider are unaffected; the FastChannels rule takes precedence.
 - `rank()` = (blocked, weighted fading problems minus clean minutes). Used by `backup_urls`.
-- Every change goes to the bell (`notifications.json`, max 200) with Undo (restores the old order and lifts the
+- Every change goes to the bell (`notifications.json`) with Undo (restores the old order and lifts the
   block; refuses with 409 if the channel's streams changed), dismiss and clear. Messages are plain English with
   the provider's name.
+- The same file holds every notification. A note's `to` is `"managers"` (the default, and every older note), `"all"`
+  (an admin's message) or `{"profile": id}` (a recording's end). `read_by` and `gone_for` hold profile ids (a record
+  from before ids goes by its user's id): read, dismiss and clear act for the caller's profile only, Undo for everyone.
+  An old `read: true` is read by all. A damaged entry (no string `id` and `kind`, no finite `t`, or `read_by` or
+  `gone_for` not a list) is dropped when the file is loaded, and counted in the log. Kept per audience: 200 for managers (`MAX_NOTES`), 50 messages and 50 per
+  profile (`MAX_OTHER_NOTES`). A message is hidden after 7 days (`MESSAGE_FOR`).
 
 ## Channels DVR integration (app/channels_dvr.py)
 
@@ -1304,6 +1310,26 @@ Stream ids, URLs and credentials never reach the browser.
   (a DASH `manifest update`, a playlist or segment of the `stream` through WARP) is logged only when it fails, the same
   failure at most once a minute (`Relay.is_news`).
 
+- Favorites and notifications belong to a profile (`Handler._me`). At home without a sign-in that is the main profile
+  of the browser's session account, else of the default user; the role stays the request's. Both routes are viewer
+  and up.
+- `GET`/`POST /client/v1/favorites`: channel uids on the profile in users.json, at most `auth.MAX_IDS`. `POST`
+  takes `add` and `remove`, never a whole list, and skips an added uid that is no config channel (game channels
+  included). A star is no change for the audit log. `capabilities.favorites`. Of a damaged list only the strings of
+  digits are read, and a change repairs it.
+- `/client/v1/notifications` (list, `read`, `clear`, `<id>/dismiss`, and `<id>/undo` for managers): managers' notes
+  need the manager role, a profile's note its profile (and is hidden from a filtered request while the channel is cut
+  from it, as `_hidden_recording` does). `title`, `text` and `actions` are made per request (`clientapi.notification`;
+  `actions` are not stored): `undo`, and `channel` only for a profile that may play it. A message's text is not passed
+  through `_named`. Marks are not in the audit log, the web bell's (`/api/notifications`) included. `capabilities.notifications` is the seconds between asks
+  (`NOTES_EVERY`).
+- `POST /api/notifications` (admin) sends a message: at most `MESSAGE_MAX` 280 characters, optionally a channel a
+  switched-on lineup lists, no game channel. A text with nothing visible (only Unicode C and Z) is refused. The audit log has the channel, not the text. `DELETE
+  /api/notifications/<id>` removes a message for everyone.
+- `Recorders.ended` (`App._recording_ended`) notes how a recording ended to each profile that started it
+  (`profiles` in recording.json, a joining start adds its own; without any, the owner's main one): `recording_stopped`, which pops up, when it stopped with a
+  reason or saved under 90% of its time, else `recording_done`. One stopped by hand says nothing.
+
 ### Recordings of protected channels (app/recordings/)
 
 - Start (`POST /client/v1/recordings`, `server.h_client_recordings_start`): the channel's streams from FastChannels
@@ -1516,7 +1542,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   inline-styled `.grid`s to one `minmax(0, 1fr)` column. Grid tracks that must shrink use `minmax(0, 1fr)`,
   not `1fr`.
 - Popovers via `data-pop` / `data-pop-sub`. Mono inputs disable ligatures (the `http://` slash bug).
-- The bell polls `/api/notifications` every 15 s.
+- The bell polls `/api/notifications` every 15 s. Admins also get *Send a message* in it and *Delete for everyone* on
+  messages.
 
 ## Build, test, release
 

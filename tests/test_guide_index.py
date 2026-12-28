@@ -380,6 +380,21 @@ class LoginsTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.logins.text(text), want)
 
+    def test_shown_in(self):
+        for text, want in (("http://host.example/scores", False), ("Live someuser", False), ("ab", False),
+                           ("http://x.example/?username=x&password=y", False), ("/live/someuser/somepass/1.ts", True),
+                           ("it is somepass", True), ("someuser%2Fsomepass", True), ("http://ab:cd@host.example/", True)):
+            with self.subTest(text=text):
+                self.assertIs(bool(self.logins.shown_in(text)), want)
+        short = guide.Logins({"providers": [{"lines": [{"username": "alice", "password": "pw123"},
+                                                       {"username": "bob", "password": "news"}]}]})
+        for text, want in (("The password is pw123", True), ("http://h.example/get.php?user=alice&pass=pw123", True),
+                           ("http://h.example/?token=news", True), ("The news at 8", False), ("xpw1234", False),
+                           ("http://h.example/news", False)):
+            with self.subTest(text=text):
+                self.assertIs(bool(short.shown_in(text)), want)
+        self.assertFalse(guide.Logins({}).shown_in("a/b http://x.example/?username=x&password=y"))
+
     def test_no_url_is_linear(self):
         """A long run of letters without "://" right after it is scanned once (it backtracked per letter, seconds)."""
         for text, want in (("1http://x", "1"), ("Cats 12://x http://y", "Cats 12://x"), ("a.b-http://x", "")):
