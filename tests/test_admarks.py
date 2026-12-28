@@ -342,6 +342,14 @@ class PlaylistTests(unittest.TestCase):
         for more in ("", "PLANNED-DURATION=30,"):
             self.assertEqual(self.read(head + both.replace("END-ON", more + "END-ON", 1) + "a\nb\nc")[1], {0: [6.0], 1: [], 2: []})
 
+    def test_a_date_range_ended_without_saying_when_ends_at_its_tag(self):
+        head, out, back = ("#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n", '#EXT-X-DATERANGE:ID="a",START-DATE="2026-12-27T19:12:06Z",SCTE35-OUT=0xFC30\n',
+                           '#EXT-X-DATERANGE:ID="a",SCTE35-IN=0xFC30\n')
+        m, got = self.read(head + "a\n" + out + "b\nc\n" + back + "d")
+        self.assertEqual(got, {0: [], 1: [12.0], 2: [6.0], 3: []})
+        self.assertEqual(self.read(head + "a\n" + out + "b\nc\n" + back + "d\ne", m)[1], {0: [], 1: [12.0], 2: [6.0], 3: [], 4: []})
+        self.assertEqual(self.read(head + out + back + "a\nb\nc")[1], {0: [], 1: [None], 2: [None]}, "at the top it says nothing of when")
+
     def test_the_messages_that_playlists_carry(self):
         out, back = (base64.b64encode(splice_insert(None, length, out)).decode() for length, out in ((12, True), (None, False)))
         for tag in ("#EXT-OATCLS-SCTE35:%s", '#EXT-X-SCTE35:TYPE=0x34,CUE="%s"', "#EXT-X-SPLICEPOINT-SCTE35:%s"):

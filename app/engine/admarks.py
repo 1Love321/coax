@@ -178,7 +178,7 @@ class Marks:
         if self.last is not None and segs and segs[-1]["n"] < self.last - 50:
             self.anew()
         tags, date, ranges, at = [], None, self.ranges, iter(segs)
-        rows = []
+        rows, over = [], []         # over: ranges that a tag ended here without saying when
         for x in lines:
             if x.startswith("#EXT-X-DATERANGE:"):
                 a = dict(re.findall(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)', x[17:]))
@@ -191,6 +191,8 @@ class Marks:
                     said = (_number(a.get("DURATION")), max(_date(a["END-DATE"]) - start, 0.0) if "END-DATE" in a else None,
                             _number(a.get("PLANNED-DURATION")), r[1], r[5] or None)
                     r[1] = next((x for x in said if x is not None), None)
+                    if r[1] is None and "SCTE35-IN" in a:
+                        over.append(r)
                 except (KeyError, ValueError):
                     pass
             elif x.startswith("#EXT-X-PROGRAM-DATE-TIME:"):
@@ -204,7 +206,11 @@ class Marks:
                 q = next(at, None)
                 if q is None:
                     break
+                for r in over if date is not None else ():
+                    if date > r[0]:     # the tag can also be at the top, far from where the ads end
+                        r[1] = date - r[0]
                 rows.append((q, tags, date))
+                over = []
                 tags, date = [], None if date is None else date + q["d"]
         for q in ranges.values():
             if q[4]:
