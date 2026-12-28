@@ -75,6 +75,25 @@ class CutTests(unittest.TestCase):
         self.assertEqual([s.breaks for s in c.segments][made:], [1] + [0] * (len(c.segments) - made - 1))
         self.assertGreater(len(c.segments), made + 1)
 
+    def test_segments_stay_while_a_player_asks_and_the_next_stream_goes_on_from_them(self):
+        def play(c, data):
+            c.touch("phone")
+            c.run(mock.Mock(channel_id="1", iter_bytes=lambda: iter([data])))
+            self.assertTrue(wait_for(lambda: c.viewer is None))
+        c = hlscut.Cut("Raccoon Network HD")
+        play(c, video(8))
+        last = c.segments[-1]
+        time.sleep(1.2)
+        self.assertEqual(c.segment(last.seq), last.data)       # the stream is over, its player is not
+        c.seen = {}
+        self.assertTrue(wait_for(lambda: not c.segments))
+        self.assertIsNone(c.playlist())
+        play(c, video(8))
+        text = c.playlist()
+        self.assertIn("#EXT-X-MEDIA-SEQUENCE:%d\n" % (last.seq + 1), text)
+        self.assertEqual(text.count("#EXT-X-DISCONTINUITY\n"), 1)
+        self.assertLess(text.index("#EXT-X-DISCONTINUITY\n"), text.index("#EXTINF"))
+
     def test_the_playlist(self):
         c = cut(video())
         text = c.playlist("?t=x")
@@ -173,18 +192,6 @@ class HubTests(SharedCase):
         again, _ = self.cut(h, 1)
         self.assertEqual(self.used(h), 1)
         self.assertIsNotNone(again.viewer)
-
-    def test_a_stream_that_ended_keeps_nothing_and_the_next_one_goes_on_from_it(self):
-        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
-        c, _ = self.cut(h, 1)
-        with c.cond:
-            c.seq, c._made = c.seq + 2, 2
-            c.segments.extend(hlscut.Segment(n, 2.0, b"x", 1) for n in (c.seq - 1, c.seq))
-        c.viewer.session.close()
-        self.assertTrue(wait_for(lambda: c.viewer is None))
-        self.assertEqual((len(c.segments), c.gone_breaks, c.playlist()), (0, 2, None))
-        self.cut(h, 1)
-        self.assertTrue(c._break)
 
     def test_the_same_player_at_another_channel_gets_its_line(self):
         chans = [channel(1, [("p1", "a")]), channel(2, [("p1", "b")])]

@@ -1199,7 +1199,7 @@ components:
             On a `ts` entry: the same stream as HLS, for a player that takes nothing else, such as AirPlay from Safari. It takes
             the device's token, a `t=` or `?t=1` like any hls address, and shares the provider's connection with those who
             watch the channel as MPEG-TS. It holds about a minute. 415 when the picture is not H.264: play `url` then.
-            The first playlist can take 20 seconds; 503 when no line is free or no video came.
+            The first playlist can take 20 seconds; 503 when it cannot play now, such as with no line free.
             Absent while a quality limit of the server applies to the device; asked for all the same, it answers 404.
         source_url:
           type: string

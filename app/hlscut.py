@@ -89,11 +89,16 @@ class Cut:
             with self.cond:
                 if self.viewer is viewer:
                     self.viewer = None
-                    self.gone_breaks += sum(s.breaks for s in self.segments)
-                    self.segments.clear()        # else they stay in memory until another HLS player comes
-                    self._reset()
                 self.cond.notify_all()
             viewer.close()
+        # A player goes on with the segments it was told of while its next request tunes again. Then none stays in memory.
+        while self.viewer is None and self.idle() <= IDLE:
+            time.sleep(1)
+        with self.cond:
+            if self.viewer is None:
+                self.gone_breaks += sum(s.breaks for s in self.segments)
+                self.segments.clear()
+                self._reset()
 
     # -- cutting
 
