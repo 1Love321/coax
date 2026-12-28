@@ -40,6 +40,7 @@ app/
     store.py         one folder per recording: recording.json, <track>.jsonl rows, segment files, positions.json
     recorder.py      one thread per recording saves the source's segments as sent; Recorders starts, stops, resumes
   hub.py             one playing stream = one Session = one engine process = one line slot; recovery
+  hlscut.py          a playing stream as HLS for players that take nothing else (hls_url): one more Viewer, cut at keyframes, in memory
   share.py           the viewers of one Session: every /stream connection is a Viewer reading its short buffer
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
   channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync;

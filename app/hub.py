@@ -48,7 +48,7 @@ import urllib.parse
 log = logging.getLogger("coax.hub")
 
 READ_SIZE = 64 * 1024
-from app import USER_AGENT, screen as screenmod, share, viewers
+from app import USER_AGENT, hlscut, screen as screenmod, share, viewers
 from app.engine import quality
 from app.guide import _url_logins
 ENGINE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
@@ -1283,6 +1283,7 @@ class Hub:
         self._fc_asked = {}             # (provider_id, stream_id) -> monotonic time its log was last read
         self._recorded = viewers.recorded   # (config, channel, client address) -> whether this tune is, or may be,
                                             # Channels DVR's for a recording
+        self._cuts = {}                 # channel uuid -> its hlscut.Cut
         self._limited = {}              # LimitedEngine.key -> its share.Viewer: what /internal/viewers/<key> may read
         self._watches = 0               # browser watches opened so far (their engines run as channel "w<n>")
         self._direct_only = frozenset()   # provider ids that never leave by an endpoint (FastChannels, HDHomeRun);
@@ -2437,10 +2438,57 @@ class Hub:
         """Take a line slot for this channel. None means no stream: see tune()."""
         return self.tune(uuid, client_ip, user_agent)[0]
 
-    def view(self, uuid, client_ip, user_agent, as_sent=False):
+    def cut(self, uuid, client_ip, user_agent, who):
+        """This channel's stream cut into HLS for any player (app/hlscut.py): (hlscut.Cut, False) or (None, full), tuned as
+        any viewer's when it does not run. who: whose player asks."""
+        with self._lock:
+            for key in [k for k, c in self._cuts.items() if c.viewer is None and c.idle() > hlscut.WINDOW]:
+                del self._cuts[key]
+            found = self._cuts.get(uuid)
+            if found is None:
+                ch = channel_of(self._config(), uuid=uuid)
+                if ch is None or not ch.get("enabled", True):
+                    return None, False
+                found = self._cuts[uuid] = hlscut.Cut(ch.get("name") or uuid)
+            found.touch(who)
+        with found.starting:
+            if found.viewer is None:
+                viewer, full = self.view(uuid, client_ip, user_agent, who=who)
+                if viewer is None:
+                    return None, full
+                found.run(viewer)
+        return found, False
+
+    def cut_segment(self, uuid, seq, who):
+        """A segment of cut()'s playlist, or None when it is gone. Never tunes."""
+        found = self._cuts.get(uuid)
+        if found is None:
+            return None
+        found.touch(who)
+        return found.segment(seq)
+
+    def _leave_cuts(self, pids, who):
+        """No line is free: end the HLS streams on these providers that only this player read, as it is at another channel
+        now, or that nobody has asked for in a while. A player says nothing when it stops. Whether there were any."""
+        with self._lock:
+            # The provider it was tuned on too: its line is held there through a failover to another one.
+            left = [s for s in self._sessions if {s.provider_id, s.cur_key[0]} & pids and s.share.live and all(
+                v.cut and (v.cut.idle() > self.HLS_LEFT or who is not None and v.cut.only_for(who)) for v in s.share.live)]
+            for s in left:
+                with s.share.cond:
+                    s.share.ended = True     # nobody joins it from here on
+        for s in left:
+            log.info("[%s] its HLS player is at another channel or gone; giving its line up", s.name)
+            try:
+                s.close()
+            except Exception:  # noqa: BLE001 - never a reason a tune fails
+                log.exception("[%s] could not be closed", s.name)
+        return bool(left)
+
+    def view(self, uuid, client_ip, user_agent, as_sent=False, who=None):
         """tune() for a /stream connection: (share.Viewer, False) or (None, full). A stream that is already playing takes it
         in when it can (_join). as_sent: its player decodes MPEG-2 (Session.play_as_sent)."""
-        found, full = self.tune(uuid, client_ip, user_agent, join=True, as_sent=as_sent)
+        found, full = self.tune(uuid, client_ip, user_agent, join=True, as_sent=as_sent, who=who)
         if found is None or isinstance(found, share.Viewer):
             return found, full
         if as_sent:
@@ -2603,7 +2651,7 @@ class Hub:
         log.info("[%s] %s joined stream %s, already playing for %s", viewer.name, client_ip, session.cur_key[1], session.name)
         return viewer
 
-    def tune(self, uuid, client_ip, user_agent, join=False, as_sent=False):
+    def tune(self, uuid, client_ip, user_agent, join=False, as_sent=False, who=None):
         """Take a line slot for this channel: (session, False) or (None, full). `full` is True when the channel can
         play but every line its streams could use was taken in this very attempt (the stream limit), False when it
         cannot play (unknown, switched off, no line, no address could be built).
@@ -2611,7 +2659,8 @@ class Hub:
         With every line busy, a stream whose viewers have all hung up, then a browser watch, then a line hold, on one of the
         channel's providers gives its line up: a tune or a recording always wins over a watch or a probe.
 
-        join: a share.Viewer on a stream already playing can come back instead of a session (view)."""
+        join: a share.Viewer on a stream already playing can come back instead of a session (view). who: whose player
+        this is, see _leave_cuts."""
         cfg = self._config()
         channel_cfg = channel_of(cfg, uuid=uuid)
         if channel_cfg is None or not channel_cfg.get("enabled", True):
@@ -2639,6 +2688,8 @@ class Hub:
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
         if session is None and full and self._sweep_hls_idle(self.HLS_LEFT, on_full=[(p, s) for s, p in cands]):
             session, full = self._open(channel_cfg, cands, client_ip, user_agent)   # a viewer going through channels leaves these
+        if session is None and full and self._leave_cuts(pids, who):
+            session, full = self._open(channel_cfg, cands, client_ip, user_agent)
         if session is None:
             owner = object()   # this tune's own guard: another tune ending never lifts it
             try:

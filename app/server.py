@@ -94,7 +94,7 @@ RECORDING_LICENSE = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/l
 KEY_REQUEST = DRM_LICENSE + "|" + RECORDING_LICENSE
 RECORD_AHEAD = 12 * 3600   # how far ahead a recording can end
 # Where a media token (t=) counts, each form in full: "/stream/x/../../index.html" is the web UI.
-MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/init\.mp4|/media/" + renditions.NAME + ")"
+MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/live\.m3u8|/live/\d+\.ts|/init\.mp4|/media/" + renditions.NAME + ")"
 RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
 RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
 DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
@@ -1512,6 +1512,8 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/stream/([A-Za-z0-9-]+)\.m3u8", "h_stream_master", "machine"),
         ("GET", r"/stream/([A-Za-z0-9-]+)/variant\.m3u8", "h_stream_variant", "machine"),
         ("GET", r"/stream/([A-Za-z0-9-]+)/seg/(\d+)\.ts", "h_stream_seg", "machine"),
+        ("GET", r"/stream/([A-Za-z0-9-]+)/live\.m3u8", "h_stream_live", "machine"),
+        ("GET", r"/stream/([A-Za-z0-9-]+)/live/(\d+)\.ts", "h_stream_live_segment", "machine"),
         ("GET", r"/stream/([A-Za-z0-9-]+)/init\.mp4", "h_stream_init", "machine"),
         ("GET", r"/stream/([A-Za-z0-9-]+)/media/(" + renditions.NAME + ")", "h_stream_media", "machine"),
         ("GET", r"/player_api\.php", "h_xc_api", "machine"),
@@ -2060,6 +2062,7 @@ class Handler(BaseHTTPRequestHandler):
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
                             "h_stream_variant": "application/vnd.apple.mpegurl", "h_stream_seg": "video/mp2t",
+                            "h_stream_live": "application/vnd.apple.mpegurl", "h_stream_live_segment": "video/mp2t",
                             "h_stream_init": "video/mp4", "h_stream_media": renditions.TYPES.get(path.rpartition(".")[2])}
                 if method == "HEAD" and (name == "h_stream" or name in hls_head):
                     uuid = match.group(1)
@@ -2982,11 +2985,12 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         # Asked per channel only when some lineup can say yes.
         served = hub.channel_hls_direct if hub and any(lu.get("direct_hls") for lu in cfg["lineups"]) else None
-        if self.app.limit_of(*self._viewer()):
+        limited = self.app.limit_of(*self._viewer())
+        if limited:
             served = None      # only MPEG-TS can be held to a limit: an app that knows nothing of limits gets it too
         rows = lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
                                         output=lazy("app.guide.output"), hls_served=served,
-                                        warp=self._warp() is not None, warp_first=self._abroad())
+                                        warp=self._warp() is not None, warp_first=self._abroad(), cut=not limited)
         return self._named([row for row in rows if keep(row["uid"])])
 
     def h_client_epg(self, lineup_id):
@@ -3851,7 +3855,7 @@ class Handler(BaseHTTPRequestHandler):
         self._drm_ended()   # the device's protected play is over: its place can be this tune's
         # One attempt says both: the session, or why there is none (every line taken is the stream limit).
         session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""),
-                                 as_sent=self.query.get("as_sent") == "1")
+                                 as_sent=self.query.get("as_sent") == "1", who=self._who())
         if session is None:
             if full:
                 return self._stream_limit()
@@ -3897,6 +3901,48 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 log.exception("error closing session for %s", uuid)
             log.debug("stream %s to %s ended after %d bytes", uuid, self.client_address[0], sent)
+
+    # -- any clear stream as HLS, cut from the shared stream (app/hlscut.py)
+
+    def _who(self):
+        """Whose player this is: the coax device, else who is signed in on which machine."""
+        return self.device["id"] if self.device else (self.user, self.client_address[0])
+
+    def _cut_hub(self, uuid):
+        if self.app.limit_of(*self._viewer()):
+            raise ApiError(404, "a quality limit applies: this channel plays only as MPEG-TS, at /stream/%s.ts" % uuid)
+        if self.app.hub is None:
+            raise ApiError(503, "stream hub is not running")
+        return self.app.hub
+
+    def h_stream_live(self, uuid):
+        from app.guide import output as _output
+        hub = self._cut_hub(uuid)
+        if self.device and not self.media_token and self.query.get("t") == "1":
+            # One t= for the whole play: a segment whose address changes is a new one to a player.
+            token = clientapi.mint(self.app.identity["key"], self.device["id"], uuid)
+            text = _output.master_playlist([], variant="/stream/%s/live.m3u8?t=%s" % (uuid, token))
+            return self._send_raw(200, text.encode(), "application/vnd.apple.mpegurl")
+        self._drm_ended()   # as in h_stream
+        cut, full = hub.cut(uuid, self.client_address[0], self.headers.get("User-Agent", ""), self._who())
+        if cut is None:
+            raise ApiError(503, "channel unavailable: every line is busy (stream limit)" if full else
+                           "channel unavailable: unknown, disabled, or no free provider line")
+        viewer = cut.viewer
+        if viewer is not None and self.device:
+            viewer.device = viewer.device or self.device["id"]
+        body = cut.playlist(self.media_token and "?t=" + self.media_token)
+        if cut.refused:
+            raise ApiError(415, "this channel's picture is not H.264: it plays only as MPEG-TS, at /stream/%s.ts" % uuid)
+        if body is None:
+            raise ApiError(503, "channel unavailable: no video yet")
+        self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
+
+    def h_stream_live_segment(self, uuid, seq):
+        data = self._cut_hub(uuid).cut_segment(uuid, int(seq), self._who())
+        if data is None:
+            raise ApiError(404, "this segment is gone")
+        self._send_raw(200, data, "video/mp2t")
 
     # -- HLS serving over the engine loop's segment store (opted-in direct-HLS lineups)
     #

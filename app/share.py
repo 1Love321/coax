@@ -39,12 +39,22 @@ def _section(pkts):
     return data[:size] if size and len(data) >= size else b""
 
 
-def _video_pid(pmt):
+def _video(pmt):
+    """(stream type, PID) of the first video in this program table, or (None, None)."""
     i = 12 + ((pmt[10] & 0x0F) << 8 | pmt[11])
     while i + 5 <= len(pmt) - 4:
         if pmt[i] in VIDEO:
-            return (pmt[i + 1] & 0x1F) << 8 | pmt[i + 2]
+            return pmt[i], (pmt[i + 1] & 0x1F) << 8 | pmt[i + 2]
         i += 5 + ((pmt[i + 3] & 0x0F) << 8 | pmt[i + 4])
+    return None, None
+
+
+def pmt_pid(pat):
+    """The PID of the first program's table in this packet of the PAT, or None."""
+    table = _section([pat])
+    for k in range(8, len(table) - 7, 4):
+        if table[k] or table[k + 1]:      # program 0 is the network table
+            return (table[k + 2] & 0x1F) << 8 | table[k + 3]
     return None
 
 
@@ -53,7 +63,7 @@ def start_point(data, first, target):
     before it). The last keyframe up to `target`, else the first one after it, else (no keyframe is marked) the last picture
     up to `target`, else `target` itself."""
     pat, pmt, partial = b"", b"", []
-    pmt_pid = video = None
+    tables = video = None
     best = picture = None
     for i in range(first, len(data) - 187, 188):
         if data[i] != 0x47:
@@ -72,17 +82,14 @@ def start_point(data, first, target):
             elif i <= target or not picture:
                 picture = i, pat + pmt
         elif pid == 0 and begins:
-            pkt = data[i:i + 188]
-            table = _section([pkt])
-            for k in range(8, len(table) - 7, 4):
-                if table[k] or table[k + 1]:      # program 0 is the network table
-                    pat, pmt_pid = pkt, (table[k + 2] & 0x1F) << 8 | table[k + 3]
-                    break
-        elif pid == pmt_pid and (begins or partial):
+            found = pmt_pid(data[i:i + 188])
+            if found is not None:
+                pat, tables = data[i:i + 188], found
+        elif pid == tables and (begins or partial):
             partial = [data[i:i + 188]] if begins else partial + [data[i:i + 188]]
             table = _section(partial)
             if len(table) >= 16:
-                pmt, video, partial = b"".join(partial), _video_pid(table), []
+                pmt, video, partial = b"".join(partial), _video(table)[1], []
     return best or picture or (first + max(target - first, 0) // 188 * 188, pat + pmt)
 
 
@@ -233,6 +240,7 @@ class Viewer:
         self.at = 0                 # the offset it reads next
         self.tables = b""           # PAT and PMT, sent before the first byte of a viewer that joined
         self.dropped = False
+        self.cut = None             # the hlscut.Cut that reads it for HLS players
 
     @property
     def limit(self):
