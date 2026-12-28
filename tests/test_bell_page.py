@@ -166,6 +166,16 @@ return out;
                                [True, True, 1, "Bedtime", False, 1, "Bedtime"],
                                [True, True, 1, "Dinner", False, 1, "Dinner"]])
 
+    def test_a_sent_draft_is_cleared_when_the_field_dropped_a_leading_line_break(self):
+        got = self.run_js(FORMS + r"""
+draft.text = "\nDinner";
+const f = open();
+f.text.value = "Dinner";   // as the HTML parser leaves a textarea
+const done = f.submit(); answer(); await done;
+return [f.text.value, draft.text, f.send.disabled];
+""")
+        self.assertEqual(got, ["", "", True])
+
     def test_after_a_send_the_text_field_has_the_focus(self):
         got = self.run_js(FORMS + r"""
 const f = open(); f.type("Dinner");

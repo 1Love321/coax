@@ -175,7 +175,7 @@ function wireSend(box, show) {
   q("form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (send.disabled) return;
-    const was = text.value, to = draft.channel;
+    const was = draft.text = text.value, to = draft.channel;   // a redrawn textarea drops a leading line break
     draft.sending = true;
     await busy(send, async () => {
       try {
