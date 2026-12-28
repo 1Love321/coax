@@ -576,23 +576,17 @@ class RewindTests(RelayCase):
         drmrelay.starts_early.return_value = True
         self.drm("/3/fairplay/manifest")
         self.assertEqual(self.flags(), [True, True])   # direct and WARP
-        self.assertEqual(fastchannels.load_state("fc1")["rewind"], ["src"])   # on disk, so it survives a restart
+        self.assertEqual([m.split()[1] for m in fastchannels.load_state("fc1")["rewind"]], ["src"])   # on disk, so it survives a restart
         self.resolve(dict(FAIRPLAY, xmltv_id="src.10"))   # another channel of the source
         self.assertEqual(self.flags(), [True, True])
         for other in ("other.9", ""):
             self.resolve(dict(FAIRPLAY, xmltv_id=other))
             self.assertEqual(self.flags(), [None, None])
-        fastchannels.mark_rewind({"id": "fc1"}, {"xmltv_id": ""}, fastchannels.resets("fc1"))
-        self.assertEqual(fastchannels.load_state("fc1")["rewind"], ["src"])   # no source, no mark
-
-    def test_a_play_of_a_server_since_left_marks_nothing(self):
-        def repointed(*_):
-            fastchannels.new_server("fc1")   # the provider was saved with another server while the playlist was read
-            return True
-
-        drmrelay.starts_early.side_effect = repointed
-        self.drm("/3/fairplay/manifest")
-        self.assertEqual(fastchannels.load_state("fc1")["rewind"], [])
+        fastchannels.mark_rewind({"id": "fc1"}, {"xmltv_id": ""})
+        self.assertEqual(len(fastchannels.load_state("fc1")["rewind"]), 1)   # no source, no mark
+        self.resolve(dict(FAIRPLAY, xmltv_id="src.9"))
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(server="http://other.invalid:5523"))
+        self.assertEqual(self.flags(), [None, None])   # however the server came to change, its marks are not the new one's
 
 
 class WarpTests(RelayCase):

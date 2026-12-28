@@ -21,7 +21,7 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
    "sync": {"at": iso, "error": str, "enabled": int, "disabled": int, "owned": int},
    "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes),
    "plain_guide": true when FC's native output is off (see GUIDE),
-   "rewind": [source] a play found to keep history before live (see mark_rewind),
+   "rewind": [server and source] a play found to keep history before live (see rewind_mark),
    "drm": {fc_id: when} coax's engine found DRM-protected, for DRM_FOR seconds (see mark_drm),
    "bridged": {fc_id: play URL at the bridge} from the last catalog read that reached the bridge,
    "bridge_lines": {fc_id: line id} (defaults to BRIDGE_LINE for old caches),
@@ -556,19 +556,20 @@ def new_server(provider_id):
     RESETS[str(provider_id)] = resets(provider_id) + 1
 
 
-def rewind_source(entry):
-    """The source a resolved entry is of ("sling" of "sling.abc"), "" when it names none."""
-    return (entry.get("xmltv_id") or "").partition(".")[0]
+def rewind_mark(provider, entry):
+    """What is kept of a source that can rewind: "<server> <source>" ("sling" of "sling.abc"), "" when the entry names no
+    source. The server is in it, so what one server's source did says nothing after the provider points at another."""
+    source = (entry.get("xmltv_id") or "").partition(".")[0]
+    return "%s %s" % (base(provider), source) if source else ""
 
 
-def mark_rewind(provider, entry, gen):
-    """A play saw this source keep history before live: its channels are listed with drm.rewind from now on.
-    gen: resets() before the play asked; a play of a server the provider has since left marks nothing."""
-    pid, source = provider.get("id"), rewind_source(entry)
+def mark_rewind(provider, entry):
+    """A play saw this source keep history before live: its channels are listed with drm.rewind from now on."""
+    pid, mark = provider.get("id"), rewind_mark(provider, entry)
     with state_lock(pid):
         state = load_state(pid)
-        if source and resets(pid) == gen and source not in state["rewind"]:
-            state["rewind"].append(source)
+        if mark and mark not in state["rewind"]:
+            state["rewind"].append(mark)
             save_state(pid, state)
 
 
