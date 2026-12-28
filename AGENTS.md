@@ -1342,6 +1342,10 @@ Stream ids, URLs and credentials never reach the browser.
 - A row's `at` is when its segment starts by the source's clock (`EXT-X-PROGRAM-DATE-TIME` of a playlist, counted on from
   its first one; the timeline of a manifest). Every playlist of a recording gives that of its first segment, and players line
   sound up with picture by it, since tracks can start a segment apart. When one track has none at the start, none is kept (`_Reader.timed`).
+  At a discontinuity a player goes by the lengths before it, so those follow `at` too (`hls._lengths`): within `HOLE` a
+  segment is as long as the time to the next one; of more than that, what another track has is an `EXT-X-GAP` and what none
+  has is left out. Nothing listed may change while recording, so the newest segment is left out, and what follows a hole is
+  until the other tracks are past it (or for `SETTLED` seconds of segments).
 - A `widevine` copy is read by `app/recordings/dash.py`, which gives a manifest as the tracks and segments `hls` gives of
   a playlist, so saving and playing are the same code; what a player gets is HLS with `SAMPLE-AES-CTR` (`cenc`) or `SAMPLE-AES` (`cbcs`) key lines made from
   the manifest's Widevine data, or the init segment's when it has none (`with_pssh`). One manifest a poll serves

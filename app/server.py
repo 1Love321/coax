@@ -3588,12 +3588,18 @@ class Handler(BaseHTTPRequestHandler):
         if not rows and not track.get("target") and rec["state"] == "recording":
             # A playlist now would state a target duration that changes once the source's own is read.
             raise ApiError(503, "nothing of this track is saved yet")
+
+        def others():
+            return [self._recordings_call("read recording " + rec_id, self.app.recorders.store.rows, rec_id, other["id"])
+                    for other in rec["tracks"] if other["id"] != track_id and other.get("url") != ""]
         try:
             body = hls.media(rows, system, rec["state"] != "recording",
                              self._recording_address(rec_id, system, self.media_token),   # the same t= at every reload
-                             track.get("target", 0))
+                             track.get("target", 0), others)
         except ValueError as exc:
             raise not_found(str(exc))
+        if rows and "#EXTINF" not in body:      # only the newest, which is not listed yet: Shaka gives up on an empty playlist
+            raise ApiError(503, "nothing of this track can be played yet")
         self._send_bytes(200, body.encode(), "application/vnd.apple.mpegurl", {"Cache-Control": "no-store"})
 
     def h_client_recordings_file(self, rec_id, name):

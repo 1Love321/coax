@@ -36,6 +36,62 @@ def row(file, keys, init="", discontinuity=False, duration=6.006):
 
 
 class HlsTest(unittest.TestCase):
+    def timeline(self, *starts, ended=True, others=()):
+        """What a playlist of 4 s segments that start then says; one that does not follow on is after a discontinuity."""
+        rows = [dict(row("%d" % n, (), duration=4, discontinuity=bool(n) and at != starts[n - 1] + 4), at=at) for n, at in enumerate(starts)]
+        asked = []
+
+        def beside():
+            asked.append(1)
+            return [[{"at": at, "duration": 4} for at in track] for track in others]
+        text = hls.media(rows, hls.WIDEVINE, ended, str, 4, beside)
+        return re.findall(r"(#EXT-X-GAP\n)?#EXTINF:([\d.]+),\n(\w+)", text), len(asked)
+
+    def test_a_length_ends_where_the_next_period_starts(self):
+        """Sound and picture run over by different times at a break, and a player adds the lengths up."""
+        self.assertEqual(self.timeline(100, 104, 107.9, 112.1, 116.1),
+                         ([("", "4.000", "0"), ("", "3.900", "1"), ("", "4.200", "2"), ("", "4.000", "3"), ("", "4.000", "4")], 0))
+
+    def test_a_segment_only_this_track_misses_is_a_gap(self):
+        gap = "#EXT-X-GAP\n"
+        whole = [100, 104, 108, 112, 116, 120]
+        self.assertEqual(self.timeline(100, 104, 112, 120, others=[whole, whole]),
+                         ([("", "4.000", "0"), ("", "4.000", "1"), (gap, "4.000", "1"), ("", "4.000", "2"), (gap, "4.000", "2"), ("", "4.000", "3")], 1))
+        self.assertEqual(self.timeline(100, 116, others=[whole])[0],
+                         [("", "4.000", "0")] + [(gap, "4.000", "0")] * 3 + [("", "4.000", "1")])
+
+    def test_what_every_track_misses_is_not_waited_for(self):
+        self.assertEqual(self.timeline(100, 204, others=[[100, 204]])[0], [("", "4.000", "0"), ("", "4.000", "1")])
+        self.assertEqual(self.timeline(100, 204, others=[[100, 104, 204]])[0],
+                         [("", "4.000", "0"), ("#EXT-X-GAP\n", "4.000", "0"), ("", "4.000", "1")])
+
+    def test_a_source_clock_set_back_changes_no_length(self):
+        self.assertEqual(self.timeline(100, 50, 54), ([("", "4.000", "0"), ("", "4.000", "1"), ("", "4.000", "2")], 0))
+
+    def test_nothing_listed_changes_while_a_player_reloads(self):
+        starts, picture = (100, 104, 107.9, 112, 120, 124), (100, 104, 108, 112, 116, 120)
+        whole, _ = self.timeline(*starts, others=[picture])
+        self.assertIn(("#EXT-X-GAP\n", "4.000", "3"), whole)
+        for behind in range(7):         # the picture is saved later
+            for n in range(1, 7):
+                part, _ = self.timeline(*starts[:n], ended=False, others=[picture[:max(0, n - behind)]])
+                self.assertEqual(part, whole[:len(part)])
+        self.assertEqual(len(part), 4)      # up to the hole
+        # A track that never goes on does not hold the rest up for good.
+        starts = (100, 108, 112, 116, 120, 124, 128, 132)
+        self.assertEqual([len(self.timeline(*starts[:n], ended=False, others=[[100]])[0]) for n in (6, 7, 8)], [1, 6, 7])
+
+    def test_a_newest_segment_without_a_time_after_a_hole(self):
+        rows = [dict(row(str(at), (), duration=4, discontinuity=at == 112), at=at) for at in (100, 112)] + [row("9", (), duration=4)]
+        self.assertEqual(hls.media(rows, hls.WIDEVINE, False, str, 4, lambda: [[]]).count("#EXTINF"), 3)
+
+    def test_a_length_stays_within_the_target(self):
+        rows = [dict(row("0", (), duration=4.4), at=100), dict(row("1", (), duration=4, discontinuity=True), at=104.8)]
+        text = hls.media(rows, hls.WIDEVINE, True, str, 4)
+        self.assertEqual((hls.target(text), re.findall(r"EXTINF:([\d.]+)", text)), (4, ["4.499", "0.301", "4.000"]))
+        rows.append(dict(row("2", (), duration=6), at=108.8))       # a longer one later changes nothing before it
+        self.assertEqual(re.findall(r"EXTINF:([\d.]+)", hls.media(rows, hls.WIDEVINE, True, str, 4)), ["4.499", "0.301", "4.000", "6.000"])
+
     def test_start_times_are_kept_and_counted_on(self):
         text = "\n".join(["#EXTM3U", "#EXTINF:4,", "1.ts", "#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:01:40.21Z", "#EXTINF:4,", "2.ts",
                           "#EXT-X-DISCONTINUITY", "#EXTINF:4,", "3.ts", "#EXT-X-PROGRAM-DATE-TIME:soon", "#EXTINF:4,", "4.ts",

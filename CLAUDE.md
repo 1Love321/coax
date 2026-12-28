@@ -725,8 +725,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     4 s late in Chrome (Shaka). Playlists now say when they start (`EXT-X-PROGRAM-DATE-TIME`), which put a Fubo
     recording started that way on purpose in step in Chrome, by the timestamps in its segments. Not run in ExoPlayer, in Kodi or on an Apple device. A plain
     HLS source has to send the tag: 9 of 9 that answered did. A recording saved from one before this has no times;
-  - a play in Chrome (Shaka 5.3.10) of a recording still being made stopped for good in 3 of 14 tries, with and without the
-    tag: the playlists kept coming, the player asked for no more segments. Cause not found, perhaps the test's own proxy;
+  - a play in Chrome of a recording still being made can stop for good at the newest segment with Shaka 5.3.10 (Dec 28: 4 of
+    4 started in the recording's first seconds, 3 of 14 before that), with and without the tag. The player asks for no more
+    segments. With Shaka 5.4.0 it was 0 of 4: the web client needs that version;
   - every track's playlist is checked at the start (Dec 26), so one more request per quality level and audio track
     before a recording begins, and one track that does not answer refuses the start. A source that goes to one key
     system for good after the start gives a recording that ends done with only its first segments, the one sign being
@@ -739,8 +740,11 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a stalled track asks FastChannels for the manifest again every 60 s until the end.
   Known limits:
   - a gap is marked per track, so one in only the audio or only the video of separate tracks can put them out of line
-    on some players. Seen Dec 28 in Chrome: after a lost 4 s sound segment the sound stayed 4 s ahead, the start times
-    did not help;
+    on some players, when the source gives no start times. With them the other track's playlist time is kept (`EXT-X-GAP`)
+    and lengths end where the next period starts (`hls._lengths`): Dec 28 in Chrome, a lost 4 s sound segment and breaks of
+    Fubo and CNN stayed in step, by the timestamps in the segments. A player passes over the time where one is missing.
+    `EXT-X-GAP` was not run in ExoPlayer, in Kodi or on an Apple device. While recording, a track more than 20 s behind
+    (`hls.SETTLED`) that then fills a hole changes a playlist already loaded;
   - the FairPlay content ID header is never sent until `fastchannels.resolve` keeps the field;
   - a key group with both systems and a third key line keeps that line as sent, an https key address included;
   - an unreadable FastChannels state answers 410;
