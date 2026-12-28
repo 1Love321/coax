@@ -226,7 +226,8 @@ class PvrLineupsTests(PvrChannelsCase):
         self.assertEqual(one["group"], "News")
         self.assertEqual(one["groups"], ["News"])
         self.assertEqual(one["streams"], [{"kind": "ts", "url": "http://coax:7780/stream/u1.ts",
-                                           "limit_url": "http://coax:7780/stream/u1.ts", "is_realtime": True}])
+                                           "limit_url": "http://coax:7780/stream/u1.ts",
+                                           "hls_url": "http://coax:7780/stream/u1/live.m3u8", "is_realtime": True}])
         self.assertIs(one["playable"], True)
         self.assertEqual(two["number"], "")
         self.assertEqual(two["logo"], "")
@@ -912,7 +913,8 @@ class PvrStreamKindHttpTests(PvrChannelsCase):
         _status, data = self.channels()
         fc = next(c for c in data if c["uid"] == 3)
         self.assertEqual(fc["streams"], [{"kind": "ts", "url": "http://coax:7780/stream/u3.ts",
-                                          "limit_url": "http://coax:7780/stream/u3.ts", "is_realtime": True}])
+                                          "limit_url": "http://coax:7780/stream/u3.ts",
+                                           "hls_url": "http://coax:7780/stream/u3/live.m3u8", "is_realtime": True}])
 
     def test_direct_hls_lineup_and_mixed_lineup_over_http(self):
         hls_ch = _channel(4, "HLS One", number="4",
@@ -935,6 +937,7 @@ class PvrStreamKindHttpTests(PvrChannelsCase):
 class PvrStreamsTests(PvrChannelsCase):
     """"streams": every way to play a channel, the main stream first."""
     CLEAR = {"kind": "ts", "url": "http://coax:7780/stream/u3.ts", "limit_url": "http://coax:7780/stream/u3.ts",
+             "hls_url": "http://coax:7780/stream/u3/live.m3u8",
              "is_realtime": True}
 
     def fc(self):

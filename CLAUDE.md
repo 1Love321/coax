@@ -217,7 +217,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   held two connections to one source stream for hours, on NFL Network and on that game's channel. Now a tune joins a
   stream that is already playing when it is the one the tune would pick (for a game channel: any stream sure to have
   the game), whoever opened it: Channels DVR, an app, Plex. A recording gets its own stream while a line is free. Not
-  shared: HLS and MPEG-TS viewers of one channel, a browser watch, a protected (DRM)
+  shared: a direct-HLS lineup's HLS and MPEG-TS viewers of one channel (HLS cut from the shared stream is, Dec 27), a browser watch, a protected (DRM)
   play. A quality limit is the viewer's, never the stream's (the maintainer, Dec 27): the shared stream comes from the
   provider once and unlimited, and coax encodes it again for that viewer alone.
 - **Auto-match suggestions are a holding pattern, never approval.** Checked suggestions are kept (on the server,
@@ -789,7 +789,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   a join, the first viewer leaving, an engine killed after that, a Switch, a stalled viewer). Not run: against a real
   Channels DVR, on a player, or a real recording. Known limits:
   - two tunes in the same instant are two streams (the first has no video yet);
-  - an MPEG-TS viewer does not join a stream played as HLS, nor the other way round;
+  - an MPEG-TS viewer does not join a stream of a direct-HLS lineup, nor the other way round. Any other clear stream can be
+    had as HLS from the shared one (`hls_url`, `app/hlscut.py`, below);
   - two of the user's own channels airing one game on different source streams, each picked by hand, are two streams;
   - a Switch moves everyone on the stream, a recording included (one others joined, one that started on a channel already
     shared, or one that found no free line);
@@ -797,6 +798,12 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     passes through, so it does not fail over once video has flowed, for a limited viewer either;
   - the limited viewer's engine (Dec 27) was run with ffmpeg 8.1.3 on a Mac, on the CPU only: no GPU, no player;
   - in passthrough a viewer who is left on a stream its channel does not have stays there when the formats differ.
+- HLS cut from the shared stream (`app/hlscut.py`), Dec 27: run with the web player in Safari on the iPhone XR, AirPlay to an
+  Apple TV included, on made-up MPEG-TS feeds. Not run: on production, against a real provider, away from home, or a
+  failover while it plays. Known limits:
+  - a source with keyframes 10 s apart starts late: a segment is as long as that;
+  - only H.264 pictures (415 else); Safari refuses MP2 sound too, and its player goes on with MPEG-TS;
+  - a player that stopped holds its line for 30 s, 15 s when a tune finds none free, and not at all for its own next channel.
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real
   engine, a local 4 s HLS feed, a 24 s feed pause), never on a Channels DVR. Not tested on a player: the
   `EXT-X-DISCONTINUITY` at a failover, a Switch on a serving session, and how Channels DVR takes a window that

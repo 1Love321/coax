@@ -13,6 +13,7 @@
       "kind": "ts",
       "url": "http://coax:7780/stream/u1.ts",
       "limit_url": "http://coax:7780/stream/u1.ts",
+      "hls_url": "http://coax:7780/stream/u1/live.m3u8",
       "is_realtime": true
     }
   ]
