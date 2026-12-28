@@ -113,6 +113,9 @@ class Cut:
                 self._tables(pkt, begins)
             if self._start is not None:
                 self._data += pkt
+                if len(self._data) > MAX_BYTES:      # the sound goes on and no picture comes to end it
+                    self._start = self._began = None
+                    self._data, self._break = bytearray(), True
 
     def _tables(self, pkt, begins):
         self._partial = [pkt] if begins else self._partial + [pkt]

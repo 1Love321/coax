@@ -63,6 +63,18 @@ class CutTests(unittest.TestCase):
         self.assertEqual([t for t, _ in got], [t for t, _ in want][:len(got)])
         self.assertEqual([round(s.seconds) for s in c.segments], [2] * 9)
 
+    def test_sound_without_a_picture_does_not_pile_up(self):
+        c = cut(video(6))
+        with mock.patch.object(hlscut, "MAX_BYTES", 188 * 1000):
+            for _ in range(5):
+                c.feed((b"\x47\x01\x01\x10" + b"\xff" * 184) * 900)
+                self.assertLessEqual(len(c._data), 188 * 1000)
+        made = len(c.segments)
+        again = video(6, offset=20)
+        c.feed(again)
+        self.assertEqual([s.breaks for s in c.segments][made:], [1] + [0] * (len(c.segments) - made - 1))
+        self.assertGreater(len(c.segments), made + 1)
+
     def test_the_playlist(self):
         c = cut(video())
         text = c.playlist("?t=x")
