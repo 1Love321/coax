@@ -144,6 +144,8 @@ class HomeHTTPS:
         cfg = self.store.get()
         conf, token = cfg["home_https"], cfg["tunnel"].get("api_token")
         host = conf["hostname"]
+        if self._serving != host:
+            self._close()   # opened again for the old name while it was being changed
         if conf["record_id"] and conf["record_name"] != host:   # switched off, or another name
             if not token or not cloudflare.forget_home(token, conf):
                 self._status["note"] = ("coax may not remove the DNS record of %s any more (another API token, or none). "

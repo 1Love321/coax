@@ -1549,7 +1549,7 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   also puts coax on an `egress` network it creates (`EGRESS_NETWORK`, default `coax-egress`, subnet picked by Docker);
   `docker-compose.endpoints.yml` (Gluetun and WARP SOCKS sidecars for Settings > VPN and WARP, `.env.endpoints.example`)
   joins it as external, so coax must be up first. coax never starts or stops those sidecars. UDP 65001 is published
-  on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,65001`) for HDHomeRun discovery.
+  on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,7782,65001`) for HDHomeRun discovery, and 7782 for https at home.
   `docker-compose.discovery.yml` and `docker-compose.vpn-discovery.yml` (Linux only, named with `COMPOSE_FILE` in
   `.env`) add a listen-only macvlan card on `DISCOVERY_PARENT` whose only address is `DISCOVERY_BROADCAST`/32
   (`arp_ignore=8`, no announce, `rp_filter=2`), so broadcast and SSDP searches reach coax; the VPN file puts it on

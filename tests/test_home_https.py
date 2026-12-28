@@ -10,6 +10,8 @@ import os
 import socket
 import ssl
 import stat
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -230,6 +232,40 @@ class TLSPortTests(ApiTestCase):
         self.assertTrue(gone)
         self.assertFalse(any(gone))
 
+    def test_the_goodbye_and_the_question_never_meet(self):
+        # Two threads in one TLS connection corrupt its memory and end the whole process, so this runs in one of its own.
+        script = """
+import socket, ssl, sys, threading
+from app import server
+context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+context.load_cert_chain(sys.argv[1])
+httpd = server.CoaxHTTPServer(("127.0.0.1", 0), None, tls=context)
+client = ssl._create_unverified_context()
+for _ in range(60):
+    a, b = socket.socketpair()
+    other = threading.Thread(target=lambda: b.do_handshake())
+    b = client.wrap_socket(b, do_handshake_on_connect=False)
+    other.start()
+    tls = context.wrap_socket(a, server_side=True)
+    other.join()
+    ended = threading.Event()
+    def ask():
+        while not ended.is_set():
+            try:
+                tls.closed_by_peer()
+            except (OSError, ValueError):
+                return
+    asking = [threading.Thread(target=ask) for _ in range(2)]
+    [t.start() for t in asking]
+    httpd.shutdown_request(tls)
+    ended.set()
+    [t.join() for t in asking]
+    b.close()
+print("done")
+"""
+        out = subprocess.run([sys.executable, "-c", script, self.pem], capture_output=True, text=True, timeout=30)
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, "done"), out.stderr[-2000:])
+
     def test_a_new_certificate_cuts_no_stream(self):
         go = threading.Event()
 
@@ -286,6 +322,11 @@ class TLSPortTests(ApiTestCase):
         status, data = put("Coax-Home.example.com")
         self.assertEqual((status, data["hostname"]), (200, HOME))
         self.assertNotIn(TOKEN, json.dumps(data))
+        for method, path, body in (("PUT", "/api/tunnel", {"mode": "off", "hostname": HOME}),
+                                   ("POST", "/api/tunnel/connect", {"api_token": TOKEN, "hostname": HOME})):
+            self.app.users.add("helper", "longpassword") if self.app.users.empty() else None
+            status, answer, _ = self.request(method, path, body)
+            self.assertEqual((status, "at home" in answer["error"]), (400, True), answer)
         # Neither a whole-config save nor a restore touches it, and the port stays free for it.
         self.request("PUT", "/api/config", {"home_https": {"hostname": "other.example.com"}})
         self.store.replace(configmod.default_config())
@@ -318,7 +359,7 @@ class HomeHTTPSTests(ApiTestCase):
     def setUp(self):
         super().setUp()
         self.cf = FakeCloudflare()
-        self.issued, self.fail, self.days, self.begins = [], None, 90, 0
+        self.issued, self.refusal, self.days, self.begins = [], None, 90, 0
         test = self
 
         class Client:
@@ -328,8 +369,8 @@ class HomeHTTPSTests(ApiTestCase):
             def certificate(self, host, publish):
                 with publish("_acme-challenge." + host, "proof"):
                     test.issued.append([dict(r) for r in test.cf.records if r["type"] == "TXT"])
-                    if test.fail:
-                        raise acme.AcmeError(test.fail)
+                    if test.refusal:
+                        raise acme.AcmeError(test.refusal)
                 return certificate((host,), test.begins, test.days)
         for patch in (mock.patch.object(cloudflare, "API", self.cf.base), mock.patch.object(acme, "Client", Client)):
             patch.start()
@@ -408,7 +449,7 @@ class HomeHTTPSTests(ApiTestCase):
         self.set(hostname="")
         self.home._serve_saved()
         self.home._pass()
-        self.assertEqual((self.records(), self.port_made.closed), ([], 1))
+        self.assertEqual((self.records(), self.port_made.closed), ([], 2))   # with the first name, and at the end
         self.assertEqual(self.store.get()["home_https"], configmod.default_home_https())
         self.assertEqual(self.home.status()["state"], "off")
         self.home._pass()
@@ -466,6 +507,15 @@ class HomeHTTPSTests(ApiTestCase):
         self.set(hostname="tv.example.com")   # with the thread busy, or not running as here
         self.assertEqual((self.home.status()["state"], self.port_made.closed), ("starting", 1))
 
+    def test_a_port_that_cannot_be_opened_is_said(self):
+        chain, key = certificate()
+        configmod.atomic_write(self.home._file(HOME), chain + key)
+        with mock.patch.object(self.home, "make_server", side_effect=OSError(48, "Address already in use")):
+            self.home.start()
+            self.addCleanup(self.home.stop)
+            self.assertTrue(eventually(lambda: "cannot open port 7782 (Address already in use)" in self.home.status()["error"]))
+        self.assertEqual(self.home.status()["state"], "error")
+
     def test_a_full_disk_does_not_end_the_thread(self):
         self.home.start()
         self.addCleanup(self.home.stop)
@@ -478,7 +528,7 @@ class HomeHTTPSTests(ApiTestCase):
         self.assertTrue(eventually(lambda: self.home.status()["state"] == "on"))
 
     def test_failures_wait_and_are_kept_over_a_restart(self):
-        self.fail = "Let's Encrypt: no"
+        self.refusal = "Let's Encrypt: no"
         self.home.start()
         self.assertTrue(eventually(lambda: self.home.status()["state"] == "error"))
         self.assertTrue(eventually(lambda: self.home._retry()[0] == 1))
@@ -488,10 +538,10 @@ class HomeHTTPSTests(ApiTestCase):
         self.store.listeners.append(again.on_config)
         again.start()
         self.addCleanup(again.stop)
-        self.assertTrue(eventually(lambda: again.status()["error"] == self.fail))
+        self.assertTrue(eventually(lambda: again.status()["error"] == self.refusal))
         time.sleep(0.2)
         self.assertEqual(len(self.issued), 1)   # not asked again so soon
-        self.fail = None
+        self.refusal = None
         again.again()   # the user pressed the button
         self.assertTrue(eventually(lambda: again.status()["state"] == "on"))
         self.assertEqual((again.status()["error"], again._retry()), ("", (0, 0)))
@@ -499,10 +549,10 @@ class HomeHTTPSTests(ApiTestCase):
     def test_a_certificate_that_counts_is_served_while_the_renewal_fails(self):
         chain, key = certificate(begins=-80, days=90)
         configmod.atomic_write(self.home._file(HOME), chain + key)
-        self.fail = "Let's Encrypt cannot be reached"
+        self.refusal = "Let's Encrypt cannot be reached"
         self.home.start()
         self.addCleanup(self.home.stop)
-        self.assertTrue(eventually(lambda: self.home.status()["error"] == self.fail))
+        self.assertTrue(eventually(lambda: self.home.status()["error"] == self.refusal))
         self.assertEqual(self.home.status()["state"], "on")
 
     def test_an_ended_certificate_is_not_served(self):

@@ -3718,6 +3718,7 @@ class Handler(BaseHTTPRequestHandler):
         if mode != "off" and self.app.users.empty():
             raise bad_request("Add an account first: with the tunnel on, nobody could sign in from outside without one")
         hostname = self._tunnel_host(body)
+        self._not_home_name(hostname)
         token = body.get("api_token")
 
         def mutate(cfg):
@@ -3739,6 +3740,10 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("Hostname must be a name like coax.example.com, without https:// or a path")
         return hostname
 
+    def _not_home_name(self, hostname):
+        if hostname and hostname == self.app.store.get()["home_https"]["hostname"]:
+            raise bad_request("%s is the secure address at home. The tunnel needs a name of its own" % hostname)
+
     def _tunnel_token(self, body):
         token = str(body.get("api_token") or "").strip()
         if token == configmod.MASK:
@@ -3759,6 +3764,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.app.users.empty():
             raise bad_request("Add an account first: with the tunnel on, nobody could sign in from outside without one")
         hostname = self._tunnel_host(body, required=True)
+        self._not_home_name(hostname)
         token = self._tunnel_token(body)
         cf = lazy("app.cloudflare")
         saved = self.app.store.get()["tunnel"]
@@ -9370,8 +9376,9 @@ class CoaxHTTPServer(ThreadingHTTPServer):
     def shutdown_request(self, request):
         if self.tls is not None:   # say goodbye in TLS too: without it an answer of no stated length looks cut off
             try:
-                request.settimeout(0)
-                request.unwrap()
+                with request._sending:   # OpenSSL's memory breaks with two threads in one connection
+                    request.settimeout(0)
+                    request.unwrap()
             except (OSError, ValueError):   # not waiting for the other side's, or the connection is gone
                 pass
         super().shutdown_request(request)

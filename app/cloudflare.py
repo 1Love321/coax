@@ -1,8 +1,9 @@
-"""Cloudflare API for the tunnel's account mode: Test (read-only) and Connect.
+"""Cloudflare API: the tunnel's account mode, Test (read-only) and Connect, and the DNS records of https at home.
 
 Connect creates or reuses a tunnel named coax-<hostname with dots as dashes>, points the hostname at coax's tunnel
 port, and adds a proxied CNAME to <tunnel id>.cfargotunnel.com when the token may edit DNS. A record already there
-that points elsewhere is never changed. Permissions: Account > Cloudflare Tunnel > Edit and Zone > DNS > Edit.
+that points elsewhere is never changed. point_home, forget_home and txt_record are https at home's (app/homehttps.py): the
+A record of the name at home and the certificate's TXT record. Permissions: Account > Cloudflare Tunnel > Edit and Zone > DNS > Edit.
 """
 import contextlib
 import json
