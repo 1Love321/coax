@@ -1125,7 +1125,7 @@ Stream ids, URLs and credentials never reach the browser.
   profile, or `lineups: "all"` with nothing cut, is unfiltered; a profile's cut holds under any role and a cut only
   removes. Source-only event channels are not shared with a filtered user, and game channels go by their lineup
   (`Handler._shared`). Enforced for every signed-in list and play: the client API, `t=` media addresses, the DRM and
-  recording-start routes, Xtream Codes, and the viewer web routes (`/api/watch*`, `/api/guide*`, `/livetv`; a cookie
+  recording routes (`_hidden_recording`), Xtream Codes, and the viewer web routes (`/api/watch*`, `/api/guide*`, `/livetv`; a cookie
   acts as the main profile). A filtered user below manager also gets no provider or Channels DVR rows on the Guide
   page (`_guide_keep`). Not filtered: requests at home without a sign-in, `/output`,
   HDHomeRun. Xtream Codes at home is open without a login but filtered, by the default user's grants or those of the

@@ -764,7 +764,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a cut on an admin's own profile applies to them;
   - a filtered viewer loses the Guide page's provider search;
   - a switched device the migration moved back needs a re-link to regain its role;
-  - non-admins miss older recordings until their owners are moved.
+  - until their owners are moved, non-admins cannot stop or delete their older recordings, and a limited account
+    may not see them.
   - a restore that takes a lineup away drops its grants, and restoring the newer backup does not bring them back;
   - lowering the default user to viewer lets a viewer TV on it change its profiles and PINs (its role then equals
     the account's);

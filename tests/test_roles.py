@@ -111,7 +111,6 @@ class UserRoleTests(unittest.TestCase):
 
 
 # The spec's role table (docs/superpowers/specs/2026-12-22-coax-clients-design.md, Roles): the least role, then requests.
-# Recordings have no routes yet, so nothing needs a recorder.
 MATRIX = {
     "viewer": [
         "GET /api/guide", "GET /api/guide/grid", "GET /api/guide/watch", "GET /api/watch", "GET /api/watch.m3u",
