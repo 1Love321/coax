@@ -730,11 +730,13 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - an unreadable FastChannels state answers 410;
   - with sign-in at home off, a request at home without a device token is an admin and can record, list, play and
     delete every recording;
-  - a recording sharing a reader that waits for a late segment ends up to 300 s after its end time;
-  - with two segments in a row missing on a long playlist, a recording sharing a reader can still lose its tail where a
-    recording alone would not;
-  - a start of the same program while a recording waits past its end extends it, and the tracks that were not waiting
-    have a gap there.
+  - a recording that ends before another on its reader has what it would have alone (Dec 28): a segment missing at its
+    end is a gap in it, also when the segment comes late and the longer recording gets it. Its last segments are then
+    read a second time for the longer one, and reading them for it (four tracks at a time) delays the reader's next
+    poll: while others go on it stops 10 s in (`AHEAD`), plus the requests then open (20 s each at most), and takes
+    what it has by then. Never timed on a real source;
+  - a start of the same program while a recording is past its end with segments still to save extends it, and the
+    tracks that were done can have a gap there.
 - What coax's apps report about their plays (`POST /client/v1/playing`, `app/playing.py`), Dec 27: run offline only (the
   suite, the Status page rendered at phone and desktop width with made-up plays, and one app on a computer against a
   server with scratch data: a play, its 30 s report, pause, a channel change, leaving). Not run:

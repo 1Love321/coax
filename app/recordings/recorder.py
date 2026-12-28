@@ -5,6 +5,7 @@ Lock order: Recorders._lock, then a reader's lock, then the store's.
 
 Source addresses carry signed tokens: they stay in memory, and no log line has one or the text of an error that could.
 """
+import copy
 import hashlib
 import logging
 import math
@@ -24,6 +25,7 @@ log = logging.getLogger("coax.recordings")
 POLL = 4.0                  # seconds between playlist reads
 NEWEST = 3                  # segments a recording starts with
 WORKERS = 4                 # tracks saved at the same time: one request at a time fell behind a real source
+AHEAD = 10                  # seconds the recordings that end may take from the others for their last segments
 BATCH = 10                  # segments of one track per poll, so a long backlog cannot starve the other tracks
 HOLD = 300                  # seconds a segment that does not come holds up its track before it is skipped
 UNREADABLE_FOR = 300        # seconds a playlist cannot be read before the recording stops
@@ -158,6 +160,7 @@ class _Track:
         self.init = ("", "", b"")   # (address, file name, bytes) of the init segment last read
         self.saved_at = now     # when a segment was last saved or left out
         self.held = (None, 0)   # (number, since when) of a segment that does not come
+        self.pending = []       # what new() gave at the last poll, saved or not
         self.behind = self.unreadable = None   # since when the numbering is lower, or the playlist cannot be read
         self.target = 0         # the source's target duration, once it is kept with the track
 
@@ -314,20 +317,48 @@ class _Reader:
             return None
         if self.clean:
             self.troubles.clear()
-        self._finish({member_id: end for member_id, end in due.items() if backlog >= end and not self._held_up(end)},
-                     "done")
+        ending = {member_id: end for member_id, end in due.items() if backlog >= end}
+        try:
+            self._tail([member for member in self.members if member.id in ending])
+        except Full:
+            return self._finish({member.id: None for member in self.members}, "stopped", FULL)
+        if self.stopped.is_set():
+            return None
+        self._finish(ending, "done")
         if backlog < self.end:
             return 0
         now = self.owner.clock.time()
         return min([POLL] + [max(0, member.end - now) for member in self.members if member.id not in due])
 
-    def _held_up(self, end):
-        """Whether a segment that does not come holds back others from before this end, which has passed. A recording
-        alone skips it now; one that ends before others waits with them, as long as it would alone for a dead track."""
-        now = self.owner.clock.time()
-        return end < self.end and any(
-            track.held[0] is not None and track.held[0] > track.last and track.through < end
-            and now - max(end, track.saved_at) < HOLD for track in self.tracks or ())
+    def _tail(self, members):
+        """The recordings that end take what is listed from before their end and not saved yet, as they would alone. A
+        segment that does not come holds the others back, and a playlist can have moved past the rest by then."""
+        began = self.owner.clock.time()
+        try:
+            self._side_by_side([(members, track, began) for track in self.tracks or () if members and track.pending],
+                               self._ahead)
+        except Full:
+            raise
+        except Exception as error:  # noqa: BLE001 - as in _step: trouble must not keep an ended recording open
+            self._failed(error)
+
+    def _ahead(self, members, track, began):
+        ahead, end = copy.copy(track), max(member.end for member in members)   # the reader's own place stays
+        for number, segment, ended in track.pending:
+            if number <= ahead.last:
+                continue
+            now = self.owner.clock.time()
+            if ahead.through >= end or self.stopped.is_set() or not any(member in self.members for member in members) \
+                    or now - max(end, ahead.saved_at) >= HOLD \
+                    or (now - began >= AHEAD and len(self.members) > len(members)):
+                break   # as _save_new gives up; sooner while others go on, whose tracks wait for this
+            body = hls.on_every_device(segment["keys"], bool(segment["map"])) and self._body(ahead, segment)
+            if body:
+                with self.lock:
+                    self._each(lambda other: other in members
+                               and self._keep(other, ahead, number, segment, body, ended))
+                ahead.saved_at = self.owner.clock.time()
+            ahead.last, ahead.through, ahead.gap = number, ended, not body
 
     def _refresh(self):
         """Reads the ends as they are now. One that cannot be read goes on as it was last known, beside others."""
@@ -370,6 +401,8 @@ class _Reader:
         save right away, else infinity."""
         if self.tracks is None:
             self.tracks = [self._track(track["id"]) for track in self.stored if track.get("url") != ""]
+        for track in self.tracks:
+            track.pending = []
         if self.ask:
             self._ask()
         with self.lock:
@@ -405,16 +438,19 @@ class _Reader:
                 track.target = target   # after the write: one that failed is tried again
             new.append((track, media[0], segments))
         now = self.owner.clock.time()   # one for all tracks: a recording that joins meanwhile starts them at one place
-        more = self._side_by_side([(track, track.new(text, segments, now)) for track, text, segments in new])
+        new = [(track, track.new(text, segments, now)) for track, text, segments in new]
+        for track, pending in new:
+            track.pending = pending
+        more = self._side_by_side(new)
         now = self.owner.clock.time()
         self.ask = failed or any(now - track.saved_at >= IDLE for track in self.tracks)
         if not self.ask:
             self.ask_at, self.ask_wait = 0.0, POLL
         return min(more, default=math.inf)
 
-    def _side_by_side(self, new):
-        """_save_new of every track, WORKERS at a time; the first error is raised once every thread is back. The threads
-        are daemons (a pool's are not): one still in a request at exit never holds coax up."""
+    def _side_by_side(self, new, save=None):
+        """_save_new (or save) of every track, WORKERS at a time; the first error is raised once every thread is back. The
+        threads are daemons (a pool's are not): one still in a request at exit never holds coax up."""
         todo, more, errors = list(new), [], []
 
         def work():
@@ -424,7 +460,7 @@ class _Reader:
                 except IndexError:   # another thread took the last one
                     return
                 try:
-                    more.append(self._save_new(*pair))
+                    more.append((save or self._save_new)(*pair))
                 except BaseException as error:  # noqa: BLE001 - raised below, in the reader's own thread
                     errors.append(error)
         threads = [threading.Thread(target=work, daemon=True) for _ in range(min(WORKERS, len(new)))]
@@ -547,14 +583,18 @@ class _Reader:
             return None
         return body
 
-    def _save(self, track, number, segment, end):
-        """Whether the segment is now on disk, with a row in every recording it is part of."""
+    def _body(self, track, segment):
+        """The segment's bytes, after its init segment when that is a new one. None when either does not come."""
         if segment["map"] and segment["map"] != track.init[0]:
             body = self._get(track, segment["map"])
             if body is None:
-                return False
+                return None
             track.init = (segment["map"], "%s-init-%s.mp4" % (track.id, hashlib.sha1(body).hexdigest()[:8]), body)
-        body = self._get(track, segment["url"])
+        return self._get(track, segment["url"])
+
+    def _save(self, track, number, segment, end):
+        """Whether the segment is now on disk, with a row in every recording it is part of."""
+        body = self._body(track, segment)
         if body is None:
             return False
         with self.lock:
