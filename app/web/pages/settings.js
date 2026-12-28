@@ -816,6 +816,9 @@ function render() {
         <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" data-signinhome ${d.signin_home ? "checked" : ""}><span class="track"></span><span>Require sign-in at home</span></label>
           <p class="faint small">Browsers, coax's own apps and the Kodi addon then sign in on your home network and Tailscale too, this browser included, so be sure you know an admin's password. Channels DVR, Plex, IPTV apps at home and every playlist, guide and stream address keep working without an account; Open in VLC does not, since VLC cannot sign in. While this is off, anyone on your home network can do everything here and use any profile without a PIN.</p></div>
         <p class="faint small">What devices at home can do without a sign-in is the default user's role, on the <a href="#/users">Users page</a>.</p></div></section>
+    <section class="card" data-tab="access" data-need="admin"><div class="card-head"><h2>Ad detection</h2></div>
+      <div class="card-body stack" style="gap:4px"><label class="switch"><input type="checkbox" data-captions ${d.captions ? "checked" : ""}><span class="track"></span><span>Collect captions</span></label>
+        <p class="faint small">Off by default. On, coax's own apps send the closed captions of every channel they play, shown or not. They are for teaching coax to find ads, and mute nothing by themselves. coax keeps the channel, the time and the words for 14 days in <code>captions</code> in its data folder, at most 10 MB a day, not who watched. Nothing leaves your server.</p></div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Devices</h2><p class="faint small">TVs, phones and computers signed in to one of coax's own apps. A device stays signed in until you revoke it, its account's password or role changes, or it is not used for 180 days. To link a TV, type the code it shows on the Link a TV page, or scan that page to do it on your phone.</p></div><a class="btn btn-sm" href="/link.html" target="_blank" rel="noopener">${icon("link")}Link a TV</a></div>
       <div class="card-body stack" id="dvList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account from the Users page.</p></div></div>
@@ -1493,6 +1496,8 @@ function wire() {
       drawOutputControls();
     } else if (t.matches("[data-signinhome]")) {
       draft.signin_home = t.checked;
+    } else if (t.matches("[data-captions]")) {
+      draft.captions = t.checked;
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
     } else if (t.matches("[data-quality]")) {
@@ -1619,9 +1624,9 @@ function sourceOut(s, i) {
   if (s.plex) out.plex = s.plex;
   return out;
 }
-// The switch of Settings > Access, as the draft holds it.
+// The switches of Settings > Access, as the draft holds it.
 function accessOf(cfg) {
-  return { signin_home: cfg.access?.require_signin_at_home === true };
+  return { signin_home: cfg.access?.require_signin_at_home === true, captions: cfg.access?.collect_captions === true };
 }
 // Settings > Transcode > Quality limits, one per place.
 function qualityOf(cfg) {
@@ -1666,6 +1671,7 @@ async function save() {
   for (const place in limits) if (JSON.stringify(d.quality[place]) !== JSON.stringify(limits[place])) quality[place] = d.quality[place];
   const access = {}, was = accessOf(cfg);
   if (d.signin_home !== was.signin_home) access.require_signin_at_home = d.signin_home;
+  if (d.captions !== was.captions) access.collect_captions = d.captions;
   const choices = $$("[data-quality]", root);
   for (const c of choices) c.disabled = true;   // they show the saved limits after this: one picked meanwhile would be lost
   try {
@@ -1716,6 +1722,8 @@ async function save() {
     Object.assign(d, accessOf(cfg));   // they may have been changed on another page meanwhile
     const home = $("[data-signinhome]", root);
     if (home) home.checked = d.signin_home;
+    const captions = $("[data-captions]", root);
+    if (captions) captions.checked = d.captions;
     // The key fields empty again: a saved key is never shown back.
     d.thesportsdb_key = ""; d.thesportsdb_clear = false;
     const tclear = $("[data-tsdbclear]", root);

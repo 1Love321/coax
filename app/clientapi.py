@@ -16,7 +16,7 @@ import uuid
 
 from app import VERSION
 from app import mdns
-from app import playing, pvr
+from app import captionlog, playing, pvr
 from app.config import atomic_write
 from app.recordings import hls
 
@@ -166,4 +166,5 @@ def capabilities(cfg, catalogs, place, recordings):
     return dict(pvr.capabilities(cfg, catalogs=catalogs), recordings=recordings, roles=True, profiles=True, link=True, report=True,
                 playing=playing.EVERY, favorites=True, notifications=NOTES_EVERY,
                 hls_everywhere=False, abr=False,
-                quality={"now": place, "home": limits.get("home"), "away": limits.get("away")})
+                quality={"now": place, "home": limits.get("home"), "away": limits.get("away")},
+                **({"captions": captionlog.EVERY} if cfg["access"]["collect_captions"] else {}))

@@ -34,6 +34,7 @@ app/
   pvr.py             the lineups, channels (with every way to play each) and EPG /client/v1 answers with
   renditions.py      a direct HLS channel's separate audio and subtitle tracks, read through coax for a signed-in device
   playing.py         /client/v1/playing: what coax's own apps say they play, and how well, for Status
+  captionlog.py      /client/v1/captions: captions of what coax's own apps play, kept to build the search for ads on
   drmrelay.py        /client/v1/drm: a FastChannels channel's manifest, certificate and keys for coax's own apps
   recordings/        recordings of protected channels (/client/v1/recordings), saved encrypted; see "Client API"
     hls.py           reads a source playlist and builds coax's own for one key system; no I/O
@@ -113,7 +114,9 @@ app/
     admarks.py       ads a channel announces (HLS cue tags, EXT-X-DATERANGE, the SCTE 35 track of MPEG-TS) as an SEI message on
                      each keyframe of the ad, `{"ad": id, "left": seconds to the break's end}`, for coax's players. The DRM bridge writes the
                      same message (the UUID and the two keys are a contract; a marked picture is not marked again). A keyframe
-                     without one is in no ad that anybody announced. H.264 in MPEG-TS only, and a transcode drops the marks
+                     without one is in no ad that anybody knows of. H.264 in MPEG-TS only, and a transcode drops the marks
+    captions.py      for admarks: ads that nobody announced, by the CEA-608 captions falling silent, sooner after words such as
+                     "we'll be right back". What the channel or the bridge announces goes first. Never an end time
     gpu.py           which encoder: VAAPI, NVENC or the CPU, and when to check again
     quality.py       quality limits: the steps under a limit, and Viewer, which picks one from the writes to the viewer
     unusual.py       formats players cannot decode (DTS, LATM, VC-1 ...): with Transcode off the hub gives the engine
@@ -186,7 +189,7 @@ mode gracenote|xmltv|none, station_id, xmltv_id, ...; one source only: `config.o
 drops the XMLTV id beside it, on every load and save; new channels start as gracenote with the provider tvg-id
 as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `lineups`
 (id, name, guide source, channel ids, sort, start_number, enabled, DVR options), `xmltv_sources`, `gracenote.regions`,
-`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true; saved by an admin only, kept through a restore; `home_device_admin` has no switch and is read only when the default user is first made (`auth.migrate` at startup or a restore, `Users.default()` after), as its first role, and ignored after), `plex` and the other video on demand settings (kept and validated, unused since VOD was removed; `PUT /api/config` ignores a `plex` block; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
+`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true, `collect_captions` false; saved by an admin only, kept through a restore; `home_device_admin` has no switch and is read only when the default user is first made (`auth.migrate` at startup or a restore, `Users.default()` after), as its first role, and ignored after), `plex` and the other video on demand settings (kept and validated, unused since VOD was removed; `PUT /api/config` ignores a `plex` block; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
 suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), `sports.game_limit` (100: the game channels one local day of
 coax's time zone may hold, `guide.limit`; the Sports page's box calls `POST /api/sports/limit`), per provider `event_groups` (group name -> `{kind: slots, zone}` or
@@ -1302,6 +1305,10 @@ Stream ids, URLs and credentials never reach the browser.
   never the report. `playing.join` puts the play of a clear channel on the viewer its device opened, else on one at its address
   (`clients[].app`), or adds a viewer to the channel's session (HLS players share one); protected ones and recordings are rows of `drm_plays`. The program
   is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
+- `POST /client/v1/captions` (`app/captionlog.py`, `server.h_client_captions`): what an app reads of a channel's captions,
+  shown or not, every `captionlog.EVERY` seconds. For building the search for ads: nothing reads them back yet. Only while
+  an admin has `access.collect_captions` on (Settings > Access > Collect captions, off by default; `capabilities.captions`). One JSONL file a day (UTC) in `captions` in the data folder, with the
+  channel, the time and the text, never a user, device or address; 10 MB a day, 14 days, older ones dropped by the daily cleanup (`app/cleanup.py`).
 - The log has one line for each step of a protected play (`_drm_step`: manifest, certificate, license), with the channel,
   or the id of the recording, the viewer's address and app (`_log_viewer`: the name and kind the device signed in with, else
   its User-Agent), and why one failed. A report leaves out the device's name. A name goes in without a URL or a login

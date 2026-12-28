@@ -878,9 +878,29 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a transcoded stream has no marks (the encoder drops them), so nothing is known of its ads;
   - no marks for HEVC, MPEG-2 or fMP4 HLS, nor for a picture that does not begin its PES packet;
   - an announced length over 30 minutes is taken for a program, and a cue more than 2 minutes ahead for another clock's;
-  - a channel that announces nothing has no marks. Captions with black and silent moments, then transcription, are the next
-    steps, not built. A sample of FastChannels sources had cues on some; the Xtream provider was not measured;
+  - a channel that announces nothing has marks only where its captions fall silent (next item). Ads with captions of their
+    own (NFL Network: 106 s of them before its announced slot) are not found: that takes their wording, not built, as only one
+    such break was recorded. Transcription is not built. The Xtream provider was not measured;
   - a cue can be a break the provider fills with its own programs, or an ad that is not announced.
+- Ads by silent captions (`app/engine/captions.py`), Dec 28: measured on recorded captions only (Disney's and ESPN's channels,
+  NCAA, NFL Network, overnight), and both real engines run on made-up captions. ESPNews and
+  ABC7 Chicago, 7.1 hours besides their ads: 27 s muted that were no announced ads; of 3,900 s of announced ads, 3,250 s muted. A film
+  on FXX: three mutes of 1 to 4 s in music scenes. Not run: on a player through a real break. Known limits:
+  - a break of ads with and without captions is muted in parts (FXX);
+  - the mute begins 8 s into the silence after words that lead to a break, else 30 s into it, and ends with the next caption,
+    which on a live program comes 5 to 11 s after its sound;
+  - a program that is quiet for over 30 s (8 s after such words) is muted until its next caption, 5 minutes at most;
+  - H.264 with CEA-608 only: nothing is read of CEA-708 alone, WebVTT or TTML, nor in protected streams that go to a player as they are.
+- Captions from coax's own apps (`app/captionlog.py`, Settings > Access > Collect captions, off by default), Dec 28: run offline
+  only (the suite). Known limits:
+  - nothing reads them back: a protected channel (FairPlay, Widevine) that goes to the player as it is still has no ads found;
+  - an app has to be built for it, and sends nothing to a server with the switch off;
+  - switched off, the days already kept stay in `captions` until they are 14 days old.
+- Ads by their words, Dec 28: not in coax, measured on recorded captions only. A word model trained on podcast ads, as it is, told FXX's
+  and NFL Network's captioned ads from FXX's film at AUC 0.87 and from news and sport at 0.94 (20 s of captions, 1.0 is perfect). With the
+  silence and ad phrases beside it, 69 to 79% of the hand-labelled breaks was muted, where silence alone had 16%. In 9.7 hours of
+  news and sport, mutes in no break went from 58 s to about 255 s, so it waits for recordings it was not tuned on. The thresholds
+  were picked on these same recordings.
 - Shared streams (`app/share.py`), Dec 27: run offline only (real server, hub and engines on local HLS and MPEG-TS feeds:
   a join, the first viewer leaving, an engine killed after that, a Switch, a stalled viewer). Not run: against a real
   Channels DVR, on a player, or a real recording. Known limits:
