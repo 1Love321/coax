@@ -226,7 +226,8 @@ class PvrLineupsTests(PvrChannelsCase):
         self.assertEqual(one["group"], "News")
         self.assertEqual(one["groups"], ["News"])
         self.assertEqual(one["streams"], [{"kind": "ts", "url": "http://coax:7780/stream/u1.ts",
-                                           "limit_url": "http://coax:7780/stream/u1.ts", "is_realtime": True}])
+                                           "limit_url": "http://coax:7780/stream/u1.ts",
+                                           "hls_url": "http://coax:7780/stream/u1/live.m3u8", "is_realtime": True}])
         self.assertIs(one["playable"], True)
         self.assertEqual(two["number"], "")
         self.assertEqual(two["logo"], "")
@@ -248,6 +249,22 @@ class PvrLineupsTests(PvrChannelsCase):
         status, data = self.channels("tv")
         self.assertEqual(status, 200)
         self.assertEqual([c["number"] for c in data], ["2.1", ""])   # no cached numbers: own numbers, "" stays ""
+
+    def test_tv_lineup_lists_channels_by_number(self):
+        def seed(cfg):
+            cfg["lineups"].append({"id": "tv", "name": "TV", "guide": "per-channel", "channels": [1, 2],
+                                   "enabled": True, "number_lineup": "X-1"})
+        self.mutate(seed)
+
+        def numbered(cfg, lineup_id):
+            return [(ch, number, "") for number, ch in zip(("1205", "216", "", "4.1", "1103"),
+                                                          [cfg["channels"][0]] * 5)]
+        with mock.patch.object(self.stubs["app.guide.output"], "numbered", numbered):
+            status, data = self.channels("tv")
+            self.assertEqual(status, 200)
+            self.assertEqual([c["number"] for c in data], ["4.1", "216", "1103", "1205", ""])
+            status, data = self.channels("main")     # no TV lineup: coax's own order
+            self.assertEqual([c["number"] for c in data], ["1205", "216", "", "4.1", "1103"])
 
     def test_game_channel_row_and_uid_range(self):
         self.store_game(6000)
@@ -912,7 +929,8 @@ class PvrStreamKindHttpTests(PvrChannelsCase):
         _status, data = self.channels()
         fc = next(c for c in data if c["uid"] == 3)
         self.assertEqual(fc["streams"], [{"kind": "ts", "url": "http://coax:7780/stream/u3.ts",
-                                          "limit_url": "http://coax:7780/stream/u3.ts", "is_realtime": True}])
+                                          "limit_url": "http://coax:7780/stream/u3.ts",
+                                           "hls_url": "http://coax:7780/stream/u3/live.m3u8", "is_realtime": True}])
 
     def test_direct_hls_lineup_and_mixed_lineup_over_http(self):
         hls_ch = _channel(4, "HLS One", number="4",
@@ -935,6 +953,7 @@ class PvrStreamKindHttpTests(PvrChannelsCase):
 class PvrStreamsTests(PvrChannelsCase):
     """"streams": every way to play a channel, the main stream first."""
     CLEAR = {"kind": "ts", "url": "http://coax:7780/stream/u3.ts", "limit_url": "http://coax:7780/stream/u3.ts",
+             "hls_url": "http://coax:7780/stream/u3/live.m3u8",
              "is_realtime": True}
 
     def fc(self):

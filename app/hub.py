@@ -48,7 +48,7 @@ import urllib.parse
 log = logging.getLogger("coax.hub")
 
 READ_SIZE = 64 * 1024
-from app import USER_AGENT, screen as screenmod, share, viewers
+from app import USER_AGENT, hlscut, screen as screenmod, share, viewers
 from app.engine import quality
 from app.guide import _url_logins
 ENGINE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
@@ -163,6 +163,9 @@ def _learn_secrets(cfg):
             for value in (v for pair in _url_logins(str(provider.get(key) or "")) for v in pair):
                 if len(value) >= 6:
                     found.update((value, urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value)))
+    value = str((cfg.get("mail") or {}).get("password") or "")
+    if len(value) >= 6:
+        found.add(value)
     value = str(cfg.get("thesportsdb_key") or "")
     if len(value) >= 6:   # as for logins; a shorter key is still masked in its URL (the pattern above)
         found.add(value)
@@ -1280,6 +1283,7 @@ class Hub:
         self._fc_asked = {}             # (provider_id, stream_id) -> monotonic time its log was last read
         self._recorded = viewers.recorded   # (config, channel, client address) -> whether this tune is, or may be,
                                             # Channels DVR's for a recording
+        self._cuts = {}                 # channel uuid -> its hlscut.Cut
         self._limited = {}              # LimitedEngine.key -> its share.Viewer: what /internal/viewers/<key> may read
         self._watches = 0               # browser watches opened so far (their engines run as channel "w<n>")
         self._direct_only = frozenset()   # provider ids that never leave by an endpoint (FastChannels, HDHomeRun);
@@ -1629,14 +1633,17 @@ class Hub:
     def make_room(self, provider, stream_id, name, but=None):
         """Close what nobody watches any more on this stream's full source, else one browser watch, as a tune does.
         Whether there may be room now."""
-        owner, pids = object(), {provider.get("id")}
-        self._sweep_hls_idle(self.HLS_LEFT, on_full=[(provider, {"stream_id": stream_id})])
-        with self._lock:
-            if not self._source_full_locked(provider, {"stream_id": stream_id}, but):
-                return True
-        stopped = self._evict_watch(pids, name, owner, lines=self._usable_lines([(provider, stream_id)], but))
-        self._done_evicting(pids, owner)
-        return stopped
+        owner, pids, ref = object(), {provider.get("id")}, {"stream_id": stream_id}
+        self._sweep_hls_idle(self.HLS_LEFT, on_full=[(provider, ref)])
+        try:
+            for evict in (self._end_left, self._evict_watch):
+                with self._lock:
+                    if not self._source_full_locked(provider, ref, but):
+                        return True
+                stopped = evict(pids, name, owner, lines=self._usable_lines([(provider, stream_id)], but))
+            return stopped
+        finally:
+            self._done_evicting(pids, owner)
 
     def _on_source_locked(self, provider, name, but=None):
         from app.providers import fcsources
@@ -2431,10 +2438,57 @@ class Hub:
         """Take a line slot for this channel. None means no stream: see tune()."""
         return self.tune(uuid, client_ip, user_agent)[0]
 
-    def view(self, uuid, client_ip, user_agent, as_sent=False):
+    def cut(self, uuid, client_ip, user_agent, who):
+        """This channel's stream cut into HLS for any player (app/hlscut.py): (hlscut.Cut, False) or (None, full), tuned as
+        any viewer's when it does not run. who: whose player asks."""
+        with self._lock:
+            for key in [k for k, c in self._cuts.items() if c.viewer is None and c.idle() > hlscut.WINDOW]:
+                del self._cuts[key]
+            found = self._cuts.get(uuid)
+            if found is None:
+                ch = channel_of(self._config(), uuid=uuid)
+                if ch is None or not ch.get("enabled", True):
+                    return None, False
+                found = self._cuts[uuid] = hlscut.Cut(ch.get("name") or uuid)
+            found.touch(who)
+        with found.starting:
+            if found.viewer is None:
+                viewer, full = self.view(uuid, client_ip, user_agent, who=who)
+                if viewer is None:
+                    return None, full
+                found.run(viewer)
+        return found, False
+
+    def cut_segment(self, uuid, seq, who):
+        """A segment of cut()'s playlist, or None when it is gone. Never tunes."""
+        found = self._cuts.get(uuid)
+        if found is None:
+            return None
+        found.touch(who)
+        return found.segment(seq)
+
+    def _leave_cuts(self, pids, who):
+        """No line is free: end the HLS streams on these providers that only this player read, as it is at another channel
+        now, or that nobody has asked for in a while. A player says nothing when it stops. Whether there were any."""
+        with self._lock:
+            # The provider it was tuned on too: its line is held there through a failover to another one.
+            left = [s for s in self._sessions if {s.provider_id, s.cur_key[0]} & pids and s.share.live and all(
+                v.cut and (v.cut.idle() > self.HLS_LEFT or who is not None and v.cut.only_for(who)) for v in s.share.live)]
+            for s in left:
+                with s.share.cond:
+                    s.share.ended = True     # nobody joins it from here on
+        for s in left:
+            log.info("[%s] its HLS player is at another channel or gone; giving its line up", s.name)
+            try:
+                s.close()
+            except Exception:  # noqa: BLE001 - never a reason a tune fails
+                log.exception("[%s] could not be closed", s.name)
+        return bool(left)
+
+    def view(self, uuid, client_ip, user_agent, as_sent=False, who=None):
         """tune() for a /stream connection: (share.Viewer, False) or (None, full). A stream that is already playing takes it
         in when it can (_join). as_sent: its player decodes MPEG-2 (Session.play_as_sent)."""
-        found, full = self.tune(uuid, client_ip, user_agent, join=True, as_sent=as_sent)
+        found, full = self.tune(uuid, client_ip, user_agent, join=True, as_sent=as_sent, who=who)
         if found is None or isinstance(found, share.Viewer):
             return found, full
         if as_sent:
@@ -2597,15 +2651,16 @@ class Hub:
         log.info("[%s] %s joined stream %s, already playing for %s", viewer.name, client_ip, session.cur_key[1], session.name)
         return viewer
 
-    def tune(self, uuid, client_ip, user_agent, join=False, as_sent=False):
+    def tune(self, uuid, client_ip, user_agent, join=False, as_sent=False, who=None):
         """Take a line slot for this channel: (session, False) or (None, full). `full` is True when the channel can
         play but every line its streams could use was taken in this very attempt (the stream limit), False when it
         cannot play (unknown, switched off, no line, no address could be built).
 
-        With every line busy, a browser watch, then a line hold, on one of the channel's providers gives its line up:
-        a tune or a recording always wins over a watch or a probe.
+        With every line busy, a stream whose viewers have all hung up, then a browser watch, then a line hold, on one of the
+        channel's providers gives its line up: a tune or a recording always wins over a watch or a probe.
 
-        join: a share.Viewer on a stream already playing can come back instead of a session (view)."""
+        join: a share.Viewer on a stream already playing can come back instead of a session (view). who: whose player
+        this is, see _leave_cuts."""
         cfg = self._config()
         channel_cfg = channel_of(cfg, uuid=uuid)
         if channel_cfg is None or not channel_cfg.get("enabled", True):
@@ -2633,12 +2688,14 @@ class Hub:
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
         if session is None and full and self._sweep_hls_idle(self.HLS_LEFT, on_full=[(p, s) for s, p in cands]):
             session, full = self._open(channel_cfg, cands, client_ip, user_agent)   # a viewer going through channels leaves these
+        if session is None and full and self._leave_cuts(pids, who):
+            session, full = self._open(channel_cfg, cands, client_ip, user_agent)
         if session is None:
             owner = object()   # this tune's own guard: another tune ending never lifts it
             try:
-                # A browser watch gives its line up first, then a hold.
+                # What a player that changed channel left gives its line up first, then a browser watch, then a hold.
                 usable = self._usable_lines([(p, s.get("stream_id")) for s, p in cands if p.get("enabled", True)])
-                for evict in (self._evict_watch, self._evict_hold):
+                for evict in (self._end_left, self._evict_watch, self._evict_hold):
                     if evict(pids, channel_cfg.get("name"), owner, lines=usable):
                         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
                         if session is not None:
@@ -2789,7 +2846,7 @@ class Hub:
     def _usable_lines(self, pairs, replacing=None):
         """{(provider id, line id)} where a freed slot helps these (provider, stream id) pairs: the lines each stream
         can use, and every line of a provider whose total limit (max_streams) is what is full. For a stream whose
-        subscription source is full, the watches on that source themselves: another stream on its line frees nothing."""
+        subscription source is full, the streams on that source themselves: another one on its line frees nothing."""
         from app.providers import fcsources
         keys = set()
         with self._lock:
@@ -2797,12 +2854,33 @@ class Hub:
                 pid = provider.get("id")
                 if self._source_full_locked(provider, {"stream_id": stream_id}, replacing):
                     name = fcsources.of(provider, {"stream_id": stream_id})[0]
-                    keys |= {s for s in self._on_source_locked(provider, name) if isinstance(s, WatchSession)}
+                    keys |= set(self._on_source_locked(provider, name))
                     continue
                 keys |= {(pid, l.get("id")) for l in self._lines(provider, stream_id)}
                 if self._provider_full_locked(provider, replacing):
                     keys |= {k for k in self._slots if k[0] == pid}
         return keys
+
+    def _end_left(self, provider_ids, for_name, owner, lines=None):
+        """End the streams on these lines (as in _evict_watch) whose viewers have all hung up. A player that changes channel
+        hangs up and tunes at once, but its old stream notices only when it next writes or looks (up to a second). One
+        already ending is waited for, engine and all. Always True: one may also have ended since the tune looked."""
+        with self._lock:
+            held = {s for key, holders in self._slots.items() if key[0] in provider_ids for s in holders
+                    if isinstance(s, Session) and not isinstance(s, WatchSession)
+                    and (lines is None or key in lines or s in lines)}
+        gone = [v for s in held for v in s.share.live if v.gone()]
+        if gone or any(s.closed or s.share.ended for s in held):
+            with self._lock:
+                self._start_evicting_locked(provider_ids, owner)     # the line is for the tune, as in _evict_watch
+        for viewer in gone:
+            viewer.close()      # only the last one ends the stream (leave)
+        ending = [s for s in held if s.closed or s.share.ended]
+        if ending:
+            log.info("[%s] every line is busy: taking the line of a stream nobody watches any more", for_name)
+            if not self.released_within(ending, 2 * STOP_TIMEOUT + 1.0):
+                log.warning("[%s] a stream nobody watches any more is still stopping; its line stays busy", for_name)
+        return True
 
     def _evict_watch(self, provider_ids, for_name, owner, skip=None, lines=None):
         """Stop one browser watch holding a line of these providers. True once its engine is dead and its line

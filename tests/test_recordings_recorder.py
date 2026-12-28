@@ -1550,6 +1550,23 @@ class MemberTests(RecorderCase):
         self.poll(two, 1)
         self.assertEqual((len(self.rows(one)), len(self.rows(two))), (5, 2))
 
+    def test_a_key_change_with_one_file_unreadable_goes_on_for_both(self):
+        one, two = self.pair()
+        path = os.path.join(self.root, one, "recording.json")
+        with open(path, encoding="utf-8") as handle:
+            whole = handle.read()
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("{")
+        self.source.keys = {106: both("two")}
+        with self.assertLogs("coax.recordings", "WARNING"):
+            self.poll(two, 1)
+        self.assertEqual((len(self.rows(one)), self.saved(two)), (4, ["v-106.mp4"]))
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(whole)
+        self.poll(two, 1)   # what could not be written is written with the next segment
+        self.assertIs(self.store.get(one)["rotating"], True)
+        self.assertEqual((len(self.rows(one)), len(self.rows(two))), (5, 2))
+
     def test_a_full_disk_and_an_unreadable_form_end_both(self):
         one, two = self.pair()
         self.usage.return_value = Usage(9, 9, 0)

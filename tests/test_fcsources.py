@@ -90,6 +90,19 @@ class HubSourceTests(unittest.TestCase):
         first.close()
         self.assertEqual(self.tune(h, 7), "S7")
 
+    def test_a_player_that_hung_up_gives_its_place_on_a_full_source_back(self):
+        self.fc["sources"] = {"sling": {"limit": 1}}
+        h = self.hub(channel(1, [self.add("s1", S)]), channel(2, [self.add("s2", S)]), channel(3, [self.add("e", E)]))
+        old, other = (h.view("uuid-%d" % n, "ip", "ua")[0] for n in (1, 3))
+        self.assertIs(self.tune(h, 2), True)
+        other.client_gone = lambda: True        # on another source: ending it frees nothing here
+        self.assertIs(self.tune(h, 2), True)
+        self.assertFalse(other.session.closed)
+        old.client_gone = lambda: True
+        self.assertEqual(self.tune(h, 2), "s2")
+        self.assertTrue(old.session.closed)
+        other.close()
+
     def test_other_sources_keep_their_place_and_a_free_one_has_no_limit(self):
         h = self.hub(channel(1, [self.add("e", E), self.add("f", F), self.add("s", S)]),
                      *[channel(n, [self.add("x%d" % n, FREE)]) for n in range(2, 6)])
@@ -204,6 +217,52 @@ class HubSourceTests(unittest.TestCase):
         self.assertTrue(h.claim(self.fc, "s1", lambda: None))
         self.tune(h, 1)
         self.assertFalse(h.make_room(self.fc, "s1", "App"))     # never a stream
+
+    def test_what_plays_outside_takes_the_place_of_a_player_that_hung_up(self):
+        self.fc["sources"] = {"sling": {"limit": 1}}
+        h = self.hub(channel(1, [self.add("s1", S)]), channel(2, [self.add("e", E)]))
+        self.add("s2", S)
+        self.add("w", S)
+        old, other = (h.view("uuid-%d" % n, "ip", "ua")[0] for n in (1, 2))
+        self.addCleanup(other.close)
+        next(old.iter_bytes())
+        engine = old.session.proc
+        old.client_gone = other.client_gone = lambda: True
+        self.assertFalse(h.claim(self.fc, "s2", lambda: None))
+        self.assertTrue(h.make_room(self.fc, "s2", "App"))
+        self.assertIsNotNone(engine.poll())                     # dead before its place is taken
+        self.assertTrue(h.claim(self.fc, "s2", lambda: None))
+        self.assertFalse(other.session.closed)                  # on another source: ending it frees nothing here
+        watch = h.open_watch("p9", "w", "W", "ip", "ua")        # nothing of make_room keeps a watch off the line
+        self.assertIsNotNone(watch)
+        watch.close()
+
+    def test_what_plays_outside_ends_no_stream_with_a_viewer_left(self):
+        self.fc["sources"] = {"sling": {"limit": 1}}
+        h = self.hub(channel(1, [self.add("s1", S)]))
+        self.add("s2", S)
+        gone = h.view("uuid-1", "ip", "ua")[0]
+        self.addCleanup(gone.close)
+        next(gone.iter_bytes())
+        stays = h.view("uuid-1", "ip2", "ua")[0]
+        self.addCleanup(stays.close)
+        self.assertIs(stays.session, gone.session)
+        gone.client_gone = lambda: True
+        self.assertFalse(h.make_room(self.fc, "s2", "App"))
+        self.assertFalse(stays.over())
+        self.assertIsNone(stays.session.proc.poll())
+
+    def test_a_watch_plays_on_when_a_player_that_hung_up_made_the_room(self):
+        h = self.hub(channel(1, [self.add("s1", S)]))
+        self.add("s2", S)
+        self.add("w", S)
+        old = h.view("uuid-1", "ip", "ua")[0]
+        watch = h.open_watch("p9", "w", "W", "ip", "ua")
+        self.addCleanup(watch.close)
+        old.client_gone = lambda: True
+        self.assertTrue(h.make_room(self.fc, "s2", "App"))
+        self.assertTrue(old.session.closed)
+        self.assertFalse(watch.closed)
 
     def test_a_move_to_a_bridge_does_not_count_the_session_itself(self):
         self.fc["lines"].append({"id": "bridge", "name": "DRM bridge", "max_streams": 1})

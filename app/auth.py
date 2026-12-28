@@ -294,7 +294,13 @@ class Users:
         if any(u is not user and key in (u["name"].casefold(), u.get("id")) for u in users):
             raise ValueError("There is already an account named %s." % name)
 
-    def add(self, name, password, role="admin"):
+    def add(self, name, password, role="admin", grants=None, email=None):
+        """Returns the stored name. grants and email go in with the first write, so the account is never wider."""
+        extra = {}
+        if grants is not None:
+            extra["grants"] = self._clean_grants(grants)
+        if email:
+            extra["email"] = self._check_email(email)
         name = self._check_name(name)
         self._check_password(password)
         self._check_role(role)
@@ -306,8 +312,9 @@ class Users:
             self._check_free(users, name)
             if first and role != "admin":
                 raise ValueError("The first account must be an admin.")
-            users.append(self._new_user(users, name, role, hash=hash_password(password)))
+            users.append(self._new_user(users, name, role, hash=hash_password(password), **extra))
             _save(self.path, users)
+        return name
 
     def update(self, key, **fields):
         """Change any of name, role, grants, blocked and password, all or nothing. Other fields are ignored. A blocked
@@ -507,13 +514,19 @@ class Users:
         user = self._find(self._all(), name)
         return (user.get("email") or "") if user else ""
 
-    def set_email(self, name, email):
-        """Contact information only: coax sends no mail and nobody signs in with it. Empty removes it."""
+    @staticmethod
+    def _check_email(email):
+        """The address without surrounding spaces; empty is none. One recipient: no list or display-name characters."""
         if not isinstance(email, str):
             raise ValueError("An email address is text.")
         email = email.strip()
-        if email and (len(email) > 254 or not email.isprintable() or not re.fullmatch(r"[^@\s]+@[^@\s]+", email)):
+        if email and (len(email) > 254 or not email.isprintable() or not re.fullmatch(r'[^@\s,;:<>()"]+@[^@\s,;:<>()"]+', email)):
             raise ValueError("That is not an email address.")
+        return email
+
+    def set_email(self, name, email):
+        """Contact information only: nobody signs in with it. Empty removes it."""
+        email = self._check_email(email)
         with self.lock:
             users = self._all()
             user = self._need(users, name)

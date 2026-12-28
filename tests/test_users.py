@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+from unittest import mock
 
 from app import auth
 
@@ -23,6 +24,25 @@ class UsersTest(unittest.TestCase):
     def stored(self):
         with open(self.users.path) as handle:
             return json.load(handle)
+
+    def test_an_address_is_one_recipient(self):
+        for bad in ("x,sam@example.com", "a@b;c", "<svg/onload=alert(1)>@x", "a@b.co(x)", '"a"@b.co', "a b@c.co", "mailto:sam@example.com"):
+            with self.assertRaisesRegex(ValueError, "^That is not an email address.$", msg=bad):
+                auth.Users._check_email(bad)
+        self.assertEqual(auth.Users._check_email(" sam+tv.o'b@ex-ample.co.uk "), "sam+tv.o'b@ex-ample.co.uk")
+
+    def test_add_takes_grants_and_an_email_in_one_write(self):
+        self.users.add("Admin", PW)
+        with mock.patch.object(auth, "_save", wraps=auth._save) as save:
+            self.users.add("Mia", PW, "viewer", grants={"lineups": ["main"], "add": [], "cut": ["3"]},
+                           email="m@example.com")
+        self.assertEqual(save.call_count, 1)
+        mia = self.users.get("Mia")
+        self.assertEqual((mia["grants"], mia["email"]), ({"lineups": ["main"], "add": [], "cut": ["3"]}, "m@example.com"))
+        for bad in ({"grants": {}}, {"email": "no"}):
+            with self.assertRaises(ValueError, msg=bad):
+                self.users.add("Nia", PW, "viewer", **bad)
+        self.assertIsNone(self.users.get("Nia"))
 
     def test_add_gives_id_grants_and_owner_profile(self):
         self.add()

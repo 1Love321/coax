@@ -73,7 +73,7 @@ class RequestTests(_MediaTokenCase):
             def iter_bytes(self):
                 yield b"G" * 188
 
-        def view(uuid, ip, ua, as_sent):
+        def view(uuid, ip, ua, as_sent, who):
             asked.append(as_sent)
             return Session([], self.hub), False
         self.hub.view = view

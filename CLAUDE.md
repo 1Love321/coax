@@ -217,7 +217,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   held two connections to one source stream for hours, on NFL Network and on that game's channel. Now a tune joins a
   stream that is already playing when it is the one the tune would pick (for a game channel: any stream sure to have
   the game), whoever opened it: Channels DVR, an app, Plex. A recording gets its own stream while a line is free. Not
-  shared: HLS and MPEG-TS viewers of one channel, a browser watch, a protected (DRM)
+  shared: a direct-HLS lineup's HLS and MPEG-TS viewers of one channel (HLS cut from the shared stream is, Dec 27), a browser watch, a protected (DRM)
   play. A quality limit is the viewer's, never the stream's (the maintainer, Dec 27): the shared stream comes from the
   provider once and unlimited, and coax encodes it again for that viewer alone.
 - **Auto-match suggestions are a holding pattern, never approval.** Checked suggestions are kept (on the server,
@@ -776,13 +776,40 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a cut on an admin's own profile applies to them;
   - a filtered viewer loses the Guide page's provider search;
   - a switched device the migration moved back needs a re-link to regain its role;
-  - non-admins miss older recordings until their owners are moved.
+  - until their owners are moved, non-admins cannot stop or delete their older recordings, and a limited account
+    may not see them.
   - a restore that takes a lineup away drops its grants, and restoring the newer backup does not bring them back;
   - lowering the default user to viewer lets a viewer TV on it change its profiles and PINs (its role then equals
     the account's);
   - a restore signs out the default user's browser sessions and the devices on its other profiles;
   - the owner pass runs at every start, and a damaged `recording.json` logs an error each time;
   - a tick taken back cancels even when another admin saved the same change meanwhile.
+- Invite links, the welcome page and the mail server, Dec 27: tested offline only: the suite's invite, welcome, mail,
+  Users page and role modules, and the new screens rendered in headless Chromium at phone and desktop width against a
+  server with scratch data, with one invite accepted in a second browser context at each size. No mail was sent from
+  the rendered server. Not run:
+  - a real mail server;
+  - a real phone;
+  - the installed Apple app, Android app or Kodi add-on typing a code from the welcome page;
+  - an invite accepted through a real Cloudflare Tunnel;
+  - the dark theme;
+  - a discarded phone tab restoring the invite;
+  - the Mail card's warning that mail has not passed a test, the Share button, and a long name beside both row buttons (never
+    rendered);
+  - pyflakes.
+  Known limits:
+  - the Android and Kodi sections are hidden until `app/web/applinks.js` has an address for them;
+  - a holder of a valid link can test which account names exist: a taken name is refused, not counted as a failed
+    try, and keeps the invite;
+  - invites are not in backups;
+  - mailed six-digit codes are in memory, so a restart clears them and their limits;
+  - a link holds the address of when it was made, so a free tunnel's restart breaks links already sent;
+  - after a mail setting change, or with a failing test, no new codes are sent while *Verify email on invites* is on,
+    so invites with an address cannot be accepted until a test passes (a code sent earlier works until it runs out);
+  - the welcome page makes an app password but cannot revoke one, and nothing in the web UI links back to it;
+  - at home with sign-in off, a browser that lost its session cannot get back to the welcome page: the sign-in page
+    sends it on to the web UI;
+  - a mail password shorter than 6 characters is not redacted from the log, as with provider logins.
 - Antenna routing, signal and game order (Dec 26, 2026). Run on production Dec 27, one channel, from the server
   itself: 50 s through Channels DVR from coax's own playlist with a coax restart partway, no gap; and through coax,
   MPEG-2 to 1080p60 H.264, 42 s on the CPU (about three cores) with no gap, and 32 s on VAAPI (the log showed no
@@ -826,7 +853,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   a join, the first viewer leaving, an engine killed after that, a Switch, a stalled viewer). Not run: against a real
   Channels DVR, on a player, or a real recording. Known limits:
   - two tunes in the same instant are two streams (the first has no video yet);
-  - an MPEG-TS viewer does not join a stream played as HLS, nor the other way round;
+  - an MPEG-TS viewer does not join a stream of a direct-HLS lineup, nor the other way round. Any other clear stream can be
+    had as HLS from the shared one (`hls_url`, `app/hlscut.py`, below);
   - two of the user's own channels airing one game on different source streams, each picked by hand, are two streams;
   - a Switch moves everyone on the stream, a recording included (one others joined, one that started on a channel already
     shared, or one that found no free line);
@@ -834,6 +862,14 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     passes through, so it does not fail over once video has flowed, for a limited viewer either;
   - the limited viewer's engine (Dec 27) was run with ffmpeg 8.1.3 on a Mac, on the CPU only: no GPU, no player;
   - in passthrough a viewer who is left on a stream its channel does not have stays there when the formats differ.
+- HLS cut from the shared stream (`app/hlscut.py`), Dec 27: run with the web player in Safari on the iPhone XR, AirPlay to an
+  Apple TV included, on made-up MPEG-TS feeds. Not run: on production, against a real provider, away from home, or a
+  failover while it plays. Known limits:
+  - a source with keyframes 10 s apart starts late: a segment is as long as that;
+  - only H.264 pictures (415 else); Safari refuses MP2 sound too, and its player goes on with MPEG-TS;
+  - two players without a device token, on one login at one address, count as one: with every line taken, the other's channel
+    change can end this one's stream;
+  - a player that stopped holds its line for 30 s, 15 s when a tune finds none free, and not at all for its own next channel.
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real
   engine, a local 4 s HLS feed, a 24 s feed pause), never on a Channels DVR. Not tested on a player: the
   `EXT-X-DISCONTINUITY` at a failover, a Switch on a serving session, and how Channels DVR takes a window that
