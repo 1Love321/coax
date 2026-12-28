@@ -826,7 +826,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a cue can be a break the provider fills with its own programs, or an ad that is not announced.
 - Ads by silent captions (`app/engine/captions.py`), Dec 28: measured on recorded captions only (Disney's and ESPN's channels,
   NCAA, NFL Network, overnight), and both real engines run on made-up captions. ESPNews and
-  ABC7 Chicago, 7.4 hours apart from their ads: 27 s muted that were no announced ads; of 3,900 s of announced ads, 3,250 s muted. A film
+  ABC7 Chicago, 7.1 hours besides their ads: 27 s muted that were no announced ads; of 3,900 s of announced ads, 3,250 s muted. A film
   on FXX: three mutes of 1 to 4 s in music scenes. Not run: on a player through a real break. Known limits:
   - a break of ads with and without captions is muted in parts (FXX);
   - the mute begins 8 s into the silence after words that lead to a break, else 30 s into it, and ends with the next caption,
