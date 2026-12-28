@@ -26,6 +26,7 @@ import posixpath
 import re
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import zoneinfo
@@ -93,6 +94,7 @@ RECORDING_POSITION = r"/client/v1/recordings/([0-9a-f]{32})/position"   # an app
 RECORDING_LICENSE = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/license"   # as DRM_LICENSE
 KEY_REQUEST = DRM_LICENSE + "|" + RECORDING_LICENSE
 RECORD_AHEAD = 12 * 3600   # how far ahead a recording can end
+MESSAGE_MAX = 280          # characters of an admin's message
 # Where a media token (t=) counts, each form in full: "/stream/x/../../index.html" is the web UI.
 MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/live\.m3u8|/live/\d+\.ts|/init\.mp4|/media/" + renditions.NAME + ")"
 RECORDING_MASTER = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/master\.m3u8"
@@ -1474,6 +1476,11 @@ class Handler(BaseHTTPRequestHandler):
         ("DELETE", r"/client/v1/profiles/([A-Za-z0-9_]+)", "h_client_profile_delete", "viewer"),
         ("GET", r"/client/v1/favorites", "h_client_favorites", "viewer"),
         ("POST", r"/client/v1/favorites", "h_client_favorites_change", "viewer"),
+        ("GET", r"/client/v1/notifications", "h_client_notes", "viewer"),
+        ("POST", r"/client/v1/notifications/read", "h_client_notes_read", "viewer"),
+        ("POST", r"/client/v1/notifications/clear", "h_client_notes_clear", "viewer"),
+        ("POST", r"/client/v1/notifications/([0-9]+)/dismiss", "h_client_note_dismiss", "viewer"),
+        ("POST", r"/client/v1/notifications/([0-9]+)/undo", "h_client_note_undo", "manager"),
         ("POST", r"/client/v1/link/start", "h_client_link_start", "open"),
         ("POST", r"/client/v1/link/poll", "h_client_link_poll", "open"),
         ("POST", r"/client/v1/link/approve", "h_client_link_approve", "viewer"),
@@ -1663,6 +1670,8 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/emby/status", "h_emby_status", "manager"),
         ("GET", r"/api/languages", "h_languages", "viewer"),
         ("GET", r"/api/notifications", "h_notes", "manager"),
+        ("POST", r"/api/notifications", "h_note_send", "admin"),
+        ("DELETE", r"/api/notifications/([0-9]+)", "h_note_delete", "admin"),
         ("POST", r"/api/notifications/read", "h_notes_read", "manager"),
         ("POST", r"/api/notifications/clear", "h_notes_clear", "manager"),
         ("POST", r"/api/notifications/([0-9]+)/dismiss", "h_note_dismiss", "manager"),
@@ -8757,7 +8766,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.app.health
 
     def _note_keep(self):
-        """What tells whether this request may see a note. Looked up now: it is asked under the health lock."""
+        """(profile id, what tells whether this request may see a note). Looked up now: the second is asked under the
+        health lock."""
         manager = authmod.role_at_least(self.role, "manager")
         account, profile = self._me_records()
         me = profile["id"] or account["id"]
@@ -8768,20 +8778,20 @@ class Handler(BaseHTTPRequestHandler):
             if to == "managers":
                 return manager
             return to == "all" or (to == {"profile": me} and str(note.get("uid")) not in cut)
-        return keep
+        return me, keep
 
     def h_notes(self):
-        return self._named(self._feed_health().list(self._me()[1], self._note_keep()))
+        return self._named(self._feed_health().list(*self._note_keep()))
 
     def h_notes_read(self):
-        return self._named(self._feed_health().mark_read(self._me()[1], self._note_keep()))
+        return self._named(self._feed_health().mark_read(*self._note_keep()))
 
     def h_notes_clear(self):
-        return self._named(self._feed_health().clear(self._me()[1], self._note_keep()))
+        return self._named(self._feed_health().clear(*self._note_keep()))
 
     def h_note_dismiss(self, note_id):
         try:
-            return self._named(self._feed_health().dismiss(note_id, self._me()[1], self._note_keep()))
+            return self._named(self._feed_health().dismiss(note_id, *self._note_keep()))
         except KeyError:
             raise not_found("no notification %s" % note_id)
 
@@ -8792,6 +8802,67 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(409, str(exc))
         except KeyError:
             raise not_found("nothing to undo for notification %s" % note_id)
+
+    def h_note_send(self):
+        """An admin's message to everyone, with a button to a channel if one is named."""
+        body = self._body_object(limit=64 * 1024)   # read before any refusal
+        health = self._feed_health()
+        text, uid = body.get("text"), body.get("channel")
+        text = text.replace("\r\n", "\n").replace("\r", "\n").strip() if isinstance(text, str) else ""
+        if not 0 < len(text) <= MESSAGE_MAX or any(c != "\n" and unicodedata.category(c) in ("Cc", "Cs") for c in text):
+            raise bad_request("a message is 1 to %d characters of plain text" % MESSAGE_MAX)
+        pvr = lazy("app.pvr")
+        # Not a game channel: its number is another game's before the message is gone.
+        if uid is not None and (type(uid) is not int or uid > pvr.GAME_UID_BASE or
+                                pvr.listed_channel(self.app.store.get(), uid, lazy("app.guide.output")) is None):
+            raise bad_request("unknown channel")
+        health.note("message", "", text, to="all", popup=True, uid=uid)
+        self._audit("message_sent", text=text, channel=uid)
+        return self.h_notes()
+
+    def h_note_delete(self, note_id):
+        try:
+            self._feed_health().remove(note_id)
+        except KeyError:
+            raise not_found("no message %s" % note_id)
+        return self.h_notes()
+
+    def _client_notes(self, found):
+        """FeedHealth's list as an app gets it, with what this request may do about each."""
+        manager = authmod.role_at_least(self.role, "manager")
+        cfg, items = self.app.store.get(), []
+        for note in self._named(found["items"]):
+            watch, uid = None, note.get("uid")
+            if note.get("kind") == "message" and uid is not None:
+                channel = lazy("app.pvr").listed_channel(cfg, uid, lazy("app.guide.output"))
+                if channel and not (self._filtered() and not self._may_play(uid)):
+                    watch = self._named({"name": channel[1], "uid": uid})["name"]
+            items.append(clientapi.notification(note, manager, watch))
+        return {"unread": found["unread"], "items": items}
+
+    def h_client_notes(self):
+        return self._client_notes(self._feed_health().list(*self._note_keep()))
+
+    def h_client_notes_read(self):
+        ids = self._body_object(limit=64 * 1024).get("ids")
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            raise bad_request("ids is a list of notification ids")
+        return self._client_notes(self._feed_health().mark_read(*self._note_keep(), ids))
+
+    def h_client_notes_clear(self):
+        return self._client_notes(self._feed_health().clear(*self._note_keep()))
+
+    def h_client_note_dismiss(self, note_id):
+        try:
+            return self._client_notes(self._feed_health().dismiss(note_id, *self._note_keep()))
+        except KeyError:
+            raise not_found("no notification %s" % note_id)
+
+    def h_client_note_undo(self, note_id):
+        if not any(n["id"] == note_id for n in self._feed_health().list(*self._note_keep())["items"]):
+            raise not_found("no notification %s" % note_id)
+        self.h_note_undo(note_id)   # the same 404 and 409 as the bell's
+        return self.h_client_notes()
 
     def h_version(self):
         from app import VERSION

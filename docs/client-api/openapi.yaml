@@ -361,6 +361,91 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /client/v1/notifications:
+    get:
+      summary: What coax has to tell this viewer.
+      description: |
+        Use the notification routes only when `capabilities` has `notifications`. Ask when the app opens, when it comes
+        back to the front, and every `notifications` seconds while it is there, not in the background.
+
+        Without a token, at home while `signin_at_home` is false, the list is that of the default user's main profile (a
+        browser signed in there: its account's).
+
+        The answer is the whole list, newest first, of what this request may see. It differs by role, by profile and by
+        the channels cut from the profile. There is no "since": the order of the ids says nothing, so never compare them.
+
+        Pop up the items that have `popup` true and `read` false and that this device has not popped up before for this
+        viewer (the server's id and `profile_id`, the server's id alone without a token), also those that came while the app was closed. Several at once are one
+        pop-up: the newest, and how many more. Never pop up an id twice: keep the ids shown for as long as the server
+        lists them.
+
+        Mark items as read when the person has seen them: opened the list, or closed the pop-up.
+      security: [{device: []}, {}]
+      responses:
+        "200": {$ref: "#/components/responses/Notifications"}
+        "401": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /client/v1/notifications/read:
+    post:
+      summary: Mark notifications as read, for this profile only.
+      security: [{device: []}, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: {type: array, items: {type: string}, description: "An id that is not listed is skipped."}
+      responses:
+        "200": {$ref: "#/components/responses/Notifications"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /client/v1/notifications/clear:
+    post:
+      summary: Take every listed notification off this profile's list.
+      security: [{device: []}, {}]
+      responses:
+        "200": {$ref: "#/components/responses/Notifications"}
+        "401": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /client/v1/notifications/{id}/dismiss:
+    parameters:
+      - $ref: "#/components/parameters/Note"
+    post:
+      summary: Take one notification off this profile's list.
+      security: [{device: []}, {}]
+      responses:
+        "200": {$ref: "#/components/responses/Notifications"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /client/v1/notifications/{id}/undo:
+    parameters:
+      - $ref: "#/components/parameters/Note"
+    post:
+      summary: Undo what a notification reports. For a manager or an admin.
+      description: >-
+        Offer it only when the item has an `undo` action. It undoes for everyone: the item then has `undone` true for
+        every profile.
+      security: [{device: []}, {}]
+      responses:
+        "200": {$ref: "#/components/responses/Notifications"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404":
+          description: This request does not see the notification, or there is nothing to undo.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "409":
+          description: It can no longer be undone. The message says why.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503": {$ref: "#/components/responses/Error"}
   /client/v1/profiles/select:
     post:
       summary: Switch this device to another profile of its user, or at home get its first token.
@@ -810,6 +895,8 @@ paths:
                   playing: {type: integer, description: "Seconds between an app's reports of what it plays, see /client/v1/playing. Absent from an older server, which takes none."}
                   hls_everywhere: {type: boolean, description: "True: every clear stream is HLS. False: some are MPEG-TS."}
                   abr: {type: boolean, description: "True: the server's own HLS has more than one quality."}
+                  favorites: {type: boolean, description: "True: favorites are kept on the server, see /client/v1/favorites. Absent from an older server."}
+                  notifications: {type: integer, description: "Seconds between an app's asks of /client/v1/notifications. Absent from an older server, which has none."}
                   quality:
                     type: object
                     description: The most the server allows. Absent from an older server, which cannot limit a stream.
@@ -1230,9 +1317,15 @@ components:
     Uid: {name: uid, in: path, required: true, schema: {type: integer}, description: "The channel's `uid`."}
     System: {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
     Lineup: {name: id, in: path, required: true, schema: {type: string}}
+    Note: {name: id, in: path, required: true, schema: {type: string}, description: "The notification's `id`."}
   securitySchemes:
     device: {type: http, scheme: bearer}
   responses:
+    Notifications:
+      description: The list as it now is.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Notifications"}
     Error:
       description: Refused. The message says why.
       content:
@@ -1276,6 +1369,36 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
   schemas:
+    Notifications:
+      type: object
+      required: [unread, items]
+      properties:
+        unread: {type: integer, description: "How many of `items` have `read` false."}
+        items: {type: array, items: {$ref: "#/components/schemas/Notification"}, description: "Newest first."}
+    Notification:
+      type: object
+      required: [id, t, kind, title, text, popup, read, undone, actions]
+      properties:
+        id: {type: string}
+        t: {type: integer, description: "Unix time it was made."}
+        kind: {type: string, description: "New kinds can be added. Show `title` and `text`, which are ready for any kind."}
+        title: {type: string}
+        text: {type: string, description: "Plain text, never markup. It can have line breaks."}
+        popup: {type: boolean, description: "True: show it over the app once. False: only in the list."}
+        read: {type: boolean, description: "True: read on this profile. An undone item can be read for every profile."}
+        undone: {type: boolean, description: "True: what it reports was undone."}
+        actions: {type: array, items: {$ref: "#/components/schemas/NotificationAction"}, description: "What this request can do about it, often nothing."}
+    NotificationAction:
+      type: object
+      required: [type, label]
+      properties:
+        type:
+          type: string
+          description: >-
+            `undo`: post to /client/v1/notifications/{id}/undo. `channel`: open the channel with `uid`. Ignore any other
+            type and still show the item.
+        label: {type: string, description: "The button's text."}
+        uid: {type: integer, description: "With `channel`: the channel's `uid`."}
     Favorites:
       type: object
       required: [favorites]

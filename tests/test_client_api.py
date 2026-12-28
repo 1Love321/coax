@@ -416,6 +416,147 @@ class FavoriteTests(ClientApiCase):
             self.assertEqual(self.change(tv, add=[1]), (200, {"favorites": [1]}))
 
 
+class NotificationTests(ClientApiCase, PvrCase):
+    """What an app is told: each profile's own list, and an admin's messages to everyone."""
+    def setUp(self):
+        super().setUp()
+        self.store.update(lambda cfg: cfg.update(
+            channels=[{"id": 1, "uuid": "u1", "number": "1", "name": "Raccoon Network HD", "streams": []}],
+            lineups=[{"id": "main", "name": "Main", "guide": "per-channel", "channels": [1], "enabled": True}]))
+        self.app.health = feedhealth.FeedHealth(self.store, self.store.data_dir)
+
+    def token(self, name="Sam"):
+        return self.login(name)[1]["token"]
+
+    def alert(self, order=None, name="Raccoon Network HD"):
+        """A managers' note with Undo."""
+        return self.app.health._note("blocked", 1, name, ("p1", "1"), "Blocked a stream.",
+                                     {"order": order or [], "block": None}, time.time())
+
+    def send(self, body, name="Keith"):
+        cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(name)))
+        return self.request("POST", "/api/notifications", body, headers={"Cookie": cookie})[:2]
+
+    def notes(self, token=None):
+        status, answer = self.ask("GET", "/notifications", token)
+        self.assertEqual(status, 200, answer)
+        return answer
+
+    def kinds(self, token):
+        return [n["kind"] for n in self.notes(token)["items"]]
+
+    def actions(self, token, nid):
+        return next(n for n in self.notes(token)["items"] if n["id"] == nid)["actions"]
+
+    def test_the_role_of_the_request_decides(self):
+        self.alert()
+        self.assertEqual(self.send({"text": "Raccoons at 8"})[0], 200)
+        _, tv = self.app.devices.create(self.app.users.id_of("Keith"), "TV", "tv", "viewer")
+        self.assertEqual(self.kinds(self.token()), ["message"])
+        self.assertEqual(self.kinds(self.token("Keith")), ["message", "blocked"])
+        self.assertEqual(self.kinds(tv), ["message"])
+
+    def test_a_message(self):
+        with remote():   # at home without a sign-in the log would say "local"
+            status, answer = self.send({"text": "Raccoons at 8", "channel": 1})
+        self.assertEqual((status, [n["text"] for n in answer["items"]]), (200, ["Raccoons at 8"]))
+        row = next(r for r in self.events() if r["event"] == "message_sent")
+        self.assertEqual((row["user"], row["text"], row["channel"]), ("Keith", "Raccoons at 8", 1))
+        token = self.token()
+        answer = self.notes(token)
+        self.assertAnswer(answer, "notifications")
+        item, = answer["items"]
+        self.assertEqual(answer["unread"], 1)
+        self.assertIs(type(item["t"]), int)
+        self.assertEqual({k: item[k] for k in item if k not in ("id", "t")}, {
+            "kind": "message", "title": "Message", "text": "Raccoons at 8", "popup": True, "read": False,
+            "undone": False, "actions": [{"type": "channel", "label": "Watch Raccoon Network HD", "uid": 1}]})
+        self.app.users.set_profile("Sam", None, cut=["1"])
+        self.assertEqual(self.actions(token, item["id"]), [])
+        self.assertEqual(self.notes(token)["items"][0]["text"], "Raccoons at 8")
+        other = self.token("Keith")
+        self.assertEqual(len(self.actions(other, item["id"])), 1)
+        self.store.update(lambda cfg: cfg.update(channels=[], lineups=[dict(cfg["lineups"][0], channels=[])]))
+        self.assertEqual(self.actions(other, item["id"]), [])
+
+    def test_a_login_in_a_channel_name_stays_hidden(self):
+        self.store.update(lambda cfg: cfg["channels"][0].update(name="http://tv.example/x?username=sam&password=pw"))
+        name = self.store.get()["channels"][0]["name"]
+        self.send({"text": "Raccoons at 8", "channel": 1})
+        self.alert(name=name)
+        _, tv = self.app.devices.create(self.app.users.id_of("Keith"), "TV", "tv", "manager")
+        text = json.dumps(self.notes(tv))
+        self.assertNotIn("password", text)
+        self.assertIn('"Stream blocked: Channel 1"', text)
+
+    def test_titles(self):
+        for kind, name, title in (("promoted", "Sports", "New main stream: Sports"), ("reordered", "", "Streams reordered"),
+                                  ("overflow", "Sports", "Over the game channel limit"), ("message", "", "Message"),
+                                  ("recording_stopped", "", "Recording incomplete"),
+                                  ("recording_done", "", "Recording finished"), ("desync", "Sports", "Notification")):
+            self.assertEqual(clientapi.notification({"id": "1", "t": 1.5, "kind": kind, "channel": name,
+                                                     "read": False}, False, None)["title"], title)
+
+    def test_what_is_not_a_message(self):
+        for body in ({}, {"text": 5}, {"text": ""}, {"text": "  \n "}, {"text": "r" * 281}, {"text": "a\tb"},
+                     {"text": "a\x00"}, {"text": "hi", "channel": 9}, {"text": "hi", "channel": "1"},
+                     {"text": "hi", "channel": True}, {"text": "hi", "channel": pvr.GAME_UID_BASE + 6000}):
+            self.assertEqual(self.send(body)[0], 400, body)
+        self.assertEqual(self.app.health.list(keep=None)["items"], [])
+        self.assertEqual(self.send({"text": "r" * 280})[0], 200)
+        self.assertEqual(self.send({"text": "two\r\nlines", "channel": None})[1]["items"][0]["text"], "two\nlines")
+
+    def test_undo(self):
+        nid = self.alert()
+        stale = self.alert(order=[["p1", "gone"]])
+        admin, viewer = self.token("Keith"), self.token()
+        self.send({"text": "hi"})
+        self.assertEqual(self.actions(admin, nid), [{"type": "undo", "label": "Undo"}])
+        message = self.notes(viewer)["items"][0]
+        self.assertEqual(message["actions"], [])
+        undo = lambda note, token=admin: self.ask("POST", "/notifications/%s/undo" % note, token, {})
+        self.assertEqual(undo(nid, viewer)[0], 403)
+        self.assertEqual(undo("999")[0], 404)
+        self.assertEqual(undo(message["id"])[0], 404)   # nothing to undo
+        status, answer = undo(stale)
+        self.assertEqual(status, 409)
+        self.assertIn("changed since", answer["error"])
+        status, answer = undo(nid)
+        item = next(n for n in answer["items"] if n["id"] == nid)
+        self.assertEqual((status, item["undone"], item["actions"]), (200, True, []))
+        gone = self.alert()
+        self.ask("POST", "/notifications/%s/dismiss" % gone, admin, {})
+        self.assertEqual(undo(gone)[0], 404)   # one this profile no longer sees
+
+    def test_read_dismiss_and_clear_are_the_profiles_own(self):
+        self.send({"text": "one"})
+        self.send({"text": "two"})
+        sam, keith = self.token(), self.token("Keith")
+        two, one = [n["id"] for n in self.notes(sam)["items"]]
+        self.assertEqual(self.ask("POST", "/notifications/read", sam, {"ids": [one]})[1]["unread"], 1)
+        answer = self.ask("POST", "/notifications/%s/dismiss" % two, sam, {})[1]
+        self.assertEqual([n["id"] for n in answer["items"]], [one])
+        self.assertEqual(self.ask("POST", "/notifications/999/dismiss", sam, {})[0], 404)
+        self.assertEqual(self.ask("POST", "/notifications/clear", sam, {}), (200, {"unread": 0, "items": []}))
+        self.assertEqual((self.notes(keith)["unread"], len(self.notes(keith)["items"])), (2, 2))
+        for body in ({}, {"ids": "x"}, {"ids": [1]}, []):
+            self.assertEqual(self.ask("POST", "/notifications/read", keith, body)[0], 400, body)
+        self.assertEqual(self.notes(keith)["unread"], 2)
+
+    def test_an_admin_deletes_a_message_for_everyone(self):
+        alert = self.alert()
+        message = self.send({"text": "hi"})[1]["items"][0]["id"]
+        self.assertEqual(self.request("DELETE", "/api/notifications/" + alert)[0], 404)
+        status, answer = self.request("DELETE", "/api/notifications/" + message)[:2]
+        self.assertEqual((status, [n["id"] for n in answer["items"]]), (200, [alert]))
+        self.assertEqual(self.notes(self.token())["items"], [])
+
+    def test_without_feed_health(self):
+        self.app.health = None
+        self.assertEqual(self.ask("GET", "/notifications")[0], 503)
+        self.assertEqual(self.send({"text": "hi"})[0], 503)
+
+
 class ChannelTests(ClientApiCase, PvrChannelsCase):
     """The read routes: app.pvr's answers as an app gets them. More of them: test_pvr_api."""
     def setUp(self):

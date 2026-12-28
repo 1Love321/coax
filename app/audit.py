@@ -1,7 +1,8 @@
 """The audit log: who signed in, who changed what and who started a Watch play, and from where.
 
 One JSON object per line in /data/audit.jsonl, rotated to audit.jsonl.1 past AUDIT_MAX (one old file kept). It
-never holds a request body, query string, cookie or header value. Not in backups.
+never holds a request body, query string, cookie or header value, but for the text of a message sent to everyone.
+Not in backups.
 """
 import datetime
 import json
