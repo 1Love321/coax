@@ -46,6 +46,10 @@ class RelayCase(ClientApiCase, PvrChannelsCase):
         super().setUp()
         self.fake = FakeProvider()
         self.addCleanup(self.fake.close)
+        # The probe of the source's playlist would leave the machine; WarpTests, whose source is fake, run it.
+        self.probe = mock.patch.object(drmrelay, "starts_early", return_value=False)
+        self.probe.start()
+        self.addCleanup(mock.patch.stopall)
         self.token = self.login(device_name="Den TV")[1]["token"]
         self.resolve(FAIRPLAY)
         self.add_fc_channel_ref()
@@ -554,13 +558,18 @@ seg7.m4s
 """
 
 
+START = b"#EXT-X-START:TIME-OFFSET=2.036,PRECISE=YES"
+
+
 class WarpTests(RelayCase):
     """The WARP entry of a FairPlay channel: the encrypted stream read through the WARP endpoint."""
     PROXIES = {"http": "socks5h://coax-warp:1080", "https": "socks5h://coax-warp:1080"}
 
     def setUp(self):
         super().setUp()
+        self.probe.stop()
         self.warp(True)
+        self.cookie = True
         self.sent, self.asked, self.source = [], [], {CDN: MASTER, "https://8.8.8.8/hi.m3u8?q=1": VARIANT, "https://8.8.8.8/init.mp4": b"INIT",
                                        "https://8.8.8.8/seg7.m4s": b"ENCRYPTED"}
         real = net.send
@@ -574,7 +583,7 @@ class WarpTests(RelayCase):
             if isinstance(body, str):
                 answer.is_redirect, answer.headers = True, {"Location": body}
             answer.status_code = 403 if body is None else 200
-            answer.cookies = {"hdnts": "abc"} if url == CDN else {}
+            answer.cookies = {"hdnts": "abc"} if url == CDN and self.cookie else {}
             self.sent.append(dict(kw["cookies"]))
             answer.raw.read1.side_effect = [body, b""]
             return answer
@@ -728,6 +737,41 @@ class WarpTests(RelayCase):
         self.assertEqual([p for _, p in self.asked], [self.PROXIES] * 4)
         self.assertEqual(self.sent, [{}] + [{"hdnts": "abc"}] * 3)   # Fubo's CDN refuses the rest without it
         self.assertEqual([p["system"] for p in self.app.drm.plays()], ["fairplay"])
+
+    def test_a_source_with_a_cookie_is_left_alone(self):
+        self.source["https://8.8.8.8/hi.m3u8?q=1"] = VARIANT.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
+        self.assertEqual(self.drm("/3/fairplay/manifest")[2], CDN)
+
+    def test_no_playlist_through_warp_says_where_to_start(self):
+        self.source["https://8.8.8.8/hi.m3u8?q=1"] = VARIANT.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
+        variant = self.get(self.get(self.open())[1].decode().splitlines()[4])[1]
+        self.assertNotIn(b"EXT-X-START", variant)
+
+    def test_a_stream_that_starts_in_the_past_has_its_playlists_from_coax(self):
+        self.cookie = False
+        self.source["https://8.8.8.8/hi.m3u8?q=1"] = VARIANT.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
+        status, _, location = self.drm("/3/fairplay/manifest")
+        self.assertEqual(status, 302)
+        self.assertIn("/client/v1/drm/3/fairplay/live/", location)
+        del self.asked[:]
+        master = self.get(location)[1].decode().splitlines()
+        variant = self.get(urljoin(location, master[4]))[1].decode()
+        self.assertNotIn("EXT-X-START", variant)
+        self.assertIn('MAP:URI="https://8.8.8.8/init.mp4"', variant)   # the video stays between player and source
+        self.assertEqual(variant.splitlines()[-1], "https://8.8.8.8/seg7.m4s")
+        self.assertEqual([p for _, p in self.asked], [None, None])   # not through WARP
+        self.assertEqual(self.get(location.replace(".m3u8", ".ts"))[0], 404)
+
+    def test_any_other_stream_is_left_at_the_source(self):
+        self.cookie = False
+        early = VARIANT.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
+        for why, variant in (("live", VARIANT), ("over", early + b"\n#EXT-X-ENDLIST"), ("refused", None),
+                             ("from the end", early.replace(b"OFFSET=2", b"OFFSET=-12"))):
+            self.source["https://8.8.8.8/hi.m3u8?q=1"] = variant
+            self.assertEqual(self.drm("/3/fairplay/manifest")[2], CDN, why)
+        self.source["https://8.8.8.8/hi.m3u8?q=1"] = early
+        self.source[CDN] = MASTER.replace(b"#EXTM3U", b'#EXTM3U\n#EXT-X-DEFINE:NAME="a",VALUE="b"')
+        self.assertEqual(self.drm("/3/fairplay/manifest")[2], CDN, "variables in the master")
 
     def test_playlists_are_compressed_for_a_player_that_takes_it(self):
         def ask(address, accept):

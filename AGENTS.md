@@ -1222,6 +1222,11 @@ Stream ids, URLs and credentials never reach the browser.
   (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Its playlists
   are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Keys (`skd://`), certificate
   and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`). HLS only: no DASH.
+- A live stream whose playlist says to start in the past (`EXT-X-START` with a positive offset; Sling's RedZone and NFL
+  Network, 40 to 55 minutes back, Dec 27, 2026) is not redirected to: AVPlayer obeys and the viewer is not live. The
+  direct manifest is then coax's `/fairplay/live/<name>` (`drmrelay.starts_early`): playlists only, read the provider's
+  usual way, without the tag (the WARP ones lose it too), segments named at the source. A master `EXT-X-START` does not
+  override the media playlist's in AVPlayer (tried on a Mac). A source that sets a cookie on the probe stays redirected.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one (with `as=json` the address in a 200). A DASH manifest FastChannels serves itself (NBC, CNN, HLN) is

@@ -849,17 +849,21 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "424": {$ref: "#/components/responses/DrmStep"}
-  /client/v1/drm/{uid}/fairplay/warp/{name}:
+  /client/v1/drm/{uid}/fairplay/{way}/{name}:
     get:
-      summary: A playlist, segment or init file of that stream.
-      description: Only ever reached from the redirect of `warp/manifest`; `t=` stands for the device's token.
+      summary: A playlist, segment or init file of the channel's FairPlay stream, from coax.
+      description: >-
+        Only ever reached from a redirect; `t=` stands for the device's token. `warp` (from `warp/manifest`): all of
+        it is read through WARP. `live` (from `fairplay/manifest`, when the source's playlist says to start in the
+        past): playlists only, without that tag, their segments at the source.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
+        - {name: way, in: path, required: true, schema: {type: string, enum: [warp, live]}}
         - {name: name, in: path, required: true, schema: {type: string}}
         - {name: t, in: query, required: false, schema: {type: string}}
       responses:
         "200":
-          description: The file. Every web address in a playlist is coax's.
+          description: The file. Under `warp` every web address in a playlist is coax's, under `live` only the playlists'.
           content:
             application/octet-stream: {schema: {type: string, format: binary}}
         "206": {description: The part a `Range` asked for.}
