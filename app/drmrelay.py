@@ -11,6 +11,7 @@ With a WARP endpoint a FairPlay channel has a second entry (/fairplay/warp/): th
 segments read by coax through the WARP endpoint, for a source that refuses the place the player is in.
 """
 import base64
+import logging
 import re
 import threading
 import time
@@ -21,6 +22,8 @@ import requests
 
 from app import pvr, renditions
 from app.guide import output
+
+log = logging.getLogger("coax.server")
 
 DEADLINE = 20
 PROBE_DEADLINE = 3   # for each playlist read before a play starts: an app gives up on a start after 30 s
@@ -204,10 +207,17 @@ def starts_early(provider, url):
         version = next((after for tag, after in zip(lines, lines[1:]) if tag.startswith("#EXT-X-STREAM-INF:")), None)
         if version:
             text += "\n" + read(urljoin(at, version))[0]   # either can carry the tag, or what coax cannot pass on
-    except (renditions.RenditionError, ValueError):
+    except (renditions.RenditionError, ValueError) as exc:
+        log.info("could not see where a FairPlay stream starts, so it is played at the source: %s",
+                 exc if isinstance(exc, renditions.RenditionError) else "a broken address")
         return False
-    return not jar and "#EXT-X-DEFINE" not in text and "#EXT-X-ENDLIST" not in text \
-        and re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text) is not None
+    if "#EXT-X-ENDLIST" in text or not re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text):
+        return False
+    if jar or "#EXT-X-DEFINE" in text:
+        log.info("a FairPlay stream that starts in the past is played at the source: it needs %s",
+                 "its own cookie" if jar else "playlist variables")
+        return False
+    return True
 
 
 def warp_playlist(text, url, name, limit=None):

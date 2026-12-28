@@ -768,6 +768,22 @@ class WarpTests(RelayCase):
         with mock.patch.object(self.app, "limit_of", return_value=(720, 0)):
             self.assertEqual(self.get(self.drm("/3/fairplay/manifest")[2])[0], 200)
 
+    def test_it_needs_no_warp_and_takes_a_start_named_only_in_the_master(self):
+        self.cookie = False
+        self.warp(False)
+        self.source[CDN] = MASTER.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
+        location = self.drm("/3/fairplay/manifest")[2]
+        self.assertIn("/fairplay/live/", location)
+        self.assertNotIn(b"EXT-X-START", self.get(location)[1])
+
+    def test_a_version_with_variables_is_left_to_the_source(self):
+        self.cookie = False
+        self.source["https://8.8.8.8/hi.m3u8?q=1"] = VARIANT.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
+        location = self.drm("/3/fairplay/manifest")[2]
+        variant = urljoin(location, self.get(location)[1].decode().splitlines()[4])
+        self.source["https://8.8.8.8/hi.m3u8?q=1"] = VARIANT.replace(b"#EXTM3U", b'#EXTM3U\n#EXT-X-DEFINE:NAME="a",VALUE="b"')
+        self.assertEqual(self.get(variant)[0], 302)
+
     def test_any_other_stream_is_left_at_the_source(self):
         self.cookie = False
         early = VARIANT.replace(b"#EXTM3U", b"#EXTM3U\n" + START)

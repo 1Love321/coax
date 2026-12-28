@@ -766,7 +766,8 @@ paths:
         The three DRM addresses come ready made in a channel's `streams`. Ask for the manifest first: a play stays with the
         source its manifest came from, also for its certificate and keys, and gets a 404 when that one is gone. The video goes from the source to the player.
         A DASH manifest the source's server makes itself is passed on by coax: `Location` is then coax's own
-        `manifest.mpd`, with a `t=` for a signed-in device.
+        `manifest.mpd`, with a `t=` for a signed-in device. A FairPlay stream that says to start in the past is
+        answered with coax's own `fairplay/live/` playlist, so it plays from live.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
         - {$ref: "#/components/parameters/System"}
@@ -787,7 +788,7 @@ paths:
                 properties:
                   location: {type: string}
         "302":
-          description: Go to `Location`, an address on the public internet or coax's own `manifest.mpd`. Do not send it the device's token.
+          description: Go to `Location`, an address on the public internet or coax's own `manifest.mpd` or `fairplay/live/` playlist. Do not send it the device's token.
           headers:
             Location: {schema: {type: string}}
         "400": {$ref: "#/components/responses/Error"}

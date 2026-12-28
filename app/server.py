@@ -3056,6 +3056,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             code, body, at, part = renditions.read(provider, url, origin[1], renditions.MAX_PLAYLIST if is_list
                                                    else renditions.MAX_SEGMENT, asked, proxies, self.app.drm.cookies(origin))
+            if is_list and live and b"#EXT-X-DEFINE" in body:   # one only the first version was looked at for
+                return self._send_bytes(302, b"", "text/plain", {"Location": at, "Cache-Control": "no-store"})
             if is_list:
                 query = "?t=" + self.media_token if self.media_token else ""
                 # live: a redirect to the source held a player to nothing either, and an app keeps its own limit
