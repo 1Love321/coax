@@ -2827,7 +2827,12 @@ class Handler(BaseHTTPRequestHandler):
         what, ended = str(what), report["state"] == "ended"
         target = (report["kind"], what)
         if report["kind"] == "recording":
-            name = (self._any_recording(what).get("channel") or {}).get("name") or ""   # every user plays them
+            try:
+                name = (self._any_recording(what).get("channel") or {}).get("name") or ""   # every user plays them
+            except ApiError:
+                if not ended:
+                    raise
+                name = ""   # deleted or out of reach while it played: its play still ends
         else:
             if not re.fullmatch("[0-9]{1,10}", what):
                 raise bad_request("id must be the channel's uid")
