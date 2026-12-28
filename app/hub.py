@@ -1629,14 +1629,17 @@ class Hub:
     def make_room(self, provider, stream_id, name, but=None):
         """Close what nobody watches any more on this stream's full source, else one browser watch, as a tune does.
         Whether there may be room now."""
-        owner, pids = object(), {provider.get("id")}
-        self._sweep_hls_idle(self.HLS_LEFT, on_full=[(provider, {"stream_id": stream_id})])
-        with self._lock:
-            if not self._source_full_locked(provider, {"stream_id": stream_id}, but):
-                return True
-        stopped = self._evict_watch(pids, name, owner, lines=self._usable_lines([(provider, stream_id)], but))
-        self._done_evicting(pids, owner)
-        return stopped
+        owner, pids, ref = object(), {provider.get("id")}, {"stream_id": stream_id}
+        self._sweep_hls_idle(self.HLS_LEFT, on_full=[(provider, ref)])
+        try:
+            for evict in (self._end_left, self._evict_watch):
+                with self._lock:
+                    if not self._source_full_locked(provider, ref, but):
+                        return True
+                stopped = evict(pids, name, owner, lines=self._usable_lines([(provider, stream_id)], but))
+            return stopped
+        finally:
+            self._done_evicting(pids, owner)
 
     def _on_source_locked(self, provider, name, but=None):
         from app.providers import fcsources
