@@ -206,6 +206,19 @@ class EmailCodeTest(unittest.TestCase):
         self.assertFalse(self.inv.check_email_code("a", first, now=1003))
         self.assertTrue(self.inv.check_email_code("a", second, now=1003))
 
+    def test_a_failed_resend_keeps_the_code_already_mailed(self):
+        first = self.inv.email_code("a", now=1000, send=lambda code: None)
+
+        def down(code):
+            raise OSError("no mail")
+        with self.assertRaises(OSError):
+            self.inv.email_code("a", now=1001, send=down)
+        self.assertTrue(self.inv.check_email_code("a", first, now=1003))
+        with self.assertRaises(OSError):   # and before any code went, nothing passes
+            self.inv.email_code("b", now=1000, send=down)
+        self.assertFalse(self.inv.check_email_code("b", "", now=1000))
+        self.assertEqual(len(self.inv.codes["a"]["sent"]), 2)   # the failed send counts toward the hour
+
     def test_five_wrong_tries_end_it(self):
         code = self.inv.email_code("a", now=1000)
         for _ in range(5):

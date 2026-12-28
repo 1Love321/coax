@@ -2361,10 +2361,10 @@ class Handler(BaseHTTPRequestHandler):
         block = dict(self.app.store.get()["mail"])
         if not mail.ready(block):
             raise bad_request("Email is not working on this server. Ask the person who invited you.")
-        code = self._users_call(self.app.invites.email_code, row["id"])
+        send = lambda code: mail.send(block, row["email"], "Your coax code",
+                                      "Your code to accept the coax invite is %s. It works for 10 minutes." % code)
         try:
-            mail.send(block, row["email"], "Your coax code",
-                      "Your code to accept the coax invite is %s. It works for 10 minutes." % code)
+            self._users_call(self.app.invites.email_code, row["id"], None, send)
         except mail.MailError as exc:
             log.warning("invite code mail: %s", exc)
             raise bad_request(str(exc))

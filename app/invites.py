@@ -33,16 +33,23 @@ class Invites:
         self.codes = {}   # invite id -> the mailed code; only in memory
         self.codes_lock = threading.Lock()   # its own: check_email_code runs inside take(), which holds lock
 
-    def email_code(self, invite_id, now=None):
-        """A new six-digit code, replacing the last. It counts toward the hour whether or not the mail goes."""
+    def email_code(self, invite_id, now=None, send=None):
+        """A new six-digit code, replacing the last once send(code) has mailed it: a send that fails leaves the code
+        the person already has. It counts toward the hour whether or not the mail goes."""
         now = time.time() if now is None else now
         with self.codes_lock:
-            held = self.codes.get(invite_id)
-            sent = [t for t in (held["sent"] if held else []) if now - t < 3600]
+            held = self.codes.get(invite_id) or {"code": "", "until": 0, "wrong": 0}
+            sent = [t for t in held.get("sent", ()) if now - t < 3600]
             if len(sent) >= CODE_SENDS:
                 raise ValueError("Too many codes were sent. Try again in an hour.")
-            code = "%06d" % secrets.randbelow(10 ** 6)
-            self.codes[invite_id] = {"code": code, "until": now + CODE_SECONDS, "wrong": 0, "sent": sent + [now]}
+            self.codes[invite_id] = dict(held, sent=sent + [now])
+        code = "%06d" % secrets.randbelow(10 ** 6)
+        if send:
+            send(code)   # no lock held while mail goes
+        with self.codes_lock:
+            held = self.codes.get(invite_id)
+            if held:   # an invite dropped meanwhile gets no code
+                held.update(code=code, until=now + CODE_SECONDS, wrong=0)
         return code
 
     def check_email_code(self, invite_id, code, now=None):
