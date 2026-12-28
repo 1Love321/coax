@@ -392,6 +392,15 @@ def main(argv=None):
         log.exception("Cloudflare Tunnel failed to start")
         app.tunnel = None
 
+    try:   # the same app over TLS for the home network, while Settings > Access has a secure address
+        app.home_https = importlib.import_module("app.homehttps").HomeHTTPS(
+            store, lambda context: servermod.make_server(app, "", servermod.HTTPS_PORT, tls=context), servermod.HTTPS_PORT)
+        store.listeners.append(app.home_https.on_config)
+        app.home_https.start()
+    except Exception:  # noqa: BLE001 - the plain port works without it
+        log.exception("the secure address at home failed to start")
+        app.home_https = None
+
     stopping = threading.Event()
 
     def stop(signum, _frame):
@@ -414,6 +423,8 @@ def main(argv=None):
         app.recorders.close()
         if app.tunnel is not None:
             app.tunnel.stop()
+        if app.home_https is not None:
+            app.home_https.stop()
         if app.fcsync is not None:
             app.fcsync.stop(timeout=30)   # bounded join: a mid-pass thread still finishes its save
         if app.guide is not None:

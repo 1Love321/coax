@@ -1,0 +1,226 @@
+"""https at home (Settings > Access > Secure address at home): a second name on the user's own Cloudflare domain that
+points at coax's LAN address, a Let's Encrypt certificate for it, and coax's TLS port that serves the same app.
+
+One thread does it all: the DNS record, the certificate, the port, and all of it again in good time. What fails is
+tried again later, and a certificate that still counts stays in use meanwhile. The running port takes a new
+certificate for the connections that come after it, so a renewal cuts no stream."""
+import ipaddress
+import json
+import logging
+import os
+import socket
+import ssl
+import threading
+import time
+import urllib.parse
+
+from cryptography import x509
+
+from app import acme, cloudflare
+from app import config as configmod
+
+log = logging.getLogger("coax.homehttps")
+
+CHECK = 12 * 3600          # between looks at the DNS record and the certificate's age
+RETRY_FIRST, RETRY_MAX = 3600, 12 * 3600   # Let's Encrypt allows five failed checks of a name an hour
+RENEW_AT = 2 / 3           # of its life, as Let's Encrypt asks: 90 days now, 64 from February 2027, 45 from 2028
+PRIVATE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")]
+
+
+class Problem(Exception):
+    pass
+
+
+def lan_address(base_url):
+    """The IPv4 address the name has to point at, from the Base URL: inside a container coax cannot see it by itself."""
+    host = urllib.parse.urlsplit(base_url or "").hostname
+    if not host:
+        raise Problem("Set the Base URL under General first: it says at which address your network reaches coax")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            address = ipaddress.ip_address(socket.gethostbyname(host))
+        except (OSError, ValueError):
+            raise Problem("coax cannot find the address of %s. Put coax's IP address in the Base URL under General, like "
+                          "http://192.168.1.50:7780" % host) from None
+    if address.version != 4 or not any(address in net for net in PRIVATE):
+        raise Problem("The Base URL under General leads to %s, which is not an IPv4 address on a home network" % address)
+    return str(address)
+
+
+def certificate_times(path, hostname):
+    """(valid from, until) of the saved certificate, as time stamps, or None when there is none for hostname."""
+    try:
+        with open(path, "rb") as handle:
+            cert = x509.load_pem_x509_certificate(handle.read())
+        names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)
+    except (OSError, ValueError, x509.ExtensionNotFound):
+        return None
+    if hostname not in names:
+        return None
+    return cert.not_valid_before_utc.timestamp(), cert.not_valid_after_utc.timestamp()
+
+
+def _wanted(cfg):
+    cfg = cfg or {}
+    return ((cfg.get("home_https") or {}).get("hostname"), (cfg.get("tunnel") or {}).get("api_token"),
+            (cfg.get("server") or {}).get("base_url"))
+
+
+class HomeHTTPS:
+    def __init__(self, store, make_server, port, directory=acme.DIRECTORY, verify=True):
+        """make_server(context) binds the TLS port."""
+        self.store, self.make_server, self.port = store, make_server, port
+        self.directory, self.verify = directory, verify
+        self.dir = os.path.join(store.data_dir, "https")
+        self._server = self._context = self._thread = None
+        self._wake, self._stop, self._again = threading.Event(), threading.Event(), threading.Event()
+        self._status = {"error": "", "address": "", "until": 0}
+
+    # -- control
+    def start(self):
+        self._thread = threading.Thread(target=self._run, daemon=True, name="home-https")
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(5)
+        self._close()
+
+    def on_config(self, old_cfg, new_cfg):
+        if _wanted(old_cfg) != _wanted(new_cfg):
+            self.again()
+
+    def again(self):
+        """Look at everything now, whatever the retry time."""
+        self._again.set()   # the thread clears the retry time itself: a try that runs now may be about to write one
+        self._wake.set()
+
+    def status(self):
+        conf = self.store.get()["home_https"]
+        host, error = conf["hostname"], self._status["error"]
+        state = ("stopping" if conf["record_id"] and not error else "off") if not host else "on" if self._server else "error" if error else "starting"
+        return dict(self._status, state=state, url="https://%s:%d" % (host, self.port) if host else "")
+
+    # -- the thread
+    def _run(self):
+        while not self._stop.is_set():
+            self._wake.clear()
+            if self._again.is_set():
+                self._again.clear()
+                self._save_retry(0, 0)
+                self._status["error"] = ""
+            wait = CHECK
+            try:
+                self._serve_saved()       # first, and whatever the retry time: a restart needs nobody else
+                failures, at = self._retry()
+                wait = at - time.time()
+                if wait <= 0:
+                    self._pass()
+                    self._save_retry(0, 0)
+                    self._status["error"] = ""
+                    wait = CHECK
+            except Exception as exc:  # noqa: BLE001 - the thread outlives whatever goes wrong
+                expected = isinstance(exc, (Problem, acme.AcmeError, cloudflare.CloudflareError))
+                self._status["error"] = str(exc) if expected else "Something went wrong (%s, see Logs)" % type(exc).__name__
+                log.warning("home https: %s", exc, exc_info=not expected)
+                failures = self._retry()[0]
+                wait = min(RETRY_FIRST * 2 ** failures, RETRY_MAX)
+                self._save_retry(failures + 1, time.time() + wait, self._status["error"])
+            self._wake.wait(max(1, min(wait, CHECK)))
+
+    def _pass(self):
+        cfg = self.store.get()
+        conf, token = cfg["home_https"], cfg["tunnel"].get("api_token")
+        host = conf["hostname"]
+        if conf["record_id"] and conf["record_name"] != host:   # switched off, or another name
+            if not token:
+                raise Problem("The DNS record %s is still there: coax has no Cloudflare API token to remove it" % conf["record_name"])
+            cloudflare.forget_home(token, conf)
+            self._save_record({"zone_id": "", "record_id": "", "record_address": ""}, "")
+            conf = self.store.get()["home_https"]
+        if not host:
+            return
+        if not token:
+            raise Problem("coax has no Cloudflare API token any more: add it under Tunnel")
+        address = lan_address(cfg["server"].get("base_url"))
+        record = cloudflare.point_home(token, host, address, conf)
+        self._status["address"] = address
+        if any(record[k] != conf[k] for k in record) or conf["record_name"] != host:
+            self._save_record(record, host)
+        times = certificate_times(self._file(host), host)
+        if not times or time.time() >= times[0] + (times[1] - times[0]) * RENEW_AT:
+            chain, key = acme.Client(self._account(), self.directory, self.verify).certificate(
+                host, lambda name, value: cloudflare.txt_record(token, record["zone_id"], name, value))
+            configmod.atomic_write(self._file(host), chain + b"\n" + key)   # one file, so the two always belong together
+            log.info("home https: new certificate for %s", host)
+            self._serve_saved()
+
+    def _save_record(self, record, name):
+        def mutate(cfg):
+            cfg["home_https"].update(record, record_name=name)
+        self.store.update(mutate)
+
+    # -- files
+    def _file(self, host):
+        return os.path.join(self.dir, host + ".pem")
+
+    def _account(self):
+        path = os.path.join(self.dir, "account.pem")
+        try:
+            with open(path, "rb") as handle:
+                return handle.read()
+        except FileNotFoundError:
+            key = acme.new_key()
+            configmod.atomic_write(path, key)
+            return key
+
+    def _retry(self):
+        """(failures in a row, time of the next try): kept over restarts, so those never add up to a ban."""
+        try:
+            with open(os.path.join(self.dir, "retry.json"), encoding="utf-8") as handle:
+                saved = json.load(handle)
+            failures, at = int(saved["failures"]), float(saved["at"])
+            if at > time.time():
+                self._status["error"] = str(saved.get("error") or "")
+            return failures, min(at, time.time() + RETRY_MAX)   # a clock that was wrong
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0, 0
+
+    def _save_retry(self, failures, at, error=""):
+        path = os.path.join(self.dir, "retry.json")
+        if failures:
+            configmod.atomic_write(path, json.dumps({"failures": failures, "at": at, "error": error}).encode())
+        elif os.path.exists(path):
+            os.remove(path)
+
+    # -- the port
+    def _serve_saved(self):
+        """Serve with the saved certificate, or not at all."""
+        host = self.store.get()["home_https"]["hostname"]
+        times = certificate_times(self._file(host), host) if host else None
+        self._status["until"] = int(times[1]) if times else 0
+        if not times or times[1] <= time.time():
+            return self._close()
+        if self._server is None:
+            context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            context.load_cert_chain(self._file(host))
+            try:
+                self._server = self.make_server(context)
+            except OSError as exc:
+                raise Problem("coax cannot open port %d (%s)" % (self.port, exc.strerror or exc)) from None
+            self._context = context
+            threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True,
+                             name="https-port").start()
+            log.info("home https: listening on port %d", self.port)
+        else:
+            self._context.load_cert_chain(self._file(host))   # for new connections; the open ones go on
+
+    def _close(self):
+        server, self._server = self._server, None
+        if server is not None:
+            server.shutdown()        # takes no new ones; streams that play go on
+            server.server_close()

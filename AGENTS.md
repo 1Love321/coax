@@ -1194,6 +1194,33 @@ Stream ids, URLs and credentials never reach the browser.
   `ConfigStore.replace` (restore) keeps the stored `tunnel`.
   `POST /api/tunnel/test` (the mask means the saved token) and `POST /api/tunnel/connect` (saves mode account).
 
+## https at home (app/homehttps.py, app/acme.py, server.HTTPS_PORT)
+
+- A third listener on the same `App`: `HTTPS_PORT` 7782 over TLS, there only while a certificate counts. It is
+  `make_server(..., tls=context)` with `tunnel=False`, so `Handler._identify` judges a request as on 7780, never as on 7781.
+  `server.port` may not be 7782. The port is fixed and published as it is (as 65001): coax puts it in the addresses it
+  hands out and cannot see a remapped one.
+- The handshake runs in the connection's own thread with a timeout, so a slow client blocks nobody. `TLSConnection` turns
+  TLS's end-of-connection errors into `BrokenPipeError`, which every stream path already handles, and answers
+  `closed_by_peer` for `_client_gone` (TLS has no `MSG_PEEK`). The session cookie gets `Secure` there.
+- `_xc_base` on that port is `https://<name>:<port asked>`, else 7782: a page at https may not load `http`. The name comes
+  from the config, never from the Host header. The Base URL is not touched.
+- `HomeHTTPS` (`app.home_https`, a config listener) is one thread: serve the saved certificate, then DNS record,
+  certificate, port, every 12 h. Renewal at two thirds of the certificate's own life (`load_cert_chain` on the live context:
+  new connections only, streams go on). A failure waits 1 h doubling to 12 h, kept in `retry.json` over restarts, because Let's
+  Encrypt limits failed checks; a config change or `PUT /api/home-https` tries at once.
+- Config key `home_https`: `hostname` ("" is off) and the record coax made (`zone_id`, `record_id`, `record_name`,
+  `record_address`). It uses `tunnel.api_token`, whatever the tunnel's mode. `PUT /api/config` drops it and a restore keeps the
+  stored one. Files in `/data/https` (0600, in no backup): `account.pem`, `<name>.pem` (chain and key in one, so they always
+  match), `retry.json`. They stay when it is switched off, so on and off again asks for no new certificate.
+- The address is the Base URL's host, resolved, and must be private IPv4 (`lan_address`): a container cannot see the LAN address.
+- `cloudflare.point_home` and `forget_home` change or delete a record only when its id is the saved one and its content is what
+  coax last wrote. Any other A, AAAA or CNAME there is an error; one that is already right is used, never owned.
+  `txt_record` adds its own TXT and deletes it by id.
+- `app/acme.py` is ACME (RFC 8555) for one name by dns-01, ES256, on `requests` and `cryptography`. `DIRECTORY` is Let's
+  Encrypt's production server; use its staging server or [Pebble](https://github.com/letsencrypt/pebble) for tests.
+  `tests/test_home_https.py` has a small fake one.
+
 ## Client API (/client/v1: app/clientapi.py, app/drmrelay.py, auth.Devices, auth.Links)
 
 - `docs/client-api/openapi.yaml` is the contract and `tests/fixtures/clientapi` its recorded answers: change both with a

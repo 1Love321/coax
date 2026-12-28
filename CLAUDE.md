@@ -800,6 +800,15 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - at home with sign-in off, a browser that lost its session cannot get back to the welcome page: the sign-in page
     sends it on to the web UI;
   - a mail password shorter than 6 characters is not redacted from the log, as with provider logins.
+- https at home (`app/homehttps.py`, `app/acme.py`), Dec 28: run offline: the suite, and the whole service against Pebble
+  (Let's Encrypt's own test server) with a made-up Cloudflare. Not run:
+  - Let's Encrypt itself (staging or production) or the real Cloudflare API;
+  - in a container, behind Gluetun, or on the production server;
+  - a renewal of a certificate that really aged, or a router with DNS rebind protection.
+  Known limits:
+  - IPv4 only, and the address follows the Base URL: a wrong one there points the name at the wrong place;
+  - `http` logos do not show on an https page;
+  - switched off while Cloudflare cannot be reached, the record stays until a later try.
 - Antenna routing, signal and game order (Dec 26, 2026). Run on production Dec 27, one channel, from the server
   itself: 50 s through Channels DVR from coax's own playlist with a coax restart partway, no gap; and through coax,
   MPEG-2 to 1080p60 H.264, 42 s on the CPU (about three cores) with no gap, and 32 s on VAAPI (the log showed no

@@ -4,10 +4,14 @@ Connect creates or reuses a tunnel named coax-<hostname with dots as dashes>, po
 port, and adds a proxied CNAME to <tunnel id>.cfargotunnel.com when the token may edit DNS. A record already there
 that points elsewhere is never changed. Permissions: Account > Cloudflare Tunnel > Edit and Zone > DNS > Edit.
 """
+import contextlib
 import json
+import logging
 import urllib.error
 import urllib.parse
 import urllib.request
+
+log = logging.getLogger("coax.cloudflare")
 
 API = "https://api.cloudflare.com/client/v4"
 TIMEOUT = 15
@@ -173,3 +177,63 @@ def connect(token, hostname, saved):
                     "Add it in Cloudflare: CNAME %s to %s, proxied." % (_why(answer), hostname, target(tid)))
     return dict(out, dns="created", dns_record_id=(answer.get("result") or {}).get("id", ""),
                 message="Tunnel set up. DNS record added.")
+
+
+# -- https at home (app/homehttps.py): the name that points at coax's address on the LAN
+
+def _edit(token, method, path, body=None, what=""):
+    status, answer = _call(token, method, path, body)
+    if status >= 400 or not answer.get("success", False):
+        hint = ". The API token needs Zone > DNS > Edit for this domain" if status in (401, 403) else ""
+        raise CloudflareError("%s: Cloudflare said %s (%s)%s" % (what, _why(answer), status, hint))
+    return answer.get("result") or {}
+
+
+def point_home(token, hostname, address, saved):
+    """Make hostname an A record of address, not proxied, so the video never leaves the LAN. saved: {"zone_id",
+    "record_id", "record_address"} of the record coax made before. Returns the same for now; without an id, the record
+    is somebody else's and already right. A record coax did not make, or that was changed by hand, is never changed."""
+    zid = _zone(token, hostname)["id"]
+    path = "/zones/%s/dns_records" % zid
+    found = [r for r in _ok(token, "GET", path, what="Reading the DNS records", name=hostname) or []
+             if r.get("type") in ("A", "AAAA", "CNAME")]
+    body = {"type": "A", "name": hostname, "content": address, "proxied": False}
+    mine = [r for r in found if saved.get("record_id") and r.get("id") == saved["record_id"]
+            and r.get("content") in (address, saved.get("record_address")) and not r.get("proxied")]
+    other = [r for r in found if r not in mine and not (r.get("type") == "A" and r.get("content") == address and not r.get("proxied"))]
+    if other:
+        raise CloudflareError("%s already has a %s record (%s). coax never changes a record it did not make: delete it in "
+                              "Cloudflare or pick another name" % (hostname, other[0].get("type"), other[0].get("content")))
+    if mine and mine[0]["content"] != address:
+        _edit(token, "PATCH", "%s/%s" % (path, mine[0]["id"]), {"content": address}, "Changing the DNS record")
+    if mine or found:
+        return {"zone_id": zid, "record_id": mine[0]["id"] if mine else "", "record_address": address if mine else ""}
+    return {"zone_id": zid, "record_id": _edit(token, "POST", path, body, "Adding the DNS record")["id"], "record_address": address}
+
+
+def forget_home(token, saved):
+    """Delete the A record coax made, unless it is gone or was changed by hand."""
+    path = "/zones/%s/dns_records/%s" % (saved["zone_id"], saved["record_id"])
+    status, answer = _call(token, "GET", path)
+    if status == 404:
+        return
+    if status >= 400:
+        raise CloudflareError("Reading the DNS record: Cloudflare said %s (%s)" % (_why(answer), status))
+    record = answer.get("result") or {}
+    if record.get("type") == "A" and record.get("content") == saved["record_address"]:
+        _edit(token, "DELETE", path, what="Removing the DNS record")
+
+
+@contextlib.contextmanager
+def txt_record(token, zone_id, name, value):
+    """A TXT record of its own for as long as the block runs. Others of that name stay."""
+    path = "/zones/%s/dns_records" % zone_id
+    rid = _edit(token, "POST", path, {"type": "TXT", "name": name, "content": '"%s"' % value, "ttl": 60},
+                "Adding the DNS record for the certificate")["id"]
+    try:
+        yield
+    finally:
+        try:
+            _edit(token, "DELETE", "%s/%s" % (path, rid), what="Removing the certificate's DNS record")
+        except CloudflareError as exc:   # it proves nothing any more, and must not hide what happened in the block
+            log.warning("home https: %s", exc)

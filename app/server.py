@@ -19,6 +19,7 @@ import ipaddress
 import json
 import select
 import socket
+import ssl
 import sys
 import logging
 import os
@@ -73,6 +74,7 @@ LIVE_LABELS = {"jellyfin": "Jellyfin", "emby": "Emby"}
 BYTE_RANGE = re.compile(r"^bytes=(\d{0,19})-(\d{0,19})$")   # int() raises on thousands of digits
 DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+HTTPS_PORT = 7782    # the same app over TLS for the home network, while Settings > Access has a secure address
 TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in, but for OPEN_PATHS and OPEN_PREFIXES
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
 # static files the owner put into the data folder's tv folder (_serve_page).
@@ -325,6 +327,7 @@ class App:
         self.renditions = renditions.Names(self.identity["key"])
         self.link_starts = authmod.FailLimit()   # every link a TV starts counts, by address
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
+        self.home_https = None      # app.homehttps.HomeHTTPS, set by main (the TLS port and its certificate)
         self.refresh_lock = threading.Lock()
         self.refresh_results = {}   # provider id -> last result dict
         self.refreshing = set()
@@ -1506,6 +1509,8 @@ class Handler(BaseHTTPRequestHandler):
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
         ("POST", r"/api/tunnel/test", "h_tunnel_test", "admin"),
         ("POST", r"/api/tunnel/connect", "h_tunnel_connect", "admin"),
+        ("GET", r"/api/home-https", "h_home_https_get", "admin"),
+        ("PUT", r"/api/home-https", "h_home_https_put", "admin"),
         ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u", "machine"),
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv", "machine"),
         ("GET", r"/livetv/([A-Za-z0-9_-]+)\.xml", "h_livetv_xmltv", "machine"),
@@ -1990,7 +1995,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _session_cookie(self, token):
         return "%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s" % (
-            authmod.COOKIE, token, authmod.SESSION_DAYS * 86400, "; Secure" if self.server.tunnel else "")
+            authmod.COOKIE, token, authmod.SESSION_DAYS * 86400, "; Secure" if self.server.tunnel or self.server.tls else "")
 
     def _audit(self, event, **fields):
         audit.record(self.app.store.data_dir, event, self.user or "-", self.client_address[0], self.via, **fields)
@@ -3768,6 +3773,32 @@ class Handler(BaseHTTPRequestHandler):
         self.app.store.update(mutate)
         return dict(self.h_tunnel_get(), dns=result["dns"], record=result["record"], message=result["message"])
 
+    def h_home_https_get(self):
+        cfg = self.app.store.get()
+        outside, home = cfg["tunnel"]["hostname"], cfg["home_https"]["hostname"]
+        first, _, rest = outside.partition(".")
+        state = self.app.home_https.status() if self.app.home_https is not None else {
+            "state": "error" if home else "off", "url": "", "address": "", "until": 0,
+            "error": "The secure address is not running (see Logs)" if home else ""}
+        return dict(state, hostname=home, suggested="%s-home.%s" % (first, rest) if "." in rest else "",
+                    port=HTTPS_PORT, token=bool(cfg["tunnel"]["api_token"]))
+
+    def h_home_https_put(self):
+        """Switch the secure address on with a name, off with an empty one. The work goes on in app.homehttps."""
+        hostname = self._tunnel_host(self._body_object())
+        cfg = self.app.store.get()
+        if hostname and not cfg["tunnel"]["api_token"]:
+            raise bad_request("Connect your Cloudflare account under Tunnel first: coax uses its API token for this")
+        if hostname and hostname == cfg["tunnel"]["hostname"]:
+            raise bad_request("%s is the tunnel's name. Pick another one, like %s" % (hostname, "coax-home." + hostname.partition(".")[2]))
+
+        def mutate(cfg):
+            cfg["home_https"]["hostname"] = hostname
+        self.app.store.update(mutate)
+        if self.app.home_https is not None:
+            self.app.home_https.again()   # the same name saved again is a wish to try again
+        return self.h_home_https_get()
+
     def h_healthz(self):
         self._send_bytes(200, b"ok", "text/plain; charset=utf-8", {"Cache-Control": "no-store"})
 
@@ -4348,11 +4379,17 @@ class Handler(BaseHTTPRequestHandler):
         return cfg
 
     def _xc_base(self):
-        """Where this app reached coax: the tunnel's address through the tunnel, else the Base URL."""
+        """Where this app reached coax: the tunnel's address through the tunnel, the secure one on the TLS port (a page
+        at https may not load http), else the Base URL."""
         if self.server.tunnel:
             base = (self.app.tunnel.status().get("url") or "") if self.app.tunnel is not None else ""
             if not base.strip():
                 raise ApiError(503, "the Cloudflare Tunnel has no address yet; try again once it is connected")
+        elif self.server.tls:
+            name = self.app.store.get()["home_https"]["hostname"]
+            host, _, port = (self.headers.get("Host") or "").strip().lower().partition(":")
+            # The port that was asked, where Docker publishes another one. The name is never the caller's.
+            base = "https://%s:%s" % (name, port if host == name and port.isdigit() else HTTPS_PORT) if name else ""
         else:
             base = self.app.store.get()["server"].get("base_url") or ""
         if not base.strip():
@@ -4467,6 +4504,8 @@ class Handler(BaseHTTPRequestHandler):
     def _client_gone(self):
         """True when the DVR has closed its end. Used while coax has nothing to send yet."""
         try:
+            if self.server.tls:
+                return self.connection.closed_by_peer()
             r, _, _ = select.select([self.connection], [], [], 0)
             if not r:
                 return False
@@ -4634,6 +4673,8 @@ class Handler(BaseHTTPRequestHandler):
         if server is not None and server.get("port") == TUNNEL_PORT:
             # Refused on save only: a config already on 7781 still starts (main then runs no tunnel, the card says why).
             raise bad_request("Port %d is coax's tunnel port, where every request signs in. Pick another." % TUNNEL_PORT)
+        if server is not None and server.get("port") == HTTPS_PORT:
+            raise bad_request("Port %d is for coax's secure address at home. Pick another." % HTTPS_PORT)
         if server is not None and "base_url" in server:
             server["base_url"] = fix_url(server["base_url"])
             if not server["base_url"]:
@@ -4650,6 +4691,7 @@ class Handler(BaseHTTPRequestHandler):
             body["timezone"] = tzname
         body.pop("events", None)   # the old "Games on team and event channels" choice: read by nothing, never saved
         body.pop("timezone_effective", None)
+        body.pop("home_https", None)   # as the tunnel (PUT /api/home-https)
         body.pop("tunnel", None)   # Settings > Access > Tunnel saves it (PUT /api/tunnel), never a whole-config save
         body.pop("sports", None)   # the Sports page saves it (POST /api/sports/pin and /guide), never a whole-config save
         body.pop("logins_hidden", None)
@@ -9260,13 +9302,48 @@ def redact(text, provider):
 
 # ---------------------------------------------------------------- server
 
+class TLSConnection(ssl.SSLSocket):
+    """A TLS connection that says a peer has gone in the way a plain one does, for all that writes to it."""
+
+    def __new__(cls, *args, **kwargs):   # ssl makes these without calling __init__
+        self = super().__new__(cls, *args, **kwargs)
+        self._sending = threading.Lock()
+        return self
+
+    def send(self, data, flags=0):   # sendall comes through here too
+        try:
+            with self._sending:
+                return super().send(data, flags)
+        except (ssl.SSLEOFError, ssl.SSLZeroReturnError) as exc:
+            raise BrokenPipeError(str(exc)) from None
+
+    def closed_by_peer(self):
+        """Without waiting. What is readable can also be TLS's own, so this reads, where a plain connection peeks: after a
+        request that is answered with a stream nothing more is expected. Other threads ask this too (app/share.py): while one
+        is writing the peer counts as there, and a write that goes nowhere ends by its own timeout."""
+        if not self._sending.acquire(blocking=False):
+            return False
+        try:
+            before = self.gettimeout()
+            self.settimeout(0)
+            try:
+                return self.recv(1) == b""
+            except (ssl.SSLWantReadError, ssl.SSLWantWriteError):
+                return False
+            finally:
+                self.settimeout(before)
+        finally:
+            self._sending.release()
+
+
 class CoaxHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 64
 
-    def __init__(self, address, app, tunnel=False):
+    def __init__(self, address, app, tunnel=False, tls=None):
         self.app = app
+        self.tls = tls         # the SSL context of the secure port at home. Who asks there is judged as on the plain one
         self.tunnel = tunnel   # the cloudflared port: every request is remote
         super().__init__(address, Handler)
 
@@ -9279,13 +9356,30 @@ class CoaxHTTPServer(ThreadingHTTPServer):
         self.server_name = str(host)
         self.server_port = port
 
+    def get_request(self):
+        sock, address = super().get_request()
+        if self.tls is not None:   # the handshake waits for the connection's own thread: a slow one holds up nobody
+            sock = self.tls.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        return sock, address
+
+    def finish_request(self, request, client_address):
+        if self.tls is not None:
+            request.settimeout(REQUEST_TIMEOUT)
+            try:
+                request.do_handshake()
+            except OSError as exc:   # no TLS, an old browser, or gone
+                return log.debug("TLS with %s failed: %s", client_address[0], exc)
+        super().finish_request(request, client_address)
+
     def handle_error(self, request, client_address):
         import sys
         exc = sys.exc_info()[1]
-        if isinstance(exc, DISCONNECT_ERRORS):
+        if isinstance(exc, DISCONNECT_ERRORS + (ssl.SSLError,)):   # also a browser that does not take the certificate
             return
         log.exception("unhandled error from %s", client_address[0] if client_address else "?")
 
 
-def make_server(app, host="", port=7780, tunnel=False):
-    return CoaxHTTPServer((host, port), app, tunnel)
+def make_server(app, host="", port=7780, tunnel=False, tls=None):
+    if tls is not None:
+        tls.sslsocket_class = TLSConnection
+    return CoaxHTTPServer((host, port), app, tunnel, tls)

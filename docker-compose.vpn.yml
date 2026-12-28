@@ -11,11 +11,12 @@ services:
       - /dev/net/tun:/dev/net/tun
     ports:
       - ${HOST_PORT:-7780}:7780 # coax shares Gluetun's network, so coax's port is published here. Base URL in coax Settings must use this port
+      - 7782:7782 # The same over https, published here for the same reason, for Settings > Access > Secure address at home. Nothing listens there while that is off. coax gives out addresses with this port, so leave as is
       - 65001:65001/udp # HDHomeRun discovery, published here for the same reason, for an app given coax's address. For apps that find coax by themselves, add docker-compose.vpn-discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
       # ── Your LAN ────────────────────────────────────────────────────────────
       - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS in .env} # Your LAN, for example 192.168.1.0/24, so coax can reach Channels DVR. Required
-      - FIREWALL_INPUT_PORTS=7780,65001 # Lets your LAN in: 7780 for coax's web UI and streams, 65001 for HDHomeRun discovery. LAN traffic (Channels DVR, browsers), not VPN traffic. Leave as is
+      - FIREWALL_INPUT_PORTS=7780,7782,65001 # Lets your LAN in: 7780 for coax's web UI and streams, 7782 for the same over https, 65001 for HDHomeRun discovery. LAN traffic (Channels DVR, browsers), not VPN traffic. Leave as is
       # ── VPN ─────────────────────────────────────────────────────────────────
       # Set VPN_SERVICE_PROVIDER and VPN_TYPE, then the values your provider's page lists:
       # https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers. Leave the rest empty; Gluetun ignores empty values.

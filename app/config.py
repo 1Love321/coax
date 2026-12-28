@@ -143,6 +143,9 @@ def default_config():
         # trycloudflare.com address) or account (hostname on the user's own domain). api_token is what the user
         # pasted; the rest is what Connect stored. api_token and tunnel_token are masked like passwords.
         "tunnel": default_tunnel(),
+        # Settings > Access > Secure address at home (app/homehttps.py): hostname is what the user typed, "" for off. The
+        # rest is the DNS record coax made for it, by which it knows its own. The certificate is a file, not in here.
+        "home_https": default_home_https(),
         # Settings > Access: require_signin_at_home True makes the web UI and coax's own apps sign in on the home network
         # too. home_device_admin only sets the default user's first role (auth.migrate, Users.default): False, a viewer.
         "access": {"require_signin_at_home": False, "home_device_admin": True},
@@ -163,6 +166,10 @@ HOSTNAME_RE = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[
 
 def default_tunnel():
     return dict({"mode": "off", "api_token": "", "hostname": ""}, **{k: "" for k in TUNNEL_CONNECT})
+
+
+def default_home_https():
+    return {k: "" for k in ("hostname", "zone_id", "record_id", "record_name", "record_address")}
 
 
 def default_recorder():
@@ -419,6 +426,9 @@ def fill_defaults(cfg):
     if not isinstance(cfg.get("tunnel"), dict):
         cfg["tunnel"] = {}
     _fill(cfg["tunnel"], default_tunnel())
+    if not isinstance(cfg.get("home_https"), dict):
+        cfg["home_https"] = {}
+    _fill(cfg["home_https"], default_home_https())
     if not isinstance(cfg.get("mail"), dict):
         cfg["mail"] = {}
     _fill(cfg["mail"], default_mail())
@@ -661,6 +671,12 @@ def validate(cfg):
         _str(tunnel.get(key), "tunnel." + key)
     _require(tunnel["hostname"] == "" or HOSTNAME_RE.fullmatch(tunnel["hostname"]) is not None,
              "tunnel.hostname must be a host name like coax.example.com")
+    home = cfg.get("home_https")
+    _require(isinstance(home, dict), "home_https must be an object")
+    for key in default_home_https():
+        _str(home.get(key), "home_https." + key)
+    _require(home["hostname"] == "" or HOSTNAME_RE.fullmatch(home["hostname"]) is not None,
+             "home_https.hostname must be a host name like coax-home.example.com")
     _str(jellyfin.get("api_key"), "jellyfin.api_key")
     _str(jellyfin.get("token"), "jellyfin.token")
     _str(jellyfin.get("user"), "jellyfin.user")
@@ -1173,6 +1189,8 @@ class ConfigStore:
             # A restore never changes the tunnel: an old backup would switch it off, a newer one bring back old
             # tokens, and the tunnel may be how the person restoring is connected.
             new_cfg["tunnel"] = copy.deepcopy(self.get().get("tunnel") or default_tunnel())
+            # Nor the secure address at home: it goes with the tunnel's API token and a DNS record that is there now.
+            new_cfg["home_https"] = copy.deepcopy(self.get().get("home_https") or default_home_https())
             # Nor who signs in at home: a restore keeps the server's accounts, and an old setting would switch it off.
             new_cfg["access"] = copy.deepcopy(self.get().get("access"))
             new_cfg["version"] = CURRENT_VERSION
