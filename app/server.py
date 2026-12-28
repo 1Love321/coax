@@ -4579,8 +4579,9 @@ class Handler(BaseHTTPRequestHandler):
     def _client_gone(self):
         """True when the DVR has closed its end. Used while coax has nothing to send yet, or its send waits."""
         try:
-            r, _, _ = select.select([self.connection], [], [], 0)
-            if not r:
+            poll = select.poll()     # select() refuses a descriptor above 1023, which would read as gone
+            poll.register(self.connection, select.POLLIN)
+            if not poll.poll(0):
                 return False
             return self.connection.recv(1, socket.MSG_PEEK) == b""
         except (OSError, ValueError):

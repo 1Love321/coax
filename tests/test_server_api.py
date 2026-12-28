@@ -1,12 +1,14 @@
 """HTTP tests for app.server with stub providers, guide and hub modules (no network beyond localhost)."""
 
 import datetime
+import fcntl
 import http.client
 import json
 import os as _os
 
 _os.environ.setdefault("COAX_SKIP_URL_CHECK", "1")
 import os
+import resource
 import shutil
 import socket
 import sys
@@ -1390,16 +1392,33 @@ class InternalAndStream(ApiTestCase):
         time.sleep(2.5)     # several looks at a connection that is still open
         self.assertEqual(self.hub.closed, [])
         got = self.first + b"".join(iter(lambda: sock.recv(1 << 20), b""))
-        self.assertTrue(got.partition(b"\r\n\r\n")[2] == b"".join(chunks))
+        body, sent = got.partition(b"\r\n\r\n")[2], b"".join(chunks)
+        self.assertEqual(len(body), len(sent))
+        self.assertTrue(body == sent)     # not assertEqual: its message would hold all of both
 
     def test_a_player_that_never_reads_on_is_let_go(self):
         with unittest.mock.patch.object(servermod, "STREAM_CHUNK_TIMEOUT", 2):
             self._stalled([b"G" * 188 * 100000] * 20)
             self._wait(lambda: len(self.hub.closed) == 1, seconds=6)
 
+    def test_a_player_on_a_high_descriptor_is_not_taken_for_gone(self):
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft < 1200:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1200, hard))
+            self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        ours, theirs = socket.socketpair()
+        self.addCleanup(theirs.close)
+        high = socket.socket(fileno=fcntl.fcntl(ours, fcntl.F_DUPFD, 1100))
+        ours.close()
+        self.addCleanup(high.close)
+        handler = types.SimpleNamespace(connection=high)
+        self.assertFalse(servermod.Handler._client_gone(handler))
+        theirs.shutdown(socket.SHUT_WR)
+        self.assertTrue(servermod.Handler._client_gone(handler))
+
     def test_a_player_that_reads_far_too_slowly_is_let_go(self):
         with unittest.mock.patch.object(servermod, "STREAM_CHUNK_TIMEOUT", 2):
-            sock = self._stalled([b"G" * 188 * 1000000])
+            sock = self._stalled([b"G" * 188 * 200000])
             # A little at a time: some of the chunk goes out every second, but not all of it in the time a chunk has.
             self._wait(lambda: self.hub.closed or not sock.recv(1 << 18), seconds=6)
         self.assertEqual(len(self.hub.closed), 1)
