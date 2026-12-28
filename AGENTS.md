@@ -251,7 +251,8 @@ their last-seen time on the next start).
    device plays something else or `HELD_FOR`, 4 h: players ask for a key once, so there is no later sign of life; lost on
    a restart) and `Recorders.active()`. A protected play starts on the first stream whose source is not full and whose
    key fields are those the channel list gave, else 409; a recording takes the main stream, or the next while it is full.
-   Both take their place with `Hub.claim` (check and take at once) and may stop a browser watch for it (`Hub.make_room`); a
+   Both take their place with `Hub.claim` (check and take at once) and may end a stream whose viewers have all hung up, then
+   stop a browser watch, for it (`Hub.make_room`); a
    play belongs to the device, whatever its profile (`Relay.viewer`). `output.main_ref` is the main stream in this order.
    A bridge may mark ads in the video (an SEI message, *Ad marks* in `docs/client-api/openapi.yaml`): a passthrough must
    keep the SEI messages of the video, or the players cannot mute.

@@ -2929,8 +2929,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.app.hub.claim(row[3], row[1][1], take, but)
 
     def _first_free(self, rows, take, name, but=None):
-        """What take(row) gives for the first of the rows it gets a place for, or None. A browser watch gives its place up
-        before all are refused."""
+        """What take(row) gives for the first of the rows it gets a place for, or None. A stream nobody watches any more, then
+        a browser watch, gives its place up before all are refused."""
         got = next(filter(None, map(take, rows)), None)
         if got is None and self.app.hub is not None:
             got = next(filter(None, (self.app.hub.make_room(row[3], row[1][1], name, but) and take(row) for row in rows)), None)
