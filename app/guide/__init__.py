@@ -80,6 +80,10 @@ class Logins:
         long_secrets = sorted({password for _, password in pairs if len(password) >= 6})
         self._long_parts = re.compile(r"(?<![\w/-])(?:%s)(?![\w/-])" % "|".join(map(re.escape, long_secrets))) \
             if long_secrets else None
+        # For shown_in(), which only refuses: also a shorter password, unless it could be a word.
+        words = sorted({password for _, password in pairs
+                        if len(password) >= 6 or len(password) >= 4 and any(c.isdigit() for c in password)})
+        self._words = re.compile(r"(?<![\w-])(?:%s)(?![\w-])" % "|".join(map(re.escape, words))) if words else None
 
     def text(self, text):
         """The text without URLs, and "" when a login is left in it, also an encoded one or an encoded URL."""
@@ -94,8 +98,9 @@ class Logins:
     def shown_in(self, text):
         """Whether one of these logins is in the text, which can have other addresses in it."""
         return any(any(p in form for p in self._paths) and self._path.search(form)
-                   or self._long_parts is not None and self._long_parts.search(form)
-                   or self._secrets and _LOGIN.search(form) and self._parts.search(form) for form in _forms(text))
+                   or self._words is not None and self._words.search(form)
+                   or self._secrets and (_LOGIN.search(form) or _QUERY_LOGIN.search(form)) and self._parts.search(form)
+                   for form in _forms(text))
 
     def link(self, url):
         """The address of a picture, "" when it has a login in it."""

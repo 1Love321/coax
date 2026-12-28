@@ -386,6 +386,13 @@ class LoginsTest(unittest.TestCase):
                            ("it is somepass", True), ("someuser%2Fsomepass", True), ("http://ab:cd@host.example/", True)):
             with self.subTest(text=text):
                 self.assertIs(bool(self.logins.shown_in(text)), want)
+        short = guide.Logins({"providers": [{"lines": [{"username": "alice", "password": "pw123"},
+                                                       {"username": "bob", "password": "news"}]}]})
+        for text, want in (("The password is pw123", True), ("http://h.example/get.php?user=alice&pass=pw123", True),
+                           ("http://h.example/?token=news", True), ("The news at 8", False), ("xpw1234", False),
+                           ("http://h.example/news", False)):
+            with self.subTest(text=text):
+                self.assertIs(bool(short.shown_in(text)), want)
         self.assertFalse(guide.Logins({}).shown_in("a/b http://x.example/?username=x&password=y"))
 
     def test_no_url_is_linear(self):
