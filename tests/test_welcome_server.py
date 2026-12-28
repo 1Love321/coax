@@ -127,6 +127,20 @@ class WelcomeServerTests(ClientApiCase):
             status = self.ask("POST", "/link/approve", body={"user_code": link["user_code"], "own": True}, **headers)[0]
         self.assertEqual(status, 403)
 
+    def test_a_session_that_ends_after_the_first_look_never_links_to_the_default_user(self):
+        link = self.ask("POST", "/link/start", body={"device_name": "Den TV", "kind": "tv"})[1]
+        headers = self.cookie()
+        real = self.app.sessions.user_for
+
+        def once(token):
+            user = real(token)
+            self.app.sessions.end_user(self.mia)
+            return user
+        with mock.patch.object(self.app.sessions, "user_for", once):
+            status = self.ask("POST", "/link/approve", body={"user_code": link["user_code"], "own": True}, **headers)[0]
+        self.assertIn(status, (401, 403))
+        self.assertEqual(self.app.devices.list(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

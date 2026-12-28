@@ -3541,9 +3541,11 @@ class Handler(BaseHTTPRequestHandler):
         main profile has to be sent. "own": the welcome page's, for the account of the browser's session at home too."""
         body = self._body_object(limit=4096)
         if body.get("own") is True and not self.device:
-            if not self._cookie_account():   # never on to the default user in their place
+            account = self._cookie_account()   # read once: a sign-out between two reads would leave the default user
+            if not account:   # never on to the default user in their place
                 raise ApiError(401, "Sign in first.")
-            self._as_cookie_account()
+            self._set_account(account)
+            self.role, self.trusted = account["role"], False
         pin, linked_by, profile = None, None, None
         if self.trusted:
             account = self._caller()
