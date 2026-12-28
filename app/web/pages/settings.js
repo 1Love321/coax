@@ -1977,7 +1977,7 @@ function watchTunnel(d) {   // refresh only the status line: often while it star
 }
 
 // ---------- Access: https at home (config key home_https, saved with PUT /api/home-https) ----------
-let homeTimer = null;
+let homeTimer = null, homeGen = 0;
 const HS_STATE = { on: ["badge-ok", "On"], starting: ["badge-info", "Getting ready"], error: ["badge-bad", "Error"], stopping: ["badge-info", "Turning off"], off: ["", "Off"] };
 
 export function homeHttpsStatus(d, reach = "") {   // reach: what this browser found, "yes", "no" or "" for not asked
@@ -2004,27 +2004,34 @@ export function homeHttpsForm(d) {
 async function loadHomeHttps() {
   const el = $("#hsBody", root);
   if (!el) return;
+  const gen = ++homeGen;   // a load overtaken by a newer one never draws its older answer
   try {
     const d = await api.homeHttps();
+    if (gen !== homeGen) return;
     const old = $("#hsHost", el), typed = old && old.value !== old.defaultValue ? old.value : null, focused = old && old === document.activeElement;
     el.innerHTML = homeHttpsForm(d);
     if (typed != null && $("#hsHost", el)) $("#hsHost", el).value = typed;   // it can come while a name is being typed
     if (focused) $("#hsHost", el)?.focus();
     watchHomeHttps(d);
-  } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
+    tryHomeHttps(d);
+  } catch (e) { if (gen === homeGen) el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
 }
 
-async function watchHomeHttps(d) {   // while it gets ready; once it is on, this browser tries the address itself
+function watchHomeHttps(d) {   // often while it gets ready, now and then after an error: coax tries again by itself
   clearTimeout(homeTimer);
-  if (["starting", "stopping"].includes(d.state)) {
-    homeTimer = setTimeout(async () => {
-      if (!root.isConnected || !$("#hsStatus", root)) return;
-      try {
-        const n = await api.homeHttps();
-        if (n.state === d.state) watchHomeHttps(n); else loadHomeHttps();
-      } catch { watchHomeHttps(d); }
-    }, 2000);
-  } else if (d.state === "on" && location.protocol === "http:") {   // from the tunnel's address a browser would ask for permission
+  const gen = homeGen, wait = ["starting", "stopping"].includes(d.state) ? 2000 : d.error ? 15000 : 0;
+  if (!wait) return;
+  homeTimer = setTimeout(async () => {
+    if (!root.isConnected || !$("#hsStatus", root)) return;
+    let n = d;
+    try { n = await api.homeHttps(); } catch { /* asked again */ }
+    if (gen !== homeGen) return;
+    if (n.state === d.state && n.error === d.error) watchHomeHttps(n); else loadHomeHttps();
+  }, wait);
+}
+
+async function tryHomeHttps(d) {   // once it is on, this browser tries the address itself
+  if (d.state === "on" && location.protocol === "http:") {   // from the tunnel's address a browser would ask for permission
     const el = $("#hsStatus", root);
     let reach = "yes";
     try { await fetch(d.url + "/healthz", { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(8000) }); } catch { reach = "no"; }
