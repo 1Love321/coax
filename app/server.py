@@ -8859,7 +8859,8 @@ class Handler(BaseHTTPRequestHandler):
         health = self._feed_health()
         text, uid = body.get("text"), body.get("channel")
         text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ").strip() if isinstance(text, str) else ""
-        if not 0 < len(text) <= MESSAGE_MAX or any(c != "\n" and unicodedata.category(c) in ("Cc", "Cs") for c in text):
+        if len(text) > MESSAGE_MAX or any(c != "\n" and unicodedata.category(c) in ("Cc", "Cs") for c in text) \
+                or all(unicodedata.category(c)[0] in "CZ" for c in text):   # nothing to see: it would pop up blank
             raise bad_request("a message is 1 to %d characters of plain text" % MESSAGE_MAX)
         pvr = lazy("app.pvr")
         # Not a game channel: its number is another game's before the message is gone.

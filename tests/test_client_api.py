@@ -567,6 +567,13 @@ class NotificationTests(ClientApiCase, PvrCase):
         self.assertEqual(self.send({"text": "two\r\nlines", "channel": None})[1]["items"][0]["text"], "two\nlines")
         self.assertEqual(self.send({"text": "\ta\t\tb\t"})[1]["items"][0]["text"], "a  b")   # pasted text
 
+    def test_a_message_with_nothing_to_see_is_not_one(self):
+        for text in ("\u200b", "\ufeff", "\u00ad", "\u200b \n\u00ad\ufeff"):
+            self.assertEqual(self.send({"text": text})[0], 400, ascii(text))
+        self.assertEqual(self.app.health.list(keep=None)["items"], [])
+        for text in ("\U0001F469\u200d\U0001F373", "a\u200bb"):   # beside what can be seen they stay
+            self.assertEqual(self.send({"text": text})[1]["items"][0]["text"], text, ascii(text))
+
     def test_undo(self):
         nid = self.alert()
         stale = self.alert(order=[["p1", "gone"]])
