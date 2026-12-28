@@ -446,10 +446,12 @@ const shown = () => (body.innerHTML.match(/<\\/span>(On|Off|Error|Getting ready)
   loadHomeHttps(); loadHomeHttps();
   asked[3].ok(state("error", "no")); asked[2].no(new Error("late")); await tick(); seen.push(shown());
   const wait = timers.at(-1); seen.push(wait.ms);                             // an error is looked at again
-  wait.fn(); await tick(); asked[4].ok(state("on")); await tick(); asked[5].ok(state("on")); await tick(); seen.push(shown(), timers.length);
+  wait.fn(); await tick(); asked[4].ok(state("starting")); await tick(); seen.push(shown(), timers.at(-1).ms);
+  timers.at(-1).fn(); await tick(); asked[5].no(new Error("lost")); await tick(); seen.push(shown());   // asked again
+  timers.at(-1).fn(); await tick(); asked[6].ok(state("on")); await tick(); seen.push(shown(), asked.length, timers.length);
   console.log(JSON.stringify(seen));
 })();''')
-        self.assertEqual(out, ["Error", "Error", "Error", 15000, "On", 2])
+        self.assertEqual(out, ["Error", "Error", "Error", 15000, "Getting ready", 2000, "Getting ready", "On", 7, 4])
 
     def test_an_empty_measure_interval_saves_the_default(self):
         # Clearing "Measure every (minutes)" must save the server's default, not a far shorter interval that logs in

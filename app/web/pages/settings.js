@@ -2001,12 +2001,12 @@ export function homeHttpsForm(d) {
     <div id="hsStatus" role="status">${homeHttpsStatus(d)}</div>`;
 }
 
-async function loadHomeHttps() {
+async function loadHomeHttps(answer) {   // answer: what a poll has just read
   const el = $("#hsBody", root);
   if (!el) return;
   const gen = ++homeGen;   // a load overtaken by a newer one never draws its older answer
   try {
-    const d = await api.homeHttps();
+    const d = answer || await api.homeHttps();
     if (gen !== homeGen) return;
     const old = $("#hsHost", el), typed = old && old.value !== old.defaultValue ? old.value : null, focused = old && old === document.activeElement;
     el.innerHTML = homeHttpsForm(d);
@@ -2026,7 +2026,7 @@ function watchHomeHttps(d) {   // often while it gets ready, now and then after 
     let n = d;
     try { n = await api.homeHttps(); } catch { /* asked again */ }
     if (gen !== homeGen) return;
-    if (n.state === d.state && n.error === d.error) watchHomeHttps(n); else loadHomeHttps();
+    if (n.state === d.state && n.error === d.error) watchHomeHttps(n); else loadHomeHttps(n);
   }, wait);
 }
 
