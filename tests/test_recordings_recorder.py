@@ -336,7 +336,8 @@ class StartTests(RecorderCase):
         go.set()
         for thread in threads:
             thread.join(10)
-        self.assertEqual((answers, len(self.store.all())), ([recorder.UNANSWERED, True], 1))
+        self.assertCountEqual(answers, [recorder.UNANSWERED, True])   # whichever thread adds its answer first
+        self.assertEqual(len(self.store.all()), 1)
 
     def claiming(self, answer=True, stream="s1", channel=CHANNEL, program=None):
         """A start whose source has room or not: (its answer, how often it was asked)."""
@@ -407,7 +408,7 @@ class StartTests(RecorderCase):
         go.set()
         for thread in threads:
             thread.join(10)
-        self.assertEqual([(got[1], len(asked)) for got, asked in answers], [(True, 1), (False, 0)])
+        self.assertCountEqual([(got[1], len(asked)) for got, asked in answers], [(True, 1), (False, 0)])
         self.assertEqual((len(self.store.all()), self.masters(), self.recorders._starting), (1, 1, set()))
 
     def test_a_form_it_cannot_read_is_refused(self):
@@ -1025,6 +1026,23 @@ class ResumeTests(RecorderCase):
 
 
 class StopTests(RecorderCase):
+    def test_a_stop_during_the_first_poll_has_its_length(self):
+        rec_id = self.start()
+        reader = reader_of(self.recorders, rec_id)
+        lock = reader.lock
+
+        class PollsFirst:   # the reader gets its lock before the stop does
+            def __enter__(self):
+                reader.lock = lock
+                reader.poll_once()
+                lock.acquire()
+
+            def __exit__(self, *exc):
+                lock.release()
+        reader.lock = PollsFirst()
+        self.recorders.stop(rec_id)
+        self.assertGreater(self.store.get(rec_id)["duration"], 0)
+
     def test_a_stop_the_store_refuses_can_be_repeated(self):
         rec_id = self.start()
         self.poll(rec_id)

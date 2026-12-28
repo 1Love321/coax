@@ -802,6 +802,7 @@ class Recorders:
                 return None
             reader = self._running.get((rec["provider"], rec["stream"]))
             with reader.lock if reader else nullcontext():   # no row comes between the length and the end
+                rec = self.store.get(rec_id) or rec   # the reader can have added its tracks while this waited
                 saved = {"end": min(rec["end"], self.clock.time())} if cut else {}
                 try:
                     tracks = [track for track in rec["tracks"] if track["kind"] == "video"] or rec["tracks"]
