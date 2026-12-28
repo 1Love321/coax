@@ -204,6 +204,7 @@ class _Member:
         self.last, self.keys = {}, {}   # track id -> the number and the key lines of its last segment here
         self.inits = set()              # the init segments put in its folder
         self.known = (set(rec["systems"]), set(rec["key_ids"]), rec.get("rotating", False))
+        self.written = self.known       # what recording.json has of it
 
 
 class _Reader:
@@ -579,10 +580,14 @@ class _Reader:
         self._put(member, name, body, [other for other in self.members if other.last.get(track.id) == number])
         known = (systems | hls.systems(segment["keys"], bool(segment["map"])), key_ids,
                  rotating or (held is not None and held != keys))
-        if known != member.known:
-            self.store.update(member.id, systems=sorted(known[0]), key_ids=sorted(known[1]),
-                              **({"rotating": True} if known[2] else {}))
-            member.known = known
+        member.known = known
+        if known != member.written:
+            try:
+                self.store.update(member.id, systems=sorted(known[0]), key_ids=sorted(known[1]),
+                                  **({"rotating": True} if known[2] else {}))
+                member.written = known
+            except (OSError, ValueError) as error:   # as in _refresh: beside the others, written with a later segment
+                self._failed(error)
         self.store.append(member.id, track.id, {
             "file": name, "duration": segment["duration"], "keys": keys, "map": init,
             "discontinuity": segment["discontinuity"] or track.gap or number != track.last + 1
