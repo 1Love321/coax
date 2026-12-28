@@ -355,7 +355,8 @@ paths:
 
         The first time, send the stars the device stored before as one `add`. Do this only while the account's main
         profile is open. The main profile is the one with `owner` true in /client/v1/profiles. /client/v1/me does not
-        say which one it is. Save that this is done only after a 200.
+        say which one it is. Without a token, the open profile is the main one. Save that this is done only after a 200.
+        Keep that mark by the same key as the list.
       security: [{device: []}, {}]
       requestBody:
         required: true
