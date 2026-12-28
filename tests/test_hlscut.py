@@ -174,6 +174,18 @@ class HubTests(SharedCase):
         self.assertEqual(self.used(h), 1)
         self.assertIsNotNone(again.viewer)
 
+    def test_a_stream_that_ended_keeps_nothing_and_the_next_one_goes_on_from_it(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
+        c, _ = self.cut(h, 1)
+        with c.cond:
+            c.seq, c._made = c.seq + 2, 2
+            c.segments.extend(hlscut.Segment(n, 2.0, b"x", 1) for n in (c.seq - 1, c.seq))
+        c.viewer.session.close()
+        self.assertTrue(wait_for(lambda: c.viewer is None))
+        self.assertEqual((len(c.segments), c.gone_breaks, c.playlist()), (0, 2, None))
+        self.cut(h, 1)
+        self.assertTrue(c._break)
+
     def test_the_same_player_at_another_channel_gets_its_line(self):
         chans = [channel(1, [("p1", "a")]), channel(2, [("p1", "b")])]
         for who, plays in (("phone", True), ("someone else", False)):

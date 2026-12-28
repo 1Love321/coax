@@ -39,7 +39,7 @@ class Cut:
         self.viewer = None
         self.seen = {}                       # who asked -> when
         self.segments = collections.deque()
-        self.seq = int(time.time())          # goes on over a restart of coax too: at most one segment a second
+        self.seq = self.first = int(time.time())     # goes on over a restart of coax too: at most one segment a second
         self.gone_breaks = 0                 # discontinuities that left the window
         self.target = int(SEGMENT)
         self.refused = False                 # the picture is not one for HLS
@@ -71,7 +71,7 @@ class Cut:
         """Read this viewer's stream from here on, in a thread of its own."""
         with self.cond:
             self._reset()
-            self._break = bool(self.segments)
+            self._break = self.seq > self.first
             self.viewer, self.refused = viewer, False
         viewer.cut = self
         viewer.client_gone = lambda: self.idle() > IDLE
@@ -89,6 +89,9 @@ class Cut:
             with self.cond:
                 if self.viewer is viewer:
                     self.viewer = None
+                    self.gone_breaks += sum(s.breaks for s in self.segments)
+                    self.segments.clear()        # else they stay in memory until another HLS player comes
+                    self._reset()
                 self.cond.notify_all()
             viewer.close()
 

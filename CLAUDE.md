@@ -815,6 +815,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   failover while it plays. Known limits:
   - a source with keyframes 10 s apart starts late: a segment is as long as that;
   - only H.264 pictures (415 else); Safari refuses MP2 sound too, and its player goes on with MPEG-TS;
+  - two players without a device token, on one login at one address, count as one: with every line taken, the other's channel
+    change can end this one's stream;
   - a player that stopped holds its line for 30 s, 15 s when a tune finds none free, and not at all for its own next channel.
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real
   engine, a local 4 s HLS feed, a 24 s feed pause), never on a Channels DVR. Not tested on a player: the
