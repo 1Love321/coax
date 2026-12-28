@@ -90,6 +90,19 @@ class HubSourceTests(unittest.TestCase):
         first.close()
         self.assertEqual(self.tune(h, 7), "S7")
 
+    def test_a_player_that_hung_up_gives_its_place_on_a_full_source_back(self):
+        self.fc["sources"] = {"sling": {"limit": 1}}
+        h = self.hub(channel(1, [self.add("s1", S)]), channel(2, [self.add("s2", S)]), channel(3, [self.add("e", E)]))
+        old, other = (h.view("uuid-%d" % n, "ip", "ua")[0] for n in (1, 3))
+        self.assertIs(self.tune(h, 2), True)
+        other.client_gone = lambda: True        # on another source: ending it frees nothing here
+        self.assertIs(self.tune(h, 2), True)
+        self.assertFalse(other.session.closed)
+        old.client_gone = lambda: True
+        self.assertEqual(self.tune(h, 2), "s2")
+        self.assertTrue(old.session.closed)
+        other.close()
+
     def test_other_sources_keep_their_place_and_a_free_one_has_no_limit(self):
         h = self.hub(channel(1, [self.add("e", E), self.add("f", F), self.add("s", S)]),
                      *[channel(n, [self.add("x%d" % n, FREE)]) for n in range(2, 6)])

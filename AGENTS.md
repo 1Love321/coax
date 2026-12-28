@@ -257,7 +257,9 @@ their last-seen time on the next start).
    keep the SEI messages of the video, or the players cannot mute.
    A failover onto or off a bridge, including between bridges, holds the destination slot once reported.
    The hub starts playback and returns a `Session`
-   (`Hub.open()` returns just that). With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
+   (`Hub.open()` returns just that). With every line busy, it first ends the streams whose viewers have all hung up
+   (`Hub._end_left`: a player changing channel tunes before its old stream has noticed, always so in Kodi) and waits until
+   their engines are dead, then stops a browser watch, then a line hold. With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
    "We've reached our stream limit", paced, then the stream ends); an unknown or disabled channel gets 503.
    Every coax source tells Channels DVR it has `channels_dvr.TUNERS` (6) tuners; older sources are rewritten once.
 3. `Session.iter_bytes()` spawns the engine (`hlsloop.py` or `tsloop.py <url> <ua> <channel_id>`, environment

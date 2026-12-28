@@ -2602,8 +2602,8 @@ class Hub:
         play but every line its streams could use was taken in this very attempt (the stream limit), False when it
         cannot play (unknown, switched off, no line, no address could be built).
 
-        With every line busy, a browser watch, then a line hold, on one of the channel's providers gives its line up:
-        a tune or a recording always wins over a watch or a probe.
+        With every line busy, a stream whose viewers have all hung up, then a browser watch, then a line hold, on one of the
+        channel's providers gives its line up: a tune or a recording always wins over a watch or a probe.
 
         join: a share.Viewer on a stream already playing can come back instead of a session (view)."""
         cfg = self._config()
@@ -2636,9 +2636,9 @@ class Hub:
         if session is None:
             owner = object()   # this tune's own guard: another tune ending never lifts it
             try:
-                # A browser watch gives its line up first, then a hold.
+                # What a player that changed channel left gives its line up first, then a browser watch, then a hold.
                 usable = self._usable_lines([(p, s.get("stream_id")) for s, p in cands if p.get("enabled", True)])
-                for evict in (self._evict_watch, self._evict_hold):
+                for evict in (self._end_left, self._evict_watch, self._evict_hold):
                     if evict(pids, channel_cfg.get("name"), owner, lines=usable):
                         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
                         if session is not None:
@@ -2789,7 +2789,7 @@ class Hub:
     def _usable_lines(self, pairs, replacing=None):
         """{(provider id, line id)} where a freed slot helps these (provider, stream id) pairs: the lines each stream
         can use, and every line of a provider whose total limit (max_streams) is what is full. For a stream whose
-        subscription source is full, the watches on that source themselves: another stream on its line frees nothing."""
+        subscription source is full, the streams on that source themselves: another one on its line frees nothing."""
         from app.providers import fcsources
         keys = set()
         with self._lock:
@@ -2797,12 +2797,33 @@ class Hub:
                 pid = provider.get("id")
                 if self._source_full_locked(provider, {"stream_id": stream_id}, replacing):
                     name = fcsources.of(provider, {"stream_id": stream_id})[0]
-                    keys |= {s for s in self._on_source_locked(provider, name) if isinstance(s, WatchSession)}
+                    keys |= set(self._on_source_locked(provider, name))
                     continue
                 keys |= {(pid, l.get("id")) for l in self._lines(provider, stream_id)}
                 if self._provider_full_locked(provider, replacing):
                     keys |= {k for k in self._slots if k[0] == pid}
         return keys
+
+    def _end_left(self, provider_ids, for_name, owner, lines=None):
+        """End the streams on these lines (as in _evict_watch) whose viewers have all hung up. A player that changes channel
+        hangs up and tunes at once, but its old stream notices only when it next writes or looks (up to a second). One
+        already ending is waited for, engine and all. Always True: one may also have ended since the tune looked."""
+        with self._lock:
+            held = {s for key, holders in self._slots.items() if key[0] in provider_ids for s in holders
+                    if isinstance(s, Session) and not isinstance(s, WatchSession)
+                    and (lines is None or key in lines or s in lines)}
+        gone = [v for s in held for v in s.share.live if v.gone()]
+        if gone or any(s.closed or s.share.ended for s in held):
+            with self._lock:
+                self._start_evicting_locked(provider_ids, owner)     # the line is for the tune, as in _evict_watch
+        for viewer in gone:
+            viewer.close()      # only the last one ends the stream (leave)
+        ending = [s for s in held if s.closed or s.share.ended]
+        if ending:
+            log.info("[%s] every line is busy: taking the line of a stream nobody watches any more", for_name)
+            if not self.released_within(ending, 2 * STOP_TIMEOUT + 1.0):
+                log.warning("[%s] a stream nobody watches any more is still stopping; its line stays busy", for_name)
+        return True
 
     def _evict_watch(self, provider_ids, for_name, owner, skip=None, lines=None):
         """Stop one browser watch holding a line of these providers. True once its engine is dead and its line

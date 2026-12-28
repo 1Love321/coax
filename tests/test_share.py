@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -10,7 +11,8 @@ import unittest
 from unittest import mock
 
 from app import hub as hubmod
-from app import channels_dvr, share, viewers
+from app import config as configmod
+from app import channels_dvr, server, share, viewers
 from tests.fixtures.hub.support import EngineCommand, Reader, channel, config, fake_stream_url, provider, wait_for
 
 
@@ -223,6 +225,111 @@ class JoinTests(SharedCase):
             self.assertTrue(wait_for(lambda: r.bytes > had + 188 * 50))
         r.stop()
         self.assertTrue(wait_for(lambda: self.used(h) == 0))
+
+
+class ChannelChangeTests(SharedCase):
+    """A player that hangs up and tunes another channel at once, over real connections, on a provider with one line."""
+
+    def start(self, *flags, lines=(1,)):
+        h = self.hub([provider("p1", *lines)], [channel(1, [("p1", "a")]), channel(2, [("p1", "b")])], *flags)
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        web = server.make_server(server.App(configmod.ConfigStore(os.path.join(folder, "config.json")), h), "127.0.0.1", 0)
+        self.addCleanup(web.server_close)
+        self.addCleanup(web.shutdown)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        self.port = web.server_address[1]
+        self.alive = []         # how many other engines still ran as each one started
+        spawn = hubmod.Session._spawn
+        procs = []
+
+        def counted(s):
+            self.alive.append(sum(p.poll() is None for p in procs))
+            procs.append(spawn(s))
+            return procs[-1]
+        mock.patch.object(hubmod.Session, "_spawn", counted).start()
+        return h
+
+    def tune(self, n):
+        c = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        self.addCleanup(c.close)
+        c.sendall(b"GET /stream/uuid-%d.ts HTTP/1.1\r\nHost: coax\r\n\r\n" % n)
+        return c
+
+    def watch(self, h, n, viewers=1):
+        """A connection to channel n whose engine has gone quiet, so nothing is written to it."""
+        c = self.tune(n)
+        got = b""
+        while len(got) < 188 * 50:
+            data = c.recv(65536)
+            self.assertTrue(data, "the stream ended")
+            got += data
+        self.assertTrue(wait_for(lambda: h.status() and len(h.status()[0]["clients"]) == viewers))
+        return c
+
+    def quiet(self, c):
+        """Read until the engine has frozen."""
+        c.settimeout(0.3)
+        try:
+            while c.recv(65536):
+                pass
+        except TimeoutError:
+            pass
+
+    def test_the_next_channel_gets_the_line_of_a_player_that_hung_up(self):
+        h = self.start("--freeze-after", "0.5")
+        old = self.watch(h, 1)
+        self.quiet(old)
+        old.close()
+        self.watch(h, 2)
+        self.assertEqual([s["channel_id"] for s in h.status()], [2])
+        self.assertEqual((self.alive, self.used(h)), ([0, 0], 1))      # the old engine was dead before the next began
+
+    def test_it_waits_for_an_engine_that_is_already_ending(self):
+        h = self.start("--ignore-term")
+        old = self.watch(h, 1)
+        s = h._sessions[0]
+        old.close()
+        self.assertTrue(wait_for(lambda: s.closed))
+        self.assertEqual(self.used(h), 1)
+        self.watch(h, 2)
+        self.assertEqual(self.alive, [0, 0])
+
+    def test_a_line_in_use_is_refused_and_its_other_viewer_stays(self):
+        h = self.start("--freeze-after", "2")
+        gone, stays = self.watch(h, 1), self.watch(h, 1, 2)
+        self.quiet(stays)
+        s = h._sessions[0]
+        gone.close()
+        self.assertEqual(h.view("uuid-2", "ip", "app"), (None, True))
+        self.assertFalse(s.closed or s.share.ended)
+        self.assertEqual(self.alive, [0])
+
+    def test_a_stream_nobody_reads_yet_is_not_ended(self):
+        h = self.start()
+        s = h.open("uuid-1", "ip", "app")           # as in Hub.view, before its viewer is in
+        self.assertEqual(h.view("uuid-2", "ip", "app"), (None, True))
+        self.assertFalse(s.closed)
+        s.close()
+
+    def test_a_line_released_just_after_the_tune_looked_is_taken(self):
+        h = self.start()
+        old = h.open("uuid-1", "ip", "app")
+        usable = h._usable_lines
+        with mock.patch.object(h, "_usable_lines", side_effect=lambda pairs: (old.close(), usable(pairs))[1]):
+            new, _full = h.view("uuid-2", "ip", "app")
+        self.assertIsNotNone(new)
+        new.close()
+
+    def test_a_browser_watch_keeps_playing_when_a_player_hung_up(self):
+        h = self.start("--freeze-after", "0.5", lines=(1, 1))
+        old = self.watch(h, 1)
+        self.quiet(old)
+        watch = h.open_watch("p1", "w", "w", "ip", "browser")
+        old.close()
+        self.watch(h, 2)
+        self.assertFalse(watch.closed)
+        watch.close()
 
 
 class SlowViewerTests(SharedCase):
