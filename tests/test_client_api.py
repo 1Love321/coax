@@ -344,6 +344,22 @@ class BellTests(ClientApiCase):
         self.assertEqual(self.bell("Keith", "POST", "/clear")["items"], [])
         self.assertEqual((len(self.bell("Mia")["items"]), self.bell("Mia")["unread"]), (2, 2))
 
+    def test_only_what_changes_it_for_everyone_is_in_the_audit_log(self):
+        keith = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Keith")))
+
+        def call(method, path, body=None):
+            return self.request(method, "/api/notifications" + path, body, headers={"Cookie": keith})[:2]
+        first = self.app.health.note("too many", "Sports", "Too many games")
+        for path in ("/read", "/%s/dismiss" % first, "/clear"):
+            self.assertEqual(call("POST", path, {})[0], 200, path)
+        status, answer = call("POST", "", {"text": "Dinner"})
+        sent = answer["items"][0]["id"]
+        with mock.patch.object(self.app.health, "undo", return_value={"id": sent}):
+            self.assertEqual(call("POST", "/%s/undo" % sent, {})[0], 200)
+        self.assertEqual(call("DELETE", "/" + sent)[0], 200)
+        self.assertEqual([r["path"] for r in self.events() if r["event"] == "change"],
+                         ["/api/notifications", "/api/notifications/%s/undo" % sent, "/api/notifications/" + sent])
+
     def test_a_note_for_a_profile_or_for_everyone(self):
         def main_profile(name):
             account = self.app.users.get(name)
