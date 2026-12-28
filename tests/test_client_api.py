@@ -353,7 +353,10 @@ class BellTests(ClientApiCase):
         for text, to, uid in (("all", "all", None), ("mine", {"profile": keith}, 1), ("cut", {"profile": keith}, 2),
                               ("theirs", {"profile": main_profile("Mia")}, 1), ("odd", "nobody", None)):
             self.app.health.note("message", "Sam", text, to=to, uid=uid)
-        self.assertEqual({n["text"] for n in self.bell("Keith")["items"]}, {"all", "mine"})
+        # A cut counts for a filtered request only: at home without a sign-in needed the alert is announced.
+        self.assertEqual({n["text"] for n in self.bell("Keith")["items"]}, {"all", "mine", "cut"})
+        with remote():
+            self.assertEqual({n["text"] for n in self.bell("Keith")["items"]}, {"all", "mine"})
 
 
 class FavoriteTests(ClientApiCase):

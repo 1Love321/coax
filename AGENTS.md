@@ -1314,10 +1314,11 @@ Stream ids, URLs and credentials never reach the browser.
   takes `add` and `remove`, never a whole list, and skips an added uid that is no config channel (game channels
   included). `capabilities.favorites`.
 - `/client/v1/notifications` (list, `read`, `clear`, `<id>/dismiss`, and `<id>/undo` for managers): managers' notes
-  need the manager role, a profile's note its profile (and is hidden while the channel is cut from it). `title`,
-  `text` and `actions` are made per request (`clientapi.notification`; `actions` are not stored): `undo`, and
-  `channel` only for a profile that may play it. A message's text is not passed through `_named`. Marks are not in
-  the audit log. `capabilities.notifications` is the seconds between asks (`NOTES_EVERY`).
+  need the manager role, a profile's note its profile (and is hidden from a filtered request while the channel is cut
+  from it, as `_hidden_recording` does). `title`, `text` and `actions` are made per request (`clientapi.notification`;
+  `actions` are not stored): `undo`, and `channel` only for a profile that may play it. A message's text is not passed
+  through `_named`. Marks are not in the audit log. `capabilities.notifications` is the seconds between asks
+  (`NOTES_EVERY`).
 - `POST /api/notifications` (admin) sends a message: at most `MESSAGE_MAX` 280 characters, optionally a channel a
   switched-on lineup lists, no game channel. The audit log has the channel, not the text. `DELETE
   /api/notifications/<id>` removes a message for everyone.

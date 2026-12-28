@@ -8802,7 +8802,7 @@ class Handler(BaseHTTPRequestHandler):
         manager = authmod.role_at_least(self.role, "manager")
         account, profile = self._me_records()
         me = profile["id"] or account["id"]
-        cut = set(profile.get("cut") or [])
+        cut = set(profile.get("cut") or []) if self._filtered() else set()   # as _hidden_recording
 
         def keep(note):
             to = note.get("to", "managers")

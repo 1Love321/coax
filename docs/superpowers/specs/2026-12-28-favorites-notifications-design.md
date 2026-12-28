@@ -132,6 +132,7 @@ Rules for the answer:
 - The role is the request's, so a manager's TV linked as a viewer gets no stream alerts.
 - Names go through `_named`, as in the bell today. A message's text is shown as the admin wrote it.
 - A recording alert follows `_hidden_recording`: a profile with that channel cut does not get it, also for its own recording.
+  As there, a cut counts only for a filtered request: at home without a sign-in needed, the alert is shown.
 - There is no "since": note ids are not in the order notes are saved in. The whole list is small, and the client knows what it has shown.
 
 ### In an app
