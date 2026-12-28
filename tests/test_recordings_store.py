@@ -35,7 +35,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(rec, {
             "id": rec["id"], "owner": "pat", "channel": {"uid": "c1", "name": "Raccoon Network HD"},
             "provider": "p1", "stream": "s1", "start": 100.0, "end": 160.0, "copy": "shared", "systems": [],
-            "key_ids": [], "state": "recording", "reason": "", "refused": [], "tracks": []})
+            "key_ids": [], "state": "recording", "reason": "", "refused": [], "tracks": [], "program": None})
         self.assertEqual(store.Store(self.root).get(rec["id"]), rec)
 
     def test_all_newest_first_and_skips_what_is_not_a_recording(self):
@@ -157,6 +157,39 @@ class StoreTests(unittest.TestCase):
             self.assertIsNone(self.store.path(rec_id, name), name)
             self.assertRaises(ValueError, self.store.write, rec_id, name, b"x")
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, rec_id))), ["recording.json", "v0-1.m4s"])
+
+    def test_link_is_one_file_or_a_copy(self):
+        one, two = self.new()["id"], self.new()["id"]
+        self.store.write(one, "v0-1.mp4", b"segment")
+        paths = [os.path.join(self.root, rec_id, "v0-1.mp4") for rec_id in (one, two)]
+        self.store.link(one, two, "v0-1.mp4")
+        self.assertTrue(os.path.samefile(*paths))
+        self.store.link(one, two, "v0-1.mp4")   # there already, from a try that was cut short
+        self.assertEqual(self.read(two, "v0-1.mp4"), b"segment")
+        os.remove(paths[1])
+        with mock.patch("os.link", side_effect=OSError("not here")):
+            self.store.link(one, two, "v0-1.mp4")
+        self.assertFalse(os.path.samefile(*paths))
+        self.assertEqual(self.read(two, "v0-1.mp4"), b"segment")
+        self.store.delete(one)
+        self.assertEqual(self.read(two, "v0-1.mp4"), b"segment")
+
+    def test_link_checks_what_write_checks(self):
+        one, two = self.new()["id"], self.new()["id"]
+        self.store.write(one, "v0-1.mp4", b"x")
+        self.assertRaises(ValueError, self.store.link, one, two, "../recording.json")
+        with mock.patch("shutil.disk_usage", return_value=Usage(0, 0, store.FLOOR - 1)):
+            self.assertRaises(store.Full, self.store.link, one, two, "v0-1.mp4")
+        for gone, ids in (("0" * 32, ("0" * 32, two)), ("1" * 32, (one, "1" * 32))):
+            with self.assertRaises(KeyError) as caught:
+                self.store.link(*ids, "v0-1.mp4")
+            self.assertEqual(caught.exception.args, (gone,))
+        self.assertEqual(os.listdir(os.path.join(self.root, two)), ["recording.json"])
+
+    def test_create_with_tracks(self):
+        tracks = [{"id": "v0", "kind": "video", "line": "#V", "target": 6}]
+        rec = self.store.create("pat", {"uid": "c1", "name": "x"}, "p1", "s1", 1, 2, "shared", tracks=tracks)
+        self.assertEqual(self.store.get(rec["id"])["tracks"], tracks)
 
     def test_a_symlink_out_of_the_folder_is_refused(self):
         rec_id = self.new()["id"]

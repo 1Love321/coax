@@ -607,31 +607,7 @@ paths:
             application/json:
               schema:
                 type: array
-                items:
-                  type: object
-                  required: [epg_uid, channel_uid, start, end, title, subtitle, plot, season, episode, year]
-                  properties:
-                    epg_uid: {type: integer}
-                    channel_uid: {type: integer}
-                    start: {type: integer, description: "Unix seconds."}
-                    end: {type: integer, description: "Unix seconds."}
-                    title: {type: string}
-                    subtitle: {type: string}
-                    plot: {type: string}
-                    season: {type: integer, description: "0: not known."}
-                    episode: {type: integer, description: "0: not known."}
-                    year: {type: integer, description: "0: not known."}
-                    category:
-                      type: string
-                      enum: [sports, movie, news, kids, series, ""]
-                      description: "The program's one category, from the English words among its genres; a game channel's is always sports. Empty: not known. Absent from an older server."
-                    genres:
-                      type: array
-                      items: {type: string}
-                      description: "The guide's own words, such as Football or Comedy. Each guide has its own. Absent from an older server."
-                    image:
-                      type: string
-                      description: "The address of a picture for the program, from its guide: any size, often on another server, so without the token. Empty: none. Absent from an older server."
+                items: {$ref: "#/components/schemas/Program"}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
@@ -769,6 +745,7 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+        "503": {description: "A recording, and the recordings folder is not there."}
   /client/v1/capabilities:
     get:
       summary: What this server can do.
@@ -951,8 +928,10 @@ paths:
     get:
       summary: The recordings of protected channels, the newest first.
       description: |
-        The role `recorder` sees its own and an admin sees everyone's. coax saves the encrypted video as the source sends
-        it and never decrypts it.
+        Every signed-in user sees and plays every recording, whoever made it. Starting one needs the role `recorder`;
+        stopping or deleting one needs that role and to be its owner or an admin. A channel cut from the open profile hides its
+        recordings, and an account with lineup limits or cuts does not see (404) another user's recording of a channel it may
+        not play. coax saves the encrypted video as the source sends it and never decrypts it.
       responses:
         "200":
           description: The recordings.
@@ -970,17 +949,30 @@ paths:
         "503": {$ref: "#/components/responses/RecordingsFolder"}
     post:
       summary: Record a protected channel from now on.
+      description: |
+        A program that is being recorded already on that channel, by anyone, is not recorded twice: the answer is that recording (200), its
+        `end` moved to the later of the two, and it stays its owner's. Another program on a channel being recorded is a
+        recording of its own.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [channel, end]
+              required: [channel]
               properties:
                 channel: {type: integer, description: "The channel's `uid`."}
-                end: {type: number, description: "Unix seconds, at most 12 hours ahead."}
+                end:
+                  type: number
+                  description: |
+                    Unix seconds, at most 12 hours ahead. Without it: the end of the program now on the channel plus the
+                    recorder's end padding (2 minutes), at most 12 hours ahead. With no program known, 400.
       responses:
+        "200":
+          description: The program was being recorded already. This is that recording, perhaps with a later `end`.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Recording"}
         "201":
           description: It records.
           content:
@@ -997,8 +989,8 @@ paths:
         "409":
           description: |
             It cannot be recorded, and the message says why in words for the user. The channel has no copy that plays with
-            both key systems, its source did not answer, this user records it already, the recordings folder is not there, the
-            channel's service is at its stream limit, or the end passed while the source was read.
+            both key systems, its source did not answer, the recordings folder is not there, the channel's service is at
+            its stream limit, or the end passed while the source was read.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -1010,6 +1002,24 @@ paths:
         - {$ref: "#/components/parameters/Recording"}
       responses:
         "204": {description: Deleted.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NoRecording"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/stop:
+    post:
+      summary: Stop a recording in progress and keep what is saved.
+      description: |
+        It becomes `done`, its `end` the time of the stop, and its playlists get an end mark. One that is over already is
+        answered unchanged. Other recordings of the channel go on. No body is needed, and one that is sent is ignored.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+      responses:
+        "200":
+          description: The recording.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Recording"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/NotYours"}
         "404": {$ref: "#/components/responses/NoRecording"}
@@ -1032,21 +1042,53 @@ paths:
         "204": {description: Saved.}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/NotYours"}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoRecording"}
         "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/play:
+    get:
+      summary: What a player needs to play a recording. Ask it for each play.
+      description: |
+        Also while it still records. One entry of `streams` per key system it plays with, FairPlay first: play the first one
+        the device supports. `manifest_url` needs no header: it carries a `t=` that is good for this recording only, for its
+        length and 6 hours and as long as the device is signed in; then it answers 401, so ask here again. Treat it as a
+        secret. `certificate_url` and `license_url` need the device's token. At home without a token `manifest_url` carries
+        no `t=` and nothing needs one.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+      responses:
+        "200":
+          description: The addresses, where the asking user stopped watching and how long it is.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecordingPlay"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404":
+          description: No such recording, or nothing of it can be played yet.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503":
+          description: The server cannot read its recordings now, or the tunnel has no address yet. Try again.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
   /client/v1/recordings/{id}/{system}/master.m3u8:
     get:
-      summary: Play a recording. Ask it for each play.
+      summary: A recording's master playlist, as `play` names it in `manifest_url`.
       description: |
-        Play it when `playable` says so for the key system, also while it still records. Every address in it carries a `t=`
-        of its own and needs no header. The `t=` is good for this recording only, for its length and 6 hours and as long as
-        the device is signed in; then an address answers 401, so load this one again. Treat it as a secret.
+        Play it when `playable` says so for the key system, also while it still records. Takes the `t=` in the address or
+        the device's token. Every address in it carries a `t=` and needs no header: the one this was asked with, else a new
+        one. The `t=` is good for this recording only, for its length and 6 hours and as long as the device is signed in;
+        then this and every address in it answer 401, so ask `play` again. Treat it as a secret.
         The key is not saved: the device asks for one at each play, see the license address. At home without a token the
         addresses carry no `t=` and need none.
       parameters:
         - {$ref: "#/components/parameters/Recording"}
         - {$ref: "#/components/parameters/System"}
+        - {$ref: "#/components/parameters/MediaToken"}
       responses:
         "200":
           description: The HLS master playlist, with the key lines of this key system only.
@@ -1057,7 +1099,7 @@ paths:
           content:
             application/vnd.apple.mpegurl: {schema: {type: string}}
         "401": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/NotYours"}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NotPlayable"}
         "503": {$ref: "#/components/responses/RecordingsFolder"}
   /client/v1/recordings/{id}/{system}/{track}.m3u8:
@@ -1075,7 +1117,7 @@ paths:
           content:
             application/vnd.apple.mpegurl: {schema: {type: string}}
         "401": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/NotYours"}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NotPlayable"}
         "503": {$ref: "#/components/responses/RecordingsFolder"}
   /client/v1/recordings/{id}/files/{name}:
@@ -1096,7 +1138,7 @@ paths:
             audio/aac: {schema: {type: string, format: binary}}
         "206": {description: The part `Range` asks for.}
         "401": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/NotYours"}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoRecording"}
         "416": {description: The file is shorter than where `Range` starts.}
         "503": {$ref: "#/components/responses/RecordingsFolder"}
@@ -1111,7 +1153,7 @@ paths:
           content:
             application/octet-stream: {schema: {type: string, format: binary}}
         "401": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/NotYours"}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NotPlayable"}
         "410": {$ref: "#/components/responses/ChannelGone"}
         "424": {$ref: "#/components/responses/DrmStep"}
@@ -1134,7 +1176,7 @@ paths:
             application/octet-stream: {schema: {type: string, format: binary}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
-        "403": {$ref: "#/components/responses/NotYours"}
+        "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NotPlayable"}
         "410": {$ref: "#/components/responses/ChannelGone"}
         "413": {$ref: "#/components/responses/Error"}
@@ -1142,7 +1184,7 @@ paths:
         "503": {$ref: "#/components/responses/RecordingsFolder"}
 components:
   parameters:
-    MediaToken: {name: t, in: query, schema: {type: string}, description: "The media token the playlist's addresses carry."}
+    MediaToken: {name: t, in: query, schema: {type: string}, description: "The media token a recording's `manifest_url` and playlist addresses carry."}
     Recording: {name: id, in: path, required: true, schema: {type: string}, description: "The recording's `id`."}
     Uid: {name: uid, in: path, required: true, schema: {type: integer}, description: "The channel's `uid`."}
     System: {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
@@ -1293,10 +1335,37 @@ components:
             wrapper: {type: string}
             unwrapper: {type: string}
             unwrapper_params: {type: object, additionalProperties: {type: string}}
+    Program:
+      description: One row of a lineup's EPG.
+      type: object
+      required: [epg_uid, channel_uid, start, end, title, subtitle, plot, season, episode, year]
+      properties:
+        epg_uid: {type: integer}
+        channel_uid: {type: integer}
+        start: {type: integer, description: "Unix seconds."}
+        end: {type: integer, description: "Unix seconds."}
+        title: {type: string}
+        subtitle: {type: string}
+        plot: {type: string}
+        season: {type: integer, description: "0: not known."}
+        episode: {type: integer, description: "0: not known."}
+        year: {type: integer, description: "0: not known."}
+        category:
+          type: string
+          enum: [sports, movie, news, kids, series, ""]
+          description: "The program's one category, from the English words among its genres; a game channel's is always sports. Empty: not known. Absent from an older server."
+        genres:
+          type: array
+          items: {type: string}
+          description: "The guide's own words, such as Football or Comedy. Each guide has its own. Absent from an older server."
+        image:
+          type: string
+          description: "The address of a picture for the program, from its guide: any size, often on another server, so without the token. Empty: none. Absent from an older server."
     Recording:
       type: object
-      required: [id, channel, start, end, state, reason, systems, playable, unlicensed_since, position, mine]
+      required: [id, channel, start, end, state, reason, systems, playable, unlicensed_since, position, mine, title, program, duration, rotating, timer]
       properties:
+        owner: {type: string, description: "The name of who recorded it. Only for a manager or an admin, and absent when that account is gone."}
         id: {type: string}
         channel:
           type: object
@@ -1306,7 +1375,7 @@ components:
             uid: {type: integer}
             name: {type: string}
         start: {type: integer, description: "Unix seconds."}
-        end: {type: integer, description: "Unix seconds. When it was to end, also for one that stopped before."}
+        end: {type: integer, description: "Unix seconds. When it was to end, also for one that coax stopped before (`stopped`). Ended by a stop call: the time of that call."}
         state: {type: string, enum: [recording, done, stopped]}
         reason: {type: string, description: "Why coax stopped it before its end, in words for the user, else empty."}
         systems: {type: array, items: {type: string, enum: [fairplay, widevine]}, description: "The key systems of what is saved."}
@@ -1320,6 +1389,37 @@ components:
         unlicensed_since: {type: [integer, "null"], description: "Unix seconds since when the source refuses its key, after two plays it refused, else null. A key that comes clears it."}
         position: {type: number, description: "Seconds, where the asking user stopped watching. 0: not started."}
         mine: {type: boolean, description: "The asking user made it."}
+        title: {type: string, description: "The program's title, else the channel's name."}
+        program:
+          description: "The program that was on the channel when the recording started, as the EPG had it, else null."
+          anyOf: [{$ref: "#/components/schemas/Program"}, {type: "null"}]
+        duration: {type: number, description: "Seconds. In progress: since the start. Ended: what was saved, or `end` minus `start` for a recording made before coax kept the length and for one whose length could not be read."}
+        rotating: {type: boolean, description: "The source changed keys during it, as far as it is saved."}
+        timer: {type: "null", description: "Always null."}
+    RecordingPlay:
+      type: object
+      required: [streams, position, duration, in_progress]
+      properties:
+        streams:
+          type: array
+          items:
+            type: object
+            required: [kind, drm]
+            properties:
+              kind: {type: string, enum: [hls]}
+              drm:
+                type: object
+                required: [type, key_system, manifest_url, license_url]
+                properties:
+                  type: {type: string, enum: [fairplay, widevine]}
+                  key_system: {type: string, enum: [com.apple.fps, com.widevine.alpha]}
+                  manifest_url: {type: string}
+                  certificate_url: {type: string, description: "FairPlay only."}
+                  license_url: {type: string}
+                  content_id: {type: string, description: "FairPlay only: the content ID for the key request. Absent when the one in the playlist's key line is right."}
+        position: {type: number, description: "Seconds, where the asking user stopped watching. 0: not started."}
+        duration: {type: number, description: "Seconds, as the recording's `duration`."}
+        in_progress: {type: boolean, description: "True: it still records, and the playlists have no end yet."}
     Kind:
       type: string
       enum: [app, tv, home]

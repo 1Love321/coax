@@ -6,18 +6,20 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.parse
 from unittest import mock
 
 from app import audit
 from app import hub as hubmod
 from app import main
 from app import server as servermod
+from app.guide import index as guide_index
 from app.providers import catalog, fastchannels
 from app.recordings import recorder, store
 from tests.test_auth_server import remote
 from tests.test_client_api import PASSWORD
 from tests.test_drm_relay import FAIRPLAY, FP, WIDEVINE, RelayCase
-from tests.test_recordings_recorder import CDN, TOKEN, ByHand, Source, Usage
+from tests.test_recordings_recorder import CDN, TOKEN, ByHand, Clock, Source, Usage, reader_of
 
 UNKNOWN = "0" * 32
 BESIDE = {k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}
@@ -36,8 +38,23 @@ class RecordingsCase(RelayCase):
         self.addCleanup(usage.stop)
         self.app.users.add("Pat", PASSWORD, "recorder")
         self.app.users.add("Rae", PASSWORD, "recorder")
+        self.ends = int(time.time()) + 1800
+        self.guide(guide_index.Program(channel="x", start=self.ends - 3600, stop=self.ends, title="News", subtitle="Morning",
+                                       desc="The news", image="", program_id="", episode="1.4", genres="News\nTalk"))
         self.viewer = self.token
         self.pat, self.rae, self.admin = (self.login(name)[1]["token"] for name in ("Pat", "Rae", "Keith"))
+
+    def manager(self):
+        self.app.users.add("Mia", PASSWORD, "manager")
+        return self.login("Mia")[1]["token"]
+
+    def next_program(self):
+        """Another show is on now, so a start is another recording."""
+        self.guide(guide_index.Program(channel="x", start=self.ends - 3000, stop=self.ends, title="Trash Talk", subtitle="",
+                                       desc="", image="", program_id="", episode="", genres=""))
+
+    def guide(self, *programs):
+        self.app._browser = mock.Mock(**{"programmes.return_value": {3: list(programs)}})
 
     def start(self, token=None, channel=3, seconds=600, **more):
         body = dict({"channel": channel, "end": time.time() + seconds}, **more)
@@ -49,7 +66,7 @@ class RecordingsCase(RelayCase):
         return answer["id"]
 
     def poll(self, rec_id):
-        self.app.recorders._running[rec_id].poll_once()
+        reader_of(self.app.recorders, rec_id).poll_once()
 
     def list(self, token=None):
         status, answer = self.ask("GET", "/recordings", token or self.pat)
@@ -64,32 +81,96 @@ class RecordingsCase(RelayCase):
 
 
 class RoleTests(RecordingsCase):
-    def test_a_recorder_and_above_only(self):
+    def test_signed_in_only(self):
         rec_id = self.started()
         for method, path, body in (("GET", "/recordings", None),
                                    ("POST", "/recordings", {"channel": 3, "end": time.time() + 600}),
                                    ("DELETE", "/recordings/" + rec_id, None),
+                                   ("POST", "/recordings/%s/stop" % rec_id, None),
                                    ("PUT", "/recordings/%s/position" % rec_id, {"position": 5})):
-            self.assertEqual(self.ask(method, path, self.viewer, body)[0], 403, (method, path))
             with remote():
                 self.assertEqual(self.ask(method, path, None, body)[0], 401, (method, path))
-        self.assertEqual([row["position"] for row in self.list()], [0])
 
-    def test_whose_recordings(self):
-        mine, hers = self.started(), self.started(self.rae)
-        self.assertEqual([(row["id"], row["mine"]) for row in self.list()], [(mine, True)])
+    def test_a_viewer_lists_and_plays_another_users_recording(self):
+        rec_id = self.started()
+        self.poll(rec_id)
+        self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
+        row, = self.list(self.viewer)
+        self.assertEqual((row["id"], row["mine"], "owner" in row), (rec_id, False, False))
+        auth = {"Authorization": "Bearer " + self.viewer}
+        base = "/client/v1/recordings/%s/" % rec_id
+        self.assertEqual(self.request("GET", base + "widevine/master.m3u8", headers=auth)[0], 200)
+        self.assertEqual(self.request("GET", base + "widevine/v0.m3u8", headers=auth)[0], 200)
+        self.assertEqual(self.position(rec_id, 5, self.viewer), 204)
+        self.assertEqual(self.request("POST", base + "widevine/license", {}, headers=auth)[0], 200)
+        self.assertEqual((self.list(self.viewer)[0]["position"], self.list()[0]["position"]), (5, 0))
+
+    def test_a_viewer_cannot_start(self):
+        self.assertEqual(self.start(self.viewer)[0], 403)
+
+    def test_a_cut_channel_stays_hidden_from_a_viewer(self):
+        rec_id = self.started()
+        self.poll(rec_id)
+        users = self.app.users
+        pid = users.add_profile("Sam", "Kids")
+        users.set_profile("Sam", pid, cut=["3"])
+        for device in self.app.devices.list(users.id_of("Sam")):
+            self.app.devices.set_profile(device["id"], pid)
+        self.assertEqual(self.list(self.viewer), [])
+        status = self.ask("GET", "/recordings/%s/widevine/master.m3u8" % rec_id, self.viewer)[0]
+        self.assertEqual((status, self.position(rec_id, 5, self.viewer)), (404, 404))
+
+    def test_a_limited_account_gets_only_what_it_may_watch_and_its_own(self):
+        theirs = self.started()
+        self.next_program()
+        own = self.started(self.rae)
+        self.poll(theirs)
+        self.poll(own)
+        base = "/client/v1/recordings/%s/" % theirs
+        auth = {"Authorization": "Bearer " + self.rae}
+        status, text, _ = self.request("GET", base + "widevine/master.m3u8", headers=auth)
+        self.assertEqual(status, 200)
+        track = next(line for line in text.decode().splitlines() if line.startswith("/") and "?t=" in line)
+        self.app.users.update("Rae", grants={"lineups": "all", "add": [], "cut": ["3"]})
+        self.assertEqual([row["id"] for row in self.list(self.rae)], [own])
+        self.assertEqual(self.ask("GET", base[len("/client/v1"):] + "widevine/master.m3u8", self.rae),
+                         (404, {"error": "no such recording"}))
+        self.assertEqual(self.position(theirs, 5, self.rae), 404)
+        self.assertEqual(self.request("POST", base + "widevine/license", {}, headers=auth)[0], 404)
+        self.assertEqual(self.delete(theirs, self.rae), 404)
+        with remote():
+            self.assertEqual(self.request("GET", track)[0], 404)   # an address made before the limit
+        self.assertEqual(self.request("GET", "/client/v1/recordings/%s/widevine/master.m3u8" % own, headers=auth)[0], 200)
+        self.assertEqual(self.position(own, 5, self.rae), 204)
+
+    def test_a_limited_account_lists_a_channel_it_may_play(self):
+        rec_id = self.started()
+        self.app.users.update("Sam", grants={"lineups": "all", "add": [], "cut": ["1"]})
+        self.assertEqual([row["id"] for row in self.list(self.viewer)], [rec_id])
+
+    def test_a_manager_and_an_admin_see_the_owner(self):
+        self.started()
+        for token, owner in ((self.manager(), "Pat"), (self.admin, "Pat"), (self.pat, None), (self.viewer, None)):
+            self.assertEqual(self.list(token)[0].get("owner"), owner)
+
+    def test_only_the_owner_or_an_admin_deletes(self):
+        mine = self.started()
+        self.next_program()
+        hers = self.started(self.rae)
+        self.assertEqual({row["id"]: row["mine"] for row in self.list()}, {mine: True, hers: False})
         self.assertEqual({row["id"]: row["mine"] for row in self.list(self.admin)}, {mine: False, hers: False})
-        self.assertEqual((self.delete(mine, self.rae), self.position(mine, 5, self.rae)), (403, 403))
-        self.assertEqual(self.position(mine, 5, self.admin), 204)
-        self.assertEqual(self.delete(mine, self.admin), 204)
+        for token in (self.rae, self.manager(), self.viewer):
+            self.assertEqual(self.delete(mine, token), 403)
+        self.assertEqual(self.delete(mine), 204)
+        self.assertEqual(self.delete(hers, self.admin), 204)
         self.assertEqual(self.list(), [])
-        self.assertEqual([row["id"] for row in self.list(self.rae)], [hers])
 
     def test_an_admin_on_a_recorders_device(self):
         """The device's role counts, not the account's."""
         rec_id = self.started()
         self.app.devices._set(self.app.devices.list(self.app.users.id_of("Keith"))[0]["id"], cap="recorder")
-        self.assertEqual(self.list(self.admin), [])
+        row, = self.list(self.admin)
+        self.assertNotIn("owner", row)
         self.assertEqual(self.delete(rec_id, self.admin), 403)
 
     def test_at_home_without_a_sign_in(self):
@@ -97,20 +178,20 @@ class RoleTests(RecordingsCase):
         self.assertEqual((status, answer["mine"]), (201, True))
         with self.assertRaises(ValueError):   # the owner is a name no account can have
             self.app.users.add(self.app.recorders.store.get(answer["id"])["owner"], PASSWORD, "recorder")
-        self.assertEqual(self.ask("GET", "/recordings")[1]["recordings"], [answer])
+        row, = self.ask("GET", "/recordings")[1]["recordings"]
+        self.assertEqual(dict(row, duration=answer["duration"]), answer)   # it is still recording
         home = self.ask("POST", "/profiles/select", None, {"name": "default"})[1]["token"]
-        # The default user's, as at home without a token: so the same channel again is refused as already its own.
-        self.assertEqual(self.ask("POST", "/recordings", home, {"channel": 3, "end": time.time() + 600}),
-                         (409, {"error": "you are already recording this channel"}))
-        self.assertEqual(self.list(self.rae), [])
-
+        # The default user's, as at home without a token.
+        status, again = self.ask("POST", "/recordings", home, {"channel": 3, "end": time.time() + 600})
+        self.assertEqual((status, again["id"], again["mine"]), (200, answer["id"], True))
+        self.assertEqual([row["mine"] for row in self.list(self.rae)], [False])
 
     def test_an_account_named_local_is_not_the_home_without_a_sign_in(self):
         rec_id = self.ask("POST", "/recordings", None, {"channel": 3, "end": time.time() + 600})[1]["id"]
         self.app.users.add("local", PASSWORD, "recorder")
         local = self.login("local")[1]["token"]
-        self.assertEqual(self.list(local), [])
-        self.assertEqual((self.delete(rec_id, local), self.position(rec_id, 5, local)), (403, 403))
+        self.assertEqual([row["mine"] for row in self.list(local)], [False])
+        self.assertEqual(self.delete(rec_id, local), 403)
         self.assertEqual([(row["id"], row["mine"]) for row in self.list(self.admin)], [(rec_id, False)])
 
 
@@ -138,7 +219,7 @@ class CutTests(RecordingsCase):
             self.assertEqual(self.request("GET", track)[0], 404)
         self.assertIsNotNone(self.app.recorders.store.get(rec_id))
 
-    def test_a_ceiling_ends_an_address_made_before_it(self):
+    def test_an_address_still_plays_under_a_viewer_ceiling(self):
         rec_id = self.started()
         self.poll(rec_id)
         master = "/client/v1/recordings/%s/fairplay/master.m3u8" % rec_id
@@ -152,8 +233,8 @@ class CutTests(RecordingsCase):
         users.set_profile("Pat", pid, role="viewer")
         device, = self.app.devices.list(users.id_of("Pat"))
         self.app.devices.set_profile(device["id"], pid)
-        with remote():
-            self.assertEqual(self.request("GET", track)[0], 403)
+        with remote():   # a viewer plays
+            self.assertEqual(self.request("GET", track)[0], 200)
 
     def test_a_cut_on_the_user_does_not_hide_their_own(self):
         rec_id = self.started()
@@ -171,12 +252,12 @@ class StartTests(RecordingsCase):
         del recording["owner"]
         with open(path, "w") as handle:
             json.dump(recording, handle)
-        self.assertEqual(self.list(), [])
-        keith = self.ask("GET", "/recordings", self.admin)
-        self.assertEqual((keith[0], [(row["id"], row["mine"]) for row in keith[1]["recordings"]]),
-                         (200, [(rec_id, False)]))
+        for token in (self.pat, self.admin):
+            row, = self.list(token)
+            self.assertEqual((row["id"], row["mine"], "owner" in row), (rec_id, False, False))
         self.assertEqual(self.delete(rec_id), 403)
-        self.assertEqual(self.start()[0], 201)   # no duplicate of a recording that is nobody's
+        status, answer = self.start()   # joined like anybody's
+        self.assertEqual((status, answer["id"], answer["mine"]), (200, rec_id, False))
 
     def test_started_saved_and_listed(self):
         before = int(time.time())
@@ -188,7 +269,9 @@ class StartTests(RecordingsCase):
         self.assertEqual(self.app.recorders.store.get(answer["id"])["stream"], "9")
         self.poll(answer["id"])
         row, = self.list()
-        self.assertAnswer({"recordings": [row]}, "recordings")
+        self.assertAnswer({"recordings": self.list(self.manager())}, "recordings")
+        self.assertGreaterEqual(row["duration"], answer["duration"])
+        row["duration"] = answer["duration"]   # it is still recording
         self.assertEqual(row, dict(answer, systems=["fairplay", "widevine"], playable={"fairplay": True, "widevine": True}))
         self.assertTrue(before <= row["start"] < row["end"])
         self.assertNotIn(TOKEN, json.dumps(row))
@@ -204,10 +287,45 @@ class StartTests(RecordingsCase):
         self.app.recorders.store.update(rec_id, systems=["widevine"])
         self.assertEqual(self.list()[0]["playable"], {"fairplay": False, "widevine": True})
 
-    def test_the_same_channel_twice(self):
-        self.started()
-        self.assertEqual(self.start(), (409, {"error": recorder.DUPLICATE}))
-        self.assertEqual(self.start(self.rae)[0], 201)
+    def test_the_same_program_twice(self):
+        first = self.start()[1]
+        for token, mine in ((self.pat, True), (self.rae, False)):
+            status, answer = self.start(token, seconds=900)
+            self.assertAnswer(answer, "recording")
+            self.assertEqual((status, answer["id"], answer["mine"]), (200, first["id"], mine))
+            self.assertGreater(answer["end"], first["end"])
+        self.assertEqual(self.app.recorders.store.get(first["id"])["owner"], self.app.users.id_of("Pat"))
+        self.assertEqual(len(self.list()), 1)
+
+    def test_the_next_program_is_another_recording(self):
+        first = self.started()
+        self.poll(first)
+        asked = len(self.source.requests)
+        self.next_program()
+        second = self.started(self.rae)
+        self.assertEqual(len(self.source.requests), asked)
+        self.source.first += 1
+        self.poll(second)
+        self.assertEqual({row["id"]: (row["title"], row["mine"], row["playable"]["widevine"]) for row in self.list()},
+                         {first: ("News", True, True), second: ("Trash Talk", False, True)})
+
+    def test_the_same_program_on_another_channel_of_the_stream(self):
+        """Never an answer with another channel's recording, which the caller may not even see."""
+        def second(cfg):
+            cfg["channels"].append(dict(cfg["channels"][-1], id=77, uuid="u77", name="Cat Courtroom", number="77"))
+            cfg["lineups"][0]["channels"].append(77)
+        self.mutate(second)
+        on = self.app._browser.programmes.return_value
+        on[77] = on[3]
+        self.app.users.update("Rae", grants={"lineups": "all", "add": [], "cut": ["3"]})
+        theirs = self.started()
+        self.poll(theirs)
+        end, asked = self.app.recorders.store.get(theirs)["end"], len(self.source.requests)
+        status, answer = self.start(self.rae, channel=77, seconds=900)
+        self.assertEqual((status, answer["channel"], answer["title"]), (201, {"uid": 77, "name": "Cat Courtroom"}, "News"))
+        self.assertEqual([row["id"] for row in self.list(self.rae)], [answer["id"]])
+        self.assertEqual((self.app.recorders.store.get(theirs)["end"], len(self.source.requests)), (end, asked))
+        self.assertIs(reader_of(self.app.recorders, theirs), reader_of(self.app.recorders, answer["id"]))
 
     def test_a_channel_without_a_shared_copy(self):
         self.resolve(WIDEVINE)
@@ -226,6 +344,19 @@ class StartTests(RecordingsCase):
         self.mutate(lambda cfg: cfg["channels"][-1]["streams"].insert(0, {"provider": "p1", "stream_id": "4", "disabled": True}))
         self.assertEqual(self.app.recorders.store.get(self.started())["stream"], "9")
 
+    def other_channel(self, stream_id):
+        """The uid of a channel whose only stream is this one, which FastChannels has too."""
+        with fastchannels.state_lock("fc1"):
+            state = fastchannels.load_state("fc1")
+            fastchannels.save_state("fc1", dict(state, resolved=dict(state["resolved"], **{stream_id: state["resolved"]["9"]})))
+
+        def add(cfg):
+            cfg["channels"].append(dict(next(c for c in cfg["channels"] if c["id"] == 3), id=77, uuid="u77", name="Cat Courtroom",
+                                        number="77", streams=[{"provider": "fc1", "stream_id": stream_id}]))
+            cfg["lineups"][0]["channels"].append(77)
+        self.mutate(add)
+        return 77
+
     def test_a_recording_counts_toward_its_source_and_a_full_one_is_refused(self):
         self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(sources={"sling": {"limit": 1}}))
         hub = hubmod.Hub(self.store.get)
@@ -235,9 +366,15 @@ class StartTests(RecordingsCase):
             rec_id = self.started()
             provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
             self.assertEqual(hub.on_source(provider, "sling"), ["FC One (recording)"])
-            self.assertEqual(self.start(self.rae), (409, {"error": recorder.SOURCE_FULL}))
-            self.assertEqual(self.delete(rec_id), 204)
-            self.assertEqual(self.start(self.rae)[0], 201)
+            other = self.other_channel("10")
+            self.assertEqual(self.start(self.rae, channel=other), (409, {"error": recorder.SOURCE_FULL}))
+            self.assertEqual(self.app.recorders._starting, set())
+            self.assertEqual(self.start(self.rae)[0], 200)      # the same program takes no place
+            self.next_program()
+            second = self.started(self.rae)                     # nor does another one on the stream that is read
+            self.assertEqual(hub.on_source(provider, "sling"), ["FC One (recording)"])
+            self.assertEqual((self.delete(rec_id), self.delete(second, self.rae)), (204, 204))
+            self.assertEqual(self.start(self.rae, channel=other)[0], 201)
 
     def test_a_recording_takes_the_next_service_while_the_first_is_full(self):
         """Also past a stream the relay cannot play and one that not every device could play."""
@@ -245,18 +382,27 @@ class StartTests(RecordingsCase):
         with fastchannels.state_lock("fc1"):
             state = fastchannels.load_state("fc1")
             fastchannels.save_state("fc1", dict(state, resolved=dict(state["resolved"], **{"10": state["resolved"]["9"], "11": dict(state["resolved"]["9"], one_system=True)})))
+        other = self.other_channel("12")
         self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].extend(
             [{"provider": "p1", "stream_id": "4"}, {"provider": "fc1", "stream_id": "11"}, {"provider": "fc1", "stream_id": "10"}]))
-        hub, groups = hubmod.Hub(self.store.get), {"9": "Sling Freestream", "10": "Fubo TV", "11": "Peacock"}
+        hub, groups = hubmod.Hub(self.store.get), {"9": "Sling Freestream", "10": "Fubo TV", "11": "Peacock", "12": "Sling Freestream"}
         real = recorder.shared_copy
         hub.outside = lambda: self.app.drm.held() + self.app.recorders.active()
         with mock.patch.object(catalog, "find_stream", side_effect=lambda pid, sid: pid == "fc1" and {"stream_id": sid, "group": groups[sid]} or None), \
                 mock.patch.object(recorder, "shared_copy", lambda p, entry, *a: None if entry.get("one_system") else real(p, entry, *a)), \
                 mock.patch.object(self.app, "hub", hub):
-            self.assertEqual([self.app.recorders.store.get(self.started(who))["stream"] for who in (self.pat, self.rae)], ["9", "10"])
-            self.assertEqual(self.start(), (409, {"error": recorder.DUPLICATE}))     # not a second one from the next service
-            self.app.recorders.stop(next(rec["id"] for rec in self.app.recorders.store.all() if rec["stream"] == "9"))
-            self.assertEqual(self.start(self.rae), (409, {"error": recorder.DUPLICATE}))   # nor from the first, free again
+            first = self.start(channel=other)[1]["id"]
+            rec_id = self.started()
+            self.assertEqual([self.app.recorders.store.get(i)["stream"] for i in (first, rec_id)], ["12", "10"])
+            self.app.recorders.stop(first)
+            asked = len(self.source.requests)
+            for who in (self.pat, self.rae):    # the recording there is, not a second one from the first service, free again
+                status, answer = self.start(who, seconds=900)
+                self.assertEqual((status, answer["id"]), (200, rec_id))
+            self.assertEqual((len(self.source.requests), len(self.app.recorders._running)), (asked, 1))
+            self.next_program()
+            second = self.app.recorders.store.get(self.started(self.rae))   # another program: the first service again
+            self.assertEqual(second["stream"], "9")
 
     def test_a_source_that_does_not_answer(self):
         self.fake.set(FP + ".m3u8", (503, {}, b""))
@@ -283,6 +429,78 @@ class StartTests(RecordingsCase):
         status, answer = self.start()
         self.assertEqual(status, 201)
         self.assertNotIn("somepass", json.dumps([answer, self.list()]))
+
+
+class ProgramTests(RecordingsCase):
+    def without_end(self):
+        return self.ask("POST", "/recordings", self.pat, {"channel": 3})
+
+    def test_start_copies_the_program_on_now(self):
+        status, answer = self.start()
+        self.assertEqual(status, 201, answer)
+        self.assertEqual((answer["title"], answer["timer"], answer["rotating"]), ("News", None, False))
+        self.assertEqual(answer["program"], self.ask("GET", "/lineups/main/epg?channel=3", self.pat)[1][0])
+        self.assertTrue(answer["program"]["epg_uid"])
+
+    def test_start_without_end_ends_at_the_programs_end_plus_the_pad(self):
+        status, answer = self.without_end()
+        self.assertEqual((status, answer.get("end")), (201, self.ends + 120), answer)
+
+    def test_an_end_from_the_guide_is_at_most_12_hours_ahead(self):
+        self.guide(guide_index.Program(channel="x", start=self.ends - 3600, stop=self.ends + 86400, title="Marathon",
+                                       subtitle="", desc="", image="", program_id="", episode="", genres=""))
+        status, answer = self.without_end()
+        self.assertEqual(status, 201, answer)
+        self.assertLessEqual(answer["end"], time.time() + 12 * 3600)
+
+    def test_start_without_end_and_without_a_program_is_400(self):
+        self.guide()
+        self.assertEqual(self.without_end(), (400, {"error": "end is needed: the guide has no program on this channel now"}))
+        self.assertEqual(self.list(), [])
+
+    def test_no_program_gives_the_channels_name_as_title(self):
+        self.guide()
+        status, answer = self.start()
+        self.assertEqual((status, answer["title"], answer["program"]), (201, "FC One", None))
+
+    def test_a_guide_that_cannot_be_read_is_no_program(self):
+        self.app._browser.programmes.side_effect = OSError("gone")
+        with self.assertLogs("coax.server", "WARNING"):
+            status, answer = self.start()
+        self.assertEqual((status, answer["program"]), (201, None))
+
+    def test_a_lineup_whose_guide_cannot_be_read_does_not_hide_the_program(self):
+        self.mutate(lambda cfg: cfg["lineups"].append(dict(cfg["lineups"][0], id="den", name="Den")))
+        programs = self.app._browser.programmes.return_value
+
+        def programmes(lineup, *_args):
+            if lineup == "main":
+                raise OSError("gone")
+            return programs
+        self.app._browser.programmes.side_effect = programmes
+        with self.assertLogs("coax.server", "WARNING"):
+            status, answer = self.without_end()
+        self.assertEqual((status, answer.get("title"), answer.get("end")), (201, "News", self.ends + 120), answer)
+
+    def test_a_recording_from_before_has_a_title_and_a_duration(self):
+        rec_id = self.started()
+        path = os.path.join(self.root, rec_id, "recording.json")
+        with open(path) as handle:
+            recording = json.load(handle)
+        del recording["program"]
+        recording.update(state="done", start=1000.0, end=1600.0)
+        with open(path, "w") as handle:
+            json.dump(recording, handle)
+        row, = self.list()
+        self.assertEqual((row["title"], row["program"], row["duration"], row["rotating"], row["timer"]),
+                         ("FC One", None, 600.0, False, None))
+
+    def test_duration_while_recording_and_once_ended(self):
+        rec_id = self.started()
+        self.app.recorders.store.update(rec_id, start=time.time() - 100)
+        self.assertTrue(100 <= self.list()[0]["duration"] < 160)
+        self.app.recorders.store.update(rec_id, state="done", duration=0)
+        self.assertEqual(self.list()[0]["duration"], 0)
 
 
 class PositionTests(RecordingsCase):
@@ -313,10 +531,158 @@ class PositionTests(RecordingsCase):
         self.assertEqual(rows, [("DELETE", "/client/v1/recordings/" + rec_id), ("POST", "/client/v1/recordings")])
 
 
+class StopTests(RecordingsCase):
+    def stop(self, rec_id, token=None, body=None):
+        return self.ask("POST", "/recordings/%s/stop" % rec_id, token or self.pat, body)
+
+    def stored(self, rec_id):
+        return self.app.recorders.store.get(rec_id)
+
+    def test_stop_ends_it_done_and_keeps_the_files(self):
+        rec_id = self.started()
+        self.poll(rec_id)
+        files = sorted(os.listdir(os.path.join(self.root, rec_id)))
+        status, answer = self.stop(rec_id, body=["ignored"])
+        self.assertEqual(status, 200, answer)
+        self.assertAnswer({"recordings": self.list(self.manager())}, "recordings")
+        self.assertEqual((answer["state"], answer["reason"]), ("done", ""))
+        self.assertGreater(answer["duration"], 0)
+        self.assertEqual(self.list(), [answer])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, rec_id))), files)
+
+    def test_stop_sets_the_end_to_now(self):
+        rec_id = self.started()
+        planned, before = self.stored(rec_id)["end"], time.time()
+        answer = self.stop(rec_id)[1]
+        self.assertTrue(before <= self.stored(rec_id)["end"] <= time.time() < planned)
+        self.assertEqual(answer["end"], int(self.stored(rec_id)["end"]))
+
+    def test_two_shows_back_to_back_from_start_to_delete(self):
+        clock = self.app.recorders.clock = Clock()
+        clock.now = time.time()
+
+        def slide(rec_id):
+            """4 s pass, the source has one segment more, one poll."""
+            clock.now += 4
+            self.source.first += 1
+            self.poll(rec_id)
+
+        def files(rec_id):
+            return [row["file"] for row in self.app.recorders.store.rows(rec_id, "v0")]
+
+        def masters():
+            return sum("master.m3u8" in url for url in self.source.requests)
+
+        def follow(address):
+            """A master, its video playlist and the last segment there, by the addresses alone."""
+            seen = []
+            for _ in range(3):
+                status, body, _headers = self.request("GET", address)
+                self.assertEqual(status, 200, (address, body))
+                seen.append(body)
+                if len(seen) < 3:
+                    lines = [line for line in body.decode().splitlines() if line.startswith("/") and "?t=" in line]
+                    address = next(line for line in lines if "/v0.m3u8" in line) if len(seen) == 1 else lines[-1]
+            return address, seen[2]
+
+        def played(answer):
+            """Both systems of a play answer: (master address, segment address) for each."""
+            out = []
+            for stream in answer["streams"]:
+                url = urllib.parse.urlsplit(stream["drm"]["manifest_url"])   # its origin is the Base URL
+                self.assertTrue(url.query.startswith("t="), url)
+                master = url.path + "?" + url.query
+                segment, body = follow(master)
+                name = segment.partition("?")[0].rpartition("/")[2]
+                self.assertEqual(body.decode(), name.replace("v0-", "v-"))   # the made-up segments name themselves
+                out.append((master, segment))
+            self.assertEqual([stream["drm"]["type"] for stream in answer["streams"]], ["fairplay", "widevine"])
+            return out
+
+        a = self.start(seconds=12)[1]["id"]
+        self.poll(a)
+        self.next_program()
+        asked = len(self.source.requests)
+        status, answer = self.start(self.rae, seconds=600)
+        self.assertEqual(status, 201, answer)
+        b = answer["id"]
+        self.assertNotEqual(a, b)
+        # B joins the running reader. The master so far: the start's own read, then the reader's.
+        self.assertEqual((len(self.source.requests), masters()), (asked, 2))
+
+        slide(b)
+        shared = files(b)[0]   # saved while both were recording
+        self.assertIn(shared, files(a))
+        for _ in range(3):
+            slide(b)
+        self.assertEqual({row["id"]: row["state"] for row in self.list()}, {a: "done", b: "recording"})
+        of_a, of_b = files(a), files(b)
+        slide(b)
+        self.assertEqual((files(a), len(files(b))), (of_a, len(of_b) + 1))
+
+        self.assertEqual(self.ask("POST", "/recordings/%s/stop" % b, self.pat)[0], 403)
+        status, answer = self.ask("POST", "/recordings/%s/stop" % b, self.rae)
+        self.assertEqual((status, answer["state"]), (200, "done"))
+        self.assertEqual(masters(), 2)
+
+        answers = {}
+        for rec_id in (a, b):
+            status, answer = self.ask("GET", "/recordings/%s/play" % rec_id, self.viewer)
+            self.assertEqual((status, answer["in_progress"], answer["position"]), (200, False, 0), answer)
+            self.assertGreater(answer["duration"], 0)
+            answers[rec_id] = answer
+        with remote():   # not at home, where a request with no header would do without the t=
+            addresses = {rec_id: played(answer) for rec_id, answer in answers.items()}
+            self.assertEqual(self.request("GET", addresses[a][0][0].partition("?")[0])[0], 401)
+
+        self.assertEqual(self.delete(a, self.rae), 403)
+        self.assertEqual(self.delete(a), 204)
+        self.assertEqual([row["id"] for row in self.list(self.viewer)], [b])
+        with remote():
+            for master, segment in addresses[b]:
+                self.assertEqual((self.request("GET", master)[0], self.request("GET", segment)[0]), (200, 200))
+                # The one A had too.
+                both = "%s?%s" % (segment.partition("?")[0].rpartition("/")[0] + "/" + shared, segment.partition("?")[2])
+                status, body, _headers = self.request("GET", both)
+                self.assertEqual((status, body.decode()), (200, shared.replace("v0-", "v-")))
+
+    def test_stop_of_an_ended_recording_changes_nothing(self):
+        rec_id = self.started()
+        for state, reason in (("done", ""), ("stopped", "the recordings disk is full")):
+            self.app.recorders.store.update(rec_id, state=state, reason=reason)
+            kept = self.stored(rec_id)
+            status, answer = self.stop(rec_id)
+            self.assertEqual((status, answer["state"], answer["reason"]), (200, state, reason))
+            self.assertEqual(self.stored(rec_id), kept)
+
+    def test_another_recorder_cannot_stop_it(self):
+        rec_id = self.started()
+        for token in (self.rae, self.viewer):
+            self.assertEqual(self.stop(rec_id, token)[0], 403)
+        self.assertEqual(self.stored(rec_id)["state"], "recording")
+        self.assertEqual(self.stop(UNKNOWN)[0], 404)
+        status, answer = self.stop(rec_id, self.admin)
+        self.assertEqual((status, answer["state"]), (200, "done"))
+
+    def test_its_playlists_have_an_end_mark_after_stop(self):
+        rec_id = self.started()
+        self.poll(rec_id)
+        auth = {"Authorization": "Bearer " + self.pat}
+        names = ["widevine/%s.m3u8" % track["id"] for track in self.stored(rec_id)["tracks"] if track.get("url") != ""]
+        self.assertIn("widevine/a0.m3u8", names)
+
+        def marked():
+            return ["#EXT-X-ENDLIST" in self.request(
+                "GET", "/client/v1/recordings/%s/%s" % (rec_id, name), headers=auth)[1].decode() for name in names]
+        self.assertEqual(marked(), [False] * len(names))
+        self.assertEqual(self.stop(rec_id)[0], 200)
+        self.assertEqual(marked(), [True] * len(names))
+
+
 class DeleteTests(RecordingsCase):
     def test_it_is_stopped_first(self):
         rec_id = self.started()
-        reader = self.app.recorders._running[rec_id]
+        reader = reader_of(self.app.recorders, rec_id)
         self.assertEqual(self.delete(rec_id), 204)
         self.assertTrue(reader.stopped.is_set())
         self.assertEqual(os.listdir(self.root), [])

@@ -95,6 +95,7 @@ KEY_REQUEST = DRM_LICENSE + "|" + RECORDING_LICENSE
 RECORD_AHEAD = 12 * 3600   # how far ahead a recording can end
 # Where a media token (t=) counts, each form in full: "/stream/x/../../index.html" is the web UI.
 MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/live\.m3u8|/live/\d+\.ts|/init\.mp4|/media/" + renditions.NAME + ")"
+RECORDING_MASTER = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/master\.m3u8"
 RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
 RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
 DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
@@ -911,7 +912,7 @@ def keep_text_logins(logins, body, stored):
 
 # The fields of an answer that are the name of a stream or channel, or a text that can have one in it.
 NAMES = ("name", "channel", "channel_name", "title", "show", "episode_title", "group", "text", "why",
-         "top_channel")
+         "top_channel", "owner")
 
 
 def hide_names(logins, value):
@@ -1488,16 +1489,17 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", DRM_WARP, "h_client_drm_warp_file", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/fairplay/certificate", "h_client_drm_certificate", "viewer"),
         ("POST", DRM_LICENSE, "h_client_drm_license", "viewer"),
-        ("GET", r"/client/v1/recordings", "h_client_recordings", "recorder"),
+        ("GET", r"/client/v1/recordings", "h_client_recordings", "viewer"),
         ("POST", r"/client/v1/recordings", "h_client_recordings_start", "recorder"),
         ("DELETE", r"/client/v1/recordings/([0-9a-f]{32})", "h_client_recordings_delete", "recorder"),
-        ("PUT", RECORDING_POSITION, "h_client_recordings_position", "recorder"),
-        ("GET", r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/master\.m3u8", "h_client_recordings_master",
-         "recorder"),
-        ("GET", RECORDING_TRACK, "h_client_recordings_track", "viewer"),   # a t=, else a recorder: _played_recording
+        ("POST", r"/client/v1/recordings/([0-9a-f]{32})/stop", "h_client_recordings_stop", "recorder"),
+        ("PUT", RECORDING_POSITION, "h_client_recordings_position", "viewer"),
+        ("GET", r"/client/v1/recordings/([0-9a-f]{32})/play", "h_client_recordings_play", "viewer"),
+        ("GET", RECORDING_MASTER, "h_client_recordings_master", "viewer"),   # a t= or a sign-in: _played_recording
+        ("GET", RECORDING_TRACK, "h_client_recordings_track", "viewer"),
         ("GET", RECORDING_FILE, "h_client_recordings_file", "viewer"),
-        ("GET", r"/client/v1/recordings/([0-9a-f]{32})/fairplay/certificate", "h_client_recordings_certificate", "recorder"),
-        ("POST", RECORDING_LICENSE, "h_client_recordings_license", "recorder"),
+        ("GET", r"/client/v1/recordings/([0-9a-f]{32})/fairplay/certificate", "h_client_recordings_certificate", "viewer"),
+        ("POST", RECORDING_LICENSE, "h_client_recordings_license", "viewer"),
         ("GET", r"/api/audit", "h_audit", "admin"),
         ("POST", r"/api/mail/test", "h_mail_test", "admin"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
@@ -1794,8 +1796,12 @@ class Handler(BaseHTTPRequestHandler):
     def _need_channel(self, channel_id):
         """403 unless this request may play the channel with this uid (a config channel's id, a game channel's
         reserved one). Only that channel is looked at: a player asks this for every segment."""
-        if not self._filtered():
-            return
+        if self._filtered() and not self._may_play(channel_id):
+            self.close_connection = True   # a body may be left unread
+            raise ApiError(403, "This channel is not shared with you.")
+
+    def _may_play(self, channel_id):
+        """_need_channel's rule, for a filtered request."""
         cfg, output, uid = self.app.store.get(), lazy("app.guide.output"), int(channel_id)
         if uid > lazy("app.pvr").GAME_UID_BASE:   # any game channel: its lineups decide, as output.games does
             ok = any(accessmod.games_shared(self.account, self.profile, lu.get("id")) and output.carries_games(lu)
@@ -1804,9 +1810,7 @@ class Handler(BaseHTTPRequestHandler):
             ch = next((c for c in cfg.get("channels") or [] if str(c.get("id")) == str(uid)), None)
             ok = ch is not None and accessmod.may_play(cfg, self.account, self.profile, uid) \
                 and not output.source_only(cfg, ch)
-        if not ok:
-            self.close_connection = True   # a body may be left unread
-            raise ApiError(403, "This channel is not shared with you.")
+        return ok
 
     def _need_stream(self, uuid):
         """_need_channel for a /stream/ address. An unknown uuid is left to the handler's own answer."""
@@ -1876,9 +1880,9 @@ class Handler(BaseHTTPRequestHandler):
         return accessmod.role(account, profile, device["cap"], self._pin_lifted(device), device.get("top"))
 
     def _recording_media(self):
-        """The id of the recording whose track or file this address is, or None."""
+        """The id of the recording whose playlist or file this address is, or None."""
         path = urllib.parse.urlsplit(self.path).path
-        at = re.fullmatch(RECORDING_TRACK, path) or re.fullmatch(RECORDING_FILE, path)
+        at = next(filter(None, (re.fullmatch(p, path) for p in (RECORDING_MASTER, RECORDING_TRACK, RECORDING_FILE))), None)
         return at.group(1) if at else None
 
     def _media_device(self):
@@ -3044,8 +3048,12 @@ class Handler(BaseHTTPRequestHandler):
         what, ended = str(what), report["state"] == "ended"
         target = (report["kind"], what)
         if report["kind"] == "recording":
-            self._check_role("a recording", "recorder")
-            name = (self._own_recording(what).get("channel") or {}).get("name") or ""
+            try:
+                name = (self._any_recording(what).get("channel") or {}).get("name") or ""   # every user plays them
+            except ApiError:
+                if not ended:
+                    raise
+                name = ""   # deleted or out of reach while it played: its play still ends
         else:
             if not re.fullmatch("[0-9]{1,10}", what):
                 raise bad_request("id must be the channel's uid")
@@ -3364,21 +3372,39 @@ class Handler(BaseHTTPRequestHandler):
     def _recording(self, rec):
         """One recording as this caller sees it."""
         return self._named(self._recordings_call("read recording " + rec["id"], clientapi.recording, rec,
-                                                 self.app.recorders.store, self._recorder_user))
+                                                 self.app.recorders.store, self._recorder_user, self._owner_of(rec)))
+
+    def _owner_of(self, rec):
+        """The name of who recorded it, for a manager or above, else None (also once the account is gone)."""
+        if not authmod.role_at_least(self.role, "manager"):
+            return None
+        account = self.app.users.get(rec.get("owner"))
+        return account and account["name"]
 
     def _any_recording(self, rec_id):
         rec = self._recordings_call("read recording " + rec_id, self.app.recorders.store.get, rec_id)
-        if rec is None or self._cut_from_profile(rec):
+        if rec is None or self._hidden_recording(rec):
             raise not_found("no such recording")
         return rec
 
     def _cut_from_profile(self, rec):
-        """True when the open profile has the recording's channel cut. A cut on the user does not hide their recordings."""
+        """True when the open profile has the recording's channel cut, which hides the user's own recordings
+        too. A cut on the user hides other users' recordings of that channel, never their own (_hidden_recording)."""
         cut = (self.profile or {}).get("cut") or []
         return str((rec.get("channel") or {}).get("uid")) in cut
 
+    def _hidden_recording(self, rec):
+        """True when this request may not know of the recording: cut from the open profile, or another user's of a
+        channel the account may not play (also once the channel is gone from config)."""
+        if self._cut_from_profile(rec):
+            return True
+        if not self._filtered() or rec.get("owner") == self._recorder_user:
+            return False
+        uid = (rec.get("channel") or {}).get("uid")
+        return uid is None or not self._may_play(uid)
+
     def _own_recording(self, rec_id):
-        """The recording when the caller may play and change it: their own, or any for an admin."""
+        """The recording when the caller may stop or delete it: their own, or any for an admin."""
         rec = self._any_recording(rec_id)
         if rec.get("owner") != self._recorder_user and not self.is_admin:
             raise ApiError(403, "this is another user's recording")
@@ -3386,16 +3412,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_recordings(self):
         found = self._recordings_call("list the recordings", self.app.recorders.store.all)
-        mine = None if self.is_admin else self._recorder_user
-        return {"recordings": [self._recording(rec) for rec in found
-                               if (self.is_admin or rec.get("owner") == mine) and not self._cut_from_profile(rec)]}
+        return {"recordings": [self._recording(rec) for rec in found if not self._hidden_recording(rec)]}
 
     def h_client_recordings_start(self):
         body = self._body_object(limit=4096)
         uid, end, now = body.get("channel"), body.get("end"), time.time()
         if type(uid) is not int:   # not isinstance: true is an int
             raise bad_request("channel must be the channel's uid")
-        if type(end) not in (int, float) or not now < end <= now + RECORD_AHEAD:
+        if "end" in body and (type(end) not in (int, float) or not now < end <= now + RECORD_AHEAD):
             raise bad_request("end must be a unix time in the next 12 hours")
         pvr, cfg = lazy("app.pvr"), self.app.store.get()
         found = pvr.listed_channel(cfg, uid, lazy("app.guide.output"))
@@ -3406,18 +3430,22 @@ class Handler(BaseHTTPRequestHandler):
         rows = pvr.drm_sources(cfg, channel)
         if not rows or rows[0][0]:   # the main stream only, or the next the relay plays while its source is full
             raise ApiError(409, recorder.NO_COPY)
+        program = self._program_on_now(cfg, uid, now)
+        if end is None:
+            if program is None:
+                raise bad_request("end is needed: the guide has no program on this channel now")
+            end = min(program["end"] + cfg["recorder"]["pad"]["post"], now + RECORD_AHEAD)
         mains = list({row[0]: row for row in reversed(rows)}.values())[::-1]   # the first way of each stream
-
         no_copy = set()
 
         def start(row):
-            """The recording, or None when the next stream is to be tried."""
+            """(the recording, whether it is a new one), or None when the next stream is to be tried."""
             if row[0] in no_copy:
                 return None     # asked its source already
             _place, (_provider_id, stream_id), _system, *source = row
             try:
                 return self._recordings_call("start a recording", self.app.recorders.start, self._recorder_user,
-                                             {"uid": uid, "name": name}, *source, stream_id, end,
+                                             {"uid": uid, "name": name}, *source, stream_id, end, program,
                                              lambda take: self._claim(row, take))
             except recorder.Refused as exc:
                 if str(exc) == recorder.NO_COPY:
@@ -3428,7 +3456,28 @@ class Handler(BaseHTTPRequestHandler):
         got = self._first_free(mains, start, name)
         if not got:
             raise ApiError(409, recorder.SOURCE_FULL)
-        self._send_json(201, self._recording(got))
+        rec, created = got
+        self._send_json(201 if created else 200, self._recording(rec))
+
+    def _program_on_now(self, cfg, uid, now):
+        """The EPG row of what is on the channel now, None when the guide has none or cannot be read."""
+        now = int(now)
+        for lineup in cfg.get("lineups") or []:
+            try:
+                programmes = self.app.browser.programmes(lineup["id"], now, now + 1)
+                for row in lazy("app.pvr").epg(cfg, lineup["id"], programmes or {}, only_uid=uid,
+                                               output=lazy("app.guide.output"), start=now, end=now + 1):
+                    if row["start"] <= now < row["end"]:
+                        return row
+            except Exception as exc:  # noqa: BLE001 - a recording does not need the guide, another lineup may have it
+                log.warning("cannot read the guide for channel %s: %s", uid, type(exc).__name__)
+        return None
+
+    def h_client_recordings_stop(self, rec_id):
+        self._raw_body()   # ignored, but left unread it could cost the client the answer
+        self._own_recording(rec_id)
+        self._recordings_call("stop recording " + rec_id, self.app.recorders.stop, rec_id, "done")
+        return self._recording(self._any_recording(rec_id))
 
     def h_client_recordings_delete(self, rec_id):
         self._own_recording(rec_id)
@@ -3440,21 +3489,19 @@ class Handler(BaseHTTPRequestHandler):
         position = self._body_object(limit=4096).get("position")
         if type(position) not in (int, float) or not 0 <= position <= sys.float_info.max:   # NaN and Infinity are JSON here
             raise bad_request("position must be a number of seconds, 0 or more")
-        self._own_recording(rec_id)
+        self._any_recording(rec_id)
         self._recordings_call("save the position in recording " + rec_id, self.app.recorders.store.set_position, rec_id,
                               self._recorder_user, position)
         self._send_no_content()
 
     def _played_recording(self, rec_id):
-        """The recording a track or file is asked of. A t= was made for it (_media_device) by a caller who may play it;
-        without one the caller has to be one."""
+        """The recording a playlist or file is asked of. A t= was made for it (_media_device) by a caller who may play it;
+        without one the route's role has checked the caller."""
         if self.media_token:
             # The address outlives a ceiling set since it was made (self.role is "viewer" for any media address).
-            if not authmod.role_at_least(self.profile["role"] or self.account["role"], "recorder"):
+            if not authmod.role_at_least(self.profile["role"] or self.account["role"], "viewer"):
                 raise ApiError(403, "your account cannot do this")
-            return self._any_recording(rec_id)
-        self._check_role("a recording's track or file", "recorder")
-        return self._own_recording(rec_id)
+        return self._any_recording(rec_id)
 
     def _needs_system(self, rec, system):
         if not self._recordings_call("read recording " + rec["id"], clientapi.playable, rec, self.app.recorders.store)[system]:
@@ -3473,23 +3520,57 @@ class Handler(BaseHTTPRequestHandler):
         entry = provider and lazy("app.providers.fastchannels").load_state(provider["id"])["resolved"].get(str(rec["stream"]))
         return (provider, entry) if entry else (None, None)
 
+    def _recording_token(self, rec):
+        """The t= for the addresses in an answer about rec: the one asked with, which must not renew itself, else a new
+        one for the caller's device, else "" (at home without a device none is needed)."""
+        if self.media_token or not self.device:
+            return self.media_token
+        return clientapi.mint(self.app.identity["key"], self.device["id"], rec["id"],
+                              rec["end"] - rec["start"] + clientapi.MEDIA_FOR, clientapi.RECORDING)
+
+    def _fairplay_content_id(self, rec):
+        """The content ID FastChannels names for the recording's FairPlay key, or None."""
+        content_id = (self._recording_entry(rec)[1] or {}).get("fairplay_content_id")
+        # It goes into a header.
+        return content_id if isinstance(content_id, str) and re.fullmatch("[!-~]+", content_id) else None
+
+    def h_client_recordings_play(self, rec_id):
+        rec = self._any_recording(rec_id)
+        view = self._recording(rec)
+        systems = [system for system, playable in view["playable"].items() if playable]   # FairPlay first
+        if not systems:
+            raise not_found("nothing of this recording can be played yet")
+        base = self._xc_base()
+        token = self._recording_token(rec)
+        streams = []
+        for system in systems:
+            at = "%s/client/v1/recordings/%s/%s/" % (base, rec_id, system)
+            drm = {"type": system, "key_system": lazy("app.pvr").KEY_SYSTEMS[system],
+                   "manifest_url": base + self._recording_address(rec_id, system, token)("master.m3u8")}
+            if system == "fairplay":
+                drm["certificate_url"] = at + "certificate"
+            drm["license_url"] = at + "license"
+            content_id = system == "fairplay" and self._fairplay_content_id(rec)
+            if content_id:
+                drm["content_id"] = content_id
+            streams.append({"kind": "hls", "drm": drm})
+        self._send_json(200, {"streams": streams, "position": view["position"], "duration": view["duration"],
+                              "in_progress": view["state"] == "recording"})
+
     def h_client_recordings_master(self, rec_id, system):
-        rec = self._own_recording(rec_id)
+        rec = self._played_recording(rec_id)
         self._drm_ended()   # as in h_stream
         self._needs_system(rec, system)
-        token = self.device and clientapi.mint(   # at home without a device none is needed
-            self.app.identity["key"], self.device["id"], rec_id, rec["end"] - rec["start"] + clientapi.MEDIA_FOR,
-            clientapi.RECORDING)
         headers = {"Cache-Control": "no-store"}
-        content_id = system == "fairplay" and (self._recording_entry(rec)[1] or {}).get("fairplay_content_id")
-        if isinstance(content_id, str) and re.fullmatch("[!-~]+", content_id):   # it goes into a header
+        content_id = system == "fairplay" and self._fairplay_content_id(rec)
+        if content_id:
             headers["X-Coax-Fairplay-Content-Id"] = content_id
         # A quality level with nothing saved (never both key systems) would be a variant no player can play.
         store = self.app.recorders.store
         saved = {track["id"] for track in rec["tracks"] if track["kind"] == "video" and self._recordings_call(
             "read recording " + rec_id, store.has_rows, rec_id, track["id"])}
         tracks = [track for track in rec["tracks"] if track["kind"] != "video" or track["id"] in saved or not saved]
-        body = hls.master(tracks, self._recording_address(rec_id, system, token or ""))
+        body = hls.master(tracks, self._recording_address(rec_id, system, self._recording_token(rec)))
         self._send_bytes(200, body.encode(), "application/vnd.apple.mpegurl", headers)
 
     def h_client_recordings_track(self, rec_id, system, track_id):
@@ -3521,7 +3602,7 @@ class Handler(BaseHTTPRequestHandler):
     def _recording_source(self, rec_id, system, step):
         """(its name in the log, provider, entry) that a certificate or key for the recording comes from."""
         name = "recording " + rec_id
-        rec = self._own_recording(rec_id)
+        rec = self._any_recording(rec_id)
         self._needs_system(rec, system)
         provider, entry = self._recording_entry(rec)
         if not entry:

@@ -679,7 +679,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - Kodi through `/client/v1`: the add-on still has to be moved to it (the installed one only knows the old routes), so
   nothing was run in a real Kodi, Widevine through the relay included.
 - Client API limits: a channel no lineup serves as HLS goes to apps as MPEG-TS only, which AVPlayer cannot play; the
-  recorder role adds only recordings of protected channels; *Open in VLC* gets 401 with Require sign-in at home on.
+  recorder role adds only starting recordings of protected channels, and stopping and deleting its own (a viewer plays
+  them); *Open in VLC* gets 401 with Require sign-in at home on.
 - Recordings of protected channels (step 1): run on production Dec 27 (`RECORDINGS_FOLDER` set there, the
   entrypoint gave the empty folder to coax). 10 minutes of one protected channel of the home FastChannels (eight
   quality levels, two audio tracks) ended done, 610 s on every track, no gaps, 1.5 GB (about 9 GB an hour). Played
@@ -697,6 +698,14 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     protected recording made through coax that is older than a few minutes (saved segments of two sources played
     with fresh Widevine licenses about 24 hours later, outside coax);
   - a recording longer than 10 minutes, or two at once.
+  Added for client apps (Dec 27), tested offline only: not run on production, with no client app and with no real
+  source. Every user lists and plays every recording (an account's limits still apply to other users' recordings);
+  starting needs the recorder role, stop and delete are for the owner or an admin; a recording keeps the program and
+  its title, and has the length of what was saved; without an end it ends at the program's end plus the pad after it
+  (`recorder.pad.post`), at most 12 hours ahead; one reader per stream and one recording per program; a stop keeps the
+  recording; a play answer has the addresses a player needs. One test runs two shows back to back from start to
+  delete, on the real server and store against a made-up source with a fake clock; it makes the recorder's polls by
+  hand, so no reader thread runs in it.
   Needs FastChannels: its FairPlay license proxy answers 502 for every source failure, so a FairPlay refusal is never
   marked; a source whose FairPlay server wants the content ID without `skd://` needs `fairplay_content_id` sent.
   To settle before a release:
@@ -712,8 +721,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     hangs holds up every app's start;
   - a playlist coax cannot read for 300 s ends the recording for good, and several missing segments in a row are held
     300 s each;
-  - a stalled track asks FastChannels for the manifest again every 60 s until the end;
-  - two users recording one channel are two streams on the source.
+  - a stalled track asks FastChannels for the manifest again every 60 s until the end.
   Known limits:
   - a gap is marked per track, so one in only the audio or only the video of separate tracks can put them out of line
     on some players;
@@ -721,7 +729,14 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a key group with both systems and a third key line keeps that line as sent, an https key address included;
   - an unreadable FastChannels state answers 410;
   - with sign-in at home off, a request at home without a device token is an admin and can record, list, play and
-    delete every recording.
+    delete every recording;
+  - a recording that ends before another on its reader has what it would have alone (Dec 28): a segment missing at its
+    end is a gap in it, also when the segment comes late and the longer recording gets it. Its last segments are then
+    read a second time for the longer one, and reading them for it (four tracks at a time) delays the reader's next
+    poll: while others go on it stops 10 s in (`AHEAD`), plus the requests then open (20 s each at most), and takes
+    what it has by then. Never timed on a real source;
+  - a start of the same program while a recording is past its end with segments still to save extends it, and the
+    tracks that were done can have a gap there.
 - What coax's apps report about their plays (`POST /client/v1/playing`, `app/playing.py`), Dec 27: run offline only (the
   suite, the Status page rendered at phone and desktop width with made-up plays, and one app on a computer against a
   server with scratch data: a play, its 30 s report, pause, a channel change, leaving). Not run:
@@ -751,7 +766,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a cut on an admin's own profile applies to them;
   - a filtered viewer loses the Guide page's provider search;
   - a switched device the migration moved back needs a re-link to regain its role;
-  - non-admins miss older recordings until their owners are moved.
+  - until their owners are moved, non-admins cannot stop or delete their older recordings, and a limited account
+    may not see them.
   - a restore that takes a lineup away drops its grants, and restoring the newer backup does not bring them back;
   - lowering the default user to viewer lets a viewer TV on it change its profiles and PINs (its role then equals
     the account's);
