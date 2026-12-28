@@ -543,7 +543,7 @@ class NamedTests(PvrCase):
             "feeds": [dict(named, provider="p1", stream_id="77")], "events": [{"t": now, "kind": "x", "text": "Playing " + url}]}]
         self.app.drm.note("Mia", None, "127.0.0.1", 1, url, "widevine")
         notes = {"items": [{"id": "1", "t": now, "channel_id": 1, "channel": url, "stream_id": "77", "text": url + " is blocked"}], "unread": 1}
-        self.app.health = types.SimpleNamespace(list=lambda: notes, mark_read=lambda: notes)
+        self.app.health = types.SimpleNamespace(list=lambda *a: notes, mark_read=lambda *a: notes)
         found = {"1": {"guide": [], "backups": [dict(named, provider="p1", stream_id="77", reason="same name")]}}
         self.app.suggestions = {"rev": 1, "pending": found}
         self.app.automatch_job = dict.fromkeys(servermod.JOB_KEYS, None) | {"state": "done", "result": found}

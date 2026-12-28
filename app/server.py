@@ -2805,7 +2805,12 @@ class Handler(BaseHTTPRequestHandler):
         return found
 
     def _me(self):
-        """(user id, profile id) for what belongs to a profile. At home without a sign-in: the main profile of the
+        """(user id, profile id) for what belongs to a profile."""
+        account, profile = self._me_records()
+        return account["id"], profile["id"] or account["id"]
+
+    def _me_records(self):
+        """The account and profile behind _me. At home without a sign-in: the main profile of the
         browser's account if it has a session, else of the default user. role and account stay as they are."""
         account, profile = self.account, self.profile
         if self.trusted:
@@ -2816,7 +2821,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:   # users.json cannot be read
                     raise ApiError(503, str(exc))
             profile = next(p for p in account["profiles"] if p["owner"])
-        return account["id"], profile["id"] or account["id"]
+        return account, profile
 
     def h_client_favorites(self):
         return {"favorites": [int(i) for i in self._users_call(self.app.users.favorites, *self._me())]}
@@ -8751,18 +8756,32 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(503, "feed health is not running")
         return self.app.health
 
+    def _note_keep(self):
+        """What tells whether this request may see a note. Looked up now: it is asked under the health lock."""
+        manager = authmod.role_at_least(self.role, "manager")
+        account, profile = self._me_records()
+        me = profile["id"] or account["id"]
+        cut = set(profile.get("cut") or [])
+
+        def keep(note):
+            to = note.get("to", "managers")
+            if to == "managers":
+                return manager
+            return to == "all" or (to == {"profile": me} and str(note.get("uid")) not in cut)
+        return keep
+
     def h_notes(self):
-        return self._named(self._feed_health().list())
+        return self._named(self._feed_health().list(self._me()[1], self._note_keep()))
 
     def h_notes_read(self):
-        return self._named(self._feed_health().mark_read())
+        return self._named(self._feed_health().mark_read(self._me()[1], self._note_keep()))
 
     def h_notes_clear(self):
-        return self._named(self._feed_health().clear())
+        return self._named(self._feed_health().clear(self._me()[1], self._note_keep()))
 
     def h_note_dismiss(self, note_id):
         try:
-            return self._named(self._feed_health().dismiss(note_id))
+            return self._named(self._feed_health().dismiss(note_id, self._me()[1], self._note_keep()))
         except KeyError:
             raise not_found("no notification %s" % note_id)
 

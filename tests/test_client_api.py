@@ -19,6 +19,7 @@ from app import VERSION
 from app import audit
 from app import auth
 from app import clientapi
+from app import feedhealth
 from app import main
 from app import pvr
 from app import server as servermod
@@ -318,6 +319,41 @@ class ClientApiTests(ClientApiCase):
         routes = {(m, re.sub(r"\([^)]*\)", "{}", p).replace("\\", "")) for m, p, *_ in servermod.Handler.ROUTES
                   if p.startswith("/client/")}
         self.assertEqual({(m, re.sub(r"\{[^}]*\}", "{}", p)) for m, p in found}, routes)
+
+
+class BellTests(ClientApiCase):
+    """The web bell: each profile reads and dismisses for itself."""
+    def setUp(self):
+        super().setUp()
+        self.app.users.add("Mia", PASSWORD, "manager")
+        self.app.health = feedhealth.FeedHealth(self.store, self.store.data_dir)
+
+    def bell(self, name, method="GET", path=""):
+        cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(name)))
+        status, answer = self.request(method, "/api/notifications" + path, {} if method == "POST" else None,
+                                      headers={"Cookie": cookie})[:2]
+        self.assertEqual(status, 200)
+        return answer
+
+    def test_each_browser_has_its_own_count(self):
+        first = self.app.health.note("too many", "Sports", "Too many games")
+        self.app.health.note("too many", "Sports", "Still too many")
+        self.assertEqual(self.bell("Keith", "POST", "/read")["unread"], 0)
+        self.assertEqual(self.bell("Mia")["unread"], 2)
+        self.assertEqual(len(self.bell("Keith", "POST", "/%s/dismiss" % first)["items"]), 1)
+        self.assertEqual(self.bell("Keith", "POST", "/clear")["items"], [])
+        self.assertEqual((len(self.bell("Mia")["items"]), self.bell("Mia")["unread"]), (2, 2))
+
+    def test_a_note_for_a_profile_or_for_everyone(self):
+        def main_profile(name):
+            account = self.app.users.get(name)
+            return account["profiles"][0]["id"] or account["id"]
+        keith = main_profile("Keith")
+        self.app.users.set_profile("Keith", None, cut=["2"])
+        for text, to, uid in (("all", "all", None), ("mine", {"profile": keith}, 1), ("cut", {"profile": keith}, 2),
+                              ("theirs", {"profile": main_profile("Mia")}, 1), ("odd", "nobody", None)):
+            self.app.health.note("message", "Sam", text, to=to, uid=uid)
+        self.assertEqual({n["text"] for n in self.bell("Keith")["items"]}, {"all", "mine"})
 
 
 class FavoriteTests(ClientApiCase):

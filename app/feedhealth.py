@@ -25,6 +25,7 @@ Rules, in short:
   streams is never moved below a stream from a lower-priority provider: only a stream of its own provider may take
   over, and the main then stays right behind it. A channel with streams from one provider only is not affected.
 - Each block is one entry under the bell, with Undo (restores the order and lifts the block).
+- A note is for the managers, for everyone ("all") or for one profile. Each profile reads and dismisses for itself.
 
 State: <data>/cache/feedhealth.json; bell: <data>/notifications.json. Never raises.
 """
@@ -51,7 +52,9 @@ DEAD_CONFIRM = 600          # a "dead" stream is blocked if another stream of th
 SAME_KIND_GAP = 120
 BLOCKS = [12 * HOUR, DAY, 3 * DAY]
 DESYNC_BLOCKS = [DAY, 3 * DAY]
-MAX_NOTES = 200
+MAX_NOTES = 200             # managers' notes kept
+MAX_OTHER_NOTES = 50        # messages kept, and notes for each profile: a bad night of alerts pushes none out
+MESSAGE_FOR = 7 * DAY
 
 TEXT = {"desync": "its audio was out of sync with the video",
         "placeholder": "the provider showed an offline screen instead of the channel",
@@ -591,46 +594,80 @@ class FeedHealth:
 
     # -- the bell -----------------------------------------------------------------------------------
 
-    def _note(self, kind, ch, name, key, text, undo, now):
+    def _note(self, kind, ch, name, key, text, undo, now, to="managers", popup=False, uid=None):
         nid = str(int(now * 1000))
         while any(n["id"] == nid for n in self.notes):
             nid = str(int(nid) + 1)
-        self.notes.insert(0, {"id": nid, "t": now, "kind": kind, "channel_id": ch, "channel": name,
-                              "provider": key[0], "stream_id": key[1], "text": text, "undo": undo,
-                              "undone": False, "read": False})
-        del self.notes[MAX_NOTES:]
+        note = {"id": nid, "t": now, "kind": kind, "channel_id": ch, "channel": name, "provider": key[0],
+                "stream_id": key[1], "text": text, "undo": undo, "undone": False, "read": False, "to": to}
+        # Only when set: the bell's items keep their fields.
+        if popup:
+            note["popup"] = True
+        if uid is not None:
+            note["uid"] = uid
+        self.notes.insert(0, note)
+        same = [n for n in self.notes if n.get("to", "managers") == to]   # newest first
+        for old in same[MAX_NOTES if to == "managers" else MAX_OTHER_NOTES:]:
+            self.notes.remove(old)
         _save(self.npath, self.notes)
+        return nid
 
-    def note(self, kind, name, text, now=None):
-        """A bell note that is not about one stream (no Undo): the sports game channels' overflow."""
+    def note(self, kind, name, text, now=None, to="managers", popup=False, uid=None):
+        """A note that is not about one stream (no Undo). Answers its id."""
         with self.lock:
-            self._note(kind, "", name, ("", ""), text, None, time.time() if now is None else now)
+            return self._note(kind, "", name, ("", ""), text, None, time.time() if now is None else now,
+                              to, popup, uid)
 
-    def list(self):
-        with self.lock:
-            return {"items": copy.deepcopy(self.notes), "unread": sum(1 for n in self.notes if not n.get("read"))}
+    def _seen(self, me, keep, now=None):
+        """The stored notes the profile `me` has. Under self.lock."""
+        now = time.time() if now is None else now
+        return [n for n in self.notes
+                if me not in n.get("gone_for", ()) and (keep is None or keep(n))
+                and not (n.get("kind") == "message" and now - n["t"] > MESSAGE_FOR)]
 
-    def mark_read(self):
+    @staticmethod
+    def _public(n, me):
+        out = {k: copy.deepcopy(v) for k, v in n.items() if k not in ("to", "read_by", "gone_for")}
+        out["read"] = bool(n.get("read")) or me in n.get("read_by", ())
+        return out
+
+    def list(self, me="", keep=None, now=None):
         with self.lock:
-            for n in self.notes:
-                n["read"] = True
+            items = [self._public(n, me) for n in self._seen(me, keep, now)]
+        return {"items": items, "unread": sum(1 for n in items if not n["read"])}
+
+    def mark_read(self, me="", keep=None, ids=None):
+        with self.lock:
+            for n in self._seen(me, keep):
+                if (ids is None or n["id"] in ids) and me not in n.get("read_by", ()):
+                    n.setdefault("read_by", []).append(me)
             _save(self.npath, self.notes)
-            return self.list()
+            return self.list(me, keep)
 
-    def dismiss(self, nid):
+    def dismiss(self, nid, me="", keep=None):
         with self.lock:
-            n0 = len(self.notes)
-            self.notes = [n for n in self.notes if n["id"] != str(nid)]
-            if len(self.notes) == n0:
+            n = next((n for n in self._seen(me, keep) if n["id"] == str(nid)), None)
+            if n is None:
                 raise KeyError(nid)
+            n.setdefault("gone_for", []).append(me)
             _save(self.npath, self.notes)
-            return self.list()
+            return self.list(me, keep)
 
-    def clear(self):
+    def clear(self, me="", keep=None):
         with self.lock:
-            self.notes = []
+            for n in self._seen(me, keep):
+                n.setdefault("gone_for", []).append(me)
             _save(self.npath, self.notes)
-            return self.list()
+            return self.list(me, keep)
+
+    def remove(self, nid):
+        """A message, taken away for everyone."""
+        with self.lock:
+            n = next((n for n in self.notes if n["id"] == str(nid)), None)
+            if n is None or n.get("kind") != "message":
+                raise KeyError(nid)
+            self.notes.remove(n)
+            _save(self.npath, self.notes)
 
     def undo(self, nid):
         with self.lock:
@@ -687,4 +724,4 @@ class FeedHealth:
             note["read"] = True
             _save(self.npath, self.notes)
             self._persist(time.time())
-            return note
+            return self._public(note, "")
