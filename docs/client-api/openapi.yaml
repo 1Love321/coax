@@ -320,6 +320,47 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /client/v1/favorites:
+    get:
+      summary: The open profile's favorite channels.
+      description: >-
+        Use only when `capabilities` has `favorites`. Without a token, at home while `signin_at_home` is false, the
+        default user's main profile (a browser signed in there: its account's). The list may name channels that the
+        profile may not see or that no lineup has: show those in the lineup.
+      security: [{device: []}, {}]
+      responses:
+        "200":
+          description: The channels' `uid`s.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Favorites"}
+        "401": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+    post:
+      summary: Add and remove favorites.
+      description: >-
+        Use only when `capabilities` has `favorites`. Send only the changes, never the whole list, so two devices
+        never undo each other. An added `uid` that is not a configured channel (deleted since, or a game channel) is
+        skipped without an error. A profile holds at most 5000.
+      security: [{device: []}, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                add: {type: array, items: {type: integer}}
+                remove: {type: array, items: {type: integer}}
+      responses:
+        "200":
+          description: The new list.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Favorites"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
   /client/v1/profiles/select:
     post:
       summary: Switch this device to another profile of its user, or at home get its first token.
@@ -1235,6 +1276,11 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
   schemas:
+    Favorites:
+      type: object
+      required: [favorites]
+      properties:
+        favorites: {type: array, items: {type: integer}}
     Profile:
       type: object
       required: [id, name, role, pin, owner]

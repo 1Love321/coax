@@ -1472,6 +1472,8 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/client/v1/profiles", "h_client_profile_add", "viewer"),
         ("PUT", r"/client/v1/profiles/([A-Za-z0-9_]+)", "h_client_profile_update", "viewer"),
         ("DELETE", r"/client/v1/profiles/([A-Za-z0-9_]+)", "h_client_profile_delete", "viewer"),
+        ("GET", r"/client/v1/favorites", "h_client_favorites", "viewer"),
+        ("POST", r"/client/v1/favorites", "h_client_favorites_change", "viewer"),
         ("POST", r"/client/v1/link/start", "h_client_link_start", "open"),
         ("POST", r"/client/v1/link/poll", "h_client_link_poll", "open"),
         ("POST", r"/client/v1/link/approve", "h_client_link_approve", "viewer"),
@@ -2801,6 +2803,34 @@ class Handler(BaseHTTPRequestHandler):
         if not found:
             raise not_found("no such profile")
         return found
+
+    def _me(self):
+        """(user id, profile id) for what belongs to a profile. At home without a sign-in: the main profile of the
+        browser's account if it has a session, else of the default user. role and account stay as they are."""
+        account, profile = self.account, self.profile
+        if self.trusted:
+            account = self._cookie_account()
+            if not account:
+                try:
+                    account = self.app.users.default()
+                except ValueError as exc:   # users.json cannot be read
+                    raise ApiError(503, str(exc))
+            profile = next(p for p in account["profiles"] if p["owner"])
+        return account["id"], profile["id"] or account["id"]
+
+    def h_client_favorites(self):
+        return {"favorites": [int(i) for i in self._users_call(self.app.users.favorites, *self._me())]}
+
+    def h_client_favorites_change(self):
+        body = self._body_object(limit=256 * 1024)   # room for MAX_IDS in both lists
+        add, remove = body.get("add", []), body.get("remove", [])
+        if not all(isinstance(v, list) and all(type(i) is int for i in v) for v in (add, remove)):
+            raise bad_request("add and remove are lists of channel uids")
+        # Only config channels: their ids are never used again, a game channel's number is.
+        channels = {str(c.get("id")) for c in self.app.store.get().get("channels") or []}
+        new = self._users_call(self.app.users.change_favorites, *self._me(),
+                               [str(i) for i in add if str(i) in channels], [str(i) for i in remove])
+        return {"favorites": [int(i) for i in new]}
 
     def h_client_profiles(self):
         self._need_device_or_home()

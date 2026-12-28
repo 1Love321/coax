@@ -20,6 +20,7 @@ from app import audit
 from app import auth
 from app import clientapi
 from app import main
+from app import pvr
 from app import server as servermod
 from app.providers import net
 from tests.test_auth_server import remote
@@ -317,6 +318,66 @@ class ClientApiTests(ClientApiCase):
         routes = {(m, re.sub(r"\([^)]*\)", "{}", p).replace("\\", "")) for m, p, *_ in servermod.Handler.ROUTES
                   if p.startswith("/client/")}
         self.assertEqual({(m, re.sub(r"\{[^}]*\}", "{}", p)) for m, p in found}, routes)
+
+
+class FavoriteTests(ClientApiCase):
+    """The stars of a profile, the same on every device that opens it."""
+    def setUp(self):
+        super().setUp()
+        self.store.update(lambda cfg: cfg.update(channels=[
+            {"id": 1, "number": "1", "name": "Raccoon Network HD", "streams": []},
+            {"id": 2, "number": "2", "name": "Cat Courtroom", "streams": []}]))
+
+    def token(self, name="Sam"):
+        return self.login(name)[1]["token"]
+
+    def change(self, token=None, **body):
+        return self.ask("POST", "/favorites", token, body)
+
+    def stars(self, token=None, **headers):
+        return self.ask("GET", "/favorites", token, **headers)
+
+    def cookie(self, name):
+        return "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(name)))
+
+    def test_a_profile_shares_them_between_its_devices(self):
+        phone, tv = self.token(), self.token()
+        status, answer = self.change(phone, add=[1, 2])
+        self.assertEqual((status, answer), (200, {"favorites": [1, 2]}))
+        self.assertAnswer(answer, "favorites")
+        self.assertEqual(self.stars(tv), (200, {"favorites": [1, 2]}))
+        self.app.users.add_profile("Sam", "Kids")
+        self.assertEqual(self.ask("POST", "/profiles/select", tv, {"name": "Kids"})[0], 200)
+        self.assertEqual(self.stars(tv), (200, {"favorites": []}))
+        self.assertEqual(self.change(phone, remove=[1]), (200, {"favorites": [2]}))
+
+    def test_what_is_added_has_to_be_a_channel(self):
+        token = self.token()
+        self.assertEqual(self.change(token, add=[1, 999, pvr.GAME_UID_BASE + 6000]), (200, {"favorites": [1]}))
+        self.app.users.change_favorites("Sam", None, ["999"], [])   # a channel deleted since
+        self.assertEqual(self.change(token, remove=[999]), (200, {"favorites": [1]}))
+
+    def test_bad_bodies(self):
+        token = self.token()
+        for body in ([], {"add": "1"}, {"add": [True]}, {"add": ["1"]}, {"remove": [1.0]}):
+            self.assertEqual(self.ask("POST", "/favorites", token, body)[0], 400, body)
+
+    def test_at_home_without_a_token(self):
+        self.assertEqual(self.change(add=[1]), (200, {"favorites": [1]}))
+        default = self.app.users.default()["id"]
+        self.assertEqual(self.app.users.favorites(default, None), ["1"])
+        cookie = self.cookie("Keith")   # a browser signed in at home has its own
+        self.assertEqual(self.ask("POST", "/favorites", body={"add": [2]}, Cookie=cookie), (200, {"favorites": [2]}))
+        self.assertEqual(self.stars(Cookie=cookie), (200, {"favorites": [2]}))
+        self.assertEqual(self.app.users.favorites("Keith", None), ["2"])
+        self.assertEqual(self.app.users.favorites(default, None), ["1"])
+
+    def test_who_may(self):
+        _, tv = self.app.devices.create(self.app.users.id_of("Keith"), "TV", "tv", "viewer")
+        with remote():
+            self.assertEqual(self.stars()[0], 401)
+            self.assertEqual(self.change(add=[1])[0], 401)
+            self.assertEqual(self.change(tv, add=[1]), (200, {"favorites": [1]}))
 
 
 class ChannelTests(ClientApiCase, PvrChannelsCase):

@@ -242,5 +242,36 @@ class UsersTest(unittest.TestCase):
         self.assertFalse(self.users.check_pin("Keith", "123456"))
 
 
+class FavoriteTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder, self.users = folder.name, auth.Users(folder.name)
+        self.users.add("Keith", PW)
+        self.users.add("Sam", PW, "viewer")
+
+    def test_add_and_remove_onto_the_stored_list_of_one_profile(self):
+        kids = self.users.add_profile("Sam", "Kids")
+        self.assertEqual(self.users.change_favorites("Sam", None, ["1", "2"], []), ["1", "2"])
+        self.assertEqual(self.users.change_favorites("Sam", None, ["3"], ["1"]), ["2", "3"])
+        self.assertEqual(self.users.favorites("Sam", kids), [])
+        self.assertEqual(auth.Users(self.folder).favorites("Sam", None), ["2", "3"])
+        self.assertNotIn("favorites", json.dumps(self.users.detail()))
+
+    def test_the_limit_and_a_profile_that_is_gone(self):
+        many = [str(i) for i in range(auth.MAX_IDS)]
+        self.users.change_favorites("Sam", None, many, [])
+        with self.assertRaisesRegex(ValueError, "at most"):
+            self.users.change_favorites("Sam", None, ["x"], [])
+        with self.assertRaisesRegex(ValueError, "no such profile"):
+            self.users.favorites("Sam", "p_gone")
+
+    def test_a_record_from_before_ids_goes_by_the_users_id(self):
+        with open(self.users.path, "w") as handle:
+            json.dump([{"name": "Keith", "hash": auth.hash_password(PW)}], handle)
+        self.users.change_favorites("Keith", "Keith", ["1"], [])
+        self.assertEqual(self.users.favorites("Keith", None), ["1"])
+
+
 if __name__ == "__main__":
     unittest.main()

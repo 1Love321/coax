@@ -120,7 +120,7 @@ MATRIX = {
         "GET /client/v1/me", "PUT /client/v1/me", "PUT /client/v1/me/password", "POST /client/v1/logout",
         "GET /api/welcome", "POST /client/v1/me/app-password", "DELETE /client/v1/me/app-password", "GET /client/v1/profiles", "POST /client/v1/profiles/select",
         "POST /client/v1/profiles", "PUT /client/v1/profiles/p_1", "DELETE /client/v1/profiles/p_1",
-        "POST /client/v1/link/approve", "GET /client/v1/lineups", "GET /client/v1/lineups/main/channels",
+        "POST /client/v1/link/approve", "GET /client/v1/favorites", "POST /client/v1/favorites", "GET /client/v1/lineups", "GET /client/v1/lineups/main/channels",
         "GET /client/v1/lineups/main/epg", "GET /client/v1/channels/1/media-token", "GET /client/v1/capabilities", "GET /client/v1/drm/1/widevine/manifest",
         "GET /client/v1/drm/1/fairplay/certificate", "POST /client/v1/drm/1/fairplay/license",
         # A t= is a viewer; without one the handler reads any recording (tests/test_recordings_playback.py).
