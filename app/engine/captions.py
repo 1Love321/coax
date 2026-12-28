@@ -10,6 +10,7 @@ QUIET = 30.0        # seconds without a caption that are ads: between shows it w
 HINTED = 8.0        # the same after words that lead to a break
 MOST = 300.0        # a longer silence is a program without captions; the longest announced break was 240
 TALK = 200          # characters that came before, so that a program with next to no captions is left alone
+STEP = 2.0          # seconds from one picture to the next at most: more is lost video, and nobody knows what was said in it
 LATE = 1.0          # seconds until all pictures shown before one have come: they are sent out of order
 HINT = re.compile(r"\b(STILL (TO COME|AHEAD)|COMING UP|WE('LL| WILL) BE (RIGHT )?BACK|BE RIGHT BACK|WHEN WE (RETURN|COME BACK)"
                   r"|(BACK|MORE) (RIGHT |JUST )?AFTER THIS|AFTER (THE|THIS|A)( QUICK| SHORT)? BREAK|(IS|ARE|JOINS US|THAT'S|UP) NEXT(?! TO)"
@@ -45,9 +46,9 @@ class Quiet:
         return [round(self.now, 2), self.last and round(self.last, 2), self.text, self.count]
 
     def put(self, passed, data, back=30.0):
-        """passed: seconds since the picture before. back: how far the stream can go back to send something again; further, or
-        30 s ahead, is another clock, as at an ad put in, and the silence goes on. Whether this picture is in ads."""
-        self.now += passed if -back < passed < 30 else 0.0
+        """passed: seconds since the picture before. back: how far the stream can go back to send something again; further is
+        another clock, as at an ad put in, and the silence goes on. Whether this picture is in ads."""
+        self.now += passed if -back < passed <= STEP else 0.0
         if data:
             self.early = self.early[-200:] + [(self.now, data)]
         ready = sorted((x for x in self.early if x[0] < self.now - LATE), key=lambda x: x[0])
@@ -58,6 +59,8 @@ class Quiet:
         if said:
             if self.last is not None and self.now - self.last > MOST:
                 self.count = 0
+            if self.last is not None and self.now - self.last > HINTED:
+                self.text = ""      # what led to that break leads to no other
             self.count += len(said)
             self.last = max(self.now, self.last or 0.0)
         if self.last is None or self.count < TALK:

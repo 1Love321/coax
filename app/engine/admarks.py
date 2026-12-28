@@ -149,7 +149,7 @@ class Marks:
                 of, last, cue, ranges, ads, pids, self.lost, quiet, self.read = kept
                 self.quiet, self.again = captions.Quiet(quiet), True
                 of = {int(n): [(*a,) for a in all_] for n, all_ in of.items()}
-                (self.pmt, self.video, self.cues), self.of, self.last, self.open, self.ranges, self.ads = pids, of, last, cue, dict(ranges), list(ads)
+                (self.pmt, self.video, self.cues), self.of, self.last, self.open, self.ranges, self.ads = pids, of, last, cue, {i: [*r, None][:7] for i, r in ranges.items()}, list(ads)
             except (TypeError, ValueError, AttributeError):
                 pass            # another version's
 
@@ -191,12 +191,12 @@ class Marks:
                     r = ranges.get(a.get("ID", ""))
                     start = r[0] if r and "START-DATE" not in a else _date(a["START-DATE"])
                     if not r or r[0] != start:
-                        r = ranges[a.get("ID", "")] = [start, None, False, a.get("CLASS"), a.get("END-ON-NEXT") == "YES", None]
+                        r = ranges[a.get("ID", "")] = [start, None, False, a.get("CLASS"), a.get("END-ON-NEXT") == "YES", None, None]
                     r[2] = r[2] or "SCTE35-OUT" in a and _is_ad(a["SCTE35-OUT"]) or _is_replaced(a, r)
                     said = (_number(a.get("DURATION")), max(_date(a["END-DATE"]) - start, 0.0) if "END-DATE" in a else None,
-                            _number(a.get("PLANNED-DURATION")), r[1], r[5] or None)
+                            r[6], _number(a.get("PLANNED-DURATION")), r[1], r[5] or None)
                     r[1] = next((x for x in said if x is not None), None)
-                    if r[1] is None and "SCTE35-IN" in a:
+                    if said[:3] == (None, None, None) and "SCTE35-IN" in a:
                         over.append(r)
                 except (KeyError, ValueError):
                     pass
@@ -211,9 +211,9 @@ class Marks:
                 q = next(at, None)
                 if q is None:
                     break
-                for r in over if date is not None else ():
-                    if date > r[0]:     # the tag can also be at the top, far from where the ads end
-                        r[1] = date - r[0]
+                for r in over if rows and date is not None else ():     # at the top a tag can be far from where the ads end
+                    if date > r[0]:
+                        r[1] = r[6] = date - r[0]
                 rows.append((q, tags, date))
                 over = []
                 tags, date = [], None if date is None else date + q["d"]

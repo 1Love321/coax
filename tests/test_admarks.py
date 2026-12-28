@@ -289,6 +289,18 @@ class QuietTests(unittest.TestCase):
             m, at = self.start(said)
             self.assertEqual(self.silence(m, at, 60)[0][0], 8, said)
 
+    def test_what_led_to_a_break_leads_to_no_second_one(self):
+        m, at = self.start("WE'LL BE RIGHT BACK.")
+        self.assertEqual(self.silence(m, at, 90)[0][0], 8)
+        _, at = self.said(m, "WELCOME BACK. SECOND QUARTER HERE IN CHICAGO.", at + 90)
+        self.assertEqual(self.silence(m, at, 40)[0][0], 30)
+
+    def test_lost_video_is_no_silence(self):
+        for said, lost, n in (("COMING UP, THE WEATHER.", 10, None), ("COMING UP, THE WEATHER.", 10, 7), ("AND THAT IS IT.", 28, None)):
+            m, at = self.start(said)
+            got = marks(m.put(b"".join(picture(at + lost + k, more=caption("")) for k in range(7)), n))
+            self.assertEqual(got, [None] * 7, said)
+
     def test_a_program_without_captions_is_left_alone(self):
         m = admarks.Marks()
         m.put(tables())
@@ -335,7 +347,7 @@ class QuietTests(unittest.TestCase):
     def test_ads_put_in_that_each_begin_their_clock_anew(self):
         m, _ = self.start()
         on = [k for ad in range(5) for k, x in enumerate(marks(m.put(b"".join(picture(10 + s) for s in range(15)), ad)), 15 * ad) if x]
-        self.assertGreater(len(on), 38)
+        self.assertIn(on[0], range(30, 37), "a step to another clock counts for nothing")
         self.assertEqual(on, list(range(on[0], 75)), "without a gap")
 
     def test_segments_numbered_anew_in_a_silence(self):
@@ -473,6 +485,20 @@ class PlaylistTests(unittest.TestCase):
         self.assertEqual(got, {0: [], 1: [12.0], 2: [6.0], 3: []})
         self.assertEqual(self.read(head + "a\n" + out + "b\nc\n" + back + "d\ne", m)[1], {0: [], 1: [12.0], 2: [6.0], 3: [], 4: []})
         self.assertEqual(self.read(head + out + back + "a\nb\nc")[1], {0: [], 1: [None], 2: [None]}, "at the top it says nothing of when")
+        later = head.replace("12:00Z", "12:12Z")
+        self.assertEqual(self.read(later + out + back + "c\nd")[1], {0: [None], 1: [None]}, "nor once the start has left the playlist")
+
+    def test_a_date_range_that_ends_before_its_planned_length(self):
+        head, out, back = ("#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n",
+                           '#EXT-X-DATERANGE:ID="a",START-DATE="2026-12-27T19:12:00Z",PLANNED-DURATION=60,SCTE35-OUT=0xFC30\n',
+                           '#EXT-X-DATERANGE:ID="a",SCTE35-IN=0xFC30\n')
+        m, got = self.read(head + out + "a\nb\n" + back + "c\nd")
+        self.assertEqual(got, {0: [12.0], 1: [6.0], 2: [], 3: []})
+        m = admarks.Marks(json.loads(json.dumps(m.keep())))
+        self.assertEqual(self.read(head + out + "a\nb\n" + back + "c\nd\ne", m)[1], {0: [12.0], 1: [6.0], 2: [], 3: [], 4: []})
+        kept = m.keep()
+        kept[3] = {i: r[:6] for i, r in kept[3].items()}       # as the version before kept them
+        self.read(head + out + "a\nb\n" + back + "c\nd\ne", admarks.Marks(json.loads(json.dumps(kept))))
 
     def test_the_messages_that_playlists_carry(self):
         out, back = (base64.b64encode(splice_insert(None, length, out)).decode() for length, out in ((12, True), (None, False)))
