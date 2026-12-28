@@ -301,6 +301,18 @@ class DashRecordingTests(RecorderCase):
         self.assertEqual({tuple(row["keys"]) for row in rows}, {(LINE,)})
         self.assertEqual(self.names(two), self.names(one)[:4])      # it still waits
 
+    def test_an_old_manifest_does_not_fill_in_for_a_segment_that_does_not_come(self):
+        rec_id = self.start()
+        first = int(self.clock.now) // 4 - 3
+        self.poll(rec_id)
+        self.source.broken = {"hd-%d.mp4" % (first + 3)}
+        self.go(rec_id, 8)
+        self.source.text = mpd(program(first - 60, 6))      # from a cache
+        self.go(rec_id, 4)
+        self.source.text, self.source.broken = None, set()
+        self.go(rec_id, 4)
+        self.assertEqual(self.names(rec_id), ["hd-%d.mp4" % n for n in range(first, first + 7)])
+
     def test_segments_lost_in_a_long_outage_leave_a_mark(self):
         rec_id = self.start()
         self.poll(rec_id)

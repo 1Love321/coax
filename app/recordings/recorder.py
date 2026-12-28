@@ -551,7 +551,7 @@ class _Reader:
             # An old manifest from a cache says nothing about the numbers, unless the source has set its clock back.
             now = self.owner.clock.time()
             if now - _since(track, "stale", now) < BEHIND_FOR:
-                return self._numbered(target, first), segments
+                return self._numbered(target, first), []
             track.gap = True
         track.stale = None
         if segments:
