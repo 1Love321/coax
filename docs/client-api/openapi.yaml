@@ -1287,6 +1287,11 @@ components:
             manifest_url: {type: string}
             certificate_url: {type: string, description: "FairPlay only."}
             license_url: {type: string}
+            rewind:
+              type: boolean
+              description: |
+                FairPlay only. True once coax knows this source keeps history before live to go back through; absent
+                otherwise. coax learns it from a play, so a source nobody has played yet is without it.
             server_certificate: {type: string}
             content_id: {type: string}
             req_data: {type: string}

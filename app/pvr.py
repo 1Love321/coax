@@ -188,6 +188,10 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
             drm["certificate_url"] = relay + "certificate"
         drm["license_url"] = relay + "license"
         drm.update((key, wire[key]) for key in _RELAY_KEYS if key in wire)
+        if system == "fairplay":
+            fastchannels = importlib.import_module("app.providers.fastchannels")
+            if fastchannels.rewind_source(entry) in fc_states[provider["id"]]["rewind"]:
+                drm["rewind"] = True
         ways = [drm]
         if warp and system == "fairplay":
             ways.insert(0 if warp_first else 1, dict(drm, manifest_url=relay + "warp/manifest"))

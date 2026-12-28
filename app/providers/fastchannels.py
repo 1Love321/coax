@@ -111,7 +111,8 @@ def state_lock(provider_id):
 
 def _empty_state():
     return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False,
-            "drm": {}, "bridged": {}, "bridge_lines": {}, "bridge_spare": {}, "capture_cursor": 0, "no_server_reported": False}
+            "drm": {}, "bridged": {}, "bridge_lines": {}, "bridge_spare": {}, "capture_cursor": 0, "no_server_reported": False,
+            "rewind": []}
 
 
 def load_state(provider_id):
@@ -552,6 +553,21 @@ def resets(provider_id):
 def new_server(provider_id):
     """The provider points at another FC server (call under state_lock): a sync or DRM mark begun before is stale."""
     RESETS[str(provider_id)] = resets(provider_id) + 1
+
+
+def rewind_source(entry):
+    """The source a resolved entry is of ("sling" of "sling.abc"), "" when it names none."""
+    return (entry.get("xmltv_id") or "").partition(".")[0]
+
+
+def mark_rewind(provider, entry):
+    """A play saw this source keep history before live: its channels are listed with drm.rewind from now on."""
+    pid, source = provider.get("id"), rewind_source(entry)
+    with state_lock(pid):
+        state = load_state(pid)
+        if source and source not in state["rewind"]:
+            state["rewind"].append(source)
+            save_state(pid, state)
 
 
 def unmarks(provider, fc_id):
