@@ -9,7 +9,7 @@ and then every CLEANUP_INTERVAL, remove:
 - <data>/cache: half-written temp files older than a day, engine recording-job files older than a day,
   caches and guide indexes for providers, XMLTV sources and lineups that no longer exist, health history for deleted
   channels, and Gracenote region indexes not used for STALE_DAYS.
-- <data>/cache/logos: channel logos not renewed for STALE_DAYS (one in use is renewed every week).
+- <data>/cache/logos: channel logos (and their copies with the rewind mark) not renewed for STALE_DAYS (one in use is renewed every week).
 - <data>/hlsseg: a direct-HLS lineup's stored segments of a channel not played for a day.
 - <data>/captions: days of collected captions older than captionlog.DAYS.
 

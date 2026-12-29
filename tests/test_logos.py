@@ -1,8 +1,11 @@
 """Channel logos from coax's own copy: the real HTTP server against a fake logo host. Nothing leaves 127.0.0.1."""
 import json
 import os
+import shutil
+import struct
 import threading
 import time
+import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 from urllib.parse import quote
@@ -119,3 +122,23 @@ class Logos(ApiTestCase):
         self.assertEqual(logos.of(cfg, dict(ch, guide={"mode": "gracenote", "station_id": "10600"})), "")
         self.assertEqual(logos.of(cfg, dict(ch, guide={"mode": "gracenote", "station_id": "1"})), "")
         self.assertEqual(logos.of(self.store.get(), ch), "")                        # no region, no index
+
+    def test_the_logo_of_a_channel_that_rewinds_has_another_address(self):
+        plain, marked = logos.link("http://coax:7780", self.logo), logos.link("http://coax:7780", self.logo, rewind=True)
+        self.assertEqual(marked, plain + "&b=rewind")
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not installed")
+    def test_the_rewind_mark_is_put_on_once_and_the_plain_logo_stays(self):
+        with open(logos.BADGE, "rb") as f:
+            self.host.body = real = f.read()               # a picture ffmpeg can read: 96 by 96
+        status, body, res = self.request("GET", "/logo?u=%s&b=rewind" % quote(self.logo, safe=""))
+        self.assertEqual((status, res.getheader("Content-Type"), body[:8]), (200, "image/png", PNG[:8]))
+        self.assertEqual(struct.unpack(">II", body[16:24]), (360, 270))             # the frame the mark sits in
+        self.assertEqual(self.get(self.logo)[:2], (200, real))
+        with mock.patch.object(logos.subprocess, "run", side_effect=AssertionError("made again")):
+            self.assertEqual(self.request("GET", "/logo?u=%s&b=rewind" % quote(self.logo, safe=""))[1], body)
+        self.assertEqual(len(self.host.hits), 1)
+
+    def test_a_logo_the_mark_cannot_be_put_on_is_given_plain(self):
+        status, body, _ = self.request("GET", "/logo?u=%s&b=rewind" % quote(self.logo, safe=""))    # no real picture
+        self.assertEqual((status, body), (200, PNG))

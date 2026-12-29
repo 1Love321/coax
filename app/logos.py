@@ -2,13 +2,16 @@
 
 A logo is fetched once into <data>/cache/logos (the file is named by the hash of its address) and fetched again when
 it is a week old; the old one stays when that fails. A channel without a logo of its own has its Gracenote
-station's (of). Only an address coax knows as a logo is ever fetched: a channel's
+station's (of). The logo of a channel that can be rewound has a mark in its corner (badged): the picture is made
+once by ffmpeg and kept beside the logo, and its address differs, so an app that kept the plain one asks again.
+Only an address coax knows as a logo is ever fetched: a channel's
 in the config, or one coax itself gave out (link). The daily cleanup removes files not renewed for 30 days.
 """
 
 import hashlib
 import logging
 import os
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -25,6 +28,12 @@ BROWSER = "public, max-age=%d" % RENEW
 # By its first bytes, never by what the host says it is (many say octet-stream). Never SVG: it can carry script.
 _KINDS = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF8", "image/gif"))
 
+BADGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "rewind-badge.png")   # scripts/make_rewind_badge.py
+# The logo fitted into a frame of its own, the mark in the frame's corner: a wide, short logo has no corner to spare.
+_BADGED = ("[0:v]scale=360:270:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,"
+           "pad=360:270:(ow-iw)/2:(oh-ih)/2:color=black@0[logo];[1:v]scale=80:80:flags=lanczos,format=rgba[mark];"
+           "[logo][mark]overlay=W-w:0:format=auto")
+
 _lock = threading.Lock()
 _given = set()         # addresses link() gave out (a game channel's logo is in no config)
 _failed = {}           # address -> when it may be asked for again
@@ -40,14 +49,36 @@ def _path(url):
     return os.path.join(guide.cache_dir(), "logos", hashlib.sha256(url.encode("utf-8", "replace")).hexdigest())
 
 
-def link(base, url):
-    """coax's own address for a logo, "" for none."""
+def link(base, url, rewind=False):
+    """coax's own address for a logo, "" for none. `rewind`: of a channel that can be rewound, with the mark on it."""
     if not url:
         return ""
     with _lock:
         _given.add(url)
-    return "%s/logo?u=%s" % (base.rstrip("/"), urllib.parse.quote(url, safe=""))
+    return "%s/logo?u=%s%s" % (base.rstrip("/"), urllib.parse.quote(url, safe=""), "&b=rewind" if rewind else "")
 
+
+def badged(path):
+    """The bytes of the logo kept at `path` with the rewind mark on it, None when it cannot be made."""
+    out = path + "-rewind"
+    try:
+        if os.path.getmtime(out) >= os.path.getmtime(path):     # made from this copy of the logo
+            with open(out, "rb") as f:
+                return f.read()
+    except OSError:
+        pass
+    tmp = "%s.%d.tmp" % (out, threading.get_ident())
+    try:
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-i", BADGE, "-filter_complex", _BADGED,
+                        "-frames:v", "1", "-f", "image2", "-c:v", "png", tmp],
+                       check=True, timeout=20, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        os.replace(tmp, out)
+        with open(out, "rb") as f:
+            return f.read()
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("could not put the rewind mark on a logo: %s",
+                    (getattr(exc, "stderr", b"") or b"").decode("utf-8", "replace").strip()[-200:] or exc)
+        return None
 
 
 def of(cfg, ch):
@@ -89,8 +120,9 @@ def _fetch(url):
     return body if _kind(body) else None
 
 
-def get(cfg, url, now=None):
-    """(content type, bytes) of a logo, None when there is none to give."""
+def get(cfg, url, now=None, rewind=False):
+    """(content type, bytes) of a logo, None when there is none to give. `rewind`: with the mark, the plain logo when
+    that cannot be made."""
     if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
         return None
     now = time.time() if now is None else now
@@ -121,4 +153,7 @@ def get(cfg, url, now=None):
                 os.replace(tmp, path)
             except OSError as exc:
                 log.warning("could not keep a logo: %s", exc)
-    return (_kind(body), body) if _kind(body) else None
+    if not _kind(body):
+        return None
+    marked = badged(path) if rewind and os.path.exists(path) else None
+    return ("image/png", marked) if marked else (_kind(body), body)

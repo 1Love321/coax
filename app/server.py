@@ -3081,7 +3081,8 @@ class Handler(BaseHTTPRequestHandler):
                                         warp=self._warp() is not None, warp_first=self._abroad(), cut=not limited)
         rows = self._named([row for row in rows if keep(row["uid"])])
         for row in rows:    # after the names: an address with a login in it is hidden as itself, not inside coax's
-            row["logo"] = lazy("app.logos").link(base, row["logo"])
+            row["logo"] = lazy("app.logos").link(base, row["logo"], rewind=any(
+                (way.get("drm") or {}).get("rewind") for way in row["streams"]))
         return rows
 
     def h_client_epg(self, lineup_id):
@@ -6534,7 +6535,7 @@ class Handler(BaseHTTPRequestHandler):
         """A channel's logo from coax's own copy (app.logos). Open: an app's image loader sends no sign-in, and the
         address has to be one coax knows as a logo before anything is fetched."""
         logos = lazy("app.logos")
-        found = logos.get(self.app.store.get(), self.query.get("u") or "")
+        found = logos.get(self.app.store.get(), self.query.get("u") or "", rewind=self.query.get("b") == "rewind")
         if not found:
             raise not_found("no such image")
         self._send_bytes(200, found[1], found[0], {"Cache-Control": logos.BROWSER, "X-Content-Type-Options": "nosniff"})

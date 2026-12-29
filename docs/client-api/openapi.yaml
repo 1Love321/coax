@@ -1493,7 +1493,7 @@ components:
         uid: {type: integer, description: "The channel in the EPG and the DRM addresses. It outlives a rename or a new number."}
         number: {type: string, description: "Can have a decimal part, or be empty."}
         name: {type: string}
-        logo: {type: string, description: "coax's own copy of the logo (`/logo?u=`), or empty. It needs no token and can be kept for a week."}
+        logo: {type: string, description: "coax's own copy of the logo (`/logo?u=`), or empty. It needs no token and can be kept for a week. With `&b=rewind` it is of a channel that can be rewound and has a mark in its corner: the address changes when that is learned, so keep a logo by its whole address."}
         group: {type: string, description: "The first of `groups`, or empty."}
         groups: {type: array, items: {type: string}}
         playable: {type: boolean, description: "False when `streams` is empty: list the channel, but gray it out."}
