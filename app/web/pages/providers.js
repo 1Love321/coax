@@ -562,7 +562,7 @@ async function groupsModal(p) {
     }
     if (d.ev != null) {
       const k = e.target.value, was = tags.get(d.ev);
-      if (k === "slots") tags.set(d.ev, { kind: "slots", zone: SLOT_ZONES[0][0] });
+      if (k === "slots") tags.set(d.ev, { kind: "slots", zone: "" });
       else if (k === "teams") { tags.set(d.ev, { kind: "teams", league: was && was.kind === "teams" ? was.league : "" }); needLeagues(); }
       else tags.delete(d.ev);
       return draw();

@@ -798,6 +798,8 @@ const openModal = () => m;
 const list = els["#gList"];
 list.listeners.change({ target: { dataset: { ev: "PPV" }, value: "slots" } });
 const html = list.innerHTML;
+await els["[data-save]"].onclick({ currentTarget: {} });
+if (calls.length || !html.includes("Choose a time zone")) throw Error("Slots accepted without a zone");
 list.listeners.change({ target: { dataset: { zone: "PPV" }, value: "America/Denver" } });
 list.listeners.change({ target: { dataset: { g: "Gone" }, checked: false } });
 list.listeners.change({ target: { dataset: { ev: "Teams" }, value: "off" } });

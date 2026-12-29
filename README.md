@@ -2552,7 +2552,7 @@ Some providers put all their event slots in one group (`NFL Game Pass`, `ESPN+ P
 give only a time: `NFL Game Pass 01: 10:30am Ravens at Bills`, or `19:30 Arsenal vs Chelsea`, with no day and no
 time zone. In **Providers > Groups**, each selected group has an event type: **Off**, **Slots** or **Teams**
 (below). Choose **Slots** for a group of slots and set the time zone the provider's names are written in
-(Eastern by default; Central, Mountain, Pacific, UK, Central Europe and UTC are the other choices).
+(Eastern, Central, Mountain, Pacific, UK, Central Europe or UTC). You must choose a time zone before saving.
 
 **The channels of an event group are sources only.** They are not sent to Channels DVR or to any other player:
 they are in no playlist, guide file, HDHomeRun or Xtream Codes list and no channel collection, whatever is on

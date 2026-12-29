@@ -193,8 +193,9 @@ as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `li
 suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), `sports.game_limit` (100: the game channels one local day of
 coax's time zone may hold, `guide.limit`; the Sports page's box calls `POST /api/sports/limit`), per provider `event_groups` (group name -> `{kind: slots, zone}` or
-`{kind: teams, league}`, cleaned by `config.normalize_event_groups` on every load and save; only `slots` has a UI so far,
-zones in `config.SLOT_ZONES`, default Eastern; a tag is keyed by the catalog group's name, so a provider that renames
+`{kind: teams, league}`, cleaned by `config.normalize_event_groups` on every load and save. The Groups dialog
+requires a zone from `config.SLOT_ZONES` for new slot groups. Older configs default to Eastern.
+A tag is keyed by the catalog group's name, so a provider that renames
 a group makes its channels ordinary again), `cache/event-names.json` (`<provider>/<stream_id>` -> `{name, day, at}`: the
 day and moment a slot's exact name first appeared, written by `events.seen` and after each refresh by
 `events.record_names`; a bare time already over at `at` whose next start is within `ROLL_HOURS` is the next day's),
