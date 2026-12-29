@@ -87,6 +87,14 @@ class NoAddress(ValueError):
     """Switch could not build the target stream's address (FastChannels with no play address, say)."""
 
 
+def _readable(fds, timeout):
+    """The descriptors of fds with something to read, or closed, within timeout seconds."""
+    poll = select.poll()     # select() refuses a descriptor above 1023, which would read as an engine that ended
+    for fd in fds:
+        poll.register(fd, select.POLLIN)
+    return [fd for fd, _ in poll.poll(timeout * 1000)]
+
+
 def _has_video(chunk, pos):
     """True if the chunk holds any packet that is not a null packet. pos = bytes already sent mod 188."""
     i = (188 - pos) % 188
@@ -866,7 +874,7 @@ class Session:
                 while True:
                     shown = self.screen
                     try:
-                        ready, _, _ = select.select([fd] + ([shown.fd] if shown else []), [], [], 1.0)
+                        ready = _readable([fd] + ([shown.fd] if shown else []), 1.0)
                     except (OSError, ValueError):
                         break
                     now = time.monotonic()
@@ -1026,7 +1034,7 @@ class Session:
                     break
                 shown = self.screen
                 if shown is not None:
-                    select.select([shown.fd], [], [], min(1.0, left))
+                    _readable([shown.fd], min(1.0, left))
                     data = self._screen_read()
                     if data:
                         yield data
@@ -1192,7 +1200,7 @@ class WatchSession(Session):
                 fd = proc.stdout.fileno()
                 while True:
                     try:
-                        ready, _, _ = select.select([fd], [], [], min(1.0, WATCH_NO_VIDEO / 4))
+                        ready = _readable([fd], min(1.0, WATCH_NO_VIDEO / 4))
                     except (OSError, ValueError):
                         why = "engine_ended"
                         break

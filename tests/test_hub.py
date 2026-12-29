@@ -2057,6 +2057,24 @@ class ClientGoneTest(unittest.TestCase):
         s.close()
 
 
+class HighDescriptorTest(unittest.TestCase):
+    def test_an_engine_pipe_on_a_high_descriptor_is_read(self):
+        import fcntl
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft < 1200:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1200, hard))
+            self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        r, w = os.pipe()
+        self.addCleanup(os.close, w)
+        high = fcntl.fcntl(r, fcntl.F_DUPFD, 1100)
+        os.close(r)
+        self.addCleanup(os.close, high)
+        self.assertEqual(hubmod._readable([high], 0), [])
+        os.write(w, b"G")
+        self.assertEqual(hubmod._readable([high], 1.0), [high])
+
+
 class FrozenFeedBlockedEndToEnd(unittest.TestCase):
     """A main stream that keeps freezing: the real hub reports each freeze to the real feed health,
     and on the third within an hour the stream is blocked, the proven backup becomes main, and the bell
