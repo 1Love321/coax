@@ -1036,8 +1036,11 @@ class Syncer:
                     # The game moved before it began: the job coax made is one fixed time in Channels DVR and
                     # stays at the old one. Delete it and schedule again (below, or once the guide has the new
                     # program). A job the DVR already had (no id kept) is the user's and is left alone.
+                    # Postponed by more than a day, it has no channel until the old time is past: the new start
+                    # still to come says it moved then.
                     if (r.get("state") == "scheduled" and r.get("job_id") and isinstance(r.get("at"), int)
-                            and key in live and int(live[key][1]) != r["at"] and time.time() < r["at"]):
+                            and key in live and int(live[key][1]) != r["at"]
+                            and (time.time() < r["at"] or int(live[key][1]) > time.time())):
                         try:
                             unschedule(cfg, r["job_id"])
                         except DvrError as exc:
