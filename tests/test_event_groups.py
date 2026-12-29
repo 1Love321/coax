@@ -883,6 +883,17 @@ class RobotsTest(unittest.TestCase):
             with mock.patch.object(events, "_page", side_effect=urllib.error.HTTPError("url", code, "", {}, None)):
                 self.assertEqual(events._may_read("https://site%d.example/a" % code), code == 410, code)
 
+    def test_a_first_robots_failure_does_not_delay_the_list_for_six_hours(self):
+        stamp = datetime.datetime(2026, 10, 10, 12, tzinfo=datetime.timezone.utc)
+        with mock.patch.object(events, "clock", return_value=stamp), mock.patch.object(
+                events, "_page", side_effect=TimeoutError) as read, mock.patch("time.time", return_value=1000) as now:
+            events.Sherdog()._load()
+            self.assertEqual(read.call_count, 1)
+            now.return_value += 301
+            with mock.patch.object(events, "clock", return_value=stamp + datetime.timedelta(seconds=301)):
+                events.Sherdog()._load()
+            self.assertEqual(read.call_count, 2)
+
     def test_no_file_forbids_nothing(self):
         with mock.patch.object(events, "_page", side_effect=urllib.error.HTTPError("url", 404, "missing", {}, None)):
             self.assertTrue(events._may_read("https://fights.example/events/1"))

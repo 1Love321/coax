@@ -764,6 +764,7 @@ _SHERDOG_BOUT = re.compile(r"<meta itemprop=\"name\" content=\"([^\"]+)\"")
 _SHERDOG_WEIGHT = re.compile(r"class=\"weight_class\">([^<]+)")
 
 
+_ROBOTS_RETRY = 5 * 60
 _ROBOTS = {}   # site -> (next check, rules or None for a missing file)
 
 
@@ -784,9 +785,9 @@ def _may_read(url, timeout=10):
             if isinstance(exc, urllib.error.HTTPError) and exc.code in (404, 410):
                 rules = None
             else:
-                log.warning("robots.txt refresh failed for %s (%s), retrying in five minutes",
+                log.warning("robots.txt refresh failed for %s (%s), eligible to retry in five minutes",
                             part.hostname, type(exc).__name__)
-                ttl = 5 * 60
+                ttl = _ROBOTS_RETRY
                 if site not in _ROBOTS:
                     fresh.disallow_all = True
                     rules = fresh
@@ -878,6 +879,8 @@ class Sherdog:
                                         and since <= at <= clock()]
                 kept["cards"] = {u: c for u, c in kept["cards"].items() if u in {e["url"] for e in kept["events"]}}
             except Exception as exc:  # noqa: BLE001 - a website: the name alone still gives a guide
+                if isinstance(exc, PermissionError):  # recheck the cached rules on a later rebuild
+                    kept["at"] = stamp - SHERDOG_FRESH + _ROBOTS_RETRY
                 log.warning("Sherdog fight cards not read (%s); using the kept copy", type(exc).__name__)
                 self._down = True
             self._save()
@@ -903,6 +906,8 @@ class Sherdog:
                                       html.unescape(weight.group(1)).strip() if weight else ""])
                 card["bouts"] = bouts or card["bouts"]
             except Exception as exc:  # noqa: BLE001
+                if isinstance(exc, PermissionError):  # recheck the cached rules on a later rebuild
+                    card["at"] = stamp - SHERDOG_FRESH + _ROBOTS_RETRY
                 log.warning("a Sherdog fight card not read (%s); using the kept copy", type(exc).__name__)
                 self._down = True       # one page that does not answer ends the asking for this rebuild
             kept["cards"][url] = card
@@ -1032,6 +1037,8 @@ class _Site:
                                         and since <= _iso_time(e["start"]) <= clock()]
                 kept["pages"] = {u: c for u, c in kept["pages"].items() if u in {e["url"] for e in kept["events"]}}
             except Exception as exc:  # noqa: BLE001 - a website: the name alone still gives a guide
+                if isinstance(exc, PermissionError):  # recheck the cached rules on a later rebuild
+                    kept["at"] = stamp - self.FRESH + _ROBOTS_RETRY
                 log.warning("%s events not read (%s); using the kept copy", self.LABEL, type(exc).__name__)
                 self._down = True
             self._save()
@@ -1050,6 +1057,8 @@ class _Site:
             try:
                 page.update(self._facts(_ld_event(self._get(url))))
             except Exception as exc:  # noqa: BLE001
+                if isinstance(exc, PermissionError):  # recheck the cached rules on a later rebuild
+                    page["at"] = stamp - self.FRESH + _ROBOTS_RETRY
                 log.warning("a %s event page not read (%s); using the kept copy", self.LABEL, type(exc).__name__)
                 self._down = True
             kept["pages"][url] = page

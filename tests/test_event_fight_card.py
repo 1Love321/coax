@@ -433,6 +433,20 @@ class FightCardTests(unittest.TestCase):
             source._list = listed
             self.assertEqual((source.event(slot, NOW) or {}).get("desc"), said)
 
+    def test_sherdog_keeps_started_cards_by_instant_across_time_zones(self):
+        listing = ('<div id="upcoming_tab"><tr document.location=\'/events/next\'>'
+                   '<meta itemprop="startDate" content="2026-12-13T20:00:00Z">'
+                   '<meta itemprop="name" content="Next"><span itemprop="location">Here</span>'
+                   '</tr></div><div id="recentfights_tab">')
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            source = events.Sherdog()
+            source._kept = {"at": 0, "cards": {}, "events": [
+                {"url": "started", "start": "2026-12-13T01:00:00+08:00"},
+                {"url": "expired", "start": "2026-12-10T21:00:00+04:00"}]}
+            source._save()
+            kept = events.Sherdog(get_text=lambda url: listing)._load()
+            self.assertEqual([e["url"] for e in kept["events"]], ["/events/next", "started"])
+
     def test_an_mma_card_lists_its_bouts_from_sherdog(self):
         row = ("<tr onclick=\"document.location='/events/%s';\"><meta itemprop=\"startDate\" content=\"%s\">"
                "<meta itemprop=\"name\" content=\"%s\"><span itemprop=\"location\">%s</span></tr>")

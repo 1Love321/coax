@@ -6,4 +6,5 @@ def _no_web(url, timeout=0):
     raise OSError("no network in tests")
 
 
-_events._web_text = _no_web
+# Block the transport. Tests with fixture pages still exercise the robots.txt check.
+_events._page = _no_web
