@@ -2001,7 +2001,7 @@ A failover between the tuner and an HLS backup changes coax's stream engine, so 
 
 **Signal errors** move a viewer who is watching through coax to another stream of the channel. coax first checks that the backup is sending video (on a free connection); if none is, the viewer stays and coax waits a minute before acting again. Low strength or quality alone never switches, and a stream you picked with *Switch* is left alone. To [Smart Standby](#smart-standby) it counts as a stream that stopped working, so the third time in 6 hours blocks the antenna for that channel.
 
-**Its tuners.** An HDHomeRun has two to four tuners. For a directly added tuner, coax reads the count on every refresh (`/discover.json`) and never holds more tunes on the provider than the device has tuners, so a fifth tune falls back to the next stream.
+**Its tuners.** An HDHomeRun has two to four tuners. On refresh, coax reads the tuner count from `/discover.json` for a directly added tuner. For tuners managed by Channels DVR, it adds the counts from `/devices` when every tuner reports one. Once coax uses all the known tuners on a provider, the next tune falls back to another stream if available.
 
 **Its guide.** The tuner gives channel names and numbers only, no guide ids. Auto-match finds the Gracenote station by call sign (WABC-DT, for example), which works well for local stations.
 
@@ -2101,7 +2101,7 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
   keeps what it saved.
 - **How long they are kept:** for good, unless you set a limit in Settings > General > Recordings: *Delete after
   (days)* and *Keep at most (GB)*, 0 for none. coax then deletes the oldest finished recordings to stay within them,
-  after each recording and once a day, whoever made them. A recording still being made is never deleted.
+  after each recording and once a day, whoever made them. A recording still being made is never deleted. If the oldest finished recording is playing, size cleanup waits for a later pass before deleting newer ones. A file that cannot be deleted still counts toward the size limit, so cleanup tries the next oldest.
 - **Which channels, and where they play:** coax saves one copy, and which one depends on the source.
   - One stream for both FairPlay (Apple) and Widevine (Android, Chrome): the recording plays on every device. When
     a channel has several FastChannels streams, coax tries those that may be like this first.

@@ -345,6 +345,31 @@ class HistoryTests(Base):
         self.assertEqual(len(self.lines()), 4)
         self.assertEqual(self.mon.snapshot()["now_playing"], [])
 
+    def test_history_reader_waits_for_an_append(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        row = dict(started=NOW, ended=NOW + 60)
+        attempted = threading.Event()
+        lock = self.mon._file_lock
+
+        class ReaderLock:
+            def __enter__(self):
+                attempted.set()
+                lock.acquire()
+
+            def __exit__(self, *args):
+                lock.release()
+
+        with ThreadPoolExecutor(1) as pool, mock.patch.object(self.mon, "_file_lock", ReaderLock()):
+            with lock, open(self.mon.history_path, "w", encoding="utf-8") as f:
+                f.write("{")
+                f.flush()
+                read = pool.submit(self.mon._load)
+                self.assertTrue(attempted.wait(2))
+                self.assertFalse(read.done())
+                f.write(json.dumps(row)[1:] + "\n")
+            self.assertEqual(read.result(timeout=2), [row])
+
     def test_failed_history_write_is_kept_and_retried_once(self):
         self.mon.poll()
         self.fake.now = NOW + 20

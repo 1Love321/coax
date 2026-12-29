@@ -42,6 +42,17 @@ MPD = (b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><BaseURL>https://8.8
        b'<Representation id="v"/></AdaptationSet></Period></MPD>')
 
 
+class ManifestDeadlineTests(unittest.TestCase):
+    def test_manifest_passes_the_shorter_deadline_to_transport(self):
+        with mock.patch.object(drmrelay, "_at_fastchannels", return_value=True), \
+                mock.patch.object(time, "monotonic", return_value=100), mock.patch.object(net, "send") as send:
+            send.return_value.is_redirect = True
+            send.return_value.headers = {"Location": CDN}
+            for end in (101, 1000):
+                self.assertEqual(drmrelay.Relay().manifest({}, {"manifest": "https://example.org/a"}, deadline=end), CDN)
+                self.assertEqual(send.call_args.kwargs["deadline"], min(end, 100 + drmrelay.DEADLINE))
+
+
 class RelayCase(ClientApiCase, PvrChannelsCase):
     def setUp(self):
         super().setUp()

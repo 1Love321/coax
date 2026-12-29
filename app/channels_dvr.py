@@ -718,7 +718,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
             ch = by_tvg.get(cid)
             if ch is not None:
                 channel_parts[cid] = "hls" if len(parts) > 1 and output._channel_hls_served(cfg, lineup, ch) else "ts"
-    return {"m3u": text, "channels": listed, "listed": listed, "guide": lineup.get("guide"), "guide_fields": guide_fields,
+    return {"m3u": text, "listed": listed, "guide": lineup.get("guide"), "guide_fields": guide_fields,
             "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"), "source_type": source_type,
             "part_m3u": part_texts or None, "part_types": part_types,
             "games": games, "plex_guide": bool((cfg.get("plex_guide") or {}).get("enabled")),

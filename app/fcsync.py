@@ -50,10 +50,9 @@ def used(cfg, provider_id):
 
 def plan(desired, fc_enabled, owned, drm=frozenset()):
     """What to send to FC. fc_enabled maps each FC id FC lists to its is_enabled; an id FC does not list is never
-    sent, and an owned id it does not list stays owned. An id in drm (DRM, with or without an FC bridge, that coax does
-    not play through the provider's DRM bridge line: FC's plain route never goes through a bridge) is never turned
-    on: it would play nothing. Returns {"enable", "disable", "owned"} (owned: what coax owns once the changes
-    are made)."""
+    sent, and an owned id it does not list stays owned. The drm set includes refused channels and DRM streams coax does not
+    play through the provider's DRM bridge line. Never turn those ids on. FC's plain route never goes through a bridge.
+    Returns {"enable", "disable", "owned"} (owned: what coax owns once the changes are made)."""
     enable = {i for i in desired if fc_enabled.get(i) is False and i not in drm}
     disable = {i for i in owned - desired if fc_enabled.get(i) is True}
     new_owned = (owned & desired) | enable

@@ -1764,8 +1764,8 @@ class Handler(BaseHTTPRequestHandler):
         super().send_response(code, message)
 
     def _identify(self):
-        """Who is asking: a device by its token, local (LAN, Tailscale, loopback on the main port; no header is
-        read) or a signed-in account. Sets self.user (the user's name, None when not signed in), self.account (its
+        """Who is asking: a device by its token, local (LAN, Tailscale or loopback on the main port with a home Host
+        and no X-Forwarded-For or X-Real-IP) or a signed-in account. Sets self.user (the user's name, None when not signed in), self.account (its
         Users.get record, None without one), self.profile (the open one), self.role (auth.ROLES), self.device
         (None without a token), self.via, self.trusted (at home, let in without a sign-in) and self.media_token (a
         valid t= of this address, or "")."""
