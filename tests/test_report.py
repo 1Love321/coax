@@ -55,6 +55,13 @@ class ReportScrubTest(unittest.TestCase):
         self.assertEqual(scrub("Quick Connect token: HTTP 500 from the server"), "Quick Connect token: ******** 500 from the server")
         self.assertEqual(scrub("password=******** HTTP 401"), "password=******** HTTP 401")
 
+    def test_device_name_is_removed_from_every_viewer_line(self):
+        scrub = report.scrubber({})
+        for line in ("[Bravo] widevine license ready for 10.0.0.5 (Grandma Jo's Fire Stick, app)",
+                     "[Bravo] fairplay license failed for 10.0.0.5 (Grandma Jo's Fire Stick, tv): HTTP 403",
+                     "[Bravo] the player gave up for 10.0.0.5 (Grandma Jo's Fire Stick, app): err"):
+            self.assertNotIn("Grandma", scrub(line), line)
+
     def test_a_long_line_is_cleaned_soon(self):
         started = time.monotonic()
         report.scrubber(CFG)("ready for x (" * 40000)
