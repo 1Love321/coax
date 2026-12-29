@@ -440,6 +440,11 @@ class SignalTests(Base):
         self.mon.poll()
         self.fake.now += 20
         self.mon.poll()
+        self.assertNotIn("signal", self.playing()[key])
+        # A fresh sample can have the same last value.
+        stream["tuner"]["signal"] = dict(stream["tuner"]["signal"], quality={"last": 73, "count": 2})
+        self.fake.now += 10
+        self.mon.poll()
         playing = self.playing()
         self.assertEqual(playing[key]["signal"],
                          {"strength": 100, "quality": 73, "symbol": 100, "recent_err": 0, "at": self.fake.now})

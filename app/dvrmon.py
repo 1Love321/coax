@@ -613,6 +613,7 @@ class Monitor:
             a["channel_name"] = (channels.get(a["channel"]) or {}).get("Name") or a["channel_name"]
         fmt = stream.get("source_format") or {}
         a["signal"] = tunersignal.parse_dvr(stream, now)
+        a["raw_signal"] = stream["tuner"]["signal"] if a["signal"] else None
         a["delivery"] = stream.get("delivery") or ""
         a["resolution"] = "%dp" % fmt["height"] if _int(fmt.get("height")) else ""
         a["program"] = None
@@ -652,10 +653,10 @@ class Monitor:
             device, _, number = on.rpartition("/")
             rows = [k for k in found if (m := KEY_STREAM.match(k)) and (m[1], m[2]) == (device, number) and k.startswith("6-")]
             if rows:
-                signal = found.pop(min(rows, key=rank))["signal"]
+                source = found.pop(min(rows, key=rank))
                 for key in keys:
-                    if key in found:
-                        found[key]["signal"] = found[key]["signal"] or signal
+                    if key in found and not found[key]["signal"]:
+                        found[key].update(signal=source["signal"], raw_signal=source["raw_signal"])
 
     def _ask_devices(self, sessions, now):
         """{ip: status answer} from the Channels app on each private, non-web address, asked in parallel."""
@@ -687,6 +688,9 @@ class Monitor:
             # next one starts counting here. One row for the whole sitting carried the last program's title.
             self._split.append(dict(self._record(s), ended=now))
             s.update(started=now, watched_s=0.0)
+        # A repeated DVR sample has its original time even when the poll succeeded.
+        if a.get("signal") and s.get("signal") and a["raw_signal"] == s.get("raw_signal"):
+            a["signal"] = s["signal"]
         s.update(a, last_seen=now, missed=0)
         if a["position"] != s["reported"]:
             s["reported"], s["moved_at"] = a["position"], now
