@@ -1987,7 +1987,7 @@ while not gone():
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
         dl_ = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else 0.2 if err == 1 else min(err - 1, 5)
         if stalled and Qs[0] <= RLOW and (mono() - lv > FAILT):
-            dl_ = max(dl_, 1.0 if "slower than real time" in str(e) else 5.0)
+            dl_ = max(dl_, 1.0 if "slower than real time" in detail else 5.0)
         if not stalled or Qs[0] > RLOW:
             dl_ = max(0.2, min(dl_, max(FAILT - ng, 0.2), max(STALL - ng, Qs[0] - RLOW)))
         if not stalled and mono() - wput > QUIET:

@@ -228,6 +228,14 @@ class XcOutputTests(unittest.TestCase):
         self.assertEqual(far("GET", "/get.php?username=Keith&password=%s" % app)[0], 429)   # guesses are limited
         self.assertFalse(self.app.fails.blocked("203.0.113.9"))   # an app's retries never lock the web sign-in
 
+    def test_bad_tuner_count_falls_back_to_catalog_then_default(self):
+        from app import hdhr
+        provider = {"id": "a", "type": "hdhomerun", "tuners": "four"}
+        with mock.patch.object(hdhr.catalog, "load", return_value={"tuners": 3}) as load:
+            self.assertEqual(hdhr.tuner_count({"providers": [provider]}), 3)
+            load.return_value = {"tuners": "invalid"}
+            self.assertEqual(hdhr.tuner_count({"providers": [provider]}), hdhr.UNLIMITED_TUNERS)
+
     def test_tuner_count_includes_an_antenna_only_once_through_dvr(self):
         from app import hdhr
         config = {"channels_dvr": {"url": "http://dvr"}, "providers": [

@@ -57,8 +57,12 @@ def tuner_count(config):
         cap = int(provider.get("max_streams") or 0)    # the provider's total stream limit, 0 for none
         if (provider.get("type") or "").lower() in ("hdhomerun", "dvrhdhr"):
             # An antenna plays as many channels as it has tuners (the catalog's count, as hub._provider_cap).
-            count = int(provider.get("tuners") or 0) or int((catalog.load(provider.get("id")) or {}).get("tuners") or 0)
-            cap = min(cap, count) if cap and count else cap or count
+            from app.hub import _int
+            count = _int(provider.get("tuners"))
+            if count <= 0:
+                count = _int((catalog.load(provider.get("id")) or {}).get("tuners"))
+            if count > 0:
+                cap = min(cap, count) if cap else count
         n = min(lines, cap) if lines and cap else lines or cap
         if n == 0:
             return UNLIMITED_TUNERS

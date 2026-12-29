@@ -120,8 +120,8 @@ def scrubber(cfg, accounts=()):
     words = re.compile(r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % "|".join(terms), re.I) if terms else None
 
     def scrub(text):
-        text = _JWT.sub("********", _KEYED.sub(r"\1********", _HEADER.sub(r"\1 <removed>", str(text))))
-        text = _redact(_DEVICE.sub(r"\1 (\2)", text))
+        text = _KEYED.sub(r"\1********", _HEADER.sub(r"\1 <removed>", str(text)))
+        text = _JWT.sub("********", _redact(_DEVICE.sub(r"\1 (\2)", text)))
         text = _URL.sub(r"\1://<address>", text)
         text = _PATH.sub("<path>", text)
         if words:

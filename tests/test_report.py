@@ -15,6 +15,11 @@ CFG = {"providers": [
 
 
 class ReportScrubTest(unittest.TestCase):
+    def test_full_secret_is_scrubbed_before_its_token_suffix(self):
+        password = "sample-prefix-eyJabc.payload.signature"
+        scrub = report.scrubber({"providers": [{"lines": [{"password": password}]}]})
+        self.assertEqual(scrub("login " + password), "login ********")
+
     def test_nothing_names_the_service(self):
         scrub = report.scrubber(CFG, ["keith"])
         text = "\n".join(scrub(line) for line in [

@@ -127,6 +127,29 @@ class CutTests(unittest.TestCase):
         self.assertLessEqual(sum(s.seconds for s in c.segments), 16)
         self.assertIn("#EXT-X-DISCONTINUITY-SEQUENCE:1\n", c.playlist())
 
+    def test_a_quick_retune_retires_the_old_cleanup_reader(self):
+        c = hlscut.Cut("test")
+        c.touch("viewer")
+        readers = []
+        for _ in range(2):
+            v = mock.Mock(channel_id=1)
+            v.iter_bytes.return_value = iter(())
+            with mock.patch.object(threading, "Thread") as thread:
+                c.run(v)
+                call = thread.call_args.kwargs
+            reader = threading.Thread(target=call["target"], args=call["args"], daemon=True)
+            readers.append(reader)
+            reader.start()
+            self.assertTrue(wait_for(lambda: v.close.called))
+        try:
+            readers[0].join(2)
+            self.assertFalse(readers[0].is_alive())
+            self.assertTrue(readers[1].is_alive())
+        finally:
+            c.seen.clear()
+            for reader in readers:
+                reader.join(2)
+
     def test_mpeg2_is_refused(self):
         c = cut(video(4, codec=("mpeg2video",)))
         self.assertTrue(c.refused)

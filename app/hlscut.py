@@ -37,6 +37,7 @@ class Cut:
         self.cond = threading.Condition()
         self.starting = threading.Lock()     # one tune at a time: the playlist can be asked for twice at once
         self.viewer = None
+        self._reader = 0
         self.seen = {}                       # who asked -> when
         self.segments = collections.deque()
         self.seq = self.first = int(time.time())     # goes on over a restart of coax too: at most one segment a second
@@ -77,12 +78,15 @@ class Cut:
         with self.cond:
             self._reset()
             self._break = self.seq > self.first
+            self._reader += 1
+            reader = self._reader
             self.viewer, self.refused = viewer, False
+            self.cond.notify_all()
         viewer.cut = self
         viewer.client_gone = lambda: self.refused or self.idle() > IDLE
-        threading.Thread(target=self._read, args=(viewer,), daemon=True, name="coax-cut-%s" % viewer.channel_id).start()
+        threading.Thread(target=self._read, args=(viewer, reader), daemon=True, name="coax-cut-%s" % viewer.channel_id).start()
 
-    def _read(self, viewer):
+    def _read(self, viewer, reader):
         try:
             for data in viewer.iter_bytes():
                 if self.idle() > IDLE:
@@ -99,10 +103,11 @@ class Cut:
                 self.cond.notify_all()
             viewer.close()
         # A player goes on with the segments it was told of while its next request tunes again. Then none stays in memory.
-        while self.viewer is None and self.idle() <= IDLE:
-            time.sleep(1)
         with self.cond:
-            if self.viewer is None:
+            # A quick retune can end between two idle checks. Only its reader should wait.
+            while self._reader == reader and self.idle() <= IDLE:
+                self.cond.wait(1)
+            if self._reader == reader:
                 self.gone_breaks += sum(s.breaks for s in self.segments)
                 self.segments.clear()
                 self._reset()

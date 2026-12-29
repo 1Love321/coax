@@ -784,6 +784,8 @@ def _may_read(url, timeout=10):
             if isinstance(exc, urllib.error.HTTPError) and exc.code in (404, 410):
                 rules = None
             else:
+                log.warning("robots.txt refresh failed for %s (%s), retrying in five minutes",
+                            part.hostname, type(exc).__name__)
                 ttl = 5 * 60
                 if site not in _ROBOTS:
                     fresh.disallow_all = True
