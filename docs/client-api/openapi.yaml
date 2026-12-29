@@ -959,7 +959,7 @@ paths:
               properties:
                 date:
                   type: [number, "null"]
-                  description: "The time of day of the picture at `at`, in seconds since 1970: AVPlayerItem.currentDate(), Shaka's getPlayheadTimeAsDate(). Without it clear streams use the outgoing picture timestamps received from coax and protected streams use captions alone."
+                  description: "The time of day of the picture at `at`, in seconds since 1970: AVPlayerItem.currentDate(), Shaka's getPlayheadTimeAsDate(). Without it clear HLS returns no breaks, clear MPEG-TS uses outgoing picture timestamps and protected streams use captions alone."
       responses:
         "200":
           description: The ads near what is on the screen, those to come included as far as they are known.

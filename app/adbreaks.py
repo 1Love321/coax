@@ -202,7 +202,17 @@ class Clear:
     def dates_for(self, segments):
         """Give native HLS players a shared clock even when each starts its item at zero."""
         with self.lock:
-            start = time.time() - sum(row[1] for row in segments)
+            # An older playlist request can finish after a newer one. Work back from
+            # their first shared segment before assigning dates to the earlier ones.
+            offset = 0.0
+            for row in segments:
+                seq = int(row[0])
+                if seq in self.dates:
+                    start = self.dates[seq] - offset
+                    break
+                offset += row[1]
+            else:
+                start = time.time() - offset
             for row in segments:
                 seq = int(row[0])
                 start = self.dates.setdefault(seq, start) + row[1]
@@ -230,14 +240,15 @@ class Clear:
     def during(self, at, date=None):
         with self.lock:
             segments = [(self.dates.get(seq), *self.segments[seq]) for seq in sorted(self.segments)]
-        events = []
-        for start, marks, first in segments or [(None, list(self.pictures.events), None)]:
-            base, origin = at, round(at * admarks.TICKS)
-            if date is not None and segments:
-                if start is None:
-                    continue
-                base, origin = at + (start - date), first
-            events.extend((base + admarks.elapsed(pts, origin), mark) for pts, mark in marks)
+        if segments:
+            if date is None:
+                return []  # HLS item time is unrelated to MPEG-TS timestamps
+            events = [(at + (start - date) + admarks.elapsed(pts, first), mark)
+                      for start, marks, first in segments if start is not None and first is not None
+                      for pts, mark in marks]
+        else:
+            origin = round(at * admarks.TICKS)
+            events = [(at + admarks.elapsed(pts, origin), mark) for pts, mark in self.pictures.events]
         spans = []
         opened = None
         for when, mark in events:

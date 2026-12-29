@@ -375,7 +375,8 @@ class BridgeHlsEndpointTests(BridgeHlsCase):
         self.request("GET", "/stream/u1/seg/105.ts?ads=1")
         from tests.fixtures.hub.support import wait_for
         self.assertTrue(wait_for(lambda: self.session.share.ads.has_segment(105)))
-        self.assertEqual(self.session.share.ads.during(33), [{"start": 30, "end": 37, "by": "source"}])
+        self.session.share.ads.dates_for([[104, 6], [105, 6]])
+        self.assertEqual(self.session.share.ads.during(33, self.session.share.ads.dates[104] + 3), [{"start": 30, "end": 37, "by": "source"}])
 
     def test_master_variant_and_segment(self):
         # Follow the variant URI the master emits (urljoin against the master URL), never a
