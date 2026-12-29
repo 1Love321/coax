@@ -371,7 +371,9 @@ class App:
         self.dvr_art_lock = threading.Lock()
         self.health = None          # app.feedhealth.FeedHealth, set by main
         self.number_indexes = {}
+        self.number_index_failure = None   # (DVR and regions, retry time) after a failed build
         self.number_lock = threading.Lock()
+        self.home_role_lock = threading.Lock()  # serialize role edits with home device creation and cap updates
         self.automatch_job = None   # {id, state, done, total, phase, started, finished, result, error}
         self.automatch_lock = threading.Lock()
         self.testing = set()        # provider ids with a Test already running (Test is synchronous)
@@ -2576,9 +2578,10 @@ class Handler(BaseHTTPRequestHandler):
         fields = {k: body[k] for k in ("name", "role", "grants", "blocked", "password") if k in body}
         if "grants" in fields:
             fields["grants"] = self._known_lineups(fields["grants"])
-        self._users_call(lambda: self.app.users.update(uid, **fields))
-        if "role" in fields and account["default"]:
-            self.app.devices.set_home_role(uid, self.app.users.role(uid))
+        with self.app.home_role_lock:
+            self._users_call(lambda: self.app.users.update(uid, **fields))
+            if "role" in fields and account["default"]:
+                self.app.devices.set_home_role(uid, self.app.users.role(uid))
         if ("role" in fields or "password" in fields or fields.get("blocked")) and not account["default"]:
             self._sign_out(uid)
         if (fields.get("role", "admin") != "admin" or fields.get("blocked")) and not account["default"]:
@@ -2607,11 +2610,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_users_role(self, name):
         name = urllib.parse.unquote(name)
-        stored = self._users_call(self.app.users.set_role, name, self._body_object().get("role"))
-        account = self.app.users.get(stored)
-        if account["default"]:   # as in h_users_update
-            self.app.devices.set_home_role(account["id"], account["role"])
-        else:
+        role = self._body_object().get("role")
+        with self.app.home_role_lock:
+            stored = self._users_call(self.app.users.set_role, name, role)
+            account = self.app.users.get(stored)
+            if account["default"]:   # as in h_users_update
+                self.app.devices.set_home_role(account["id"], account["role"])
+        if not account["default"]:
             self._sign_out(stored)
             if account["role"] != "admin":
                 self.app.invites.drop_maker(account["id"])
@@ -2996,8 +3001,9 @@ class Handler(BaseHTTPRequestHandler):
             devices.set_profile(device["id"], opened["id"], pin)
             device_id, cap = device["id"], device["cap"]
         else:
-            cap = self._home_cap()
-            device_id, out["token"] = devices.create(uid, device_name, kind, cap, pin=pin, profile=opened["id"], home=True)
+            with self.app.home_role_lock:
+                cap = self._home_cap()
+                device_id, out["token"] = devices.create(uid, device_name, kind, cap, pin=pin, profile=opened["id"], home=True)
             self._audit("device_added", name=device_name, kind=kind, profile=opened["name"])
         current = users.get(uid)
         # Deleted or another role meanwhile, which ended its devices before this one was here.
@@ -8546,18 +8552,26 @@ class Handler(BaseHTTPRequestHandler):
             key = (cdvr, tuple(regions))
 
             def build():
+                failed = False
                 try:
                     # The numbers by name and of an SD channel's HD twin need the region's station index, which only
                     # Auto-match and the station search made: without it the lineup went out with other numbers and
                     # renumbered itself in Channels DVR when the index appeared. Read from disk once it is there.
                     gracenote.lineup_index(cdvr, regions)
                 except Exception as exc:  # noqa: BLE001 - the numbers by station still apply; never fails the save
+                    failed = True
                     log.warning("could not read the station index for the TV lineup numbers of %s: %s", lid, exc)
                 finally:
                     with app.number_lock:
                         app.number_indexes.pop(key, None)
+                        if failed:
+                            app.number_index_failure = (key, time.monotonic() + 300)
 
             with app.number_lock:
+                # A retry after a slow failure gets the same station-only fallback as a fast failure.
+                failure = app.number_index_failure
+                if failure and failure[0] == key and time.monotonic() < failure[1]:
+                    return lid
                 worker = app.number_indexes.get(key)
                 if worker is None:
                     worker = threading.Thread(target=build, daemon=True, name="coax-number-index")

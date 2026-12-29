@@ -15,6 +15,11 @@ CFG = {"providers": [
 
 
 class ReportScrubTest(unittest.TestCase):
+    def test_repeated_token_prefixes_do_not_hide_a_signed_token(self):
+        text = "eyJ-" * 20000
+        self.assertEqual(report._JWT.sub("********", text), text)
+        self.assertEqual(report.scrubber({})("sent prefix-eyJabc.payload.signature"), "sent prefix-********")
+
     def test_full_secret_is_scrubbed_before_its_token_suffix(self):
         password = "sample-prefix-eyJabc.payload.signature"
         scrub = report.scrubber({"providers": [{"lines": [{"password": password}]}]})

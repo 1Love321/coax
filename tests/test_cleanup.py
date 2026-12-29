@@ -18,7 +18,7 @@ def touch(path, age=0):
 
 class CleanupTest(unittest.TestCase):
     def test_daily_recording_limits_use_the_configured_folder(self):
-        from app.recordings.store import Store
+        from app.recordings.store import PLAYBACK_GRACE, Store
         with tempfile.TemporaryDirectory() as root:
             recordings = Store(root)
             channel = {"uid": "1", "name": "News"}
@@ -28,7 +28,7 @@ class CleanupTest(unittest.TestCase):
             recordings.playing(old)
             self.assertEqual(cleanup.run(cfg, root, tmp_dir=root, now=2 * cleanup.DAY, recordings=recordings), 0)
             self.assertIsNotNone(recordings.get(old))
-            recordings._playing[old] -= 121
+            recordings._playing[old] -= PLAYBACK_GRACE + 1
             self.assertEqual(cleanup.run(cfg, root, tmp_dir=root, now=2 * cleanup.DAY, recordings=recordings), 1)
             self.assertEqual([r["id"] for r in recordings.all()], [active])
 

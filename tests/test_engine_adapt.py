@@ -23,6 +23,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from app.engine import provider_error
+
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "app" / "engine"
 ENGINES = ("hlsloop", "tsloop")
 
@@ -628,7 +630,7 @@ class GoneTest(unittest.TestCase):
                 failure = OSError("gone")
                 failure.response = SimpleNamespace(status_code=410, headers={})
                 handoff = Mock()
-                ns = dict(failure=failure, requests=requests, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
+                ns = dict(provider_error=provider_error, failure=failure, requests=requests, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
                           e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
                           FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
                           BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
@@ -677,7 +679,7 @@ class GoneTest(unittest.TestCase):
         def run(sent, status=404, e0=None, serving=""):
             failure.response = SimpleNamespace(status_code=status, headers={}) if status else None
             handoff = Mock()
-            ns = dict(failure=failure, gone_streak=0, handoff=handoff, mono=lambda: 1, e0=e0, got=1, err=0,
+            ns = dict(provider_error=provider_error, failure=failure, gone_streak=0, handoff=handoff, mono=lambda: 1, e0=e0, got=1, err=0,
                       stalled=False, DEADT=60, cushlim=lambda: 30, Qs=[0], wlead=0, time=Mock(),
                       log=Mock(), inc=Mock(), SV=[sent], SEGSTORE=serving, cold_n=0, cold_empty=lambda *args: False, **consts)
             exec(compile(test, "hlsloop", "exec"), ns)

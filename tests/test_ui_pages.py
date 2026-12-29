@@ -2086,6 +2086,7 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   redrawDvrEditor(() => { current = null; });
   redrawDvrEditor(() => {});
   field.value = "";
+  redrawDvrEditor(() => { current = { ...editor("cid-live"), querySelectorAll: () => [] }; });
   redrawDvrEditor(() => { current = editor("cid-live"); });
   out.restored = field.value;
   redrawDvrEditor(() => { current = null; });
@@ -2094,6 +2095,18 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   out.other = field.value;
 """)
         self.assertEqual(got["out"], {"restored": "New name", "other": ""})
+
+    def test_old_restore_cannot_discard_edits_on_a_new_visit(self):
+        got = self._dvr_admin_writes("""
+  api.dvrBackupRestore = async () => {
+    resetDvrAdmin();
+    dvrAdminOpenCid = "new-visit";
+    return { ok: true };
+  };
+  await act({ dvract: "backup-restore", name: "test.zip" });
+  out.open = dvrAdminOpenCid;
+""")
+        self.assertEqual(got["out"]["open"], "new-visit")
 
     def test_hidden_draft_clears_on_save_and_a_second_client_write_is_refused(self):
         got = self._dvr_admin_writes("""

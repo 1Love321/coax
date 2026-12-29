@@ -873,20 +873,25 @@ class Recorders:
 
     def prune(self, notice=None, *, only_if_removed=False):
         """Coalesce finishes while a scan runs. A slow recordings share must not stall the reader."""
+        with self._lock:
+            queued = self._queue_locked(notice, only_if_removed)
+        if not queued and notice and not only_if_removed:
+            self._notify(notice)
+
+    def _queue_locked(self, notice, only_if_removed):
+        """The worker must see a completion before it can retire and forget what it removed."""
         try:
             limits = self.config_get().get("recorder") or {}
             if limits.get("keep_days") or limits.get("max_gb"):
-                with self._lock:
-                    self._pending.append((notice, only_if_removed))
-                    if not self._pruner:
-                        worker = threading.Thread(target=self._prune, name="recording-cleanup", daemon=True)
-                        worker.start()
-                        self._pruner = worker
-                return
+                if not self._pruner:
+                    worker = threading.Thread(target=self._prune, name="recording-cleanup", daemon=True)
+                    worker.start()
+                    self._pruner = worker
+                self._pending.append((notice, only_if_removed))
+                return True
         except Exception as error:  # noqa: BLE001 - live TV goes on without cleanup
             log.warning("cannot schedule recording cleanup: %s", type(error).__name__)
-        if notice and not only_if_removed:
-            self._notify(notice)
+        return False
 
     def _prune(self):
         # A scan can delete a recording whose notice arrived after we took this batch.
@@ -1135,9 +1140,13 @@ class Recorders:
                 self._remove(reader)
             else:
                 reader = None
+            # A plain stop precedes DELETE. Count the library only after the caller removes that folder.
+            notify = False
+            if state != "stopped" or reason:
+                # A manual Stop needs no completion alert, but the owner should know if nothing was kept.
+                queued = self._queue_locked(rec if self.ended else None, cut)
+                notify = self.ended and not cut and not queued
         log.info("recording %s (%s) %s%s", rec_id, rec["channel"]["name"], state, reason and ": " + reason)
-        # A plain stop precedes DELETE. Count the library only after the caller removes that folder.
-        if state != "stopped" or reason:
-            # A manual Stop needs no completion alert, but the owner should know if nothing was kept.
-            self.prune(rec if self.ended else None, only_if_removed=cut)
+        if notify:
+            self._notify(rec)
         return reader, rec

@@ -78,6 +78,7 @@ export async function mount(el) {
   dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = ""; dvrAdminDraft = null;
   dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
   dvrAdminTrash = null; dvrAdminTrashError = "";
+  dvrAdminTurns = { ...dvrAdminTurns };  // a new owner for writes still in flight
   for (const k in dvrAdminTurns) dvrAdminTurns[k]++;   // never zero: a pre-remount read must not alias the new load's turn
   const asked = askedTab();
   if (asked) setTab(asked);
@@ -207,6 +208,7 @@ function resetDvrAdmin() {
   dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = ""; dvrAdminDraft = null;
   dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
   dvrAdminTrash = null; dvrAdminTrashError = "";
+  dvrAdminTurns = { ...dvrAdminTurns };  // a new owner for writes still in flight
   for (const k in dvrAdminTurns) dvrAdminTurns[k]++;   // an in-flight read for the old server is dropped
   drawDvrAdminBackups(); drawDvrAdminMaintenance(); drawDvrAdminClients(); drawDvrAdminTrash();
 }
@@ -519,19 +521,20 @@ function redrawDvrEditor(draw) {
   const fields = (el) => el.querySelectorAll("[data-dvrf], [data-dvrside], [data-dvract]");
   const key = (el) => el.dataset.dvrf || el.dataset.dvract || "side:" + el.value;
   const cid = before?.dataset.dvrclienteditor ?? dvrAdminDraft.cid;
-  const edits = before ? new Map() : dvrAdminDraft.edits;
+  const edits = dvrAdminDraft?.cid === cid ? dvrAdminDraft.edits : new Map();
   const focus = before?.contains(document.activeElement) ? key(document.activeElement) : null;
   for (const el of before ? fields(before) : []) {
     if (el.dataset.edited) edits.set(key(el), [el.dataset.edited, el.type === "checkbox" ? el.checked : el.value]);
   }
   draw();
   const after = editor();
-  dvrAdminDraft = !after && cid === dvrAdminOpenCid && edits.size ? { cid, edits } : null;
+  dvrAdminDraft = cid === dvrAdminOpenCid && edits.size ? { cid, edits } : null;
   if (after?.dataset.dvrclienteditor !== cid) return;
   for (const el of fields(after)) {
     if (edits.has(key(el))) {
       const [edited, value] = edits.get(key(el));
       el[el.type === "checkbox" ? "checked" : "value"] = value;
+      edits.delete(key(el));  // fields still hidden by a failed read stay in the draft
       el.dataset.edited = edited;
     }
     if (focus === key(el)) el.focus({ preventScroll: true });
@@ -596,6 +599,7 @@ function dvrAdminRestored(r) {
 // Every button that changes Channels DVR (data-dvract). Each asks first where it destroys something, makes one
 // call, says what the DVR answered and reads its own section again. A maintenance button only starts a job.
 async function dvrAdminAct(btn) {
+  const owner = dvrAdminTurns;
   const dvr = cfg?.channels_dvr?.url;
   if (!dvr) return;
   const d = btn.dataset, act = d.dvract, cid = dvrAdminOpenCid;
@@ -654,14 +658,16 @@ async function dvrAdminAct(btn) {
       loadDvrAdminBackups();
     } else if (act === "backup-restore") {
       if (!await confirmDialog({ title: "Restore this backup?", message: `${d.name}: ${RESTART}`, confirm: "Restore", danger: true })) return;
-      dvrAdminRestored(await api.dvrBackupRestore(d.name, dvr));
+      const result = await api.dvrBackupRestore(d.name, dvr);
+      if (owner === dvrAdminTurns && dvr === cfg?.channels_dvr?.url) dvrAdminRestored(result);
     } else if (act === "backup-upload") {
       const file = $(`[data-dvrf="file"]`, root)?.files?.[0];
       if (!file) { toast("Pick a backup file first", "", "warn"); return; }
       if (!await confirmDialog({ title: "Restore from this file?", message: `${file.name}: ${RESTART}`, confirm: "Restore", danger: true })) return;
       const fd = new FormData();
       fd.append("confirm", "true"); fd.append("file", file, file.name);
-      dvrAdminRestored(await api.dvrBackupUpload(fd, dvr));
+      const result = await api.dvrBackupUpload(fd, dvr);
+      if (owner === dvrAdminTurns && dvr === cfg?.channels_dvr?.url) dvrAdminRestored(result);
     } else if (!cid) {
       return;
     } else if (act === "rename") {

@@ -232,14 +232,14 @@ def resume_recordings(app):
             root = app.recorders.store.root
             # A share that comes up after coax: wait for it, or what a restart cut stays "recording" for good.
             # Not for a root that is no folder (the default mount, /dev/null): recording is off.
-            waiting = False
+            delay = RESUME_WAIT
             while not app.recorders.store.usable():
                 if os.path.exists(root) and not os.path.isdir(root):
                     return
-                if not waiting:
+                if delay == RESUME_WAIT:
                     log.warning("waiting for the recordings folder before resuming recordings")
-                    waiting = True
-                time.sleep(RESUME_WAIT)
+                time.sleep(delay)
+                delay = min(delay * 2, 900)   # keep late mounts recoverable without frequent probes
             app.recorders.resume_all()
         except Exception:  # noqa: BLE001 - live TV works without recordings
             log.exception("could not go on with the recordings")

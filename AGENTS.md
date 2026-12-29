@@ -113,6 +113,7 @@ app/
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
+    provider_error.py  both engines omit source addresses from request errors while keeping the HTTP status
     admarks.py       ads a channel announces (HLS cue tags, EXT-X-DATERANGE, the SCTE 35 track of MPEG-TS) as an SEI message on
                      each keyframe of the ad, `{"ad": id, "left": seconds to the break's end}`, for coax's players. The DRM bridge writes the
                      same message (the UUID and the two keys are a contract; a marked picture is not marked again). A keyframe
@@ -209,6 +210,7 @@ A provider's `tv_only_groups` lists catalog group names independently of its sel
 follows the channel's first enabled stream on an enabled provider in saved order (`events.main_ref`).
 Selecting a TV lineup waits up to five seconds for the region index after reading its numbers. If still building,
 the save returns 503 without changing the lineup. A retry joins the same build for that DVR and region list.
+If the build fails, saves can use station numbers alone for five minutes before trying the index again.
 Each lineup's `number_lineup` determines carriage by station, call sign or name (`output.tv_only_exclusions`).
 Without a TV lineup, restricted channels stay out. Event sources still reserve their numbers and supply games.
 If the catalog or stream disappears, use its last known group from `cache/tv-groups.json`. On startup,

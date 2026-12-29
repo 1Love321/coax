@@ -370,8 +370,8 @@ export const api = {
   listLineups: async () => list(await get(routes.lineups()), "lineups"),
   tvLineups: async () => list(await get(routes.tvLineups(), { timeout: 30000 }), "lineups"),
   // A new TV lineup can need the region station index before its first sync.
-  createLineup: (l) => post(routes.lineups(), l, { timeout: l.number_lineup ? 300000 : undefined }),
-  updateLineup: (id, l) => put(routes.lineup(id), l, { timeout: l.number_lineup ? 300000 : undefined }),
+  createLineup: (l) => post(routes.lineups(), l, { timeout: l.number_lineup ? 35000 : undefined }),
+  updateLineup: (id, l) => put(routes.lineup(id), l, { timeout: l.number_lineup ? 35000 : undefined }),
   // Deleting a lineup also removes its live objects from Jellyfin/Emby (two upstream deletes in
   // sequence under their locks), so the browser budget has to cover that server-side work.
   deleteLineup: (id) => del(routes.lineup(id), { timeout: 300000 }),

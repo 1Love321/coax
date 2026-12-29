@@ -110,7 +110,8 @@ _KEYED = re.compile(r"((?:api[-_]?key|license_key|token|secret|passw(?:or)?d|ses
                     r"\\*[\"']?[ \t]*(?:[:=]|%3a|%3d)"
                     r"[ \t]*(?:\\+[\"'])?)(\"[^\"\n]*\"|'[^'\n]*'|[^\s&,;|\"'<>\\]+)", re.I)
 
-_JWT = re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]+")     # a signed token alone, with no key in front
+# Start once per run and commit to its first possible header, even in "eyJ-eyJ-..." without dots.
+_JWT = re.compile(r"(?<![\w-])(?>([\w-]*?)\beyJ)[\w-]+\.[\w-]+\.[\w-]+")     # a signed token alone, with no key in front
 
 
 def scrubber(cfg, accounts=()):
@@ -121,7 +122,7 @@ def scrubber(cfg, accounts=()):
 
     def scrub(text):
         text = _KEYED.sub(r"\1********", _HEADER.sub(r"\1 <removed>", str(text)))
-        text = _JWT.sub("********", _redact(_DEVICE.sub(r"\1 (\2)", text)))
+        text = _JWT.sub(r"\1********", _redact(_DEVICE.sub(r"\1 (\2)", text)))
         text = _URL.sub(r"\1://<address>", text)
         text = _PATH.sub("<path>", text)
         if words:

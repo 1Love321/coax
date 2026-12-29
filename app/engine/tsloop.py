@@ -91,9 +91,9 @@ import aslots  # noqa: E402
 import gpu  # noqa: E402
 import quality  # noqa: E402
 import unusual  # noqa: E402
-import provider_error  # noqa: E402
 try:
     import requests
+    import provider_error
 except ImportError:
     print("[tsloop stream] python requests module not found", file=sys.stderr)
     sys.exit(1)

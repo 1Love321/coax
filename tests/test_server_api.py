@@ -895,7 +895,10 @@ class GuideAndLineupRoutes(ApiTestCase):
         release = threading.Event()
         gn.fetch_numbers = lambda *_: {}
         gn.regions_of = lambda cfg: [("US", "90210")]
-        gn.lineup_index = unittest.mock.Mock(side_effect=lambda *_: release.wait(10))
+        def unavailable(*_):
+            release.wait(10)
+            raise OSError("offline")
+        gn.lineup_index = unittest.mock.Mock(side_effect=unavailable)
         self.request("PUT", "/api/config", {"channels_dvr": {"url": "http://dvr:8089/"}})
         try:
             with unittest.mock.patch.object(servermod, "NUMBER_INDEX_WAIT", 0.05):
@@ -903,9 +906,13 @@ class GuideAndLineupRoutes(ApiTestCase):
                     status, err, _ = self.request("POST", "/api/lineups", {"name": "Cable", "number_lineup": "USA-X"})
                     self.assertEqual(status, 503)
                     self.assertIn("still building", err["error"])
-                gn.lineup_index.assert_called_once()
+                worker = next(iter(self.app.number_indexes.values()))
         finally:
             release.set()
+        worker.join(2)
+        status, result, _ = self.request("POST", "/api/lineups", {"name": "Cable", "number_lineup": "USA-X"})
+        self.assertEqual((status, result.get("number_lineup")), (200, "USA-X"))
+        gn.lineup_index.assert_called_once()
 
     def test_lineup_real_numbers_fetched_once_outside_unchanged_edits(self):
         gn = self.stubs["app.guide.gracenote"]
