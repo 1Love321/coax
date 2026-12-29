@@ -890,7 +890,7 @@ class Devices:
     def _find(self, device_id):
         return next((k for k, v in self.items.items() if v["id"] == device_id), None)
 
-    def create(self, user, name, kind, cap, linked_by=None, pin=None, top=None, profile=None):
+    def create(self, user, name, kind, cap, linked_by=None, pin=None, top=None, profile=None, *, home=False):
         """(device id, token). The token is returned this once. linked_by: the account it ends with too, user's own by
         default. profile: the id of the profile open on it. pin: as for set_profile; top: the most it can do while that PIN
         lifts it, None for its account's role."""
@@ -901,14 +901,17 @@ class Devices:
             # An app that signs in again instead of keeping its token would otherwise add a device each time.
             own = sorted((k for k, v in self.items.items() if v["user"].casefold() == user.casefold()),
                          key=lambda k: self.items[k]["used"])
+            kept = self.items.copy()
             for key in own[:max(0, len(own) - DEVICE_MAX + 1)]:
-                del self.items[key]
+                del kept[key]
             # linked_by: the account it was signed in with (for a TV linked by a device, that device's). "user" is the
             # profile it is on now.
-            self.items[Sessions._key(token)] = {"id": device_id, "user": user, "linked_by": linked_by or user, "name": name,
+            kept[Sessions._key(token)] = {"id": device_id, "user": user, "linked_by": linked_by or user, "name": name,
                                                 "kind": kind, "cap": cap, "pin": pin, "top": top, "profile": profile,
                                                 "created": now, "used": now}
-            _save(self.path, self.items)
+            if home:
+                kept[Sessions._key(token)]["home"] = True
+            self._keep(kept)
         return device_id, token
 
     def lookup(self, token):
@@ -927,12 +930,12 @@ class Devices:
                     log.warning("cannot save when a device was last used: %s", type(exc).__name__)
             return dict({k: item[k] for k in ("id", "user", "name", "kind", "cap")},
                         linked_by=item.get("linked_by") or item["user"], pin=item.get("pin"), top=item.get("top"),
-                        profile=item.get("profile"))
+                        profile=item.get("profile"), **({"home": True} if item.get("home") else {}))
 
     def list(self, user=None):
         """Every device, or one account's. Never a token or its hash."""
         with self.lock:
-            return [dict({k: v[k] for k in v if k not in ("linked_by", "pin", "top")}, profile=v.get("profile"))
+            return [dict({k: v[k] for k in v if k not in ("linked_by", "pin", "top", "home")}, profile=v.get("profile"))
                     for v in self.items.values()
                     if user is None or v["user"].casefold() == user.casefold()]
 
@@ -952,16 +955,6 @@ class Devices:
 
     def rename(self, device_id, name):
         return self._set(device_id, name=self._name(name))
-
-    def recap(self, user, old, new):
-        """The devices on this user (an id) whose cap is old get the cap new: those made at the default user's role
-        follow it."""
-        with self.lock:
-            found = [v for v in self.items.values() if v["user"] == user and v["cap"] == old]
-            if found and old != new:
-                for item in found:
-                    item["cap"] = new
-                _save(self.path, self.items)
 
     def _keep(self, kept):
         """Drop every other device: saved first, so one that could not be dropped on disk can be dropped again."""

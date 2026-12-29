@@ -393,6 +393,14 @@ class ProfileRouteTests(ApiTestCase):
                          ("Dana", self.users.id_of("Dana"), "Kids", self.kids))
         self.assertFalse({"user_id", "profile", "profile_id"} & set(self.me()))   # at home, no token
 
+    def test_explicit_viewer_link_stays_limited_after_default_role_changes(self):
+        uid = self.users.default()["id"]
+        self.users.set_role(uid, "admin")
+        token = self.link(role="viewer")
+        for role in ("viewer", "admin"):
+            self.assertEqual(self.request("PUT", "/api/users/%s" % uid, {"role": role})[0], 200)
+            self.assertEqual(self.me(token)["role"], "viewer")
+
     def test_home_link_goes_to_the_default_user(self):
         self.users.update("Dana", blocked=True)
         for name in ("Keith", "Dana"):   # ignored, whoever it names

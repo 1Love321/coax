@@ -1788,8 +1788,8 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
                  "let cfg = { server: { base_url: 'http://old:7780' } };"
                  "let draft = { base_url: 'http://new:7780', dvr: '', port: 7780, xmltv_sources: [], regions: [], timezone: '',"
                  " transcode: 'off', backups: {}, thesportsdb_key: '', thesportsdb_clear: false, egress: { endpoints: [] },"
-                 " jellyfin: {}, emby: {}, quality: {} };"
-                 "const api = { putConfig: async (b) => ({ server: b.server }) };"
+                 " jellyfin: {}, emby: {}, quality: {}, recorder: { keep_days: 7, max_gb: 45 } };"
+                 "const api = { putConfig: async (b) => { calls.push(b.recorder); return { server: b.server, recorder: { keep_days: 14, max_gb: 45 } }; } };"
                  "const $ = () => null, $$ = () => []; const noop = () => {};"
                  "const invalidate = noop, drawSave = noop, toast = noop, loadPlexStatus = noop, loadJellyfinStatus = noop,"
                  " reloadDvrAdminIfDestChanged = noop,"
@@ -1800,7 +1800,8 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
         got = run(stubs + fn + "(async () => { const out = [];"
                   "for (const t of ['general', 'guide']) { tab = t; calls.length = 0; await save(); out.push([...calls]); }"
                   "console.log(JSON.stringify(out)); })();")
-        self.assertEqual(got, [[["draw", "http://new:7780"]], [["draw", "http://new:7780"], ["load"]]])
+        limits = {"keep_days": 7, "max_gb": 45}
+        self.assertEqual(got, [[limits, ["draw", "http://new:7780"]], [None, ["draw", "http://new:7780"], ["load"]]])
 
     def test_the_access_switch_is_sent_only_when_changed_here(self):
         """And taken from every answer: a page left open from before a change must not undo it, at its second save either."""
@@ -1879,7 +1880,7 @@ console.log(JSON.stringify(out));""" % (before, after))
                       + re.search(r"^export const SIDEBAR = \[.*?^\];$", catalog, re.S | re.M).group(0).replace("export const", "const", 1)
                       + re.search(r"^export const NAVIGATION_ITEMS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1)
                       + re.search(r"^export const CHANNEL_COLLECTIONS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1))
-        names = ["plural", "dvrAdminMissingIds", "dvrAdminClientWritesHtml", "dvrAdminRestored", "loadDvrAdmin", "dvrAdminErrorHtml", "dvrAdminField", "dvrAdminText", "dvrAdminItems",
+        names = ["resetDvrAdmin", "dvrAdminDest", "plural", "dvrAdminMissingIds", "dvrAdminClientWritesHtml", "dvrAdminRestored", "loadDvrAdmin", "dvrAdminErrorHtml", "dvrAdminField", "dvrAdminText", "dvrAdminItems",
                  "dvrAdminHead", "dvrAdminBackupsHtml", "dvrAdminFramesLine", "dvrAdminMaintenanceHtml",
                  "dvrAdminTrashHtml", "dvrAdminClientId", "dvrAdminClientName", "dvrAdminClientSeen",
                  "dvrAdminClientMatches", "dvrAdminClientRowHtml", "dvrAdminClientsListHtml", "dvrAdminValueText",
@@ -1904,7 +1905,7 @@ const can = () => admin;
 const confirmDialog = async (o) => { asked.push(o); return confirmAnswer; };
 const toast = (...a) => { toasts.push(a); }; const toastError = (what, e) => { toasts.push([what, e.message, "bad"]); };
 class FormData { constructor() { this.parts = []; } append(...a) { this.parts.push(a); } }
-let dvrAdminStarted = false;
+let dvrAdminStarted = false, dvrAdminFor = "";
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
@@ -1918,7 +1919,7 @@ const CLIENTS = { total: 3, clients: [
   { id: "cid-stale", hostname: "Stale Box", device: "FireTV", platform: "Android", connected: false, seen_at: 1700000000 },
   { id: "cid-old", hostname: "Old iPad", device: "iPad8,6", platform: "iPadOS", connected: false, seen_at: 1600000000 }] };
 const answers = {};   // what a write helper answers, by name
-const write = (name) => async (...args) => { calls.push(["POST", name, ...args.map((a) => a instanceof FormData ? a.parts.map(([k, v, n]) => [k, typeof v === "string" ? v : n]) : a)]);
+const write = (name) => async (...args) => { if (args.pop() !== "http://dvr-a:8089") throw new Error("wrong DVR"); calls.push(["POST", name, ...args.map((a) => a instanceof FormData ? a.parts.map(([k, v, n]) => [k, typeof v === "string" ? v : n]) : a)]);
   if (!admin) throw new Error("write helper called"); return answers[name] ?? { ok: true }; };
 const api = {
   dvrBackups: async () => { calls.push("GET dvrBackups");
@@ -2107,7 +2108,7 @@ const api = {
   const name = "backup-2026-12-12.zip";
   els['[data-dvrf="file"]'] = { files: [{ name: "mine.zip" }] };
   for (const a of ["backup-create", "backup-delete", "backup-restore", "backup-upload"]) await act({ dvract: a, name });
-  out.confirmed = W(); out.messages = asked.map((a) => a.message);
+  out.open = dvrAdminOpenCid; out.confirmed = W(); out.messages = asked.map((a) => a.message);
   answers.dvrBackupRestore = { ok: false, state: "still-down", path: "/mnt/channels-dvr" };
   await act({ dvract: "backup-restore", name }); W(); out.down = toasts[toasts.length - 1];
   confirmAnswer = false;
@@ -2117,6 +2118,7 @@ const api = {
   await act({ dvract: "backup-upload" }); out.noFile = W();""")
         out, html = got["out"], got["html"]["#dvrAdminBackups"]
         name = "backup-2026-12-12.zip"
+        self.assertEqual(out["open"], "")
         self.assertEqual(out["confirmed"], [["dvrBackupCreate"], ["dvrBackupDelete", name], ["dvrBackupRestore", name],
                                             ["dvrBackupUpload", [["confirm", "true"], ["file", "mine.zip"]]]])
         self.assertEqual(out["refused"], [])

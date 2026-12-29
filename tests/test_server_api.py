@@ -1669,6 +1669,16 @@ class DvrAdminBackupRoutes(ApiTestCase):
 
     # -- create / delete / restore ------------------------------------------
 
+    def test_stale_dvr_page_cannot_restore_or_upload_to_the_new_server(self):
+        self.store.update(lambda cfg: cfg["channels_dvr"].update(url="http://new.test:8089"))
+        path = "/api/dvr/backups/restore"
+        with self.patched("backup_restore") as restore, self.patched("backup_restore_upload") as upload:
+            self.assertEqual(self.request("POST", path + "?dvr=http://old.test:8089",
+                                          {"name": self.NAME, "confirm": True})[0], 409)
+            self.assertEqual(self.upload(self.multipart(), path + "/upload?dvr=http://old.test:8089")[0], 409)
+            restore.assert_not_called()
+            upload.assert_not_called()
+
     def test_backup_create(self):
         with self.patched("backup_create", return_value={"whatever": 1}) as fn:
             status, out, _ = self.request("POST", "/api/dvr/backups/create", {})

@@ -447,7 +447,7 @@ function dvrAdminClientEditorHtml(c, mine, glob, error, globalError, loading, fo
   let body = "";
   if (loading) body = `<p class="faint small" style="margin:0">Reading this client's settings…</p>`;
   else if (error) body = dvrAdminErrorHtml("Client settings", error);
-  else body = (globalError ? `<p class="small" style="margin:0;color:var(--warn)">Global settings could not be read: ${esc(globalError)}</p>` : "") + (can("admin") ? dvrAdminClientWritesHtml(c, mine || {}, glob || {}) : "") + dvrAdminSettingsHtml(mine || {}, glob || {});
+  else body = (globalError ? `<p class="small" style="margin:0;color:var(--warn)">Global settings could not be read: ${esc(globalError)}</p>` : "") + (can("admin") && !globalError ? dvrAdminClientWritesHtml(c, mine || {}, glob || {}) : "") + dvrAdminSettingsHtml(mine || {}, glob || {});
   const top = can("admin") ? `<div class="row row-wrap" style="gap:8px"><input class="input" data-dvrf="alias" value="${esc(alias)}" placeholder="Name for this client" aria-label="Name for this client" autocomplete="off" style="flex:1 1 160px;min-width:0"><button type="button" class="btn btn-sm" data-dvract="rename">Rename</button><button type="button" class="btn btn-sm btn-ghost btn-danger" data-dvract="remove">${icon("trash")}Remove client</button></div>` : "";
   return `<div class="stack" style="gap:8px;margin:8px 0 4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px" data-dvrclienteditor="${esc(forCid || dvrAdminClientId(c))}"><p class="small" style="margin:0"><strong>${esc(name)}</strong></p><div class="row row-wrap" style="gap:6px 14px">${fields}</div>${top}${body}</div>`;
 }
@@ -487,7 +487,7 @@ async function loadDvrAdminBackups() {
   const mine = root, turn = ++dvrAdminTurns.backups;
   dvrAdminBackupsError = ""; drawDvrAdminBackups();
   let got;
-  try { got = await api.dvrBackups(); }
+  try { got = await api.dvrBackups(cfg?.channels_dvr?.url); }
   catch (e) { if (turn === dvrAdminTurns.backups) dvrAdminBackupsError = e?.message || String(e); }
   if (turn !== dvrAdminTurns.backups) return;   // stale answers never land in the cache variables
   if (got !== undefined) dvrAdminBackups = got;
@@ -497,8 +497,8 @@ async function loadDvrAdminMaintenance() {
   const mine = root, turn = ++dvrAdminTurns.maintenance;
   dvrAdminFramesError = ""; dvrAdminMissingError = ""; drawDvrAdminMaintenance();
   const [f, m] = await Promise.all([
-    api.dvrFrames().then((v) => ({ v })).catch((e) => ({ e })),
-    api.dvrMissing().then((v) => ({ v })).catch((e) => ({ e })),
+    api.dvrFrames(cfg?.channels_dvr?.url).then((v) => ({ v })).catch((e) => ({ e })),
+    api.dvrMissing(cfg?.channels_dvr?.url).then((v) => ({ v })).catch((e) => ({ e })),
   ]);
   if (turn !== dvrAdminTurns.maintenance) return;
   if ("e" in f) dvrAdminFramesError = f.e?.message || String(f.e); else dvrAdminFrames = f.v;
@@ -509,7 +509,7 @@ async function loadDvrAdminClients() {
   const mine = root, turn = ++dvrAdminTurns.clients;
   dvrAdminClientsError = ""; drawDvrAdminClients();
   let got;
-  try { got = await api.dvrClients(); }
+  try { got = await api.dvrClients(cfg?.channels_dvr?.url); }
   catch (e) { if (turn === dvrAdminTurns.clients) dvrAdminClientsError = e?.message || String(e); }
   if (turn !== dvrAdminTurns.clients) return;
   if (got !== undefined) dvrAdminClients = got;
@@ -519,7 +519,7 @@ async function loadDvrAdminTrash() {
   const mine = root, turn = ++dvrAdminTurns.trash;
   dvrAdminTrashError = ""; drawDvrAdminTrash();
   let got;
-  try { got = await api.dvrTrash(); }
+  try { got = await api.dvrTrash(cfg?.channels_dvr?.url); }
   catch (e) { if (turn === dvrAdminTurns.trash) dvrAdminTrashError = e?.message || String(e); }
   if (turn !== dvrAdminTurns.trash) return;
   if (got !== undefined) dvrAdminTrash = got;
@@ -540,17 +540,33 @@ async function openDvrAdminClient(cid, again) {   // again: read the open client
     drawDvrAdminClientList();
   }
   const [got, glob] = await Promise.all([
-    api.dvrClientSettings(cid).then((v) => ({ v })).catch((e) => ({ e })),
-    api.dvrClientSettings("global").then((v) => ({ v })).catch((e) => ({ e })),
+    api.dvrClientSettings(cid, cfg?.channels_dvr?.url).then((v) => ({ v })).catch((e) => ({ e })),
+    api.dvrClientSettings("global", cfg?.channels_dvr?.url).then((v) => ({ v })).catch((e) => ({ e })),
   ]);
   if (turn !== dvrAdminTurns.settings || dvrAdminOpenCid !== cid) return;
   dvrAdminSettingsLoading = false; dvrAdminSettingsError = ""; dvrAdminGlobalError = "";
   if ("e" in got) dvrAdminSettingsError = got.e?.message || String(got.e); else dvrAdminSettings = got.v || {};
   if ("e" in glob) dvrAdminGlobalError = glob.e?.message || String(glob.e); else dvrAdminGlobal = glob.v || {};
-  if (root === mine) drawDvrAdminClientList();
+  if (root !== mine) return;
+  // Each button saves just one part of this editor. Keep edits in the other fields across the redraw.
+  const fields = () => $$("[data-dvrclienteditor] [data-dvrf], [data-dvrclienteditor] [data-dvrside]", root);
+  const key = (el) => el.dataset.dvrf || "side:" + el.value;
+  const edits = new Map();
+  if (again) for (const el of fields()) {
+    if (el.type === "checkbox") {
+      if (el.checked !== el.defaultChecked) edits.set(key(el), el.checked);
+    } else if (el.tagName === "SELECT" || el.value !== el.defaultValue) edits.set(key(el), el.value);
+  }
+  drawDvrAdminClientList();
+  if (edits.size) for (const el of fields()) {
+    if (edits.has(key(el))) el[el.type === "checkbox" ? "checked" : "value"] = edits.get(key(el));
+  }
 }
 // What a restore answers ({ok, state, path}): Channels DVR is back, or it is not known to be.
 function dvrAdminRestored(r) {
+  // A restore can replace all clients and settings, even if the restart could not be confirmed.
+  resetDvrAdmin();
+  loadDvrAdmin();
   if (r?.ok) toast("Backup restored", "Channels DVR is running again.", "ok");
   else if (r?.state === "still-down") toast("Channels DVR has not come back yet", `Open Channels DVR, Settings, General and turn the server back on${r.path ? ` (its folder was ${r.path})` : ""}.`, "warn", 20000);
   else toast("The restore could not be confirmed", "Channels DVR never went down, so the backup may not have been restored. Check it in Channels DVR.", "warn", 20000);
@@ -558,6 +574,8 @@ function dvrAdminRestored(r) {
 // Every button that changes Channels DVR (data-dvract). Each asks first where it destroys something, makes one
 // call, says what the DVR answered and reads its own section again. A maintenance button only starts a job.
 async function dvrAdminAct(btn) {
+  const dvr = cfg?.channels_dvr?.url;
+  if (!dvr) return;
   const d = btn.dataset, act = d.dvract, cid = dvrAdminOpenCid;
   const field = (name) => $(`[data-dvrf="${name}"]`, root)?.value ?? "";
   const who = () => dvrAdminClientName(dvrAdminItems(dvrAdminClients, "clients", "items").find((c) => dvrAdminClientId(c) === cid) || cid);
@@ -568,7 +586,7 @@ async function dvrAdminAct(btn) {
       if (action === "prune-deleted") {
         const ids = dvrAdminMissingIds(dvrAdminMissing);
         if (!ids.length || !await confirmDialog({ title: "Move missing content to Trash?", message: `${plural(ids.length, "item")} whose file is gone will move to the Channels DVR Trash. A file that is back on disk is left alone.`, confirm: "Move to Trash", danger: true })) return;
-        const r = await api.dvrMaintenance(action, { ids });
+        const r = await api.dvrMaintenance(action, { ids }, dvr);
         const back = (r?.not_pruned || []).length;
         toast(`${plural((r?.pruned || []).length, "item")} moved to Trash`, back ? `${plural(back, "file")} back on disk, left alone.` : "", "ok");
         loadDvrAdminMaintenance(); loadDvrAdminTrash();
@@ -578,57 +596,55 @@ async function dvrAdminAct(btn) {
       const ask = { "guide-force": "Channels DVR throws away the guide it has and downloads all of it again. The guide can be empty until that is done.",
         "clear-cache": "Channels DVR deletes its streaming cache. A stream that is playing from it can stop." }[action];
       if (ask && !await confirmDialog({ title: `${label}?`, message: ask, confirm: label, danger: true })) return;
-      await api.dvrMaintenance(action, ask ? { confirm: true } : {});
+      await api.dvrMaintenance(action, ask ? { confirm: true } : {}, dvr);
       toast(`${label}: started`, "Channels DVR does the work. Its own activity shows the progress.", "ok");
       loadDvrAdminMaintenance();
     } else if (act === "backup-create") {
-      await api.dvrBackupCreate();
+      await api.dvrBackupCreate(dvr);
       toast("Backup made", "", "ok");
       loadDvrAdminBackups();
     } else if (act === "backup-delete") {
       if (!await confirmDialog({ title: "Delete this backup?", message: `${d.name} is deleted from Channels DVR. This cannot be undone.`, confirm: "Delete", danger: true })) return;
-      await api.dvrBackupDelete(d.name);
+      await api.dvrBackupDelete(d.name, dvr);
       toast("Backup deleted", d.name, "ok");
       loadDvrAdminBackups();
     } else if (act === "backup-restore") {
       if (!await confirmDialog({ title: "Restore this backup?", message: `${d.name}: ${RESTART}`, confirm: "Restore", danger: true })) return;
-      dvrAdminRestored(await api.dvrBackupRestore(d.name));
-      loadDvrAdminBackups();
+      dvrAdminRestored(await api.dvrBackupRestore(d.name, dvr));
     } else if (act === "backup-upload") {
       const file = $(`[data-dvrf="file"]`, root)?.files?.[0];
       if (!file) { toast("Pick a backup file first", "", "warn"); return; }
       if (!await confirmDialog({ title: "Restore from this file?", message: `${file.name}: ${RESTART}`, confirm: "Restore", danger: true })) return;
       const fd = new FormData();
       fd.append("confirm", "true"); fd.append("file", file, file.name);
-      dvrAdminRestored(await api.dvrBackupUpload(fd));
-      loadDvrAdminBackups();
+      dvrAdminRestored(await api.dvrBackupUpload(fd, dvr));
     } else if (!cid) {
       return;
     } else if (act === "rename") {
-      await api.dvrRenameClient(cid, field("alias").trim());
+      await api.dvrRenameClient(cid, field("alias").trim(), dvr);
       toast("Client renamed", "", "ok");
       loadDvrAdminClients();
     } else if (act === "remove") {
       if (!await confirmDialog({ title: "Remove this client?", message: `${who()} is removed from the Channels DVR registry, with its settings. A device that connects again is listed as new.`, confirm: "Remove", danger: true })) return;
-      await api.dvrRemoveClient(cid);
+      await api.dvrRemoveClient(cid, dvr);
       toast("Client removed", "", "ok");
       if (dvrAdminOpenCid === cid) dvrAdminOpenCid = "";
       loadDvrAdminClients();
     } else {
-      if (act === "setting") await api.dvrSetClientSetting(cid, field("key"), field("value"));
-      else if (act === "setting-clear") await api.dvrSetClientSetting(cid, field("key"), null);
+      if (act === "setting") await api.dvrSetClientSetting(cid, field("key"), field("value"), dvr);
+      else if (act === "setting-clear") await api.dvrSetClientSetting(cid, field("key"), null, dvr);
       else if (act === "sidebar") {
         const items = $$("[data-dvrside]", root).filter((b) => b.checked).map((b) => b.value);
         if (items.length > 15) { toast("The sidebar takes 15 items at most", `${items.length} are ticked.`, "warn"); return; }
-        await api.dvrSetSidebar(cid, items);
-      } else if (act === "collections") await api.dvrSetChannelCollections(cid, field("slugs").split(",").map((s) => s.trim()).filter(Boolean));
+        await api.dvrSetSidebar(cid, items, dvr);
+      } else if (act === "collections") await api.dvrSetChannelCollections(cid, field("slugs").split(",").map((s) => s.trim()).filter(Boolean), dvr);
       else if (act === "copy" || act === "reset") {
         const src = field("src");
         const copy = act === "copy";
         if (!await confirmDialog(copy
           ? { title: "Copy settings to this client?", message: `Every setting that ${src === "global" ? "the global settings have" : "the other client has"} is written over the same setting of ${who()}.`, confirm: "Copy" }
-          : { title: "Reset this client's settings?", message: `Every setting of ${who()} goes back to its default. Its sidebar and channel collections are kept.`, confirm: "Reset", danger: true })) return;
-        const r = copy ? await api.dvrCopyClientSettings(src, cid) : await api.dvrResetClientSettings(cid);
+          : { title: "Reset this client's settings?", message: `Reset the settings in the catalog for ${who()} to their defaults. Other settings, the sidebar and channel collections stay as they are.`, confirm: "Reset", danger: true })) return;
+        const r = copy ? await api.dvrCopyClientSettings(src, cid, dvr) : await api.dvrResetClientSettings(cid, dvr);
         const failed = (r?.failures || []).map((f) => f.key);
         toast(`${plural(((copy ? r?.applied : r?.reset) || []).length, "setting")} ${copy ? "copied" : "reset"}`, failed.length ? `Not changed: ${failed.join(", ")}` : "", failed.length ? "warn" : "ok");
       } else return;
@@ -1813,10 +1829,14 @@ async function save() {
   // Only what was changed here: a page left open from before must not switch it back.
   const quality = {}, limits = qualityOf(cfg);
   for (const place in limits) if (JSON.stringify(d.quality[place]) !== JSON.stringify(limits[place])) quality[place] = d.quality[place];
+  const recorder = {};
+  for (const k of ["keep_days", "max_gb"]) {
+    if (d.recorder?.[k] != null && d.recorder[k] !== (Number(cfg.recorder?.[k]) || 0)) recorder[k] = d.recorder[k];
+  }
   const access = {}, was = accessOf(cfg);
   if (d.signin_home !== was.signin_home) access.require_signin_at_home = d.signin_home;
   if (d.captions !== was.captions) access.collect_captions = d.captions;
-  const choices = $$("[data-quality]", root);
+  const choices = [...$$("[data-quality]", root), ...$$("[data-rec]", root)];
   for (const c of choices) c.disabled = true;   // they show the saved limits after this: one picked meanwhile would be lost
   try {
     cfg = await api.putConfig({
@@ -1833,7 +1853,7 @@ async function save() {
       timezone: (d.timezone || "").trim(),
       gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()), guide: d.gracenote_guide || "" },
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
-      ...(d.recorder ? { recorder: { keep_days: d.recorder.keep_days, max_gb: d.recorder.max_gb } } : {}),   // a draft from before it
+      ...(Object.keys(recorder).length ? { recorder } : {}),
       jellyfin,
       emby,
       egress: {
@@ -1859,6 +1879,8 @@ async function save() {
     invalidate("config");
     reloadDvrAdminIfDestChanged();   // a DVR URL/enabled change drops the old server's admin reads
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
+    d.recorder = { keep_days: Number(cfg.recorder?.keep_days) || 0, max_gb: Number(cfg.recorder?.max_gb) || 0 };
+    for (const input of $$("[data-rec]", root)) input.value = d.recorder[input.dataset.rec];
     d.quality = qualityOf(cfg);
     for (const place in d.quality) {
       const choice = $(`[data-quality="${place}"]`, root);

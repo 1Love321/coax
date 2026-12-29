@@ -75,6 +75,14 @@ class DeviceStoreTests(unittest.TestCase):
         for devices in (self.devices, auth.Devices(self.dir)):
             self.assertEqual([devices.lookup(t) for t in (t1, t2, t3)], [None] * 3)
 
+    def test_a_failed_replacement_keeps_the_existing_device(self):
+        _, token = self.devices.create("Sam", "Den TV", "tv", "viewer")
+        with mock.patch.object(auth, "DEVICE_MAX", 1), mock.patch.object(auth, "_save", side_effect=OSError("full")):
+            with self.assertRaises(OSError):
+                self.devices.create("Sam", "New TV", "tv", "viewer")
+        self.assertIsNotNone(self.devices.lookup(token))
+        self.assertEqual([d["name"] for d in self.devices.list()], ["Den TV"])
+
     def test_a_removal_that_could_not_be_saved_can_be_tried_again(self):
         for remove in (lambda: self.devices.revoke(device_id), lambda: self.devices.end_user("Sam")):
             device_id, token = self.devices.create("Sam", "Den TV", "tv", "viewer")

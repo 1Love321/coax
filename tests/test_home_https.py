@@ -126,7 +126,8 @@ class TLSPortTests(ApiTestCase):
 
     def test_a_page_of_another_site_changes_nothing(self):
         host = "%s:%d" % (HOME, self.tls_port)
-        for origin, status in (("https://" + host, 200), ("https://coax.example.com", 403), ("http://" + host.replace("home", "x"), 403)):
+        for origin, status in (("https://coax.example.com", 403), ("http://" + host.replace("home", "x"), 403),
+                               ("https://" + host, 200)):
             self.assertEqual(self.ask(self.tls_port, "/api/home-https", "PUT", {"hostname": ""}, Host=host, Origin=origin)[0], status)
 
     def test_addresses_are_the_secure_ones(self):

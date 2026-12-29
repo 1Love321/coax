@@ -1786,6 +1786,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True   # the body is left unread
                 raise ApiError(401, "this device is not signed in")
             self._set_account(account, device["profile"])
+            if account["default"] and device.get("home"):
+                device["cap"] = account["role"]
             self.role, self.device = self._device_role(account, self.profile, device), device
             return
         if media:
@@ -2569,10 +2571,7 @@ class Handler(BaseHTTPRequestHandler):
         if "grants" in fields:
             fields["grants"] = self._known_lineups(fields["grants"])
         self._users_call(lambda: self.app.users.update(uid, **fields))
-        # Home devices are the default user's: signing them out would leave every one at home to be set up again, so
-        # those made at its role get the new one. Nothing else here can be done to the default user.
-        if "role" in fields and account["default"]:
-            self.app.devices.recap(uid, account["role"], fields["role"])
+        # Direct home devices follow the default role at request time. Linked TVs keep their chosen ceiling.
         if ("role" in fields or "password" in fields or fields.get("blocked")) and not account["default"]:
             self._sign_out(uid)
         if (fields.get("role", "admin") != "admin" or fields.get("blocked")) and not account["default"]:
@@ -2601,12 +2600,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_users_role(self, name):
         name = urllib.parse.unquote(name)
-        before = self.app.users.get(name)
         stored = self._users_call(self.app.users.set_role, name, self._body_object().get("role"))
         account = self.app.users.get(stored)
-        if account["default"]:   # as in h_users_update
-            self.app.devices.recap(account["id"], before["role"], account["role"])
-        else:
+        if not account["default"]:   # as in h_users_update
             self._sign_out(stored)
             if account["role"] != "admin":
                 self.app.invites.drop_maker(account["id"])
@@ -2992,7 +2988,7 @@ class Handler(BaseHTTPRequestHandler):
             device_id, cap = device["id"], device["cap"]
         else:
             cap = self._home_cap()
-            device_id, out["token"] = devices.create(uid, device_name, kind, cap, pin=pin, profile=opened["id"])
+            device_id, out["token"] = devices.create(uid, device_name, kind, cap, pin=pin, profile=opened["id"], home=True)
             self._audit("device_added", name=device_name, kind=kind, profile=opened["name"])
         current = users.get(uid)
         # Deleted or another role meanwhile, which ended its devices before this one was here.
@@ -3662,13 +3658,16 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_recordings_stop(self, rec_id):
         self._raw_body()   # ignored, but left unread it could cost the client the answer
         self._own_recording(rec_id)
-        self._recordings_call("stop recording " + rec_id, self.app.recorders.stop, rec_id, "done")
-        return self._recording(self._any_recording(rec_id))
+        # Retention can remove the finished recording immediately. Return the successful stop
+        # even then, with playability determined by what is still on disk.
+        stopped = self._recordings_call("stop recording " + rec_id, self.app.recorders.stop, rec_id, "done")
+        return self._recording(stopped or self._any_recording(rec_id))
 
     def h_client_recordings_delete(self, rec_id):
         self._own_recording(rec_id)
         self._recordings_call("stop recording " + rec_id, self.app.recorders.stop, rec_id)
         self._recordings_call("delete recording " + rec_id, self.app.recorders.store.delete, rec_id)
+        self.app.recorders.prune()
         self._send_no_content()
 
     def h_client_recordings_position(self, rec_id):
@@ -6650,7 +6649,12 @@ class Handler(BaseHTTPRequestHandler):
         if fn is None:
             raise ApiError(503, "%s is not available" % method)
         try:
-            return fn(self.app.store.get(), *args, **kw)
+            cfg = self.app.store.get()
+            expected = self.query.get("dvr")
+            if expected is not None and expected.strip().rstrip("/") != str(
+                    (cfg.get("channels_dvr") or {}).get("url") or "").strip().rstrip("/"):
+                raise ApiError(409, "The Channels DVR address changed. Reload Settings before trying again.")
+            return fn(cfg, *args, **kw)
         except lazy("app.channels_dvr").DvrError as exc:
             raise ApiError(exc.status, exc.message)
 
