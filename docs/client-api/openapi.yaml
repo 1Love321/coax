@@ -1128,6 +1128,10 @@ paths:
           content:
             application/dash+xml: {schema: {type: string}}
             application/vnd.apple.mpegurl: {schema: {type: string}}
+            video/mp4: {schema: {type: string, format: binary}}
+            audio/mp4: {schema: {type: string, format: binary}}
+            video/mp2t: {schema: {type: string, format: binary}}
+            text/vtt: {schema: {type: string}}
             application/octet-stream: {schema: {type: string, format: binary}}
         "206": {description: The part a `Range` asked for.}
         "401": {$ref: "#/components/responses/Error"}
@@ -1152,6 +1156,10 @@ paths:
         "200":
           description: The file.
           content:
+            video/mp4: {schema: {type: string, format: binary}}
+            audio/mp4: {schema: {type: string, format: binary}}
+            video/mp2t: {schema: {type: string, format: binary}}
+            text/vtt: {schema: {type: string}}
             application/octet-stream: {schema: {type: string, format: binary}}
         "206": {description: The part a `Range` asked for.}
         "401": {$ref: "#/components/responses/Error"}

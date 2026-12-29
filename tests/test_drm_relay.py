@@ -1064,7 +1064,14 @@ class WarpTests(RelayCase):
         <Representation><SegmentList><SegmentURL mediaRange="0-99"/></SegmentList></Representation>
         </AdaptationSet></Period></MPD>"""
         body, _ = self.manifest(self.dash(mpd))
-        self.assertIn(".mp4", ET.fromstring(body).findtext(".//Representation/BaseURL"))
+        for child in (b"", b"<BaseURL>child.mp4</BaseURL>"):
+            if child:
+                body, _ = self.manifest(self.dash(mpd.replace(b"<Representation>", b"<Representation>" + child)))
+            at = ET.fromstring(body).findtext(".//Representation/BaseURL")
+            url = "https://8.8.8.8/live/ch/" + ("child.mp4" if child else "all.mp4")
+            self.source[url] = b"ENCRYPTED"
+            self.assertEqual(self.get(at, "widevine"), (200, b"ENCRYPTED"))
+            self.assertEqual(self.asked[-1], (url, self.PROXIES))
 
     def test_audio_and_text_codecs_without_height_survive_a_picture_limit(self):
         mpd = b"""<MPD><Period><AdaptationSet><Representation id="v" height="720"/>
@@ -1096,6 +1103,15 @@ class WarpTests(RelayCase):
         location = self.dash(DASH_MPD.replace(b"</Period>", tiles + b"</Period>"))
         with mock.patch.object(self.app, "limit_of", return_value=(480, 0)):
             self.assertEqual(self.get(location, "widevine")[0], 424)
+
+    def test_a_failed_clock_read_keeps_a_concurrent_success(self):
+        def slow(address):
+            self.app.drm.ahead(address, lambda _: "2026-12-28T10:01:40Z")
+            raise drmrelay.RelayError("no answer")
+        with mock.patch.object(drmrelay, "time", mock.Mock(wraps=time, time=lambda: 1798452000.0)):
+            with self.assertLogs("coax.server", "INFO"):
+                self.assertEqual(self.app.drm.ahead("clock", slow), 100.0)
+            self.assertEqual(self.app.drm.ahead("clock", lambda _: self.fail("unexpected retry")), 100.0)
 
     def test_a_clock_that_fails_is_asked_again_sooner_than_one_that_answers(self):
         now, asked, answers = [1798452000.0], [], {"good": "2026-12-28T10:01:40Z", "none": "soon"}

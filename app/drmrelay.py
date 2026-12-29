@@ -409,7 +409,7 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
 
     def walk(element, base, above, listed, fixed):
         """above: the SegmentTemplate addresses the levels over this one give it, as the source wrote them. listed: a
-        level over it names every file. fixed: a level over it names files that coax has put an address to already."""
+        level over it names every file. fixed: kinds of inherited files already given an address at a higher level."""
         kind, space = _local(element), element.tag[:element.tag.rfind("}") + 1]
         if kind in ("ContentProtection", "Event"):
             return
@@ -422,6 +422,7 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
             element.remove(child)
         segments = next((child for child in element if _local(child) == "SegmentList"), None)
         if segments is not None and any(_local(child) == "SegmentURL" for child in segments):
+            fixed = fixed - {"SegmentURL"}   # an inherited Initialization, if any, still needs the original base
             listed = _listed(segments)   # the child list replaces the parent's files, even with byte ranges
         if bases:   # the first: the others are the same files elsewhere
             if fixed:
@@ -470,15 +471,16 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
             now = time.time() + offset
             element.attrib.update(schemeIdUri="urn:mpeg:dash:utc:direct:2014", value=time.strftime(
                 "%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % (now % 1 * 1000))
-        fixed = fixed or any(key in ("media", "index", "sourceURL") for child in element
-                             if _local(child) in ("SegmentList", "SegmentBase", "SegmentTemplate")
-                             for item in child.iter() if item is not child for key in item.attrib)
+        fixed = fixed | {_local(item) for child in element
+                         if _local(child) in ("SegmentList", "SegmentBase", "SegmentTemplate")
+                         for item in child.iter() if item is not child
+                         and any(key in item.attrib for key in ("media", "index", "sourceURL"))}
         for child in list(element):
             if kind != "Representation" or _local(child) != "BaseURL":   # not the one just made
                 walk(child, base, above, listed, fixed)
 
     try:
-        walk(root, url, {}, False, False)
+        walk(root, url, {}, False, set())
         return ('<?xml version="1.0" encoding="UTF-8"?>\n' + _xml(root, spaces)).encode(), moved[0] if moved else None
     except RecursionError:
         raise RelayError("manifest: the source sent no DASH manifest") from None
@@ -580,9 +582,13 @@ class Relay:
                 told = None
                 log.info("the clock a DASH manifest names did not answer (%s); the last one known is sent", exc)
             after = time.time()
+            previous = kept
             kept = (after, told - (now + after) / 2, CLOCK_KEPT) if told is not None else \
                 (after, kept[1] if kept else 0.0, CLOCK_FAILED)
             with self._lock:
+                current = self._clocks.get(address)
+                if told is None and current is not None and current is not previous:
+                    return current[1]   # a concurrent refresh finished while this one failed
                 # A clock due for refresh still needs its offset if the next request fails.
                 self._clocks.pop(address, None)
                 if len(self._clocks) >= 256:
