@@ -492,7 +492,7 @@ class DvrAdminMaintenanceTests(DvrTestCase):
         "virtual":       ("PUT", "/dvr/lineups/X-VIRTUAL", False),
         "logos":         ("PUT", "/dvr/guide/stations", False),
         "frames":        ("PUT", "/dvr/frames?scope=detected", False),
-        "clear-cache":   ("DELETE", "/dvr/cache", False),
+        "clear-cache":   ("DELETE", "/dvr/cache", True),
         "prune-deleted": ("PUT", "/dvr/pruner/deleted", False),
     }
 
@@ -518,10 +518,17 @@ class DvrAdminMaintenanceTests(DvrTestCase):
                 continue                      # covered separately (confirm / ids)
             with self.subTest(action=action):
                 self.fake.requests.clear()
-                result = dvradmin.maintenance(self.cfg(), action)
+                result = dvradmin.maintenance(self.cfg(), action, confirm=needs_confirm)
                 self.assertEqual(result, {"ok": True, "action": action, "result": True})
                 self.assertEqual(self.fake.calls(), [(method, path)])
                 self.assertIsNone(self.fake.requests[-1][2])     # body-less: no body sent
+
+    def test_clear_cache_requires_explicit_confirmation(self):
+        for value in (False, None, 1, "true"):
+            with self.assertRaises(dvr.DvrError) as ctx:
+                dvradmin.maintenance(self.cfg(), "clear-cache", confirm=value)
+            self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(self.fake.requests, [])
 
     def test_guide_force_with_confirm_issues_its_call(self):
         result = dvradmin.maintenance(self.cfg(), "guide-force", confirm=True)

@@ -144,7 +144,7 @@ MAINTENANCE = {
     "virtual":       ("PUT", "/dvr/lineups/X-VIRTUAL", False),
     "logos":         ("PUT", "/dvr/guide/stations", False),
     "frames":        ("PUT", "/dvr/frames?scope=detected", False),
-    "clear-cache":   ("DELETE", "/dvr/cache", False),
+    "clear-cache":   ("DELETE", "/dvr/cache", True),
     "prune-deleted": ("PUT", "/dvr/pruner/deleted", False),    # special: needs ids, see prune_missing
 }
 
@@ -177,8 +177,8 @@ def prune_missing(cfg, ids, call=None):
 
 def maintenance(cfg, action, confirm=False, ids=None, call=None):
     """Run one allowlisted maintenance action. Unknown actions raise DvrError 400 with
-    no DVR call; guide-force additionally requires confirm=True (it discards the cached
-    guide) and runs with REFRESH_TIMEOUT, every other action uses _call's default timeout.
+    no DVR call. Both guide-force and clear-cache require confirm=True. Only guide-force
+    runs with REFRESH_TIMEOUT, every other action uses _call's default timeout.
     Body-less actions return {"ok": True, "action": action, "result": <raw DVR answer>}.
     prune-deleted is the exception: it routes to prune_missing (``ids`` required) and
     returns that reconcile dict directly."""

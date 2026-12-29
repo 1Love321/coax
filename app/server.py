@@ -6718,9 +6718,8 @@ class Handler(BaseHTTPRequestHandler):
     def h_dvradm_frames(self):
         return self._dvradm_rows("frames_status")
 
-    # DVR admin writes (maintenance + client settings). MANUAL GATE: the buttons for these
-    # routes shipped on Dec 28, 2026 at the maintainer's go (Settings > Outputs, admins only);
-    # he clicks each action once on the real DVR before a release, and none was run against
+    # DVR admin writes (maintenance + client settings). Before release, the maintainer
+    # checks each action in Settings > Outputs (admins only) on a test DVR. None was run against
     # a real DVR when they were built. DELETE /dvr/guide is excluded by design: the maintenance
     # route rejects any action outside dvradmin.MAINTENANCE before dispatching.
     def h_dvradm_maintenance(self, action):

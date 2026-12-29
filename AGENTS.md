@@ -719,8 +719,8 @@ channel a new event does the full `xmltv.refresh` (once per pass, whatever the n
 guide, except on a tick whose only difference is such an entry (a dated name aging out): that waits for the next
 config change. The syncer ticks every 300 s (`TICK_SECONDS`) with no change, so game channels that start or end
 move in and out of the M3U. A change of the game channels alone (`games`) rewrites just their part of the XMLTV
-(`xmltv.refresh_events`, once per pass, no provider download) and then downloads the guide. The snapshot takes both
-`listed` and `channels` from `output.listed_channels`. This excludes event sources and applies TV lineup restrictions.
+(`xmltv.refresh_events`, once per pass, no provider download) and then downloads the guide. The snapshot takes
+`listed` from `output.listed_channels`. This excludes event sources and applies TV lineup restrictions.
 
 Channel collections (app/dvr_collections.py): `lineup["collections"]` lists the groups a lineup switches on;
 `cfg["dvr_collections"]` maps each group name to `{"mode": "mine"|"shared", "slug", "separate"?, "name"}` (`name`: the DVR collection's name when coax linked it). After every

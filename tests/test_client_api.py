@@ -185,13 +185,15 @@ class AccountTests(ClientApiCase):
 
 class ClientApiTests(ClientApiCase):
     def test_server_is_open(self):
-        with remote():
+        with remote(), mock.patch("socket.gethostname", return_value="living-room"):
             status, answer = self.ask("GET", "/server")
         self.assertEqual(status, 200)
         self.assertAnswer(answer, "server")
         self.assertEqual(answer, {"id": clientapi.identity(self.store.data_dir)["id"], "name": answer["name"], "version": VERSION,
                                   "api": 1, "accounts": True, "signin_at_home": False, "link": True, "remote_url": ""})
-        self.assertTrue(answer["name"].startswith("Coax"))
+        self.assertEqual(answer["name"], "Coax living-room")
+        with remote(), mock.patch("socket.gethostname", return_value="a0123456789b"):
+            self.assertEqual(self.ask("GET", "/server")[1]["name"], "Coax")
 
     def test_server_says_what_is_set_up(self):
         self.store.update(lambda cfg: cfg.update(access={"require_signin_at_home": True}))

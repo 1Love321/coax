@@ -685,8 +685,8 @@ def _snapshot(cfg, lineup_id, m3u_func):
         # With numbers counted from a start, the HLS source starts after the MPEG-TS entries (source_payload), and
         # Channels DVR keeps that start until the source is written again: it is part of what the source is, so a
         # MPEG-TS part that grew or shrank rewrites it (else two channels share a number).
-        part_types["hls"] = "HLS" if start is None else (
-            "HLS@%d" % (start + len(re.findall(r"^#EXTINF:", text or "", re.M))) if built else None)
+        hls_start = start + len(re.findall(r"^#EXTINF:", text or "", re.M)) if start is not None and built else None
+        part_types["hls"] = "HLS" if start is None else ("HLS@%d" % hls_start if built else None)
     # The game channels listed, as the M3U lists them (one ending hides with no plan run): a change rewrites their
     # guide and downloads it. Their numbers never count as a renumber: each number keeps its channel id, and their
     # XMLTV programs are healed by the lineup's own guide download.
@@ -703,10 +703,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
     if numbers is not None and "hls" in parts:
         # One number space over both parts (numbers are computed over the whole lineup, then partitioned):
         # the HLS part counts from start + the TS part's entry count, mirroring source_payload.
-        _hls_start = start
-        if start is not None:
-            _hls_start = start + len(re.findall(r"^#EXTINF:", text or "", re.M))
-        numbers.update({cid: n for cid, n in _numbers(part_texts.get("hls", ""), _hls_start).items()
+        numbers.update({cid: n for cid, n in _numbers(part_texts.get("hls", ""), hls_start).items()
                         if not cid.startswith("coax-game-")})
     # Which part each numbered channel belongs to in THIS snapshot: held-number bookkeeping
     # must classify by the snapshot it compares (old numbers by the old assignment, the

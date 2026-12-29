@@ -262,7 +262,7 @@ function dvrAdminBackupsHtml(data, error) {
       return `<tr><td style="min-width:5em;overflow-wrap:anywhere">${esc(name || "—")}</td><td style="min-width:5em;overflow-wrap:anywhere">${esc(dvrAdminField(b, "time", "Time") || "—")}</td><td><div class="row row-wrap" style="gap:6px 10px">${download}${writes}</div></td></tr>`;
     }).join("");
     body = `<p class="small" style="margin:0">Last backup: <strong>${last ? esc(last) : "not reported"}</strong></p>`
-      + (rows ? `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Time</th><th>Download</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="faint small" style="margin:0">No backups listed.</p>`)
+      + (rows ? `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Time</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="faint small" style="margin:0">No backups listed.</p>`)
       + (admin ? `<div class="row row-wrap" style="gap:8px"><button type="button" class="btn btn-sm btn-primary" data-dvract="backup-create">Back up now</button><input type="file" class="input" data-dvrf="file" accept=".zip" aria-label="Backup file to restore" style="flex:1 1 180px;min-width:0;max-width:100%"><button type="button" class="btn btn-sm" data-dvract="backup-upload">Restore from file</button></div>` : "");
   }
   return `${head}<div class="card-body stack" style="gap:10px">${body}</div>`;
@@ -467,7 +467,10 @@ function dvrAdminEditorCurrent(c) {
 }
 function drawDvrAdminBackups() {
   const el = $("#dvrAdminBackups", root);
-  if (el) el.innerHTML = dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError);
+  if (!el) return;
+  const selected = el.querySelector?.('[data-dvrf="file"]');
+  el.innerHTML = dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError);
+  if (selected?.files?.length) el.querySelector('[data-dvrf="file"]')?.replaceWith(selected);
 }
 function drawDvrAdminMaintenance() {
   const el = $("#dvrAdminMaintenance", root);
