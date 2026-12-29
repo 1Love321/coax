@@ -622,9 +622,6 @@ def add_or_update(store, lineup_id, opts):
 
 # ---------------------------------------------------------------- automatic sync
 
-_visible_failing = set()   # channel ids whose visibility check is failing, each logged once until it works again
-
-
 def _snapshot(cfg, lineup_id, m3u_func):
     """What the DVR cares about for one lineup: playlist text, visible member channels (listed and not hidden as
     an idle event slot, with no slot or team channel: output.source_only, and no TV-lineup only group channel
@@ -639,22 +636,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
     # not carry are in no output, so neither is a member here.
     members = [] if lineup.get("enabled", True) is False else [
         ch["id"] for ch in output.listed_channels(cfg, lineup_id)]
-    from app.guide import events
-    visible = set()
-    memo = {}   # team schedules, asked once per league and day
-    for cid in members:
-        # One channel at a time, like the M3U: a channel whose check fails counts as visible (the M3U lists it).
-        try:
-            shown = events.visible(cfg, by_id.get(cid) or {}, memo=memo)
-            _visible_failing.discard(cid)
-        except Exception:  # noqa: BLE001 - visibility never stops the syncer
-            shown = True
-            if cid not in _visible_failing:
-                _visible_failing.add(cid)
-                log.exception("could not tell whether channel %s of lineup %s is visible; counted as listed",
-                              cid, lineup_id)
-        if shown:
-            visible.add(cid)
+    visible = set(members)
     guide_fields = []
     for cid in sorted(members, key=str):   # a playlist sort alone needs no guide rebuild
         g = (by_id.get(cid) or {}).get("guide") or {}

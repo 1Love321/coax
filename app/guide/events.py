@@ -1856,10 +1856,7 @@ DEFAULT_SLOT_ZONE = "America/New_York"
 
 
 def visible(config, ch, now=None, memo=None):
-    """Whether the M3U lists this channel right now: False only for an event slot/team channel
-    currently hidden (no game today). Mirrors _entries' listing decision in guide/output.py.
-    Callers that only need the boolean (the DVR sync snapshot) use this instead of re-deriving
-    slot/team state; any failure inside counts as visible, like the M3U fallback there."""
+    """Whether the slot or team has a visible event. The M3U omits these source channels entirely."""
     now = now or clock()
     slot = slot_state(config, ch, now)
     if slot is not None:
