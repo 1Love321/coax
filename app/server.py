@@ -4085,8 +4085,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, LIMITED_SEND_BUFFER)
                     except OSError:
                         pass
-                self.wfile.write(chunk)
-                self.wfile.flush()
+                self._send_live(chunk)
                 sent += len(chunk)
                 if self.media_token:   # one request can outlast it: still a use, so the player's reconnect is let in
                     self.app.media_uses.allow(self.media_token, float("inf"))
@@ -4582,11 +4581,29 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as exc:
             log.debug("stream limit clip to %s ended: %s", self.client_address[0], exc)
 
-    def _client_gone(self):
-        """True when the DVR has closed its end. Used while coax has nothing to send yet."""
+    def _send_live(self, chunk):
+        """Send a playing stream's bytes. A send that waits looks every second whether the player has closed: its close
+        can be all that arrives, and the line would be held until STREAM_CHUNK_TIMEOUT."""
+        left, end = memoryview(chunk), time.monotonic() + STREAM_CHUNK_TIMEOUT
+        self.connection.settimeout(1.0)
         try:
-            r, _, _ = select.select([self.connection], [], [], 0)
-            if not r:
+            while left:
+                try:
+                    left = left[self.connection.send(left):]
+                except TimeoutError:
+                    if self._client_gone():
+                        raise
+                if left and time.monotonic() >= end:
+                    raise TimeoutError("the player reads too slowly")
+        finally:
+            self.connection.settimeout(STREAM_CHUNK_TIMEOUT)
+
+    def _client_gone(self):
+        """True when the DVR has closed its end. Used while coax has nothing to send yet, or its send waits."""
+        try:
+            poll = select.poll()     # select() refuses a descriptor above 1023, which would read as gone
+            poll.register(self.connection, select.POLLIN)
+            if not poll.poll(0):
                 return False
             return self.connection.recv(1, socket.MSG_PEEK) == b""
         except (OSError, ValueError):
