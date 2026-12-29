@@ -931,6 +931,19 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   silence and ad phrases beside it, 69 to 79% of the hand-labelled breaks was muted, where silence alone had 16%. In 9.7 hours of
   news and sport, mutes in no break went from 58 s to about 255 s, so it waits for recordings it was not tuned on. The thresholds
   were picked on these same recordings.
+- Widevine through WARP (HLS and DASH; `drmrelay.warp_playlist`, `drmrelay.warp_mpd`), Dec 28: tested offline only (the
+  suite's relay modules with made-up playlists and manifests). Not run:
+  - a real Widevine source through WARP, or a real WARP endpoint;
+  - ExoPlayer, Shaka or Kodi playing it;
+  - a `$Time$` template or a live DASH manifest from a real source;
+  - a source's real clock;
+  - a manifest FastChannels serves itself.
+  Known limits:
+  - an `http-head` clock and one that does not answer get coax's own time;
+  - a static manifest's file not asked for 900 s is forgotten (FastChannels sources are live);
+  - a Widevine DASH manifest that keeps parts at another address (`xlink`), or a `SegmentList` or `SegmentBase` address
+    above a `BaseURL`, is refused;
+  - Kodi follows the server's order.
 - Shared streams (`app/share.py`), Dec 27: run offline only (real server, hub and engines on local HLS and MPEG-TS feeds:
   a join, the first viewer leaving, an engine killed after that, a Switch, a stalled viewer). Not run: against a real
   Channels DVR, on a player, or a real recording. Known limits:
