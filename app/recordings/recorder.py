@@ -191,6 +191,7 @@ def _hls_copy(provider, entry, fetch, relay, shared_only=False):
     url = relay.manifest(provider, found)
     if isinstance(url, bytes):   # a manifest FastChannels serves itself is DASH: no copy to save
         return None
+    began = time.monotonic()
     master = _playlist(fetch, url, provider)
     if master is None:
         raise Refused(UNANSWERED)
@@ -199,6 +200,8 @@ def _hls_copy(provider, entry, fetch, relay, shared_only=False):
         if (track["kind"], track["url"]) in read:   # a master lists a quality level once for each audio group
             continue
         read.add((track["kind"], track["url"]))
+        if time.monotonic() - began > DEADLINE:   # a slow source: not DEADLINE for each of its tracks, with the app waiting
+            raise Refused(UNANSWERED)
         media = _playlist(fetch, track["url"], provider)
         if media is None:
             raise Refused(UNANSWERED)

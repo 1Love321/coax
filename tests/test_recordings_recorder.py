@@ -278,6 +278,13 @@ class StartTests(RecorderCase):
         self.refused("the end time passed while the stream was read, try again", seconds=5)
         self.assertEqual(self.store.all(), [])
 
+    def test_a_slow_source_is_refused_before_every_track_is_waited_for(self):
+        asked = len(self.source.requests)
+        with mock.patch("app.recordings.recorder.time.monotonic", return_value=0.0) as now:
+            self.source.on_fetch = lambda url: setattr(now, "return_value", now.return_value + 15)
+            self.refused("this channel's stream did not answer, try again")
+        self.assertEqual(len(self.source.requests) - asked, 2)   # the master and one track of two
+
     def test_the_end_is_checked_and_the_start_stored_from_one_reading_of_the_clock(self):
         times = iter([1000.0, 1006.0])
         now = self.clock.now
