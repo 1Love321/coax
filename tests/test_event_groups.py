@@ -824,6 +824,13 @@ class ClocksAndDatesTest(unittest.TestCase):
             self.assertEqual((p["event"], p["sides"], p["start"].isoformat()),
                              ("Fury vs Usyk", ["Fury", "Usyk"], "2026-12-28T21:00:00-05:00"), name)
 
+    def test_two_clocks_keep_the_explicit_date(self):
+        import zoneinfo
+        now = datetime.datetime(2027, 1, 2, 12, tzinfo=datetime.timezone.utc)
+        name = "PPV 05: Fury vs Usyk @ 3 Jan 9pm ET / 6pm PT"
+        p = events.parse(name, None, now, zoneinfo.ZoneInfo("America/New_York"))
+        self.assertEqual((p["event"], p["start"].isoformat()), ("Fury vs Usyk", "2027-01-03T21:00:00-05:00"))
+
     def test_second_clock_without_zone_leaves_team_name_intact(self):
         now = datetime.datetime(2026, 12, 28, 12, tzinfo=datetime.timezone.utc)
         import zoneinfo

@@ -395,6 +395,7 @@ def parse(name, zone, now, group_zone=None, day=None, seen=None, slot_labels=())
     w = WINDOW.search(rest)
     if w:
         return _window(base, rest, w, zone, now, group_zone) if group_zone is not None else None
+    rest = _COAST.sub(r"\1", rest)
     notes = []
     s = SCHEDULE.match(rest)
     while not s and len(notes) < 3:
@@ -460,7 +461,6 @@ def _bare(base, rest, notes, zone, now, group_zone, day, seen=None):
     takes fold 0. With seen (when the name first appeared), a time that had already ended by then is the next
     day's when that start is at most ROLL_HOURS after seen: providers post a late-night card in the evening. A time
     further off stays on day (a name left up from an event already over)."""
-    rest = _COAST.sub(r"\1", rest)
     if any(c.match(rest) for c in _CLOCK_ONLY):
         return None    # a time and no name
     m = None

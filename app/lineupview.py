@@ -95,7 +95,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         added = bool(present) and (devices is None or all(source[p] is not None for p in present))
         first = str(dvr_opts.get("start_number") or "")
         # The number Channels DVR assigns under "ignore": its start number plus the channel's place in its
-        # own part source (as channels_dvr._numbers computes it), counted per part over the playlist order.
+        # own part source (as channels_dvr._numbers computes it). The HLS part starts after all TS entries.
         dvr_start = (int(first) if first.isdigit() else 0) if renumbers else None
         places = {part: 0 for part in parts}
         stations_used = []
