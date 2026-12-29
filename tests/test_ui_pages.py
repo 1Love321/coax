@@ -1931,7 +1931,7 @@ let dvrAdminStarted = false, dvrAdminFor = "";
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
-let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "";
+let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
 let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
@@ -2074,6 +2074,26 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   console.log(JSON.stringify({ out, html, asked, toasts }));
 })();""")
 
+    def test_client_editor_survives_hidden_list_and_does_not_copy_to_another_client(self):
+        got = self._dvr_admin_writes("""
+  globalThis.document = { activeElement: null };
+  const field = { dataset: { dvrf: "alias", edited: "1" }, value: "New name" };
+  const editor = (cid) => ({ dataset: { dvrclienteditor: cid }, contains: () => false,
+                            querySelectorAll: () => [field] });
+  let current = editor("cid-live");
+  root.querySelector = () => current;
+  redrawDvrEditor(() => { current = null; });
+  redrawDvrEditor(() => {});
+  field.value = "";
+  redrawDvrEditor(() => { current = editor("cid-live"); });
+  out.restored = field.value;
+  redrawDvrEditor(() => { current = null; });
+  field.value = "";
+  redrawDvrEditor(() => { current = editor("cid-stale"); });
+  out.other = field.value;
+""")
+        self.assertEqual(got["out"], {"restored": "New name", "other": ""})
+
     def test_failed_sidebar_write_keeps_draft_until_success(self):
         got = self._dvr_admin_writes("""
   const item = { checked: true, value: "channels:Guide", dataset: { edited: "1" } };
@@ -2205,7 +2225,7 @@ let dvrAdminStarted = false, dvrAdminFor = "";
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
-let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "";
+let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
 let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };

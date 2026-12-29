@@ -3519,8 +3519,8 @@ Actions by commit SHA.
     zone, then trailing notes, each piece classified on its own;
   - what "nothing on" looks like: `NO EVENT`, `TBD`, an empty slot, and a far-future sentinel date
     (`2098 12 31`);
-  - `EST` meaning New York all year (providers never write `EDT`), month-first dates in the Americas, Hawaii, UTC and GMT,
-    day-first dates elsewhere when both orders work,
+  - `EST` meaning New York all year (providers never write `EDT`), month-first dates in the Americas and Hawaii,
+    day-first dates elsewhere when both orders work (UTC and GMT use the group’s date order, or month-first without a regional group),
     and the year that puts the date nearest today;
   - a time with no day is not today (providers keep a finished game's name on the slot);
   - a `start: ... stop: ...` window is not a time: it names no zone, and its stop is the provider's block

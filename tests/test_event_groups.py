@@ -866,6 +866,8 @@ class RobotsTest(unittest.TestCase):
             return "User-agent: coax\nDisallow: /events\n\nUser-agent: *\nDisallow: /account/\n"
         with mock.patch.object(events, "_page", page):
             self.assertFalse(events._may_read("https://fights.example/events/1"))
+            with self.assertRaises(PermissionError):
+                events._web_text("https://fights.example/events/1")
             self.assertTrue(events._may_read("https://fights.example/fighter/2"))
         self.assertEqual(asked, ["https://fights.example/robots.txt"])      # read once a day
 

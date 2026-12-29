@@ -51,7 +51,7 @@ let dvrAdminFor = "";   // the saved DVR destination (url|enabled) the admin rea
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
-let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "";
+let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
 let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
@@ -73,7 +73,7 @@ export async function mount(el) {
   guideStatus = null; guideFailed = false; guideTurn++; zapTurn++;
   dvrAdminStarted = false; dvrAdminFor = ""; dvrAdminBackups = null; dvrAdminBackupsError = "";
   dvrAdminFrames = null; dvrAdminFramesError = ""; dvrAdminMissing = null; dvrAdminMissingError = "";
-  dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = "";
+  dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = ""; dvrAdminDraft = null;
   dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
   dvrAdminTrash = null; dvrAdminTrashError = "";
   for (const k in dvrAdminTurns) dvrAdminTurns[k]++;   // never zero: a pre-remount read must not alias the new load's turn
@@ -189,7 +189,7 @@ async function loadGuide() {
   if (root === mine) drawGuide();
 }
 // Channels DVR admin reads, in the Outputs tab under the Channels DVR card: backups, maintenance status,
-// clients and their settings, and Trash. Read-only (apart from downloading a backup): every read is a GET
+// clients and their settings, and Trash. Admin actions write directly to the DVR. Every read is a GET
 // through the dvr* helpers in api.js, each section loads and fails on its own (a per-section callout, never
 // the config form), Refresh refetches only its section, and nothing here touches the draft or save().
 // The admin reads belong to the saved DVR destination: keying them by it means saving a
@@ -202,7 +202,7 @@ function resetDvrAdmin() {
   dvrAdminStarted = false; dvrAdminFor = "";
   dvrAdminBackups = null; dvrAdminBackupsError = "";
   dvrAdminFrames = null; dvrAdminFramesError = ""; dvrAdminMissing = null; dvrAdminMissingError = "";
-  dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = "";
+  dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = ""; dvrAdminDraft = null;
   dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
   dvrAdminTrash = null; dvrAdminTrashError = "";
   for (const k in dvrAdminTurns) dvrAdminTurns[k]++;   // an in-flight read for the old server is dropped
@@ -509,17 +509,20 @@ async function loadDvrAdminMaintenance() {
 function redrawDvrEditor(draw) {
   const editor = () => root?.querySelector?.("[data-dvrclienteditor]");
   const before = editor();
-  if (!before) return draw();
+  // Search and failed list reads can hide the editor for several redraws.
+  if (!before && !dvrAdminDraft) return draw();
   const fields = (el) => el.querySelectorAll("[data-dvrf], [data-dvrside], [data-dvract]");
   const key = (el) => el.dataset.dvrf || el.dataset.dvract || "side:" + el.value;
-  const edits = new Map();
-  const focus = before.contains(document.activeElement) ? key(document.activeElement) : null;
-  for (const el of fields(before)) {
+  const cid = before?.dataset.dvrclienteditor ?? dvrAdminDraft.cid;
+  const edits = before ? new Map() : dvrAdminDraft.edits;
+  const focus = before?.contains(document.activeElement) ? key(document.activeElement) : null;
+  for (const el of before ? fields(before) : []) {
     if (el.dataset.edited) edits.set(key(el), [el.dataset.edited, el.type === "checkbox" ? el.checked : el.value]);
   }
   draw();
   const after = editor();
-  if (after?.dataset.dvrclienteditor !== before.dataset.dvrclienteditor) return;
+  dvrAdminDraft = !after && cid === dvrAdminOpenCid && edits.size ? { cid, edits } : null;
+  if (after?.dataset.dvrclienteditor !== cid) return;
   for (const el of fields(after)) {
     if (edits.has(key(el))) {
       const [edited, value] = edits.get(key(el));
@@ -551,6 +554,7 @@ async function loadDvrAdminTrash() {
 }
 async function openDvrAdminClient(cid, again) {   // again: read the open client's settings once more, in place
   if (!cid) return;
+  if (!again) dvrAdminDraft = null;
   if (dvrAdminOpenCid === cid && !again) {
     dvrAdminOpenCid = ""; dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null;
     dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
@@ -989,7 +993,7 @@ function render() {
         <div class="field"><label for="recDays">Delete after (days)</label><input id="recDays" class="input input-sm mono" type="number" min="0" max="3650" data-rec="keep_days" value="${esc(d.recorder?.keep_days ?? 0)}"></div>
         <div class="field"><label for="recSize">Keep at most (GB)</label><input id="recSize" class="input input-sm mono" type="number" min="0" max="100000" data-rec="max_gb" value="${esc(d.recorder?.max_gb ?? 0)}"></div></div></div></section>
 
-    <section class="card" data-tab="access"><div class="card-head"><div><h2>Sign-in</h2><p class="faint small">Your home network and Tailscale do not sign in unless you say so below. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with an account from the <a href="#/users">Users page</a>.</p></div></div>
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Sign-in</h2><p class="faint small">At home or on Tailscale, use the IP address, a home network name or the Base URL to skip sign-in unless required below. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with an account from the <a href="#/users">Users page</a>.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" data-signinhome ${d.signin_home ? "checked" : ""}><span class="track"></span><span>Require sign-in at home</span></label>
           <p class="faint small">Browsers, coax's own apps and the Kodi addon then sign in on your home network and Tailscale too, this browser included, so be sure you know an admin's password. Channels DVR, Plex, IPTV apps at home and every playlist, guide and stream address keep working without an account; Open in VLC does not, since VLC cannot sign in. While this is off, anyone on your home network can do everything here and use any profile without a PIN.</p></div>
@@ -1650,7 +1654,7 @@ function wire() {
     if (t.closest("#tnBody, #hsBody, #mlBody")) return;   // the Tunnel, Secure address and Mail server cards save themselves
     if (t.closest("[data-dvradmin]")) {   // the DVR admin reads: a search, never a setting, and never dirty
       if (t.matches("[data-dvrf], [data-dvrside]")) t.dataset.edited = "1";
-      if (t.matches("[data-dvrclientq]")) { dvrAdminClientQ = t.value; drawDvrAdminClientList(); }
+      if (t.matches("[data-dvrclientq]")) { dvrAdminClientQ = t.value; redrawDvrEditor(drawDvrAdminClientList); }
       return;
     }
     if (t.closest("#gZapFind")) {       // a search, not a setting
