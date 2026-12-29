@@ -160,7 +160,7 @@ def describe(fmt, url, socks=""):
     if not data:
         raise ProbeError("it sent no data")
     try:
-        out = fmtprobe.describe(_ffmpeg(), data, dur or 0.0)
+        out = fmtprobe.describe(_ffmpeg(), data, dur or 0.0, timeout=max(deadline - time.monotonic(), 0.5))
     except Exception as exc:  # noqa: BLE001 - a sample ffprobe cannot read is the probe's answer
         raise ProbeError("its sample could not be read (%s)" % _short(exc)) from None
     if not out.get("video") and not out.get("audio"):

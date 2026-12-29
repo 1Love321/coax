@@ -81,8 +81,9 @@ class PlaylistTest(unittest.TestCase):
             body, final = answers.pop(0)
             return body, final
 
-        def fake_probe(ff, data, dur):
+        def fake_probe(ff, data, dur, timeout=30):
             got["data"], got["dur"] = data, dur
+            self.assertTrue(0 < timeout <= streamprobe.SAMPLE_SECONDS)     # ffprobe has what is left of the sample's time
             return {"video": "H.264 · 1920x1080 · 59.94 fps", "audio": "AAC-LC · 48 kHz stereo"}
 
         with mock.patch.object(streamprobe, "_get", fake_get), \
