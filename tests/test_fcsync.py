@@ -193,6 +193,20 @@ class ReconcileTests(FcCase):
         self.assertEqual(len(drm_lines), 1)
         self.assertIn("(%s)" % COOKING, drm_lines[0])
 
+    def test_what_fastchannels_refused_is_not_turned_on(self):
+        """Rejected in FC's review, a duplicate, or found dead: FC's decision, which an enable would undo."""
+        for change in ({"review_state": "rejected"}, {"is_duplicate": True},
+                       {"is_active": False, "disable_reason": "Dead"}):
+            pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+            for page in pages:
+                for ch in page["channels"]:
+                    if str(ch["id"]) == COOKING:
+                        ch.update(dict(change, is_enabled=False))
+            self.fake.set("/api/channels", *[(200, JSON, json.dumps(p).encode()) for p in pages])
+            sync = fcsync.reconcile(self.provider, self.cfg(COOKING))
+            self.assertEqual((self.patches(), sync["error"], sync["enabled"]), ([], "", 0), change)
+            self.assertEqual(fastchannels.load_state("p9")["owned"], [], change)
+
     def test_a_channel_coax_marked_drm_is_not_turned_on(self):
         pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
         self.assertTrue(any(str(c["id"]) == COOKING and not c["is_enabled"] for pg in pages for c in pg["channels"]))

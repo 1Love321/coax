@@ -136,7 +136,10 @@ def reconcile(provider, cfg, gen=None):
                and not (has_bridge and c.get("is_active")
                         and (not c.get("fc_reason") if c.get("disable_reason") == fastchannels.SEEN_DRM
                              else fastchannels.drm(c) == "bridge" and not c.get("disable_reason")))}
-        steps = plan(wanted, fc_enabled, owned, drm)
+        # What FastChannels itself rejected, found a duplicate, serves as DASH or found dead is its user's or its
+        # own decision: turning it on would undo that (an explicit enable approves a channel), every pass.
+        refused = {i for i, c in by_id.items() if i not in drm and not fastchannels.drm(c) and fastchannels.channel_state(c)}
+        steps = plan(wanted, fc_enabled, owned, drm | refused)
         new_owned = set(steps["owned"])
         drm_used = sorted(wanted & drm)
         seen = [i for i in drm_used if by_id[i].get("disable_reason") == fastchannels.SEEN_DRM]
