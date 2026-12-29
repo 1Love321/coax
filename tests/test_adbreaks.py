@@ -193,6 +193,23 @@ class AdsTests(RelayCase):
         self.assertEqual(self.ads(stream="hls", at=111, date=None, pts=True), [{"start": 110, "end": 120, "by": "source"}])
         self.assertEqual(self.ads(stream="hls", at=111, date=None, pts=False), [])
 
+    def test_switch_with_continuous_timestamps_starts_a_new_ad_clock(self):
+        shared, cut = share.Share(mock.Mock()), hlscut.Cut("test")
+        shared.viewers.append(mock.Mock(dropped=False, cut=cut))
+        cut.seq = 2
+        old = tables() + picture(106, more=adbreaks.admarks._sei("old", 20))
+        for ads in (shared.ads, cut.ads):
+            ads.sent(1, tables() + picture(100))
+            ads.sent(2, old)
+            ads.dates[2] = NOON
+            self.assertTrue(ads.during(113, pts=True))
+        shared.change_source()
+        for ads in (shared.ads, cut.ads):
+            ads.sent(2, old)
+            ads.sent(3, tables() + picture(112))
+            self.assertEqual(ads.dates[2], NOON)
+            self.assertEqual(ads.during(113, pts=True), [])
+
     def test_by_time_stamps_only_the_segments_on_the_same_clock_count(self):
         clear, ad = adbreaks.Clear(), adbreaks.admarks._sei
         # Another stream from the third on. The mark of the first falls on its clock too.

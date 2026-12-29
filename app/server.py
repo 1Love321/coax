@@ -4461,10 +4461,11 @@ class Handler(BaseHTTPRequestHandler):
         hub.hls_touch(uuid)
         path = os.path.join(hub.segstore_dir(uuid, getattr(session, "instance", 0)), name)
         asked = self.query.get("ads") in ("1", "marks")
-        if asked and name.endswith(".ts") and hasattr(session, "share") and not session.share.ads.has_segment(int(name[:-3])):
+        ads = session.share.ads if asked and hasattr(session, "share") else None
+        if ads and name.endswith(".ts") and not ads.has_segment(int(name[:-3])):
             pictures = adbreaks.Pictures()
             if self._send_file(path, ctype, observe=pictures.feed):
-                session.share.ads.segment(int(name[:-3]), pictures)
+                ads.segment(int(name[:-3]), pictures)
         else:
             self._send_file(path, ctype)
 

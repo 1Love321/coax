@@ -196,6 +196,7 @@ class Clear:
     def __init__(self):
         self.pictures = Pictures()
         self.segments = {}
+        self.retired = -1
         self.dates = {}
         self.lock = threading.Lock()
 
@@ -223,9 +224,17 @@ class Clear:
             return {int(row[0]): datetime.fromtimestamp(self.dates[int(row[0])], timezone.utc).isoformat(timespec="milliseconds")
                     for row in segments if int(row[0]) in self.dates}
 
+    def next_source(self, through=-1):
+        """Keep playlist dates across a switch, but never carry marks to another source."""
+        fresh = Clear()
+        with self.lock:
+            fresh.dates = self.dates.copy()
+            fresh.retired = max(through, self.retired, max(self.segments, default=-1))
+        return fresh
+
     def has_segment(self, seq):
         with self.lock:
-            return seq in self.segments
+            return seq <= self.retired or seq in self.segments
 
     def sent(self, seq, data):
         """Scan a cut segment after sending the bytes to its player."""
@@ -236,6 +245,8 @@ class Clear:
 
     def segment(self, seq, pictures):
         with self.lock:
+            if seq <= self.retired:
+                return
             self.segments[seq] = pictures.events, pictures.first
             if len(self.segments) > 120:
                 del self.segments[min(self.segments)]

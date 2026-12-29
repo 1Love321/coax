@@ -2263,6 +2263,8 @@ class Hub:
         with self._lock:
             # The stream and its route change together, under the lock live_egress reads them with, so no reader
             # ever sees the new provider on the old route.
+            if session.cur_key != (pid, sid):
+                session.share.change_source()
             session.cur_key = (pid, sid)
             if route is not None:
                 session.egress_socks = route or None
@@ -2415,6 +2417,8 @@ class Hub:
             for key in list(session.extra_slots):
                 self._drop_locked(session, key)
             session.extra_slots = []
+            if session.cur_key != (session.provider_id, sid_):
+                session.share.change_source()
             session.cur_key = (session.provider_id, sid_)
             # The new engine plays the session's own provider again, so it leaves by that provider's route, not by
             # a backup route a failover had switched the session to.
@@ -3663,6 +3667,8 @@ class Hub:
             s.drop_after_kill.extend(k for k in s.extra_slots if not (reuse and k == new_key and not held))
             s.extra_slots = []
             s.fmt, s.url, s.stream_id = fmt, url, stream_id
+            if s.cur_key != (provider_id, stream_id):
+                s.share.change_source()
             s.cur_key, s.stream_no, s.input_fmt = (provider_id, stream_id), i + 1, {}
             s.why = (0, "", 0.0)
             s.fresh = True
