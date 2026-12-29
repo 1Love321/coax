@@ -126,7 +126,7 @@ class Pictures:
 
     def __init__(self):
         self.reader = admarks.Marks()
-        self.first = self.last = self.frame = None
+        self.first = self.last = self.frame = self.prior = None
         self.rest = b""
         self.events = collections.deque(maxlen=2000)
         self.previous = collections.deque(maxlen=4)
@@ -158,8 +158,12 @@ class Pictures:
             step = admarks.elapsed(at, self.last) if self.last is not None else None
             if step is not None and (step > admarks.NEAR or step < -1 or (key and step <= 0)):
                 self._archive()
-            elif step is not None and 0 < step <= 0.125:
-                self.frame = min(self.frame or step, step)
+            elif self.prior is not None:
+                # Reordered pictures can be closer to their decode neighbor than to the highest PTS.
+                for spacing in (abs(step), abs(admarks.elapsed(at, self.prior))):
+                    if 0 < spacing <= 0.125:
+                        self.frame = min(self.frame or spacing, spacing)
+            self.prior = at
             if self.last is None or step > 0:
                 self.last = at
             # Retain a full break plus the API lookback. The engine uses a shorter window for clock jumps.
@@ -192,7 +196,7 @@ class Pictures:
             length = admarks.elapsed(self.last, self.first) + (self.frame or 0)
             self.previous.append((time.monotonic(), self.first, self.last, self.events, length))
             self.events = collections.deque(maxlen=2000)
-            self.first = self.last = self.frame = None
+            self.first = self.last = self.frame = self.prior = None
 
     def gap(self):
         """Resume at a fresh packet boundary without joining marks across missing video."""
@@ -259,6 +263,10 @@ class Clear:
                 self.windows = dict(sorted(self.windows.items())[-240:])
         return self.dates_for(segments) if dated else {}
 
+    def _published(self, segments):
+        return {int(row[0]): datetime.fromtimestamp(self.dates[int(row[0])], timezone.utc).isoformat(timespec="milliseconds")
+                for row in segments if int(row[0]) in self.dates}
+
     def dates_for(self, segments):
         """Give native HLS players a shared clock even when each starts its item at zero."""
         if not segments:
@@ -288,18 +296,18 @@ class Clear:
                     start = time.time() - offset
 
             # Never move an advertised date or overlap it with a late window.
-            # If the real durations cannot fit, serve this playlist without dates.
+            # If the real durations cannot fit, keep the dates already published.
             if before is not None and start < self.ends[before] - 0.0005:
-                return {}
+                return self._published(segments)
             window = {}
             for row in segments:
                 seq = int(row[0])
                 if seq in self.dates and self.dates[seq] < start - 0.0005:
-                    return {}
+                    return self._published(segments)
                 window[seq] = self.dates.get(seq, start)
                 start = window[seq] + row[1]
             if after is not None and start > self.dates[after] + 0.0005:
-                return {}
+                return self._published(segments)
             for row in segments:
                 seq = int(row[0])
                 # Refresh by use, since a new store can have lower sequence numbers.
@@ -309,8 +317,7 @@ class Clear:
                 oldest = next(iter(self.dates))
                 del self.dates[oldest]
                 self.ends.pop(oldest, None)
-            return {int(row[0]): datetime.fromtimestamp(self.dates[int(row[0])], timezone.utc).isoformat(timespec="milliseconds")
-                    for row in segments if int(row[0]) in self.dates}
+            return self._published(segments)
 
     def has_segment(self, seq):
         with self.lock:

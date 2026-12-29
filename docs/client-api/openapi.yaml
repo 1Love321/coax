@@ -948,7 +948,8 @@ paths:
         the player position and the corresponding playlist `date`. On both signed and unsigned HLS URLs add `ads=1`
         to request dates. A channel with separate audio tracks has none. A player whose position is the PTS of the video, also
         for HLS, sends `pts: true` instead of a `date`, and adds `ads=marks` to the address: no dates, and coax still reads the marks.
-        Only breaks on the current clock are known. After a discontinuity, ask again with the new timestamp.
+        After a discontinuity, ask again with the displayed timestamp. For buffered MPEG-TS playback the server
+        remembers up to four previous clocks for 60 seconds.
         If two streams use overlapping timestamps, the newest matching clock wins. Older servers ignore `pts` and
         `ads=marks` and may return no breaks. Quality-limited conversions have no synchronized break clock. Coax reads the outgoing marks once per
         shared stream. An unmarked stream returns an empty list. For clear streams send empty `lines` and `track: false` unless

@@ -434,7 +434,7 @@ class Session:
         self.as_sent = False        # the player decodes MPEG-2 itself, see play_as_sent
         self.transcoded = False     # whether the newest engine transcodes; tc_preset can already be the next one's
         self.limit = None           # LimitedEngine's (max height, max kbps), 0 for one not set
-        self.hls_viewers = {}       # the same of those who read it as HLS: when each last asked
+        self.hls_viewers = {}       # HLS quality-limit request to last request time
         self.hls_devices = {}       # device id to last request for this HLS clock, under the hub lock
         self.quality = None         # with a limit: the step the engine last said it sends, "720p60, 4.5 Mbps"
         self.spawned_at = self.tuned_at = time.monotonic()
@@ -1538,7 +1538,7 @@ class Hub:
             with self._lock:
                 now = time.monotonic()
                 saved = self._hls_ads.pop(uuid, None)
-                if saved and now - saved[0] < 60 and saved[1] == session.instance:
+                if session.spawns and saved and now - saved[0] < 60 and saved[1] == session.instance:
                     session.share.ads = saved[2]
             session.hls_last_seen = time.time()
             self._ensure_started(session)
@@ -1736,7 +1736,7 @@ class Hub:
             for key in keys:
                 self._drop_locked(session, key)
             if session in self._sessions:
-                if getattr(session, "hls_last_seen", None) is not None and session.share.ads.dates:
+                if getattr(session, "hls_last_seen", None) is not None:
                     self._hls_ads[session.uuid] = (time.monotonic(), session.instance, session.share.ads)
                 self._sessions.remove(session)
 
@@ -2614,6 +2614,7 @@ class Hub:
         stamp of the video also for HLS."""
         with self._lock:
             matches, own = set(), set()
+            latest = None
             limited = False
             for s in self._sessions:
                 if s.closed:
@@ -2633,13 +2634,19 @@ class Hub:
                     if str(v.channel_id) != channel or v.cut:
                         continue
                     if device and v.device == device:
-                        if v.engine:    # the limited viewer has its own clock and no marks
-                            limited = True
-                            continue
-                        own.add(s.share)
+                        # A quality switch can leave both connections alive until the old socket closes.
+                        if latest is None or v.started_at > latest:
+                            latest = v.started_at
+                            own.clear()
+                            limited = False
+                        if v.started_at == latest:
+                            if v.engine:    # the limited viewer has its own clock and no marks
+                                limited = True
+                            else:
+                                own.add(s.share)
                     if not v.engine:
                         matches.add(s.share)
-        if limited and not own:
+        if limited:
             return []
         candidates = own or matches
         if len(candidates) != 1:

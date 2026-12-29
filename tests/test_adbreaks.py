@@ -133,8 +133,31 @@ class PictureClockTests(unittest.TestCase):
             clear.dates_for([[1, 5]])
             clear.dates_for([[3, 5]])
             before = clear.dates.copy()
-            self.assertEqual(clear.dates_for([[1, 5], [2, 7], [3, 5]]), {})
+            self.assertEqual(set(clear.dates_for([[1, 5], [2, 7], [3, 5]])), {1, 3})
             self.assertEqual(clear.dates, before)
+
+    def test_estimated_gap_is_bounded_in_either_direction(self):
+        for first, second, distance in ((1, 10001, 241), (10001, 1, -241)):
+            clear = adbreaks.Clear()
+            clear.dates_for([[first, 5]])
+            clear.dates_for([[second, 5]])
+            self.assertEqual(clear.dates[second] - clear.dates[first], 5 * distance)
+
+    def test_long_clock_across_wrap_then_switch(self):
+        clear = adbreaks.Clear()
+        reader = clear.pictures
+        reader.feed(tables() + b"".join(picture(t) for t in range(-2500, 101, 100)))
+        self.assertEqual(adbreaks.admarks.elapsed(reader.last, reader.first), 2400)
+        reader.feed(picture(102, more=adbreaks.admarks._sei("old", 4)) + picture(105, key=False))
+        reader.feed(picture(500, more=adbreaks.admarks._sei("new", 7)))
+        self.assertEqual(clear.during(103)[0]["start"], 102)
+        self.assertEqual(clear.during(500)[0]["start"], 500)
+
+    def test_non_keyframe_clock_jump_thresholds(self):
+        for step, reset in ((-1, False), (-1.01, True), (120, False), (121, True)):
+            reader = adbreaks.Pictures()
+            reader.feed(tables() + picture(200) + picture(200 + step, key=False))
+            self.assertEqual(bool(reader.previous), reset, step)
 
     def test_replayed_program_replaces_old_ad_even_after_plain_keyframes(self):
         stream = share.Share(mock.Mock())
@@ -174,6 +197,14 @@ class PictureClockTests(unittest.TestCase):
         self.assertEqual(clear.during(100, pts=True), [{"start": 100, "end": 101, "by": "source"}])
         self.assertEqual(clear.during(0, NOON), [{"start": 0, "end": 1, "by": "source"},
                                                {"start": 2.04, "end": 5.04, "by": "source"}])
+
+    def test_reordered_frames_set_the_duration_before_an_hls_restart(self):
+        clear = adbreaks.Clear()
+        clear.window([[1, 6]], dated=True)
+        data = tables() + picture(100)
+        data += b"".join(picture(t, key=False) for t in (100.12, 100.04, 100.08, 100.24, 100.16, 100.20))
+        clear.sent(1, data + picture(0, more=adbreaks.admarks._sei("a", 3)))
+        self.assertEqual(clear.during(0, clear.dates[1]), [{"start": 0.28, "end": 3.28, "by": "source"}])
 
     def test_interrupted_segment_is_scanned_again(self):
         clear = adbreaks.Clear()
@@ -379,7 +410,7 @@ class AdsTests(RelayCase):
                 device = "tv%d" % n
                 session = mock.Mock(closed=False, channel_id=3, hls_last_seen=1, hls_devices={device: adbreaks.time.time()})
                 session.share = share.Share(session)
-                session.share.viewers.append(mock.Mock(device=device, channel_id=3, dropped=False, cut=None, engine=None))
+                session.share.viewers.append(mock.Mock(device=device, started_at=1, channel_id=3, dropped=False, cut=None, engine=None))
                 data = tables() + picture(n, more=adbreaks.admarks._sei("x", 4))
                 date = NOON if stream == "hls" else None
                 if stream == "hls":
@@ -397,8 +428,11 @@ class AdsTests(RelayCase):
             if stream == "ts":
                 session.share.viewers[0].engine = object()
                 self.assertEqual(h.clear_ads("3", stream, 2, date, "tv2"), [])
-                session.share.viewers.append(mock.Mock(device="tv2", channel_id=3, dropped=False, cut=None, engine=None))
+                session.share.viewers.append(mock.Mock(device="tv2", started_at=2, channel_id=3, dropped=False, cut=None, engine=None))
                 self.assertEqual(h.clear_ads("3", stream, 2, date, "tv2"), [{"start": 2, "end": 6, "by": "source"}])
+
+                session.share.viewers[0].started_at = 3
+                self.assertEqual(h.clear_ads("3", stream, 2, date, "tv2"), [])
 
     def test_cut_hls_uses_the_playlist_clock(self):
         cut = hlscut.Cut("test")
