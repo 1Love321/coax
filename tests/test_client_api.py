@@ -1189,6 +1189,18 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
     def mint(self):
         return clientapi.mint(self.app.identity["key"], self.device_id, "u1")
 
+    def test_app_playlists_get_dates_without_changing_dvr_playlists(self):
+        from app import share
+        self.session.share = share.Share(self.session)
+        self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", self.follow("/stream/u1.m3u8")[1])
+        self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", self.follow("/stream/u1.m3u8?ads=1")[1])
+        with remote():
+            path = "/stream/u1.m3u8?t=" + self.mint()
+            self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", self.follow(path)[1])
+            _, variant, urls = self.follow(path + "&ads=1")
+            self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", variant)
+            self.assertTrue(all("ads=1" in url and "t=" in url for url in urls))
+
     def test_a_player_without_headers_plays(self):
         with remote():
             master, _variant, found = self.follow("/stream/u1.m3u8?t=1", self.token)

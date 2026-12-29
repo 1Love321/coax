@@ -11,6 +11,7 @@ import logging
 import threading
 import time
 
+from app import adbreaks
 from app.engine import quality
 
 log = logging.getLogger("coax.hub")
@@ -98,6 +99,9 @@ class Share:
 
     def __init__(self, session):
         self.session = session
+        self.ads = adbreaks.Clear()
+        self._ad_lock = threading.Lock()
+        self._ad_offset = self._ad_skip = 0
         self.viewers = []
         self.cond = threading.Condition()    # taken after the hub's lock, never before it
         self.chunks = collections.deque()    # (offset, monotonic time, bytes)
@@ -184,6 +188,26 @@ class Share:
                         viewer.at = self.end     # it read everything before this chunk, and is given the chunk itself
                 self.cond.notify_all()
         return chunk
+
+    def breaks(self, at):
+        """Scan only on an app's request. Never hold up the stream while reading the pictures."""
+        with self._ad_lock:
+            with self.cond:
+                chunks = [(offset, data) for offset, _, data in self.chunks if offset >= self._ad_offset]
+                gap = chunks and chunks[0][0] != self._ad_offset
+                self._ad_offset = self.end
+            if gap:
+                self.ads.pictures = adbreaks.Pictures()
+                self._ad_skip = -chunks[0][0] % 188
+            for _, data in chunks:
+                # The next packet can be several short reads (or another poll) away.
+                if self._ad_skip:
+                    skip = min(self._ad_skip, len(data))
+                    self._ad_skip -= skip
+                    data = data[skip:]
+                if data:
+                    self.ads.pictures.feed(data)
+            return self.ads.during(at)
 
     def clock(self, viewer):
         """The newest decode time this viewer has been sent, or None. Sound and picture are up to a second apart, so the last

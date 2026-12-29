@@ -426,6 +426,7 @@ class Session:
         self.as_sent = False        # the player decodes MPEG-2 itself, see play_as_sent
         self.transcoded = False     # whether the newest engine transcodes; tc_preset can already be the next one's
         self.limit = None           # LimitedEngine's (max height, max kbps), 0 for one not set
+        self.hls_devices = {}       # device id to last request for this HLS clock, under the hub lock
         self.hls_viewers = {}       # the same of those who read it as HLS: when each last asked
         self.quality = None         # with a limit: the step the engine last said it sends, "720p60, 4.5 Mbps"
         self.spawned_at = self.tuned_at = time.monotonic()
@@ -1267,6 +1268,7 @@ class Hub:
         self._lock = threading.Lock()   # guards _slots and _sessions (ah4c tunerLock)
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
+        self._hls_dates = {}
         # [(key, name, provider id, stream id)] playing without a session: protected channels in the apps and recordings
         # of them. Set by server.App; called under _lock, so it never waits for the hub or a disk.
         self.outside = lambda: []
@@ -1522,6 +1524,12 @@ class Hub:
                 session.fresh = died[2] != session.cur_key   # another stream: only the window goes on, not the place in it
             # Before the spawn: it is what puts the engine in store mode. After the restart state above: from here on
             # another request finds this session and may start its engine first.
+            # A warm store can reuse segments after its serving session closes.
+            with self._lock:
+                now = time.monotonic()
+                self._hls_dates = {key: item for key, item in self._hls_dates.items() if now - item[0] < 60}
+                if uuid in self._hls_dates:
+                    session.share.ads.dates = self._hls_dates[uuid][1].copy()
             session.hls_last_seen = time.time()
             self._ensure_started(session)
             self._prune_segstore(uuid, getattr(session, "instance", 0))
@@ -1715,6 +1723,8 @@ class Hub:
             for key in keys:
                 self._drop_locked(session, key)
             if session in self._sessions:
+                if getattr(session, "hls_last_seen", None) is not None and session.share.ads.dates:
+                    self._hls_dates[session.uuid] = (time.monotonic(), session.share.ads.dates.copy())
                 self._sessions.remove(session)
 
     def live_egress(self, provider_id):
@@ -2460,12 +2470,13 @@ class Hub:
         return found, False
 
     def cut_segment(self, uuid, seq, who):
-        """A segment of cut()'s playlist, or None when it is gone. Never tunes."""
+        """The segment and its timeline, or None when it is gone. Never tunes."""
         found = self._cuts.get(uuid)
         if found is None:
             return None
         found.touch(who)
-        return found.segment(seq)
+        data = found.segment(seq)
+        return (data, found.ads) if data is not None else None
 
     def _leave_cuts(self, pids, who):
         """No line is free: end the HLS streams on these providers that only this player read, as it is at another channel
@@ -2577,6 +2588,45 @@ class Hub:
     def _engines_locked(self, channel_id, instance=None):
         """The sessions whose engine runs as this channel id; with the engine's instance (it says which it is), at most one."""
         return [s for s in self._sessions if str(s.engine[0]) == str(channel_id) and instance in (None, s.engine[1])]
+
+    def hls_device(self, session, device):
+        with self._lock:
+            now = time.time()
+            session.hls_devices = {key: seen for key, seen in session.hls_devices.items() if now - seen <= self.HLS_IDLE}
+            session.hls_devices[device] = now
+
+    def clear_ads(self, channel, stream, at, date, device):
+        """A recording and a live tune can have different clocks. Prefer the session this device joined."""
+        with self._lock:
+            matches, own = set(), set()
+            for s in self._sessions:
+                if s.closed:
+                    continue
+                if stream == "hls":
+                    if getattr(s, "hls_last_seen", None) is not None and str(s.channel_id) == channel:
+                        matches.add(s.share.ads)
+                        if device and time.time() - s.hls_devices.get(device, 0) <= self.HLS_IDLE:
+                            own.add(s.share.ads)
+                    for v in s.share.live:
+                        if str(v.channel_id) == channel and v.cut:
+                            matches.add(v.cut.ads)
+                            if device and time.time() - v.cut.seen.get(device, 0) <= hlscut.IDLE:
+                                own.add(v.cut.ads)
+                    continue
+                for v in s.share.live:
+                    if str(v.channel_id) != channel or v.cut:
+                        continue
+                    if device and v.device == device:
+                        if v.engine:    # the limited viewer has its own clock and no marks
+                            return []
+                        own.add(s.share)
+                    if not v.engine:
+                        matches.add(s.share)
+        candidates = own or matches
+        if len(candidates) != 1:
+            return []
+        shared = candidates.pop()
+        return shared.during(at, date) if stream == "hls" else shared.breaks(at)
 
     def viewed(self, engine_id, instance=None):
         """The channels behind the one session with this engine, the session's own first; [] when no session or more than

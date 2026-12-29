@@ -831,7 +831,7 @@ def served_window(state):
         return state
 
 
-def variant_playlist(state, query=""):
+def variant_playlist(state, query="", clock=None):
     """Media playlist text for the loop's stored segment window, or None when nothing is stored yet.
 
     `state` is the engine loop's published state dict (its "segs" window of [seq, duration]
@@ -839,7 +839,8 @@ def variant_playlist(state, query=""):
     (/stream/<uuid>/variant.m3u8), so they resolve beside it. A window entry with a third item is a segment
     that does not continue the one before it (another stream after a failover or a Switch, or a break of the source's
     own): it gets that many EXT-X-DISCONTINUITY, and "dseq" counts those that already left the window.
-    `query` ("?t=..." or empty) goes on every address: players do not carry the playlist's own over.
+    `query` (the token, ads=1, both or empty) goes on every address: players do not carry the playlist's own over.
+    `clock` supplies program dates for players asking coax about ads.
     """
     state = served_window(state) if isinstance(state, dict) else {}
     segs = []
@@ -873,9 +874,12 @@ def variant_playlist(state, query=""):
         lines.append(f"#EXT-X-DISCONTINUITY-SEQUENCE:{_dseq if 0 <= _dseq < 10 ** 15 else 0}")
     if state.get("init"):
         lines.append('#EXT-X-MAP:URI="init.mp4%s"' % query)
+    dates = clock(segs) if clock else {}
     for e in segs:
         if len(e) > 2:
             lines += ["#EXT-X-DISCONTINUITY"] * (e[2] if isinstance(e[2], int) and 0 < e[2] < 100 else 1)
+        if int(e[0]) in dates:
+            lines.append("#EXT-X-PROGRAM-DATE-TIME:" + dates[int(e[0])])
         lines.append(f"#EXTINF:{float(e[1]):.3f},")
         lines.append(f"seg/{int(e[0])}.ts{query}")
     return "\n".join(lines) + "\n"

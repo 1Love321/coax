@@ -241,8 +241,33 @@ class RouteTests(_MediaTokenCase):
         self.cut._made = 2
         self.cut.segments.extend(hlscut.Segment(n, 4.0, b"SEG%d" % n, 0) for n in (7, 8))
         self.hub.cut = lambda uuid, ip, ua, who: (self.asked.append((uuid, who)), self.answer)[1]
-        self.hub.cut_segment = lambda uuid, seq, who: (self.asked.append((uuid, who)), self.cut.segment(seq))[1]
+
+        def cut_segment(uuid, seq, who):
+            self.asked.append((uuid, who))
+            data = self.cut.segment(seq)
+            return (data, self.cut.ads) if data is not None else None
+
+        self.hub.cut_segment = cut_segment
         self.asked, self.answer = [], (self.cut, False)
+
+    def test_send_the_segment_before_scanning_for_ads(self):
+        from app.server import Handler
+        handler = mock.Mock(media_token="signed", query={})
+        handler._cut_hub.return_value = self.hub
+        handler._send_raw.side_effect = lambda *args: self.assertFalse(self.cut.ads.has_segment(7))
+        Handler.h_stream_live_segment(handler, "u1", "7")
+        handler._send_raw.assert_called_once_with(200, b"SEG7", "video/mp2t")
+        self.assertFalse(self.cut.ads.has_segment(7))
+        handler.query["ads"] = "1"
+        Handler.h_stream_live_segment(handler, "u1", "7")
+        self.assertTrue(self.cut.ads.has_segment(7))
+
+    def test_a_signed_player_opts_in_to_dates(self):
+        with remote():
+            master = self.get("/stream/u1/live.m3u8?t=1&ads=1", self.token)[1]
+            variant = self.get(master.splitlines()[-1])[1]
+            self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", variant)
+            self.assertIn("live/7.ts?ads=1&t=", variant)
 
     def test_a_player_without_headers_plays(self):
         with remote():
@@ -250,6 +275,7 @@ class RouteTests(_MediaTokenCase):
             self.assertEqual((status, self.asked), (200, []))
             address = master.splitlines()[-1]
             text = self.get(address)[1]
+            self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", text)
             files = re.findall(r"^live/.*", text, re.M)
             self.assertRegex(files[0], r"^live/7\.ts\?t=.{20,}$")
             self.assertEqual([self.get("/stream/u1/" + f) for f in files], [(200, "SEG7"), (200, "SEG8")])

@@ -2957,16 +2957,30 @@ class HlsServingTests(unittest.TestCase):
                 json.dump({"segs": [[7, 6.0]], "t": time.time() - (time.monotonic() - session.spawned_at) - age}, f)
             self.assertEqual(bool(h.loop_state(1, 0).get("segs")), served)
 
+    def test_an_expired_store_and_old_devices_do_not_supply_a_clock(self):
+        h, _ = make(hls_config([("fc", "x")], lines=(0, 0)))
+        self.addCleanup(h.shutdown)
+        h._hls_dates["uuid-1"] = (time.monotonic() - 61, {10: 123})
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertEqual(session.share.ads.dates, {})
+        session.hls_devices["old"] = time.time() - h.HLS_IDLE - 1
+        h.hls_device(session, "now")
+        self.assertEqual(set(session.hls_devices), {"now"})
+
     def test_the_tune_after_an_engine_died_goes_on_where_it_was(self):
         h, _ = make(hls_config([("fc", "x"), ("fc", "y")], lines=(0, 0)))
         self.addCleanup(h.shutdown)
         envs, real = [], hubmod.subprocess.Popen
         with mock.patch.object(hubmod.subprocess, "Popen", lambda cmd, **kw: envs.append(kw["env"]) or real(cmd, **kw)):
             first, _ = h.hls_session("uuid-1", "ip", "ua")
+            dates = first.share.ads.dates_for([[10, 5]])
             first.proc.kill()
             self.assertTrue(wait_for(lambda: first.closed, 5))
             self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))   # after the wait of 1 s
             second, _ = h.hls_session("uuid-1", "ip", "ua")
+            self.assertEqual(second.share.ads.dates_for([[10, 5]]), dates)
+            second.share.ads.dates_for([[10, 5], [11, 6]])
+            self.assertEqual(second.share.ads.dates[11], second.share.ads.dates[10] + 5)
             second.cur_key = ("fc", "y")   # switched by hand: the next tune plays x again, not from y's place
             second.proc.kill()
             self.assertTrue(wait_for(lambda: second.closed, 5))

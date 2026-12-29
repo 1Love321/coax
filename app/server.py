@@ -3164,6 +3164,9 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request(str(exc))
         if self.app.store.get()["access"]["collect_captions"]:
             captionlog.keep(self.app.store.data_dir, channel, batch)
+        if batch["stream"] in ("ts", "hls"):
+            hub = self.app.hub
+            return {"ads": hub.clear_ads(channel, batch["stream"], batch["at"], date, self.device and self.device["id"]) if hub else []}
         viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
         return {"ads": self.app.ads.during(viewer, int(uid), batch, date)}
 
@@ -4191,7 +4194,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.device and not self.media_token and self.query.get("t") == "1":
             # One t= for the whole play: a segment whose address changes is a new one to a player.
             token = clientapi.mint(self.app.identity["key"], self.device["id"], uuid)
-            text = _output.master_playlist([], variant="/stream/%s/live.m3u8?t=%s" % (uuid, token))
+            text = _output.master_playlist([], variant="/stream/%s/live.m3u8%s" % (uuid, self._hls_query(token)))
             return self._send_raw(200, text.encode(), "application/vnd.apple.mpegurl")
         self._drm_ended()   # as in h_stream
         cut, full = hub.cut(uuid, self.client_address[0], self.headers.get("User-Agent", ""), self._who())
@@ -4201,7 +4204,7 @@ class Handler(BaseHTTPRequestHandler):
         viewer = cut.viewer
         if viewer is not None and self.device:
             viewer.device = viewer.device or self.device["id"]
-        body = cut.playlist(self.media_token and "?t=" + self.media_token)
+        body = cut.playlist(self._hls_query(self.media_token))
         if cut.refused:
             raise ApiError(415, "this channel's picture is not H.264: it plays only as MPEG-TS, at /stream/%s.ts" % uuid)
         if body is None:
@@ -4209,10 +4212,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
 
     def h_stream_live_segment(self, uuid, seq):
-        data = self._cut_hub(uuid).cut_segment(uuid, int(seq), self._who())
-        if data is None:
+        seq = int(seq)
+        segment = self._cut_hub(uuid).cut_segment(uuid, seq, self._who())
+        if segment is None:
             raise ApiError(404, "this segment is gone")
+        data, ads = segment
         self._send_raw(200, data, "video/mp2t")
+        if self.query.get("ads") == "1":
+            ads.sent(seq, data)
 
     # -- HLS serving over the engine loop's segment store (opted-in direct-HLS lineups)
     #
@@ -4241,6 +4248,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(503, "channel unavailable: every line is busy (stream limit)")
             raise ApiError(404, "no such HLS channel")
         session.hls_viewers[viewer] = time.time()
+        if self.device and hasattr(session, "hls_devices"):
+            hub.hls_device(session, self.device["id"])
         cfg = self.app.store.get()
         ch = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
         return ch, session
@@ -4336,6 +4345,13 @@ class Handler(BaseHTTPRequestHandler):
                 # (it would resolve against the served master and 404).
         return lines
 
+    def _hls_query(self, token):
+        """Carry the date request independently of sign-in. Kodi needs undated playlists."""
+        parts = ["ads=1"] if self.query.get("ads") == "1" else []
+        if token:
+            parts.append("t=" + token)
+        return "?" + "&".join(parts) if parts else ""
+
     def h_stream_master(self, uuid):
         from app.guide import output as _output
         ch, session = self._hls_channel(uuid)
@@ -4349,12 +4365,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.trusted:   # all but a machine at home without a sign-in, such as Channels DVR
             # The source's own addresses can hold its login, and can be out of reach away from home: coax's instead.
             media = self.app.renditions.tracks(uuid, media, self._origin(ch), token and "?t=" + token, shift)
+        query = self._hls_query(token)
         desc = (ch.get("video") or {}) if isinstance(ch.get("video"), dict) else {}
         res = ""
         if desc.get("width") and desc.get("height"):
             res = "%sx%s" % (desc["width"], desc["height"])
         body = _output.master_playlist(media, bandwidth=desc.get("bandwidth") or 0,
-                                       resolution=res, variant="/stream/%s/variant.m3u8%s" % (uuid, token and "?t=" + token))
+                                       resolution=res, variant="/stream/%s/variant.m3u8%s" % (uuid, query))
         self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
 
     def h_stream_variant(self, uuid):
@@ -4370,7 +4387,9 @@ class Handler(BaseHTTPRequestHandler):
         for _ in range(16):
             state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
             # The same token each time: a segment whose address changes is a new one to a player.
-            body = _output.variant_playlist(state, self.media_token and "?t=" + self.media_token)
+            query = self._hls_query(self.media_token)
+            clock = session.share.ads.dates_for if self.query.get("ads") == "1" and hasattr(session, "share") else None
+            body = _output.variant_playlist(state, query, clock)
             if body is not None:
                 break
             time.sleep(0.5)
@@ -4392,7 +4411,13 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         hub.hls_touch(uuid)
         path = os.path.join(hub.segstore_dir(uuid, getattr(session, "instance", 0)), name)
-        self._send_file(path, ctype)
+        asked = self.query.get("ads") == "1"
+        if asked and name.endswith(".ts") and hasattr(session, "share") and not session.share.ads.has_segment(int(name[:-3])):
+            pictures = adbreaks.Pictures()
+            if self._send_file(path, ctype, observe=pictures.feed):
+                session.share.ads.segment(int(name[:-3]), pictures)
+        else:
+            self._send_file(path, ctype)
 
     def h_stream_seg(self, uuid, seq):
         self._hls_store_file(uuid, "%s.ts" % seq, "video/mp2t")
@@ -4454,7 +4479,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_file(self, path, ctype, ranges=False):
+    def _send_file(self, path, ctype, ranges=False, observe=None):
         """ranges: answer a request for a part of the file with that part."""
         # Open first, size from that fd, stream from the same fd: the engine can evict the
         # file at any moment, and a 200 already sent must never turn into a failed open.
@@ -4494,7 +4519,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not chunk:
                     break
                 self.wfile.write(chunk)
+                if observe:
+                    observe(chunk)
                 left -= len(chunk)
+            return left == 0
         finally:
             f.close()
 
