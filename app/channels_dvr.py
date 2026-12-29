@@ -702,7 +702,11 @@ def _snapshot(cfg, lineup_id, m3u_func):
         source_type = None
     part_types = {"ts": source_type}
     if "hls" in parts:
-        part_types["hls"] = "HLS"
+        # With numbers counted from a start, the HLS source starts after the MPEG-TS entries (source_payload), and
+        # Channels DVR keeps that start until the source is written again: it is part of what the source is, so a
+        # MPEG-TS part that grew or shrank rewrites it (else two channels share a number).
+        part_types["hls"] = "HLS" if start is None else (
+            "HLS@%d" % (start + len(re.findall(r"^#EXTINF:", text or "", re.M))) if built else None)
     # The game channels listed, as the M3U lists them (one ending hides with no plan run): a change rewrites their
     # guide and downloads it. Their numbers never count as a renumber: each number keeps its channel id, and their
     # XMLTV programs are healed by the lineup's own guide download.

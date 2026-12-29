@@ -2239,6 +2239,19 @@ class AddTests(DvrTestCase):
         self.assertEqual(dvr.source_key("my-cable_1"), "coaxmycable1")
         self.assertEqual(dvr.source_key("my-cable_1", "hls"), "coaxmycable1hls")
 
+    def test_a_split_lineups_hls_start_follows_its_ts_part(self):
+        """Numbers counted from a start: the HLS source starts after the MPEG-TS entries, and has to be written
+        again when their count changes, or two channels are on one number in Channels DVR."""
+        self.split_config()
+        from app.guide import output
+        syncer = dvr.Syncer(self.store, start=False, m3u_func=lambda c, l, part=None: output.m3u(c, l, part))
+        syncer.add("cable", {"guide": "xmltv", "numbering": "ignore", "start_number": "500"})
+        self.assertEqual(self.fake.sources["coaxcablehls"]["start_number"], "501")
+        self.store.update(lambda c: c["lineups"][0].__setitem__("channels", [1, 2, 3]))   # one more MPEG-TS channel
+        syncer.sync_all()
+        self.assertEqual(syncer.baseline["cable"]["numbers"], {"coax-1": "500", "coax-2": "501", "coax-3": "502"})
+        self.assertEqual(self.fake.sources["coaxcablehls"]["start_number"], "502")
+
     def split_config(self):
         """make_config plus a bridge-HLS channel in the cable lineup, with direct_hls on (split)."""
         cfg = make_config(self.fake.url)
