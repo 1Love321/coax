@@ -30,6 +30,7 @@ from app.guide import output
 log = logging.getLogger("coax.server")
 
 DEADLINE = 20
+KEEPS = 600   # seconds of video in a live playlist from which its source is said to rewind (the short ones keep 5 minutes or less)
 PROBE_DEADLINE = 3   # for each playlist read before a play starts: an app gives up on a start after 30 s
 MAX_KEY_REQUEST = 128 << 10
 MAX_ANSWER = 1 << 20
@@ -199,10 +200,10 @@ def _ask(step, method, provider, url, data=None, headers=None):
     return body
 
 
-def starts_early(provider, url):
+def starts_early(provider, url, kept=None):
     """Whether the live stream at url tells a player to start somewhere else than live. False whenever that cannot be
     told, so the player is sent to the source as before; also for a source that sets a cookie, which only the player that
-    reads the playlist itself would get."""
+    reads the playlist itself would get. kept: a list that gets the seconds of video the live playlist holds."""
     jar = requests.cookies.RequestsCookieJar()
 
     def read(address):
@@ -220,7 +221,11 @@ def starts_early(provider, url):
         log.info("could not see where a FairPlay stream starts, so it is played at the source: %s",
                  exc if isinstance(exc, renditions.RenditionError) else "a broken address")
         return False
-    if "#EXT-X-ENDLIST" in text or not re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text):
+    if "#EXT-X-ENDLIST" in text:
+        return False
+    if kept is not None:
+        kept.append(sum(float(n) for n in re.findall(r"(?m)^#EXTINF:\s*(\d+(?:\.\d+)?)", text)))
+    if not re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text):
         return False
     if jar or "#EXT-X-DEFINE" in text:
         log.info("a FairPlay stream that starts in the past is played at the source: it needs %s",

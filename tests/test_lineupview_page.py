@@ -2403,7 +2403,7 @@ const debounce = () => () => {};
 const busy = async (btn, fn) => { await fn(); };
 const toast = (...a) => calls.push(["toast", ...a]);
 const toastError = (...a) => calls.push(["toastError", ...a]);
-const esc = String; const icon = () => ""; const logo = () => ""; const pct = () => 0;
+const esc = String; const icon = () => ""; const logo = () => ""; const cached = (x) => x; const pct = () => 0;
 const onProviders = () => [];
 const switchHtml = () => "";
 const providerName = () => "Prov";
@@ -2459,7 +2459,7 @@ const debounce = () => () => {};
 const busy = async (btn, fn) => { await fn(); };
 const toast = (...a) => calls.push(["toast", ...a]);
 const toastError = (...a) => calls.push(["toastError", ...a]);
-const esc = String; const icon = () => ""; const logo = () => ""; const pct = () => 0;
+const esc = String; const icon = () => ""; const logo = () => ""; const cached = (x) => x; const pct = () => 0;
 const onProviders = () => [];
 const switchHtml = () => "";
 const providerName = () => "Prov";
@@ -2512,7 +2512,7 @@ const activeBox = { dataset: {}, hasAttribute: (n) => n === "data-cat-all", clos
 const $ = (sel) => ({ "#catList": list, "#catFoot": foot, "#catTotal": tot, "#catQ": catQ })[sel] || null;
 const root = {};
 const checkHtml = () => "";
-const logo = () => "";
+const logo = () => ""; const cached = (x) => x;
 const icon = () => "";
 const esc = String;
 const fmtInt = String;
@@ -2542,7 +2542,7 @@ const $ = (sel) => ({ "#catList": list, "#catFoot": foot, "#catTotal": tot, "#ca
 const root = {};
 const debounce = () => () => {};
 const checkHtml = () => "";
-const logo = () => "";
+const logo = () => ""; const cached = (x) => x;
 const icon = () => "";
 const esc = String;
 const fmtInt = String;
@@ -2849,7 +2849,7 @@ return [dvrHtml, numberCellHtml(c, e)];""")
         setup = """
 const esc = String;
 const icon = () => "";
-const logo = () => "";
+const logo = () => ""; const cached = (x) => x;
 const checkHtml = (checked, attrs = "") => `<input type="checkbox" ${checked ? "checked" : ""} ${attrs}>`;
 const confidenceHtml = () => "";
 const providerName = (provs, id) => ({ p1: "Alpha TV" })[id] || id;

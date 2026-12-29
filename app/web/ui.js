@@ -181,6 +181,12 @@ function hue(name) {
   for (const c of String(name || "")) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return HUES[h % HUES.length];
 }
+// A channel's logo from coax's own copy (app/logos.py). One coax does not have is loaded from its own address instead.
+export const cached = (src) => {
+  if (!/^https?:/i.test(src || "")) return src;
+  try { return `${location.origin}/logo?u=${encodeURIComponent(src)}`; }
+  catch { return ""; }   // a lone surrogate in a provider's address must not break the whole list
+};
 export function logo(src, name, size = "") {
   const h = hue(name);
   const style = `style="background: linear-gradient(135deg, hsl(${h} 45% 30% / .55), hsl(${h} 45% 20% / .35)); color: hsl(${h} 70% 82%)"`;
@@ -193,6 +199,8 @@ export function logo(src, name, size = "") {
 // One global listener swaps broken logo images for initials.
 document.addEventListener("error", (e) => {
   const img = e.target;
+  const own = img.tagName === "IMG" && img.src.startsWith(`${location.origin}/logo?u=`) && new URL(img.src).searchParams.get("u");
+  if (own) { img.src = own; return; }
   if (img.tagName === "IMG" && img.dataset.fb !== undefined) {
     const span = img.parentElement;
     img.remove();

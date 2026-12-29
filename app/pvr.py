@@ -14,6 +14,7 @@ import re
 import time
 
 from app import guide
+from app import logos
 from app.guide import xmltv
 from app.providers import fcsources
 
@@ -244,7 +245,7 @@ def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=
             "uid": channel_uid(ch, output),
             "number": "" if number is None else str(number),
             "name": name or ch.get("name") or "",
-            "logo": xmltv._icon_url(ch.get("logo")),
+            "logo": xmltv._icon_url(logos.of(cfg, ch)),
             "group": groups[0] if groups else "",
             "groups": groups,
             "playable": bool(streams),
