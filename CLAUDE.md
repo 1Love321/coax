@@ -291,7 +291,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **Switching is a last resort:** stay on a slow or briefly stalled feed to keep the viewer's place; switch on a
   placeholder, a dead feed (before the reserve runs out), a stuck download, audio and video timestamps more
   than 3 s apart, or a feed that stays far below real time for minutes (HLS below 0.75x while the reserve
-  drains, TS below 0.85x with the reserve nearly empty, 5 minutes). Antenna signal errors are one more trigger
+  drains, TS below 0.85x with the reserve nearly empty, 5 minutes). An HTTP 410 switches at once, whatever the
+  reserve (Dec 20, 2026: the provider says the stream is gone; the one trigger that does not wait). Antenna signal errors are one more trigger
   (Dec 26, 2026): errors only, never strength or quality, only to a backup checked to send video, and never off a
   stream picked with Switch.
 - **Auto-match:** backups come only from the provider's selected groups (searching the whole catalog once
@@ -930,8 +931,11 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - A moved game's recording (the job deleted and made again) ran against the fake DVR and, by hand, as the same two
   calls on production; the syncer itself was not run live.
 - The transcode audio filter has not had a 10+ minute live watch on a healthy HE-AAC feed.
-- Audit of every engine switch trigger against "no switch while the reserve is healthy and the feed still
-  delivers" (playlist errors after 5 retries, about 18 s, mark a stream failed).
+- Engine switch triggers were audited Dec 28, 2026 against "no switch while the reserve is healthy and the feed still
+  delivers" (26 triggers, read from the code, none run): only HTTP 410 switches with a healthy reserve, by decision
+  (section 4). The old "5 playlist retries, about 18 s" rule is no longer in the code. Not run: a 410 on one segment
+  followed by a good playlist with 50 s in reserve, to see whether reading the playlist again would have kept the
+  stream; that run is what would reopen the decision.
 - A health check at tune time, every ~30 minutes and on failover: discussed, deferred. If built, it must decide
   in seconds at tune time; multi-minute measurement runs were rejected.
 - `desync` entries in `feedhealth` `TEXT`/`RANK_W` and `verified()` have no producer; harmless.
