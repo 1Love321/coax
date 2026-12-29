@@ -2910,6 +2910,9 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("add and remove are lists of channel uids")
         # Only config channels: their ids are never used again, a game channel's number is.
         channels = {str(c.get("id")) for c in self.app.store.get().get("channels") or []}
+        allowed = self._allowed()
+        if allowed is not None:   # one not shared with the caller is skipped like one that does not exist
+            channels &= allowed
         new = self._users_call(self.app.users.change_favorites, *self._me(),
                                [str(i) for i in add if str(i) in channels], [str(i) for i in remove])
         return {"favorites": [int(i) for i in new]}

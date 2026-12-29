@@ -787,6 +787,10 @@ class EnforcementTests(RecordingsCase):
         headers = {"Authorization": "Bearer " + token} if token else {}
         return self.request(method, "/stream/" + path, headers=headers)[0]
 
+    def test_a_favorite_is_only_added_of_a_shared_channel(self):
+        status, answer = self.ask("POST", "/favorites", self.dana, {"add": [1, 2, 4, 999]})
+        self.assertEqual((status, answer), (200, {"favorites": [1]}))
+
     def test_lineups_and_channels_leave_out_what_is_not_shared(self):
         self.assertEqual(self.listed(), ["main"])
         self.assertEqual(self.uids(), [1, 3, self.GAME])

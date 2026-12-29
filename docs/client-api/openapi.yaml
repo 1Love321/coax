@@ -353,8 +353,8 @@ paths:
       summary: Add and remove favorites.
       description: |
         Use only when `capabilities` has `favorites`. Send only the changes, never the whole list, so two devices
-        never undo each other. An added `uid` that is not a configured channel (deleted since, or a game channel) is
-        skipped without an error. A profile holds at most 5000. An `add` that would pass that limit is refused with
+        never undo each other. An added `uid` that is not a configured channel (deleted since, or a game channel), or
+        that is not shared with the caller, is skipped without an error. A profile holds at most 5000. An `add` that would pass that limit is refused with
         400. Nothing of a refused request is applied.
 
         Show a tap at once. The answer replaces the stored copy. Undo the star on screen if the request fails, and
