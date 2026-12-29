@@ -62,7 +62,7 @@ class _Unreadable(Exception):
     """A playlist in a form hls.segments refuses."""
 
 
-def fetch_source(url, provider, binary):
+def fetch_source(url, provider, binary, deadline=None):
     """(status, body, final address) of one GET, the body as text for a playlist. Status 0 is no whole answer.
     The caller has checked url; redirects are followed by hand to check each of them too. Each connection goes to
     the address its own check resolved (netguard's _PublicAdapter), so a name that answers differently the second
@@ -71,7 +71,8 @@ def fetch_source(url, provider, binary):
     import urllib3
     from app.netguard import _PublicAdapter
     from app.providers import net
-    end, nothing = time.monotonic() + DEADLINE, b"" if binary else ""
+    end = time.monotonic() + DEADLINE if deadline is None else deadline
+    nothing = b"" if binary else ""
     resp, session = None, requests.Session()
     session.trust_env = False   # a proxy from the environment would look the name up itself, past the check
     session.mount("http://", _PublicAdapter())
@@ -191,7 +192,6 @@ def _hls_copy(provider, entry, fetch, relay, shared_only=False):
     url = relay.manifest(provider, found)
     if isinstance(url, bytes):   # a manifest FastChannels serves itself is DASH: no copy to save
         return None
-    began = time.monotonic()
     master = _playlist(fetch, url, provider)
     if master is None:
         raise Refused(UNANSWERED)
@@ -200,8 +200,6 @@ def _hls_copy(provider, entry, fetch, relay, shared_only=False):
         if (track["kind"], track["url"]) in read:   # a master lists a quality level once for each audio group
             continue
         read.add((track["kind"], track["url"]))
-        if time.monotonic() - began > DEADLINE:   # a slow source: not DEADLINE for each of its tracks, with the app waiting
-            raise Refused(UNANSWERED)
         media = _playlist(fetch, track["url"], provider)
         if media is None:
             raise Refused(UNANSWERED)
@@ -888,10 +886,12 @@ class Recorders:
         except Exception as error:  # noqa: BLE001 - telling must never break a recording
             log.warning("cannot tell how recording %s ended: %s", rec["id"], type(error).__name__)
 
-    def fetch(self, url, provider, binary):
+    def fetch(self, url, provider, binary, deadline=None):
         """Every read of the source: a playlist must not make coax read its own network and serve that to a user."""
         if not drmrelay.public(url):
             return PRIVATE, b"" if binary else "", url
+        if deadline is not None and self._fetch is fetch_source:
+            return fetch_source(url, provider, binary, deadline)
         return self._fetch(url, provider, binary)
 
     def start(self, owner, channel, provider, entry, stream_id, end, program=None, claim=lambda take: take() is None,
@@ -917,7 +917,18 @@ class Recorders:
                 raise Refused(SOURCE_FULL)
         try:
             try:
-                found = source_copy(provider, entry, self.fetch, self.relay, self.clock)
+                # Share one deadline across the master, tracks and any alternate manifests.
+                deadline = time.monotonic() + DEADLINE
+
+                def probe(url, source, binary):
+                    if time.monotonic() >= deadline:
+                        raise Refused(UNANSWERED)
+                    result = self.fetch(url, source, binary, deadline)
+                    if time.monotonic() >= deadline:
+                        raise Refused(UNANSWERED)
+                    return result
+
+                found = source_copy(provider, entry, probe, self.relay, self.clock)
             except drmrelay.RelayError as error:
                 log.warning("cannot record %s: %s", channel["name"], error)   # its text never has an address
                 raise Refused(UNANSWERED) from None

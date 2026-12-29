@@ -56,6 +56,8 @@ class Store:
         if not isinstance(rec_id, str) or not _ID.fullmatch(rec_id):
             return None
         folder = os.path.join(self.root, rec_id)
+        if os.path.islink(folder):
+            raise ValueError("a recording folder cannot be a symbolic link")
         try:
             os.stat(os.path.join(folder, "recording.json"))   # isfile() would call an unreadable folder missing
         except (FileNotFoundError, NotADirectoryError):
@@ -94,6 +96,12 @@ class Store:
         for name in names:
             try:
                 recording = self.get(name)
+                # Retention acts on this id. A copied or damaged record must never select another folder.
+                if recording is not None and (not isinstance(recording, dict) or recording.get("id") != name):
+                    raise ValueError("recording id does not match its folder")
+                if recording is not None and (recording.get("state") not in ("recording", "done", "stopped")
+                                              or not all(type(recording.get(k)) in (int, float) for k in ("start", "end"))):
+                    raise ValueError("invalid recording state or dates")
             except (OSError, ValueError) as error:
                 if name not in self._unreadable:
                     self._unreadable.add(name)
@@ -195,7 +203,7 @@ class Store:
         def remove(rec):
             try:
                 self.delete(rec["id"])
-            except OSError as error:
+            except (OSError, ValueError) as error:
                 log.warning("cannot delete recording %s: %s", rec["id"], type(error).__name__)
                 failed.add(rec["id"])
                 return False

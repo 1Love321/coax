@@ -285,6 +285,11 @@ class StartTests(RecorderCase):
             self.refused("this channel's stream did not answer, try again")
         self.assertEqual(len(self.source.requests) - asked, 2)   # the master and one track of two
 
+    def test_a_last_track_that_returns_after_the_start_deadline_is_refused(self):
+        with mock.patch("app.recordings.recorder.time.monotonic", return_value=0.0) as now:
+            self.source.on_fetch = lambda url: setattr(now, "return_value", now.return_value + 8)
+            self.refused("this channel's stream did not answer, try again")
+
     def test_the_end_is_checked_and_the_start_stored_from_one_reading_of_the_clock(self):
         times = iter([1000.0, 1006.0])
         now = self.clock.now

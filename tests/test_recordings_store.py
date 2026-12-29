@@ -42,6 +42,20 @@ class StoreTests(unittest.TestCase):
         self.assertEqual([rec["id"] for rec in self.store.prune(7, 0, 20 * day)], [old])
         self.assertEqual(self.kept(), {new, running})
 
+    def test_prune_never_follows_a_different_recordings_id_or_folder(self):
+        live = self.new()["id"]
+        wrong = self.done(60)
+        self.store.update(wrong, id=live)
+        outside = self.done(120)
+        folder = os.path.join(self.root, outside)
+        moved = os.path.join(self.tmp, "moved")
+        os.rename(folder, moved)
+        os.symlink(moved, folder)
+        with self.assertLogs("coax.recordings", "WARNING"):
+            self.assertEqual(self.store.prune(1, 0, 3 * 86400), [])
+        self.assertEqual(self.store.get(live)["state"], "recording")
+        self.assertTrue(os.path.isfile(os.path.join(moved, "recording.json")))
+
     def test_prune_keeps_counting_a_folder_it_cannot_delete(self):
         with mock.patch.object(self.store, "full", return_value=False):
             first, second, third = (self.done(end, 1) for end in (100, 200, 300))
