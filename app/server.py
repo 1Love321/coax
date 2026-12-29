@@ -80,7 +80,7 @@ HTTPS_PORT = 7782    # the same app over TLS for the home network, while Setting
 TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in, but for OPEN_PATHS and OPEN_PREFIXES
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
 # static files the owner put into the data folder's tv folder (_serve_page).
-OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
+OPEN_PATHS = ("/healthz", "/logo", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
               "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/",
               "/invite.html", "/invite.js", "/api/invite/look", "/api/invite/code",
               "/api/invite/accept")
@@ -1479,6 +1479,7 @@ class Handler(BaseHTTPRequestHandler):
     # Xtream Codes address). At home every request is an admin, unless access.require_signin_at_home is on.
     ROUTES = [
         ("GET", r"/healthz", "h_healthz", "open"),
+        ("GET", r"/logo", "h_logo", "open"),
         ("POST", r"/api/auth/login", "h_auth_login", "open"),
         ("POST", r"/api/invite/look", "h_invite_look", "open"),
         ("POST", r"/api/invite/code", "h_invite_code", "open"),
@@ -3124,7 +3125,11 @@ class Handler(BaseHTTPRequestHandler):
         rows = lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
                                         output=lazy("app.guide.output"), hls_served=served,
                                         warp=self._warp() is not None, warp_first=self._abroad(), cut=not limited)
-        return self._named([row for row in rows if keep(row["uid"])])
+        rows = self._named([row for row in rows if keep(row["uid"])])
+        for row in rows:    # after the names: an address with a login in it is hidden as itself, not inside coax's
+            row["logo"] = lazy("app.logos").link(base, row["logo"], rewind=any(
+                (way.get("drm") or {}).get("rewind") for way in row["streams"]))
+        return rows
 
     def h_client_epg(self, lineup_id):
         cfg = self.app.store.get()
@@ -3380,15 +3385,17 @@ class Handler(BaseHTTPRequestHandler):
         with contextlib.nullcontext() if own else self._drm_starting():
             with self._drm_step(channel, system, step, repeats=own):
                 url = self.app.drm.manifest(provider, found)
-            early = system == "fairplay" and isinstance(url, str) and drmrelay.starts_early(provider, url)
+            kept = []
+            early = system == "fairplay" and isinstance(url, str) and drmrelay.starts_early(provider, url, kept)
         self._drm_play(uid, channel, system, self._drm_asked)
         if not own:
             self._ads_in(uid, provider, url)
-        if early:
+        if early or sum(kept) >= drmrelay.KEEPS:   # ESPN keeps 4 hours and starts at live
             try:
                 lazy("app.providers.fastchannels").mark_rewind(provider, entry)
             except OSError:   # the play goes on; the next one tries again
                 log.warning("could not save that a source can rewind", exc_info=True)
+        if early:
             url = self._drm_playlist(uid, provider, url, "live")
         if isinstance(url, bytes):
             if own:
@@ -5723,6 +5730,8 @@ class Handler(BaseHTTPRequestHandler):
             gracenote = lazy("app.guide.gracenote")
             matcher = gracenote.cached_matcher(self._countries(None))
             for view in views if matcher else []:
+                if not view.get("logo"):    # shown, never saved: the Logo field stays the channel's own
+                    view["station_logo"] = lazy("app.logos").of(cfg, view)
                 g = view.get("guide") or {}
                 if g.get("mode") == "gracenote" and not view.get("event"):
                     view["guide_doubt"] = gracenote.saved_doubt(matcher, view.get("name") or "", g.get("station_id"))
@@ -5867,7 +5876,10 @@ class Handler(BaseHTTPRequestHandler):
                         log.warning("could not move playback off stream %s no longer playable on channel %s: %s",
                                     sid, channel_id, exc)
         cfg = self.app.store.get()
-        return self._channel_view(channel, cfg, self._lineup_map(cfg))
+        view = self._channel_view(channel, cfg, self._lineup_map(cfg))
+        if ("guide" in body or "logo" in body) and not view.get("logo"):
+            view["station_logo"] = lazy("app.logos").of(cfg, view)
+        return view
 
     def h_channel_delete(self, channel_id):
         return self._delete_channels([int(channel_id)])
@@ -6647,6 +6659,18 @@ class Handler(BaseHTTPRequestHandler):
         ctype, body = self._dvr_art_fetch(src)
         self._send_bytes(200, body, ctype, {"Cache-Control": "private, max-age=%d" % ART_TTL,
                                             "X-Content-Type-Options": "nosniff"})
+
+    def h_logo(self):
+        """A channel's logo from coax's own copy (app.logos). Open: an app's image loader sends no sign-in, and the
+        address has to be one coax knows as a logo before anything is fetched."""
+        logos = lazy("app.logos")
+        found = logos.get(self.app.store.get(), self.query.get("u") or "", rewind=self.query.get("b") == "rewind")
+        if not found:
+            # One coax cannot keep (an SVG, a host that refuses coax) is still the channel's: the player loads it itself.
+            if not logos.known(self.app.store.get(), self.query.get("u") or ""):
+                raise not_found("no such image")
+            return self._send_bytes(302, b"", "text/plain", {"Location": self.query["u"], "Cache-Control": "max-age=%d" % logos.RETRY})
+        self._send_bytes(200, found[1], found[0], {"Cache-Control": "public, max-age=%d" % found[2], "X-Content-Type-Options": "nosniff"})
 
     # -- Channels DVR admin reads (app.dvradmin): stateless reads over channels_dvr._call, no generic proxy
     def _dvradm(self, method, *args, **kw):

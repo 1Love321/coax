@@ -7,6 +7,7 @@ import socket
 import tempfile
 import time
 import types
+import unittest
 from unittest import mock
 from urllib.parse import urljoin
 
@@ -568,6 +569,18 @@ class RewindTests(RelayCase):
         row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
         return [s["drm"].get("rewind") for s in row["streams"] if s.get("drm", {}).get("type") == "fairplay"]
 
+    def test_a_long_live_window_changes_the_logo_but_keeps_the_source_address(self):
+        self.mutate(lambda cfg: next(ch for ch in cfg["channels"] if ch["id"] == 3).update(logo="https://example.org/icon.png"))
+
+        def logo():
+            return next(r["logo"] for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+
+        plain = logo()
+        self.assertIn("/logo?u=", plain)
+        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(600.0)
+        self.assertEqual(self.drm("/3/fairplay/manifest"), (302, b"", CDN))
+        self.assertEqual(logo(), plain + "&b=rewind")
+
     def test_a_play_marks_the_source(self):
         self.mutate(lambda cfg: cfg["egress"].update(enabled=True, endpoints=[
             {"id": "w", "kind": "warp", "name": "WARP", "socks": "coax-warp:1080", "enabled": True}]))
@@ -584,9 +597,34 @@ class RewindTests(RelayCase):
             self.assertEqual(self.flags(), [None, None])
         fastchannels.mark_rewind({"id": "fc1"}, {"xmltv_id": ""})
         self.assertEqual(len(fastchannels.load_state("fc1")["rewind"]), 1)   # no source, no mark
+        drmrelay.starts_early.return_value = False   # a source that starts at live and keeps history (ESPN)
+        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(599.0)
+        self.resolve(dict(FAIRPLAY, xmltv_id="long.1"))
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual(self.flags(), [None, None])
+        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(14400.0)
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual(self.flags(), [True, True])
+        drmrelay.starts_early.side_effect = None
         self.resolve(dict(FAIRPLAY, xmltv_id="src.9"))
         self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(server="http://other.invalid:5523"))
         self.assertEqual(self.flags(), [None, None])   # however the server came to change, its marks are not the new one's
+
+
+class KeptTests(unittest.TestCase):
+    """How much video a live playlist holds, for a source that starts at live and still rewinds."""
+
+    def kept(self, ending=b""):
+        lists = {"https://cdn.invalid/m.m3u8": b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n",
+                 "https://cdn.invalid/v.m3u8": b"#EXTM3U\n" + b"#EXTINF:6.006,\ns.m4s\n" * 100 + ending}
+        kept = []
+        with mock.patch.object(renditions, "read", lambda provider, url, *a, **kw: (200, lists[url], url, None)):
+            self.assertFalse(drmrelay.starts_early({}, "https://cdn.invalid/m.m3u8", kept))
+        return kept
+
+    def test_seconds_of_a_live_playlist(self):
+        self.assertAlmostEqual(sum(self.kept()), 600.6)
+        self.assertEqual(self.kept(b"#EXT-X-ENDLIST\n"), [])   # not live: nothing to go back through while it plays
 
 
 class WarpTests(RelayCase):

@@ -47,8 +47,9 @@ globalThis.localStorage = { getItem: (k) => (k in stored ? stored[k] : null), se
         `store` is script that sets up localStorage before the page loads (`stored` holds what it keeps)."""
         script = (store if store is not None else self.STORE) + """
 globalThis.document = { addEventListener() {} };
-const ui = (() => { %s; return { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy }; })();
-const { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy } = ui;
+globalThis.location = { origin: "http://coax:7780" };
+const ui = (() => { %s; return { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy, cached }; })();
+const { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy, cached } = ui;
 const qs = (p) => "?" + new URLSearchParams(p);
 const routes = { watch: (p) => "/api/watch" + qs(p), watchState: (wid) => "/api/watch/" + wid, watchStop: (wid) => "/api/watch/" + wid + "/stop",
   watchM3u: (p) => "/api/watch.m3u" + qs(p) };

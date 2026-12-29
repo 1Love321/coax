@@ -3302,7 +3302,10 @@ home*.
   addresses, which many do as "DNS rebind protection". Allow the name in the router's settings, or use another DNS
   server on that device. The name also needs your internet connection to be looked up.
 
-Channel logos that come from an `http` address may not show on an `https` page: browsers block them.
+coax keeps a copy of channel logos so its own apps and web interface can load them away from home.
+If a channel has no logo, coax uses its Gracenote station’s logo when available. In coax’s apps, a rewind
+mark in the top right means coax has seen a stream from that source with rewind support.
+If coax cannot copy a logo, the original `http` address may still be blocked on an `https` page.
 
 ## Updating
 
@@ -3347,6 +3350,7 @@ data/
   server.json            this server's id, how coax's own apps know it, and a secret key (mode 0600; not in backups)
   audit.jsonl            sign-ins, devices, changes and plays (audit.jsonl.1 is the one before; not in backups)
   cache/
+    logos/                    channel logos and copies with the rewind mark
     catalog-<provider>.json   last good catalog for each provider
     xmltv-<lineup>.xml        generated guide for each lineup
     xmltv-ids-<provider>.json XMLTV channel ids offered in the Guide picker
@@ -3383,6 +3387,7 @@ coax starts and then every 24 hours. It only ever touches the files listed here,
 | Channel health history (`history/<channel>.jsonl`) | `cache/history/` | the channel was deleted (after 24 hours), or the file was not written for 30 days |
 | Gracenote region index (`gracenote-index-*.json`) | `cache/` | not updated for 30 days; it is rebuilt the next time it is needed |
 | Recordings of protected channels | the recordings folder | only with a limit set in Settings > General > Recordings: older than *Delete after (days)*, or the oldest finished ones while all of them together are over *Keep at most (GB)*. Also checked after each recording. |
+| Channel logos coax keeps a copy of (`logos/`) | `cache/` | nobody asked for it in 30 days. A logo that is asked for is fetched again every week, and kept as it is when that fails. |
 | Stored segments of a channel in a lineup that hands Channels DVR HLS (`hlsseg/<channel>/`) | `hlsseg/` | the channel was not played for 24 hours. A playing channel adds a segment every few seconds, so a live stream is never affected. |
 
 It never deletes `config.json`, `config.json.bak`, backups (those follow the backup *keep* setting),
