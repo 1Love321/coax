@@ -190,7 +190,7 @@ class DashSource(Source):
         self.reads += 1
         return self.text or mpd(program(int(self.clock.now) // 4 - 6, 6))
 
-    def manifest(self, provider, found):
+    def manifest(self, provider, found, deadline=None):
         if not found["manifest"].endswith(".mpd"):
             return super().manifest(provider, found)
         self.asked += 1

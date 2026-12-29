@@ -855,6 +855,11 @@ class AlertTests(RecordingsCase):
         self.assertEqual((note["kind"], note["popup"]), ("recording_stopped", True))
         self.assertEqual((self.alerts(self.sam), self.alerts(self.admin)), ([], []))
 
+    def test_a_recording_removed_by_retention_is_not_announced_as_ready(self):
+        event, popup, text, *_ = self.ended(removed_by_limit=True)[0]
+        self.assertEqual((event, popup), ("recording_stopped", True))
+        self.assertIn("deleted", text)
+
     def test_little_saved_is_a_stop(self):
         to = {"profile": self.kids}
         self.assertEqual(self.ended(duration=540.0), [("recording_done", False, "News on Cat Courtroom is ready.", to, 3)])

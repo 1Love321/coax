@@ -165,12 +165,14 @@ def _stands_alone(provider, body):
         return False
 
 
-def _ask(step, method, provider, url, data=None, headers=None):
+def _ask(step, method, provider, url, data=None, headers=None, deadline=None):
     """FastChannels' answer: the body, or for the manifest the address it redirects to (the body, as bytes, when it
     serves the manifest itself)."""
     import urllib3
     from app.providers import net
     end = time.monotonic() + DEADLINE
+    if deadline is not None:
+        end = min(end, deadline)
     resp = None
     try:
         resp = net.send(method, url, provider, label=step, deadline=end, data=data, follow=False, stream=True,
@@ -301,12 +303,12 @@ class Relay:
             self._failures[line] = now + 60
             return True
 
-    def manifest(self, provider, found):
+    def manifest(self, provider, found, deadline=None):
         """The source's manifest address, to redirect the player to: only ever one on the public internet. Or the
         manifest itself (bytes) when FastChannels serves it and it can be passed on."""
         url = found["manifest"]
         if _at_fastchannels(provider, url):
-            url = _ask("manifest", "GET", provider, url)
+            url = _ask("manifest", "GET", provider, url, deadline=deadline)
             if isinstance(url, bytes):
                 if not _stands_alone(provider, url):
                     raise RelayError("manifest: FastChannels answered HTTP 200")

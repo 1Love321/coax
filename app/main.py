@@ -232,9 +232,13 @@ def resume_recordings(app):
             root = app.recorders.store.root
             # A share that comes up after coax: wait for it, or what a restart cut stays "recording" for good.
             # Not for a root that is no folder (the default mount, /dev/null): recording is off.
+            waiting = False
             while not app.recorders.store.usable():
                 if os.path.exists(root) and not os.path.isdir(root):
                     return
+                if not waiting:
+                    log.warning("waiting for the recordings folder before resuming recordings")
+                    waiting = True
                 time.sleep(RESUME_WAIT)
             app.recorders.resume_all()
         except Exception:  # noqa: BLE001 - live TV works without recordings
@@ -376,7 +380,8 @@ def main(argv=None):
     except Exception:  # noqa: BLE001 - backups are optional
         log.exception("config backup scheduler failed to start")
     try:
-        importlib.import_module("app.cleanup").start(store, os.path.dirname(os.path.abspath(path)))
+        importlib.import_module("app.cleanup").start(store, os.path.dirname(os.path.abspath(path)),
+                                                    recordings=app.recorders.store)
     except Exception:  # noqa: BLE001 - cleanup is optional
         log.exception("cleanup scheduler failed to start")
     threading.Thread(target=gpu.startup, args=(watchmod._ffmpeg(),), name="gpu-check", daemon=True).start()

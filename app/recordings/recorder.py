@@ -127,34 +127,44 @@ def reach(row):
     return 0 if drmrelay.addresses(row[3], row[4], hls.WIDEVINE) else 2
 
 
-def source_copy(provider, entry, fetch, relay, clock=time):
+def source_copy(provider, entry, fetch, relay, clock=time, deadline=None):
     """(the source's address, what it is a copy for), or None when there is nothing coax can record. "shared": one HLS
     stream with both keys, for every device. "widevine": the DASH stream of a source that has the two apart, not for
     Apple devices; its address is None when FastChannels serves the manifest itself. "fairplay": Apple devices only, for
     a source known to have nothing else coax can read. Refused or RelayError when the source does not answer, ValueError
     when it cannot be read."""
+    def manifest(found):
+        if deadline is None:
+            return relay.manifest(provider, found)
+        if time.monotonic() >= deadline:
+            raise Refused(UNANSWERED)
+        result = relay.manifest(provider, found, deadline=deadline)
+        if time.monotonic() >= deadline:
+            raise Refused(UNANSWERED)
+        return result
+
     if not _apart(provider, entry):
-        found = _hls_copy(provider, entry, fetch, relay)
+        found = _hls_copy(provider, entry, fetch, manifest)
         if found and found[1] == hls.FAIRPLAY and "widevine" not in entry:   # {}: it has none; missing: not known yet
             raise Refused(UNANSWERED)
         return found
     try:
-        found = _hls_copy(provider, entry, fetch, relay, shared_only=True)
+        found = _hls_copy(provider, entry, fetch, manifest, shared_only=True)
     except (Refused, drmrelay.RelayError, ValueError):
         found = None    # Widevine's stream may do better
     if found:
         return found
     try:
-        found = _dash_copy(provider, entry, fetch, relay, clock)
+        found = _dash_copy(provider, entry, fetch, manifest, clock)
     except ValueError:
-        found = _hls_copy(provider, entry, fetch, relay)
+        found = _hls_copy(provider, entry, fetch, manifest)
         if found is None:
             raise
-    return found or _hls_copy(provider, entry, fetch, relay)
+    return found or _hls_copy(provider, entry, fetch, manifest)
 
 
-def _dash_copy(provider, entry, fetch, relay, clock):
-    url = relay.manifest(provider, drmrelay.addresses(provider, entry, hls.WIDEVINE))
+def _dash_copy(provider, entry, fetch, manifest, clock):
+    url = manifest(drmrelay.addresses(provider, entry, hls.WIDEVINE))
     if isinstance(url, bytes):
         text, base, url = url.decode("utf-8", "replace"), "", None
     else:
@@ -183,13 +193,13 @@ def _dash_copy(provider, entry, fetch, relay, clock):
     return (url, hls.WIDEVINE) if any(track["kind"] == "video" for track in listed) else None
 
 
-def _hls_copy(provider, entry, fetch, relay, shared_only=False):
+def _hls_copy(provider, entry, fetch, manifest, shared_only=False):
     """source_copy() of the stream FairPlay plays. shared_only: None as soon as a track is seen to lack Widevine."""
     found = drmrelay.addresses(provider, entry, hls.FAIRPLAY)
     if not found:
         return None
     shared = bool(drmrelay.addresses(provider, entry, hls.WIDEVINE))
-    url = relay.manifest(provider, found)
+    url = manifest(found)
     if isinstance(url, bytes):   # a manifest FastChannels serves itself is DASH: no copy to save
         return None
     master = _playlist(fetch, url, provider)
@@ -869,15 +879,20 @@ class Recorders:
                     self._pruner = None
                     return
                 pending, self._pending = self._pending, []
+            removed = set()
             try:
                 limits = self.config_get().get("recorder") or {}
                 for rec in self.store.prune(limits.get("keep_days") or 0, limits.get("max_gb") or 0, self.clock.time()):
+                    removed.add(rec["id"])
                     log.info("recording %s (%s) deleted to keep within the limits in Settings", rec["id"], rec["channel"]["name"])
             except Exception as error:  # noqa: BLE001 - a recording ends and live TV goes on without it
                 log.warning("cannot delete old recordings: %s", type(error).__name__)
             for rec in pending:
                 if rec:
-                    self._notify(rec, check=True)
+                    if rec["id"] in removed:
+                        self._notify(dict(rec, removed_by_limit=True))
+                    else:
+                        self._notify(rec, check=True)
 
     def _notify(self, rec, check=False):
         try:
@@ -928,7 +943,7 @@ class Recorders:
                         raise Refused(UNANSWERED)
                     return result
 
-                found = source_copy(provider, entry, probe, self.relay, self.clock)
+                found = source_copy(provider, entry, probe, self.relay, self.clock, deadline)
             except drmrelay.RelayError as error:
                 log.warning("cannot record %s: %s", channel["name"], error)   # its text never has an address
                 raise Refused(UNANSWERED) from None

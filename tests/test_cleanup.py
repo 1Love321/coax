@@ -25,7 +25,11 @@ class CleanupTest(unittest.TestCase):
             old, active = [recordings.create("pat", channel, "p", "s", 0, 60, "shared")["id"] for _ in range(2)]
             recordings.update(old, state="done")
             cfg = {"recorder": {"root": root, "keep_days": 1}}
-            self.assertEqual(cleanup.run(cfg, root, tmp_dir=root, now=2 * cleanup.DAY), 1)
+            recordings.playing(old)
+            self.assertEqual(cleanup.run(cfg, root, tmp_dir=root, now=2 * cleanup.DAY, recordings=recordings), 0)
+            self.assertIsNotNone(recordings.get(old))
+            recordings._playing[old] -= 121
+            self.assertEqual(cleanup.run(cfg, root, tmp_dir=root, now=2 * cleanup.DAY, recordings=recordings), 1)
             self.assertEqual([r["id"] for r in recordings.all()], [active])
 
     def test_prunes_stale_and_keeps_live(self):

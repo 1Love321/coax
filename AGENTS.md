@@ -1439,6 +1439,8 @@ Stream ids, URLs and credentials never reach the browser.
   Recordings, admin only, 0 for no limit) delete the oldest finished recordings (`Store.prune`: by age, then by size,
   a file two recordings share counted once), after each recording (a background `Recorders.prune` worker) and in the daily cleanup.
   A discard removes the requested recording before pruning. A folder whose ID differs from its metadata is skipped.
+  Daily cleanup uses the live Store and lock. Each playback request protects the recording from automatic
+  deletion for another two minutes. If a new recording is immediately pruned, its owners get a removal notice.
   There is no `enabled` (the folder decides) and no pad before (a recording starts when asked for); an old config
   keeps those keys unread. Not in backups.
 - Playback: `GET <id>/play` names, per playable key system (FairPlay first), the master, certificate and license

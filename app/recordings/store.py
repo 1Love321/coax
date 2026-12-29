@@ -6,13 +6,14 @@ import os
 import re
 import shutil
 import threading
+import time
 import uuid
 
 from app.config import _fsync_dir, atomic_write
 
 log = logging.getLogger("coax.recordings")
 
-_PRUNE = threading.Lock()   # daily cleanup and the recorder use different Store instances
+_PRUNE = threading.Lock()   # only one retention scan at a time
 
 FLOOR = 5 << 30   # bytes free below which nothing new is written
 ONE_PLAY = 120    # seconds in which a user's refused licenses are one play: it asks for a key per track, and again
@@ -44,6 +45,7 @@ class Store:
     def __init__(self, root: str):
         self.root = root
         self._lock = threading.RLock()
+        self._playing = {}   # last media request, monotonic seconds
         self._unreadable = set()   # ids all() has already warned about
 
     def usable(self) -> bool:
@@ -174,6 +176,7 @@ class Store:
                     os.remove(entry.path)
             os.remove(os.path.join(folder, "recording.json"))
             os.rmdir(folder)
+            self._playing.pop(rec_id, None)
 
     def _size(self, rec_id: str, seen: set) -> int:
         """Bytes of a recording's files not yet in seen: one file can be in two recordings (link)."""
@@ -189,6 +192,11 @@ class Store:
                     total += info.st_size
         return total
 
+    def playing(self, rec_id):
+        """Each playlist or segment request protects the recording for another two minutes."""
+        with self._lock:
+            self._playing[rec_id] = time.monotonic()
+
     def prune(self, keep_days: float, max_gb: float, now: float) -> list:
         """Deletes the recordings that ended more than keep_days ago, then the oldest ones until all of them
         together are at most max_gb. 0 is no limit. Never one still recording. Returns what was deleted."""
@@ -198,14 +206,22 @@ class Store:
             return self._prune(keep_days, max_gb, now)
 
     def _prune(self, keep_days, max_gb, now):
-        removed, kept, failed = [], [], set()
+        removed, kept = [], []
+        with self._lock:
+            cutoff = time.monotonic() - ONE_PLAY
+            self._playing = {k: v for k, v in self._playing.items() if v >= cutoff}
+            protected = set(self._playing)
 
         def remove(rec):
             try:
-                self.delete(rec["id"])
+                with self._lock:
+                    if rec["id"] in self._playing:
+                        protected.add(rec["id"])
+                        return False
+                    self.delete(rec["id"])
             except (OSError, ValueError) as error:
                 log.warning("cannot delete recording %s: %s", rec["id"], type(error).__name__)
-                failed.add(rec["id"])
+                protected.add(rec["id"])
                 return False
             removed.append(rec)
             return True
@@ -220,8 +236,8 @@ class Store:
         # failed delete: it may have removed some files and left links to others.
         while max_gb:
             seen = set()
-            candidates = [r for r in kept if r["state"] != "recording" and r["id"] not in failed]
-            total = sum(self._size(r["id"], seen) for r in kept if r["state"] == "recording" or r["id"] in failed)
+            candidates = [r for r in kept if r["state"] != "recording" and r["id"] not in protected]
+            total = sum(self._size(r["id"], seen) for r in kept if r["state"] == "recording" or r["id"] in protected)
             sizes = {r["id"]: self._size(r["id"], seen) for r in reversed(candidates)}
             total += sum(sizes.values())
             for rec in candidates:

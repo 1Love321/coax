@@ -1987,7 +1987,7 @@ coax can read an HDHomeRun antenna tuner on your network, so your local channels
 
 **Add it.** On Providers, press *Add provider*, choose *HDHomeRun* and enter the tuner's address, for example `http://192.168.1.50`. coax reads its channel list (`/lineup.json`); copy-protected (DRM) channels are left out. Every channel lands in one group, *HDHomeRun*, already selected. Move the provider to the top with the arrows on its card, so Auto-match puts its streams first.
 
-**Channels DVR as the tuner source.** If Channels DVR has the HDHomeRun, leave it there. With Channels DVR set in Settings, coax keeps one managed provider, *Channels DVR tuners*, with the channels of its tuners (hidden and disabled ones skipped), usable as sports sources and backups like any tuner. It follows the DVR URL; delete it to stop (coax makes it once and never again). If you also added the tuner directly, coax uses the path through Channels DVR for every channel both have, and the direct provider's card reads *Used through Channels DVR* (coax learns which tuner it is when it reads the direct provider, at the next start if it has not yet). Turn Channels DVR off and the direct path is used again. Auto-match treats the two as one stream.
+**Channels DVR as the tuner source.** If Channels DVR has the HDHomeRun, leave it there. With Channels DVR set in Settings, coax keeps one managed provider, *Channels DVR tuners*, with the channels of its tuners (hidden and disabled ones skipped), usable as sports sources and backups like any tuner. It follows the DVR URL. Switch it off if you might want it again. Deleting it stops automatic creation. You can still add the tuner directly by its own address. If you also added the tuner directly, coax uses the path through Channels DVR for every channel both have, and the direct provider's card reads *Used through Channels DVR* (coax learns which tuner it is when it reads the direct provider, at the next start if it has not yet). Turn Channels DVR off and the direct path is used again. Auto-match treats the two as one stream.
 
 **Who plays the antenna.**
 
@@ -2795,7 +2795,7 @@ recording of a channel they may not watch. The recordings they made themselves s
 **The default user** stands for people at home who do not sign in: an app that picks a profile without signing in, a
 TV linked at home without a sign-in, and an IPTV app at home with a login that is not an app password. You can rename
 it and set its role, lineups and profiles, but it has no password and cannot be blocked or deleted. On a fresh setup
-it is an Admin. Lower it to Viewer if devices at home should only watch. Changing its role keeps its devices
+it is an Admin. All unsigned home devices share its 50-device limit. Adding another device signs out the least recently used one. Lower it to Viewer if devices at home should only watch. Changing its role keeps its devices
 signed in. A lower role holds from their next request. Raising the role also raises the limit for apps
 that picked a profile directly at home with this version. Linked TVs keep their chosen limits. Older apps
 may need to sign out and pick a profile again because their saved tokens do not distinguish the two cases.
@@ -3172,6 +3172,8 @@ A request also has to ask for coax by a home name to count as local: its IP addr
 (`http://tower:7780`), a name ending in `.local`, `.lan`, `.home`, `.internal`, `.home.arpa`, `.localdomain` or
 `.ts.net`, or the name in the Base URL. Under any other name coax asks for a sign-in, at home too. Without this, a web
 page on another site could point a name of its own at coax's address and act as you through your browser.
+If your usual custom name starts asking for a login after an upgrade, open coax by its LAN IP address.
+Set the Base URL in Settings to your usual name if every player and the DVR can reach it there.
 
 **Accounts.** On the [Users](#users) page, add an account, or send an invite, for each person who will use coax from
 outside or in one of its [client apps](#client-apps). The first account is an admin, and an admin stays as long as there are other

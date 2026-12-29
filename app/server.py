@@ -112,7 +112,7 @@ AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/clie
                "/api/invite/look", "/api/invite/code", "/api/invite/accept")
 INVITE_ENDED = "This invite has ended or was already used."
 DEFAULT_PORTS = {"http": 80, "https": 443}
-# Names no public DNS answers for, so no page elsewhere can bring a browser here under one (_home_host).
+# Local suffixes and Tailscale device names accepted by _home_host.
 HOME_SUFFIXES = (".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain", ".ts.net")
 
 MIME_TYPES = {
@@ -602,7 +602,9 @@ class App:
         what = "%s on %s" % (title, channel["name"]) if title else channel["name"]
         planned, saved = rec["end"] - rec["start"], rec.get("duration")
         kind, popup = "recording_stopped", True
-        if rec["state"] != "done":
+        if rec.get("removed_by_limit"):
+            text = "%s was deleted to stay within the recording limits in Settings." % what
+        elif rec["state"] != "done":
             text = "%s stopped early: %s." % (what, rec["reason"])
         elif saved is not None and saved < 0.9 * planned:   # a source that died ends as done too
             minutes = math.ceil(round(planned, 3) / 60)   # up: "5 of 5" would read as whole; 600.0000002 is 10
@@ -3687,7 +3689,9 @@ class Handler(BaseHTTPRequestHandler):
             # The address outlives a ceiling set since it was made (self.role is "viewer" for any media address).
             if not authmod.role_at_least(self.profile["role"] or self.account["role"], "viewer"):
                 raise ApiError(403, "your account cannot do this")
-        return self._any_recording(rec_id)
+        rec = self._any_recording(rec_id)
+        self.app.recorders.store.playing(rec_id)
+        return rec
 
     def _needs_system(self, rec, system):
         if not self._recordings_call("read recording " + rec["id"], clientapi.playable, rec, self.app.recorders.store)[system]:
