@@ -839,7 +839,7 @@ def variant_playlist(state, query="", clock=None):
     (/stream/<uuid>/variant.m3u8), so they resolve beside it. A window entry with a third item is a segment
     that does not continue the one before it (another stream after a failover or a Switch, or a break of the source's
     own): it gets that many EXT-X-DISCONTINUITY, and "dseq" counts those that already left the window.
-    `query` (the token, ads=1, both or empty) goes on every address: players do not carry the playlist's own over.
+    `query` (the token, ads=1 or ads=marks, both or empty) goes on every address: players do not carry the playlist's own over.
     `clock` supplies program dates for players asking coax about ads.
     """
     state = served_window(state) if isinstance(state, dict) else {}

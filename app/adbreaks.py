@@ -240,18 +240,19 @@ class Clear:
             if len(self.segments) > 120:
                 del self.segments[min(self.segments)]
 
-    def during(self, at, date=None):
+    def during(self, at, date=None, pts=False):
         with self.lock:
             segments = [(self.dates.get(seq), *self.segments[seq]) for seq in sorted(self.segments)]
-        if segments:
+        if segments and not pts:
             if date is None:
-                return []  # HLS item time is unrelated to MPEG-TS timestamps
-            events = [(at + (start - date) + admarks.elapsed(pts, first), mark)
+                return []  # the time of most HLS players is unrelated to MPEG-TS timestamps
+            events = [(at + (start - date) + admarks.elapsed(stamp, first), mark)
                       for start, marks, first in segments if start is not None and first is not None
-                      for pts, mark in marks]
+                      for stamp, mark in marks]
         else:
             origin = round(at * admarks.TICKS)
-            events = [(at + admarks.elapsed(pts, origin), mark) for pts, mark in self.pictures.events]
+            events = [(at + admarks.elapsed(stamp, origin), mark)
+                      for marks in ([marks for _, marks, _ in segments] or [self.pictures.events]) for stamp, mark in marks]
         spans = []
         opened = None
         for when, mark in events:

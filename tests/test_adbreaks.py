@@ -190,6 +190,8 @@ class AdsTests(RelayCase):
         self.assertIn("#EXT-X-PROGRAM-DATE-TIME:2026-12-29T12:00:00.000+00:00", playlist)
         self.assertEqual(self.ads(stream="hls", at=111, date=None), [])
         self.assertEqual(self.ads(stream="hls", at=2, date=NOON + 1), [{"start": 1, "end": 11, "by": "source"}])
+        self.assertEqual(self.ads(stream="hls", at=111, date=None, pts=True), [{"start": 110, "end": 120, "by": "source"}])
+        self.assertEqual(self.ads(stream="hls", at=111, date=None, pts=False), [])
 
     def test_only_the_device_timeline_is_used_when_two_sessions_play(self):
         h = self.app.hub

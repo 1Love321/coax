@@ -2595,8 +2595,9 @@ class Hub:
             session.hls_devices = {key: seen for key, seen in session.hls_devices.items() if now - seen <= self.HLS_IDLE}
             session.hls_devices[device] = now
 
-    def clear_ads(self, channel, stream, at, date, device):
-        """A recording and a live tune can have different clocks. Prefer the session this device joined."""
+    def clear_ads(self, channel, stream, at, date, device, pts=False):
+        """A recording and a live tune can have different clocks. Prefer the session this device joined. pts: `at` is a time
+        stamp of the video also for HLS."""
         with self._lock:
             matches, own = set(), set()
             for s in self._sessions:
@@ -2626,7 +2627,7 @@ class Hub:
         if len(candidates) != 1:
             return []
         shared = candidates.pop()
-        return shared.during(at, date) if stream == "hls" else shared.breaks(at)
+        return shared.during(at, date, pts) if stream == "hls" else shared.breaks(at)
 
     def viewed(self, engine_id, instance=None):
         """The channels behind the one session with this engine, the session's own first; [] when no session or more than

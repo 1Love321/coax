@@ -941,7 +941,8 @@ paths:
 
         For clear MPEG-TS send the displayed picture's PTS from the stream received from coax in seconds as `at`. For HLS send
         the player position and the corresponding playlist `date`. On both signed and unsigned HLS URLs add `ads=1`
-        to request dates. Quality-limited conversions have no synchronized break clock. Coax reads the outgoing marks once per
+        to request dates. A channel with separate audio tracks has none. A player whose position is the PTS of the video, also
+        for HLS, sends `pts: true` instead of a `date`, and adds `ads=marks` to the address: no dates, and coax still reads the marks. Quality-limited conversions have no synchronized break clock. Coax reads the outgoing marks once per
         shared stream. An unmarked stream returns an empty list. For clear streams send empty `lines` and `track: false` unless
         the server advertises `capabilities.captions`.
 
@@ -959,7 +960,11 @@ paths:
               properties:
                 date:
                   type: [number, "null"]
-                  description: "The time of day of the picture at `at`, in seconds since 1970: AVPlayerItem.currentDate(), Shaka's getPlayheadTimeAsDate(). Without it clear HLS returns no breaks, clear MPEG-TS uses outgoing picture timestamps and protected streams use captions alone."
+                  description: "The time of day of the picture at `at`, in seconds since 1970: AVPlayerItem.currentDate(), Shaka's getPlayheadTimeAsDate(). Without it clear HLS returns no breaks unless `pts` is true, clear MPEG-TS uses outgoing picture timestamps and protected streams use captions alone."
+                pts:
+                  type: boolean
+                  default: false
+                  description: "Clear HLS only: `at` is the PTS of the picture, in seconds, as coax sent it."
       responses:
         "200":
           description: The ads near what is on the screen, those to come included as far as they are known.

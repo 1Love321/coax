@@ -3162,13 +3162,16 @@ class Handler(BaseHTTPRequestHandler):
         body, uid, channel, batch = self._caption_batch()
         try:
             date = None if body.get("date") is None else captionlog.seconds(body["date"], adbreaks.LATEST)
+            if type(body.get("pts", False)) is not bool:
+                raise ValueError("pts must be true or false")
         except ValueError as exc:
             raise bad_request(str(exc))
         if self.app.store.get()["access"]["collect_captions"]:
             captionlog.keep(self.app.store.data_dir, channel, batch)
         if batch["stream"] in ("ts", "hls"):
             hub = self.app.hub
-            return {"ads": hub.clear_ads(channel, batch["stream"], batch["at"], date, self.device and self.device["id"]) if hub else []}
+            return {"ads": hub.clear_ads(channel, batch["stream"], batch["at"], date, self.device and self.device["id"],
+                                         body.get("pts", False)) if hub else []}
         viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
         return {"ads": self.app.ads.during(viewer, int(uid), batch, date)}
 
@@ -4262,7 +4265,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "this segment is gone")
         data, ads = segment
         self._send_raw(200, data, "video/mp2t")
-        if self.query.get("ads") == "1":
+        if self.query.get("ads") in ("1", "marks"):
             ads.sent(seq, data)
 
     # -- HLS serving over the engine loop's segment store (opted-in direct-HLS lineups)
@@ -4389,9 +4392,11 @@ class Handler(BaseHTTPRequestHandler):
                 # (it would resolve against the served master and 404).
         return lines
 
-    def _hls_query(self, token):
-        """Carry the date request independently of sign-in. Kodi needs undated playlists."""
-        parts = ["ads=1"] if self.query.get("ads") == "1" else []
+    def _hls_query(self, token, tracks=False):
+        """Carry the request for ads independently of sign-in: ads=1 for playlist dates, ads=marks for none. With audio
+        tracks of its own a channel gets none: their playlists have no dates, and Kodi stopped for good on such a pair."""
+        ads = self.query.get("ads")
+        parts = ["ads=marks" if tracks else "ads=" + ads] if ads in ("1", "marks") else []
         if token:
             parts.append("t=" + token)
         return "?" + "&".join(parts) if parts else ""
@@ -4409,7 +4414,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.trusted:   # all but a machine at home without a sign-in, such as Channels DVR
             # The source's own addresses can hold its login, and can be out of reach away from home: coax's instead.
             media = self.app.renditions.tracks(uuid, media, self._origin(ch), token and "?t=" + token, shift)
-        query = self._hls_query(token)
+        query = self._hls_query(token, tracks=any("TYPE=AUDIO" in line for line in media))
         desc = (ch.get("video") or {}) if isinstance(ch.get("video"), dict) else {}
         res = ""
         if desc.get("width") and desc.get("height"):
@@ -4455,7 +4460,7 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         hub.hls_touch(uuid)
         path = os.path.join(hub.segstore_dir(uuid, getattr(session, "instance", 0)), name)
-        asked = self.query.get("ads") == "1"
+        asked = self.query.get("ads") in ("1", "marks")
         if asked and name.endswith(".ts") and hasattr(session, "share") and not session.share.ads.has_segment(int(name[:-3])):
             pictures = adbreaks.Pictures()
             if self._send_file(path, ctype, observe=pictures.feed):

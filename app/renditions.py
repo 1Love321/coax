@@ -38,8 +38,8 @@ TYPES = {"m3u8": "application/vnd.apple.mpegurl", "ts": "video/mp2t", "aac": "au
          "wav": "audio/wav", "flac": "audio/flac", "ogg": "audio/ogg", "vtt": "text/vtt", "webvtt": "text/vtt",
          "mpd": "application/dash+xml", "bin": "application/octet-stream"}
 # The tags passed on. Any other can name an address (a preload hint, a date range), and none is needed to play.
-# Not EXT-X-PROGRAM-DATE-TIME: the video has no dates unless an app asks for ad timing, and Kodi, timing the one by dates and the other from 0, waited
-# at the first break for good (Pluto, Dec 23, 2026).
+# Not EXT-X-PROGRAM-DATE-TIME: the video beside an audio track has none (Handler._hls_query), and Kodi, timing the one by
+# dates and the other from 0, waited at the first break for good (Pluto, Dec 23, 2026).
 TAGS = {"EXTM3U", "EXT-X-VERSION", "EXT-X-TARGETDURATION", "EXT-X-MEDIA-SEQUENCE", "EXT-X-DISCONTINUITY-SEQUENCE",
         "EXT-X-DISCONTINUITY", "EXT-X-ENDLIST", "EXT-X-PLAYLIST-TYPE", "EXT-X-INDEPENDENT-SEGMENTS", "EXT-X-START",
         "EXT-X-BYTERANGE", "EXT-X-GAP", "EXT-X-KEY", "EXT-X-MAP"}

@@ -1193,6 +1193,9 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
         from app import share
         self.session.share = share.Share(self.session)
         self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", self.follow("/stream/u1.m3u8")[1])
+        muxed = mock.patch.object(servermod.Handler, "_tracks", return_value=([], 0))
+        muxed.start()
+        self.addCleanup(muxed.stop)
         self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", self.follow("/stream/u1.m3u8?ads=1")[1])
         with remote():
             path = "/stream/u1.m3u8?t=" + self.mint()
@@ -1200,6 +1203,19 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
             _, variant, urls = self.follow(path + "&ads=1")
             self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", variant)
             self.assertTrue(all("ads=1" in url and "t=" in url for url in urls))
+            _, variant, urls = self.follow(path + "&ads=marks")
+            self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", variant)
+            self.assertTrue(all("ads=marks" in url for url in urls))
+
+    def test_a_channel_with_its_own_audio_tracks_gets_no_dates(self):
+        from app import share
+        self.session.share = share.Share(self.session)
+        for kind, dated in (("AUDIO", False), ("SUBTITLES", True)):
+            line = '#EXT-X-MEDIA:TYPE=%s,GROUP-ID="a",NAME="English",URI="https://cdn.example/a.m3u8"' % kind
+            with mock.patch.object(servermod.Handler, "_tracks", return_value=([line], 0)):
+                _, variant, urls = self.follow("/stream/u1.m3u8?ads=1")
+            self.assertEqual("#EXT-X-PROGRAM-DATE-TIME:" in variant, dated)
+            self.assertTrue(all(("ads=1" if dated else "ads=marks") in url for url in urls))
 
     def test_a_player_without_headers_plays(self):
         with remote():
