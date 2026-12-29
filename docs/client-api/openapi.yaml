@@ -940,7 +940,7 @@ paths:
         for a break without an end.
 
         For clear MPEG-TS send the displayed picture's PTS from the stream received from coax in seconds as `at`. For HLS send
-        the player position and the corresponding playlist `date`. On unsigned HLS URLs add `ads=1`
+        the player position and the corresponding playlist `date`. On both signed and unsigned HLS URLs add `ads=1`
         to request dates. Quality-limited conversions have no synchronized break clock. Coax reads the outgoing marks once per
         shared stream. An unmarked stream returns an empty list. For clear streams send empty `lines` and `track: false` unless
         the server advertises `capabilities.captions`.
@@ -977,7 +977,7 @@ paths:
                       properties:
                         start: {type: number, description: "A position like `at`."}
                         end: {type: [number, "null"], description: "Null while it is not known."}
-                        by: {type: string, enum: [source, captions]}
+                        by: {type: string, enum: [source, captions], description: "The source announced the break or a gap in captions suggested it."}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}

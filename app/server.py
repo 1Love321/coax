@@ -4194,7 +4194,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.device and not self.media_token and self.query.get("t") == "1":
             # One t= for the whole play: a segment whose address changes is a new one to a player.
             token = clientapi.mint(self.app.identity["key"], self.device["id"], uuid)
-            text = _output.master_playlist([], variant="/stream/%s/live.m3u8?t=%s" % (uuid, token))
+            text = _output.master_playlist([], variant="/stream/%s/live.m3u8%s" % (uuid, self._hls_query(token)))
             return self._send_raw(200, text.encode(), "application/vnd.apple.mpegurl")
         self._drm_ended()   # as in h_stream
         cut, full = hub.cut(uuid, self.client_address[0], self.headers.get("User-Agent", ""), self._who())
@@ -4218,7 +4218,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "this segment is gone")
         data, ads = segment
         self._send_raw(200, data, "video/mp2t")
-        if self._hls_query(self.media_token):
+        if self.query.get("ads") == "1":
             ads.sent(seq, data)
 
     # -- HLS serving over the engine loop's segment store (opted-in direct-HLS lineups)
@@ -4346,10 +4346,11 @@ class Handler(BaseHTTPRequestHandler):
         return lines
 
     def _hls_query(self, token):
-        """Signed app requests carry their token. A player at home can ask for dates without one."""
+        """Carry the date request independently of sign-in. Kodi needs undated playlists."""
+        parts = ["ads=1"] if self.query.get("ads") == "1" else []
         if token:
-            return "?t=" + token
-        return "?ads=1" if self.query.get("ads") == "1" else ""
+            parts.append("t=" + token)
+        return "?" + "&".join(parts) if parts else ""
 
     def h_stream_master(self, uuid):
         from app.guide import output as _output
@@ -4387,7 +4388,7 @@ class Handler(BaseHTTPRequestHandler):
             state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
             # The same token each time: a segment whose address changes is a new one to a player.
             query = self._hls_query(self.media_token)
-            clock = session.share.ads.dates_for if query and hasattr(session, "share") else None
+            clock = session.share.ads.dates_for if self.query.get("ads") == "1" and hasattr(session, "share") else None
             body = _output.variant_playlist(state, query, clock)
             if body is not None:
                 break
@@ -4410,11 +4411,11 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         hub.hls_touch(uuid)
         path = os.path.join(hub.segstore_dir(uuid, getattr(session, "instance", 0)), name)
-        asked = self._hls_query(self.media_token)
+        asked = self.query.get("ads") == "1"
         if asked and name.endswith(".ts") and hasattr(session, "share") and not session.share.ads.has_segment(int(name[:-3])):
             pictures = adbreaks.Pictures()
-            self._send_file(path, ctype, observe=pictures.feed)
-            session.share.ads.segment(int(name[:-3]), pictures)
+            if self._send_file(path, ctype, observe=pictures.feed):
+                session.share.ads.segment(int(name[:-3]), pictures)
         else:
             self._send_file(path, ctype)
 
@@ -4521,6 +4522,7 @@ class Handler(BaseHTTPRequestHandler):
                 if observe:
                     observe(chunk)
                 left -= len(chunk)
+            return left == 0
         finally:
             f.close()
 

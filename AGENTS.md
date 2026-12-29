@@ -448,7 +448,7 @@ coax's own master playlist over one variant, served from the engine's segment st
   differed. `store_breaks` numbers the segments as the source does. A source can count from 0 again in each session, so
   the track comes from the master playlist the engine plays (state `mst`: its lines, its address, what to add to its
   numbers; `server._tracks`), and `renditions.playlist` starts it at the video's `dseq`. It drops
-  `EXT-X-PROGRAM-DATE-TIME`, which the video has not, and a `METHOD=NONE` key line where no segment has a key, and puts
+  `EXT-X-PROGRAM-DATE-TIME`, which Kodi also omits on the video by leaving out `ads=1`, and a `METHOD=NONE` key line where no segment has a key, and puts
   the key before leading breaks (Kodi keeps one encryption state for all tracks and copies it from part to part). Not
   covered: the source's own addresses (an unsigned machine at home), a source that marks breaks without
   `EXT-X-DISCONTINUITY-SEQUENCE`, and a failover to another stream.
@@ -1339,7 +1339,7 @@ Stream ids, URLs and credentials never reach the browser.
   is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
 - `POST /client/v1/ads` (`app/adbreaks.py`, `server.h_client_ads`): the ads in what an app plays, on the player's clock, asked
   every `adbreaks.EVERY` seconds. Clear streams share a bounded timeline in `Share.ads`. MPEG-TS uses the outgoing
-  picture timestamps. Direct and cut HLS use program dates in signed playlists and those requested with `?ads=1`
+  picture timestamps. Direct and cut HLS use program dates only when requested with `ads=1`, signed or unsigned
   to align each player's clock. Cut HLS keeps its timeline in `Cut.ads`.
   The video of a protected channel never passes through coax, but its playlist is plain text:
   `h_client_drm_manifest` tells `Ads.sent` which address the player got, and coax reads the same one (the master once, then its first

@@ -199,7 +199,7 @@ class Cut:
             lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:%d" % self.target,
                      "#EXT-X-MEDIA-SEQUENCE:%d" % self.segments[0].seq,
                      "#EXT-X-DISCONTINUITY-SEQUENCE:%d" % self.gone_breaks]
-            dates = self.ads.dates_for(self.segments) if query else {}
+            dates = self.ads.dates_for(self.segments) if "ads=1" in query.lstrip("?").split("&") else {}
             for s in self.segments:
                 lines += ["#EXT-X-DISCONTINUITY"] * s.breaks
                 if s.seq in dates:

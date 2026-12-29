@@ -215,8 +215,11 @@ class Clear:
                 start = time.time() - offset
             for row in segments:
                 seq = int(row[0])
-                start = self.dates.setdefault(seq, start) + row[1]
-            self.dates = dict(sorted(self.dates.items())[-240:])
+                # Refresh by use, since a new store can have lower sequence numbers.
+                self.dates[seq] = self.dates.pop(seq, start)
+                start = self.dates[seq] + row[1]
+            while len(self.dates) > 240:
+                del self.dates[next(iter(self.dates))]
             return {int(row[0]): datetime.fromtimestamp(self.dates[int(row[0])], timezone.utc).isoformat(timespec="milliseconds")
                     for row in segments if int(row[0]) in self.dates}
 

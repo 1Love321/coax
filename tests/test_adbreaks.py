@@ -159,6 +159,12 @@ class AdsTests(RelayCase):
         stream._keep(bytes(61) + tables() + picture(50, more=adbreaks.admarks._sei("b", 4)))
         self.assertEqual(stream.breaks(51), [{"start": 50, "end": 54, "by": "source"}])
 
+    def test_dates_follow_the_latest_window_when_sequence_numbers_restart(self):
+        timeline = adbreaks.Clear()
+        timeline.dates = {n: NOON + n for n in range(1000, 1240)}
+        self.assertEqual(set(timeline.dates_for([[1, 3], [2, 4]])), {1, 2})
+        self.assertEqual(len(timeline.dates), 240)
+
     def test_earlier_playlist_finishes_after_a_later_one(self):
         timeline = adbreaks.Clear()
         with mock.patch.object(adbreaks.time, "time", return_value=NOON + 5):

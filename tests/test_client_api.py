@@ -1195,7 +1195,11 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
         self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", self.follow("/stream/u1.m3u8")[1])
         self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", self.follow("/stream/u1.m3u8?ads=1")[1])
         with remote():
-            self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", self.follow("/stream/u1.m3u8?t=" + self.mint())[1])
+            path = "/stream/u1.m3u8?t=" + self.mint()
+            self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", self.follow(path)[1])
+            _, variant, urls = self.follow(path + "&ads=1")
+            self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", variant)
+            self.assertTrue(all("ads=1" in url and "t=" in url for url in urls))
 
     def test_a_player_without_headers_plays(self):
         with remote():
