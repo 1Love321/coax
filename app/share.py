@@ -100,6 +100,8 @@ class Share:
     def __init__(self, session):
         self.session = session
         self.ads = adbreaks.Clear()
+        self._ad_lock = threading.Lock()
+        self._ad_offset = 0
         self.viewers = []
         self.cond = threading.Condition()    # taken after the hub's lock, never before it
         self.chunks = collections.deque()    # (offset, monotonic time, bytes)
@@ -175,8 +177,6 @@ class Share:
         chunk = None
         try:
             chunk = next(self.source, None)
-            if chunk:
-                self.ads.pictures.feed(chunk)
         finally:
             with self.cond:
                 self.pulling = False
@@ -188,6 +188,21 @@ class Share:
                         viewer.at = self.end     # it read everything before this chunk, and is given the chunk itself
                 self.cond.notify_all()
         return chunk
+
+    def breaks(self, at):
+        """Scan only on an app's request. Never hold up the stream while reading the pictures."""
+        with self._ad_lock:
+            with self.cond:
+                chunks = [(offset, data) for offset, _, data in self.chunks if offset >= self._ad_offset]
+                gap = chunks and chunks[0][0] != self._ad_offset
+                self._ad_offset = self.end
+            if gap:
+                self.ads.pictures = adbreaks.Pictures()
+                offset, data = chunks[0]
+                chunks[0] = offset, data[-offset % 188:]
+            for _, data in chunks:
+                self.ads.pictures.feed(data)
+            return self.ads.during(at)
 
     def clock(self, viewer):
         """The newest decode time this viewer has been sent, or None. Sound and picture are up to a second apart, so the last

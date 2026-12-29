@@ -2963,10 +2963,12 @@ class HlsServingTests(unittest.TestCase):
         envs, real = [], hubmod.subprocess.Popen
         with mock.patch.object(hubmod.subprocess, "Popen", lambda cmd, **kw: envs.append(kw["env"]) or real(cmd, **kw)):
             first, _ = h.hls_session("uuid-1", "ip", "ua")
+            dates = first.share.ads.dates_for([[10, 5]])
             first.proc.kill()
             self.assertTrue(wait_for(lambda: first.closed, 5))
             self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))   # after the wait of 1 s
             second, _ = h.hls_session("uuid-1", "ip", "ua")
+            self.assertEqual(second.share.ads.dates_for([[10, 5]]), dates)
             second.cur_key = ("fc", "y")   # switched by hand: the next tune plays x again, not from y's place
             second.proc.kill()
             self.assertTrue(wait_for(lambda: second.closed, 5))

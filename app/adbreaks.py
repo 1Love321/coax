@@ -161,6 +161,8 @@ class Pictures:
                 continue
             if self.last is not None and abs(admarks._since(at, self.last)) > admarks.NEAR:
                 self.events.clear()
+            while self.events and admarks._since(at, self.events[0][0]) > admarks.LONGEST + NEAR:
+                self.events.popleft()
             self.last = at
             if self.first is None:
                 self.first = at
@@ -179,7 +181,9 @@ class Pictures:
                 gap = admarks._since(at, last)
                 if mark is None and old is None:
                     continue
-                if mark and old and 0 <= gap < 1 and mark[0] == old[0] and (mark[1] is None) == (old[1] is None):
+                if mark and old and abs(gap) < 1 and mark[0] == old[0] and (
+                        mark[1] is old[1] is None or mark[1] is not None and old[1] is not None
+                        and abs(gap + mark[1] - old[1]) < 0.5):
                     continue    # a bridge can mark every frame
             self.events.append((at, mark))
 
@@ -235,7 +239,9 @@ class Clear:
         events = []
         for start, marks, first in segments or [(None, list(self.pictures.events), None)]:
             base, origin = at, round(at * admarks.TICKS)
-            if date is not None and start is not None:
+            if date is not None and segments:
+                if start is None:
+                    continue
                 base, origin = at + (start - date), first
             events.extend((base + admarks._since(pts, origin), mark) for pts, mark in marks)
         spans = []
@@ -250,6 +256,8 @@ class Clear:
             ident, left = mark
             end = when + (15 if left is None else left)
             if opened is None or when > opened[1] + 1 or when < opened[0]:
+                if opened is not None:
+                    opened[3] = False
                 opened = [when, end, ident.startswith("quiet-"), left is None]
                 spans.append(opened)
             else:

@@ -4204,7 +4204,7 @@ class Handler(BaseHTTPRequestHandler):
         viewer = cut.viewer
         if viewer is not None and self.device:
             viewer.device = viewer.device or self.device["id"]
-        body = cut.playlist(self.media_token and "?t=" + self.media_token)
+        body = cut.playlist(self._hls_query(self.media_token))
         if cut.refused:
             raise ApiError(415, "this channel's picture is not H.264: it plays only as MPEG-TS, at /stream/%s.ts" % uuid)
         if body is None:
@@ -4244,6 +4244,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(503, "channel unavailable: every line is busy (stream limit)")
             raise ApiError(404, "no such HLS channel")
         session.hls_viewers[viewer] = time.time()
+        if self.device and hasattr(session, "hls_devices"):
+            now = time.time()
+            session.hls_devices[self.device["id"]] = now
         cfg = self.app.store.get()
         ch = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
         return ch, session
@@ -4339,6 +4342,12 @@ class Handler(BaseHTTPRequestHandler):
                 # (it would resolve against the served master and 404).
         return lines
 
+    def _hls_query(self, token):
+        """Signed app requests carry their token. A player at home can ask for dates without one."""
+        if token:
+            return "?t=" + token
+        return "?ads=1" if self.query.get("ads") == "1" else ""
+
     def h_stream_master(self, uuid):
         from app.guide import output as _output
         ch, session = self._hls_channel(uuid)
@@ -4352,12 +4361,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.trusted:   # all but a machine at home without a sign-in, such as Channels DVR
             # The source's own addresses can hold its login, and can be out of reach away from home: coax's instead.
             media = self.app.renditions.tracks(uuid, media, self._origin(ch), token and "?t=" + token, shift)
+        query = self._hls_query(token)
         desc = (ch.get("video") or {}) if isinstance(ch.get("video"), dict) else {}
         res = ""
         if desc.get("width") and desc.get("height"):
             res = "%sx%s" % (desc["width"], desc["height"])
         body = _output.master_playlist(media, bandwidth=desc.get("bandwidth") or 0,
-                                       resolution=res, variant="/stream/%s/variant.m3u8%s" % (uuid, token and "?t=" + token))
+                                       resolution=res, variant="/stream/%s/variant.m3u8%s" % (uuid, query))
         self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
 
     def h_stream_variant(self, uuid):
@@ -4373,8 +4383,9 @@ class Handler(BaseHTTPRequestHandler):
         for _ in range(16):
             state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
             # The same token each time: a segment whose address changes is a new one to a player.
-            clock = session.share.ads.dates_for if self.media_token and hasattr(session, "share") else None
-            body = _output.variant_playlist(state, self.media_token and "?t=" + self.media_token, clock)
+            query = self._hls_query(self.media_token)
+            clock = session.share.ads.dates_for if query and hasattr(session, "share") else None
+            body = _output.variant_playlist(state, query, clock)
             if body is not None:
                 break
             time.sleep(0.5)
@@ -4396,11 +4407,11 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         hub.hls_touch(uuid)
         path = os.path.join(hub.segstore_dir(uuid, getattr(session, "instance", 0)), name)
-        if name.endswith(".ts") and hasattr(session, "share") and not session.share.ads.has_segment(int(name[:-3])):
+        asked = self.media_token or self.query.get("ads") == "1"
+        if asked and name.endswith(".ts") and hasattr(session, "share") and not session.share.ads.has_segment(int(name[:-3])):
             pictures = adbreaks.Pictures()
             self._send_file(path, ctype, observe=pictures.feed)
-            if pictures.events:
-                session.share.ads.segment(int(name[:-3]), pictures)
+            session.share.ads.segment(int(name[:-3]), pictures)
         else:
             self._send_file(path, ctype)
 

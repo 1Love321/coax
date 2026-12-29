@@ -10,7 +10,7 @@ import re
 import threading
 import time
 
-from app import share
+from app import adbreaks, share
 from app.engine import quality
 
 log = logging.getLogger("coax.hub")
@@ -39,6 +39,7 @@ class Cut:
         self.viewer = None
         self.seen = {}                       # who asked -> when
         self.segments = collections.deque()
+        self.ads = adbreaks.Clear()
         self.seq = self.first = int(time.time())     # goes on over a restart of coax too: at most one segment a second
         self.gone_breaks = 0                 # discontinuities that left the window
         self.target = int(SEGMENT)
@@ -198,13 +199,22 @@ class Cut:
             lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:%d" % self.target,
                      "#EXT-X-MEDIA-SEQUENCE:%d" % self.segments[0].seq,
                      "#EXT-X-DISCONTINUITY-SEQUENCE:%d" % self.gone_breaks]
+            dates = self.ads.dates_for(self.segments) if query else {}
             for s in self.segments:
-                lines += ["#EXT-X-DISCONTINUITY"] * s.breaks + ["#EXTINF:%.3f," % s.seconds, "live/%d.ts%s" % (s.seq, query)]
+                lines += ["#EXT-X-DISCONTINUITY"] * s.breaks
+                if s.seq in dates:
+                    lines.append("#EXT-X-PROGRAM-DATE-TIME:" + dates[s.seq])
+                lines += ["#EXTINF:%.3f," % s.seconds, "live/%d.ts%s" % (s.seq, query)]
         return "\n".join(lines) + "\n"
 
     def segment(self, seq):
         with self.cond:
-            return next((s.data for s in self.segments if s.seq == seq), None)
+            data = next((s.data for s in self.segments if s.seq == seq), None)
+        if data and seq in self.ads.dates and not self.ads.has_segment(seq):
+            pictures = adbreaks.Pictures()
+            pictures.feed(data)
+            self.ads.segment(seq, pictures)
+        return data
 
 
 def _sps(packets):

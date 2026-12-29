@@ -915,6 +915,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - an app has to be built for it. The switch decides what is kept: of a protected channel an app also sends its captions with the
     switch off, to `/client/v1/ads`, which holds the last words in memory for the play and writes nothing down;
   - switched off, the days already kept stay in `captions` until they are 14 days old.
+- Clear channels in `POST /client/v1/ads` use the timestamps in the MPEG-TS coax sends, or program dates
+  on HLS. Tested offline. A quality conversion loses the marks. The server reads the shared buffer on demand and can miss breaks after a gap.
 - Ads of protected channels (`app/adbreaks.py`, `POST /client/v1/ads`), Dec 28: the playlist reading was run on production's real
   sources (read only, outside coax's own process); the route only offline, with no app. Announced in the HLS that a FairPlay
   player gets: DirecTV, Fubo, Disney, ESPN, Versant, Peacock, Tennis, 156 of 183 protected channels; not Sling, HBO Max, NBC (once) or CNN.

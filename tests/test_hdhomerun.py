@@ -368,8 +368,10 @@ class BridgeHlsEndpointTests(BridgeHlsCase):
         data = tables() + picture(30, more=adbreaks.admarks._sei("bridge", 9)) + picture(37)
         Path(self.store_dir, "104.ts").write_bytes(data)
         for _ in range(2):
-            status, body, _headers = self.request("GET", "/stream/u1/seg/104.ts")
+            status, body, _headers = self.request("GET", "/stream/u1/seg/104.ts?ads=1")
             self.assertEqual((status, body), (200, data))
+        self.request("GET", "/stream/u1/seg/105.ts?ads=1")
+        self.assertTrue(self.session.share.ads.has_segment(105))
         self.assertEqual(self.session.share.ads.during(33), [{"start": 30, "end": 37, "by": "source"}])
 
     def test_master_variant_and_segment(self):
