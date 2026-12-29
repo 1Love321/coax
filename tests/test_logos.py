@@ -6,6 +6,7 @@ import struct
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 from urllib.parse import quote
@@ -26,6 +27,11 @@ class Host:
         class H(BaseHTTPRequestHandler):
             def do_GET(self):
                 host.hits.append(self.path)
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/unknown")
+                    self.end_headers()
+                    return
                 self.send_response(200 if host.body else 500)
                 self.send_header("Content-Type", "application/octet-stream")   # as many logo hosts say
                 self.send_header("Content-Length", str(len(host.body)))
@@ -69,7 +75,27 @@ class Logos(ApiTestCase):
         self.assertEqual(self.get(self.logo)[:2], (200, PNG))
         self.assertEqual(self.host.hits, ["/one.png?a=1&b=2"])
 
+    def test_concurrent_requests_share_one_download(self):
+        cfg = self.store.get()
+        start = threading.Barrier(6)
+
+        def read(_):
+            start.wait(timeout=5)
+            return logos.get(cfg, self.logo)
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            self.assertEqual(list(pool.map(read, range(6))), [("image/png", PNG)] * 6)
+        self.assertEqual(len(self.host.hits), 1)
+
+    def test_a_redirect_is_left_to_the_player(self):
+        url = self.host.url + "/redirect"
+        logos.note(url)
+        status, _, res = self.get(url)
+        self.assertEqual((status, res.getheader("Location")), (302, url))
+        self.assertEqual(self.host.hits, ["/redirect"])
+
     def test_only_a_known_logo_is_fetched(self):
+        self.store.update(lambda cfg: cfg["channels"].append(
+            {"id": 902, "name": "Empty", "number": "902", "logo": "", "streams": []}))
         self.assertEqual(self.get(self.host.url + "/other.png")[0], 404)
         self.assertEqual(self.get("file:///etc/passwd")[0], 404)
         self.assertEqual(self.request("GET", "/logo")[0], 404)

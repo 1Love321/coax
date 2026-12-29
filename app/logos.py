@@ -38,6 +38,7 @@ _BADGED = ("[0:v]scale=360:270:force_original_aspect_ratio=decrease:flags=lanczo
            "[logo][mark]overlay=W-w:0:format=auto")
 
 _lock = threading.Lock()
+_downloads = [threading.Lock() for _ in range(128)]   # same URL waits for the first copy, with bounded lock storage
 _marking = threading.Lock()   # one ffmpeg at a time: a list of marked logos asks for them all at once, and /logo is open
 _given = set()         # addresses link() gave out (a game channel's logo is in no config)
 _failed = {}           # address -> when it may be asked for again
@@ -124,11 +125,13 @@ def of(cfg, ch):
 
 def known(cfg, url):
     """True for an address coax knows as a logo: the only kind it fetches, or sends a player on to."""
+    from app.guide import xmltv
+    if not url or xmltv._icon_url(url) != url:
+        return False
     with _lock:
         if url in _given:
             return True
     # Asked again here, so an address given out before a restart is still known after it.
-    from app.guide import xmltv
     return any(xmltv._icon_url(of(cfg, ch)) == url for ch in cfg.get("channels") or [])
 
 
@@ -136,7 +139,7 @@ def _fetch(url):
     import requests
     body, end = b"", time.monotonic() + 15    # the whole image: the 5 s only bounds one read
     try:
-        with requests.get(url, timeout=5, stream=True, headers={"User-Agent": USER_AGENT}) as resp:
+        with requests.get(url, allow_redirects=False, timeout=5, stream=True, headers={"User-Agent": USER_AGENT}) as resp:
             if resp.status_code != 200:
                 return None
             for chunk in resp.iter_content(65536):
@@ -154,6 +157,11 @@ def get(cfg, url, now=None, rewind=False):
     if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
         return None
     now = time.time() if now is None else now
+    with _downloads[hash(url) % len(_downloads)]:
+        return _get(cfg, url, now, rewind)
+
+
+def _get(cfg, url, now, rewind):
     path = _path(url)
     try:
         with open(path, "rb") as f:

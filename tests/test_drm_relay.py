@@ -569,6 +569,18 @@ class RewindTests(RelayCase):
         row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
         return [s["drm"].get("rewind") for s in row["streams"] if s.get("drm", {}).get("type") == "fairplay"]
 
+    def test_a_long_live_window_changes_the_logo_but_keeps_the_source_address(self):
+        self.mutate(lambda cfg: next(ch for ch in cfg["channels"] if ch["id"] == 3).update(logo="https://example.org/icon.png"))
+
+        def logo():
+            return next(r["logo"] for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+
+        plain = logo()
+        self.assertIn("/logo?u=", plain)
+        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(600.0)
+        self.assertEqual(self.drm("/3/fairplay/manifest"), (302, b"", CDN))
+        self.assertEqual(logo(), plain + "&b=rewind")
+
     def test_a_play_marks_the_source(self):
         self.mutate(lambda cfg: cfg["egress"].update(enabled=True, endpoints=[
             {"id": "w", "kind": "warp", "name": "WARP", "socks": "coax-warp:1080", "enabled": True}]))
