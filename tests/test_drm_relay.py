@@ -949,6 +949,29 @@ class WarpTests(RelayCase):
             self.assertAlmostEqual(told(self.manifest(location)[0]), time.time(), delta=3, msg=value)
             self.assertEqual(self.asked, [(DASH, self.PROXIES)])
 
+    def test_a_clock_that_fails_is_asked_again_sooner_than_one_that_answers(self):
+        now, asked, answers = [1798452000.0], [], {"good": "2026-12-28T10:01:40Z", "none": "soon"}
+
+        def read(address):
+            asked.append(address)
+            if address == "down":
+                raise drmrelay.RelayError("no answer")
+            return answers[address]
+        with mock.patch.object(drmrelay, "time", mock.Mock(wraps=time, time=lambda: now[0])):
+            ahead = lambda: [self.app.drm.ahead(address, read) for address in ("good", "none", "down")]  # noqa: E731
+            with self.assertLogs("coax.server", "INFO"):
+                self.assertEqual(ahead(), [100.0, 0.0, 0.0])
+            now[0] += drmrelay.CLOCK_FAILED - 1
+            self.assertEqual((ahead(), len(asked)), ([100.0, 0.0, 0.0], 3))
+            now[0] += 1   # the failed ones again, and what one said before stays
+            answers["none"] = "2026-12-28T10:01:50Z"
+            with self.assertLogs("coax.server", "INFO"):
+                self.assertEqual((ahead(), asked[3:]), ([100.0, 50.0, 0.0], ["none", "down"]))
+            now[0] += drmrelay.CLOCK_KEPT - drmrelay.CLOCK_FAILED   # the good ones after their 10 minutes
+            answers["good"] = "2026-12-28T10:12:00Z"
+            with self.assertLogs("coax.server", "INFO"):
+                self.assertEqual((ahead(), asked[5:]), ([120.0, 50.0, 0.0], ["good", "down"]))
+
     def test_nothing_outside_a_dash_templates_address_is_read(self):
         location = self.dash(DASH_MPD)
         media = self.manifest(location)[1]["p1"]["SegmentTemplate", None].get("media")

@@ -297,6 +297,7 @@ def _xml(element, spaces, top=True):
 
 
 CLOCK_KEPT = 600   # seconds before a source's clock is asked again
+CLOCK_FAILED = 60  # the same after one that did not answer or said no time
 
 
 def clock_time(text):
@@ -447,7 +448,7 @@ class Relay:
         self._lock = threading.Lock()
         self._certificates = {}   # (provider id, server, source) -> (until, bytes)
         self._cookies = {}        # where a WARP play's stream is from -> [last used, its cookie jar]
-        self._clocks = {}         # a source's clock address -> (when asked, seconds it is ahead of coax's)
+        self._clocks = {}         # a source's clock address -> (when asked, seconds it is ahead of coax's, seconds it is kept)
         self._plays = {}          # viewer() -> the play
         self._left = {}           # viewer() -> when it last went on to something else (monotonic)
         self._sources = {}        # (user, device id or address, channel, system) -> (until, the stream it started with)
@@ -512,18 +513,20 @@ class Relay:
 
     def ahead(self, address, read):
         """Seconds the clock at address is ahead of coax's own. read(address) is its answer, asked once in CLOCK_KEPT.
-        One that does not answer or says no time keeps what it last said, 0.0 before that: the play goes on."""
+        One that does not answer or says no time keeps what it last said, 0.0 before that, and is asked again after
+        CLOCK_FAILED: the play goes on."""
         now = time.time()
         with self._lock:
             kept = self._clocks.get(address)
-        if kept is None or not 0 <= now - kept[0] < CLOCK_KEPT:
+        if kept is None or not 0 <= now - kept[0] < kept[2]:
             try:
                 told = clock_time(read(address))
             except (renditions.RenditionError, RelayError) as exc:
                 told = None
                 log.info("the clock a DASH manifest names did not answer (%s); the last one known is sent", exc)
             after = time.time()
-            kept = (after, told - (now + after) / 2 if told is not None else kept[1] if kept else 0.0)
+            kept = (after, told - (now + after) / 2, CLOCK_KEPT) if told is not None else \
+                (after, kept[1] if kept else 0.0, CLOCK_FAILED)
             with self._lock:
                 self._clocks = {k: v for k, v in self._clocks.items() if 0 <= after - v[0] < CLOCK_KEPT}
                 self._clocks[address] = kept
