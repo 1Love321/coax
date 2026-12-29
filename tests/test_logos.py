@@ -83,8 +83,30 @@ class Logos(ApiTestCase):
             start.wait(timeout=5)
             return logos.get(cfg, self.logo)
         with ThreadPoolExecutor(max_workers=6) as pool:
-            self.assertEqual(list(pool.map(read, range(6))), [("image/png", PNG)] * 6)
+            self.assertEqual(list(pool.map(read, range(6))), [("image/png", PNG, logos.RENEW)] * 6)
         self.assertEqual(len(self.host.hits), 1)
+
+    def test_a_failed_write_cleans_up_and_waits_before_retrying(self):
+        cfg = self.store.get()
+        with mock.patch.object(logos.os, "replace", side_effect=OSError("full")):
+            self.assertEqual(logos.get(cfg, self.logo), ("image/png", PNG, logos.RETRY))
+        self.assertIsNone(logos.get(cfg, self.logo))
+        self.assertEqual(len(self.host.hits), 1)
+        self.assertEqual(os.listdir(os.path.dirname(logos._path(self.logo))), [])
+
+    def test_a_slow_host_is_stopped_between_short_reads(self):
+        with mock.patch("requests.get") as fetch, mock.patch.object(logos, "time") as clock:
+            resp = fetch.return_value.__enter__.return_value
+            resp.status_code = 200
+            resp.raw.read1.side_effect = [PNG, b"x", b""]
+            clock.monotonic.side_effect = [0, 4, 16]
+            self.assertIsNone(logos._fetch(self.logo))
+            self.assertEqual(resp.raw.read1.call_count, 2)
+
+    def test_an_oversized_image_is_not_kept(self):
+        self.host.body = PNG + bytes(logos.MAX)
+        self.assertEqual(self.get(self.logo)[0], 302)
+        self.assertFalse(os.path.exists(logos._path(self.logo)))
 
     def test_a_redirect_is_left_to_the_player(self):
         url = self.host.url + "/redirect"
@@ -115,14 +137,14 @@ class Logos(ApiTestCase):
 
     def test_a_week_old_logo_is_renewed_and_kept_when_that_fails(self):
         cfg = self.store.get()
-        self.assertEqual(logos.get(cfg, self.logo), ("image/png", PNG))
+        self.assertEqual(logos.get(cfg, self.logo), ("image/png", PNG, logos.RENEW))
         gif = b"GIF89a" + b"y" * 50
         self.host.body = gif
         later = time.time() + logos.RENEW + 1
-        self.assertEqual(logos.get(cfg, self.logo, now=later), ("image/gif", gif))
+        self.assertEqual(logos.get(cfg, self.logo, now=later), ("image/gif", gif, logos.RENEW))
         os.utime(logos._path(self.logo), (0, 0))
         self.host.body = b""
-        self.assertEqual(logos.get(cfg, self.logo), ("image/gif", gif))
+        self.assertEqual(logos.get(cfg, self.logo), ("image/gif", gif, logos.RENEW))
         self.assertGreater(os.path.getmtime(logos._path(self.logo)), time.time() - 60)     # in use: the cleanup leaves it
 
     def test_cleanup_removes_a_logo_not_renewed_for_a_month(self):
@@ -149,6 +171,12 @@ class Logos(ApiTestCase):
         plain = dict(self.store.get(), gracenote={})
         cfg = self.store.get()
         self.assertEqual(logos.of(cfg, ch), station)
+        from app.guide import gracenote
+        with mock.patch.dict("sys.modules", {"app.guide.gracenote": gracenote}):
+            rows = {r["id"]: r for r in self.request("GET", "/api/channels")[1]["channels"]}
+        self.assertEqual(rows[902]["station_logo"], station)
+        self.assertFalse(rows[902]["logo"])
+        self.assertNotIn("station_logo", rows[901])
         self.assertEqual(self.get(station)[0], 200)                                 # and coax keeps a copy of it
         self.assertEqual(logos.of(cfg, dict(ch, logo=self.logo)), self.logo)        # its own logo wins
         self.assertEqual(logos.of(cfg, dict(ch, guide={"mode": "xmltv", "station_id": "10760"})), "")
@@ -159,10 +187,10 @@ class Logos(ApiTestCase):
         with open(index, "w") as f:
             json.dump({"stations": {"10760": {"station_id": "10760", "call_sign": "KTVU", "name": "KTVU", "logo": other}}}, f)
         logos._given.clear()
-        self.assertEqual(logos.get(cfg, other), ("image/png", PNG))
+        self.assertEqual(logos.get(cfg, other), ("image/png", PNG, logos.RENEW))
         self.assertIsNone(logos.get(cfg, self.host.url + "/nobody.png"))
         self.assertEqual(logos.note(self.host.url + "/dvr.png"), self.host.url + "/dvr.png")
-        self.assertEqual(logos.get(cfg, self.host.url + "/dvr.png"), ("image/png", PNG))
+        self.assertEqual(logos.get(cfg, self.host.url + "/dvr.png"), ("image/png", PNG, logos.RENEW))
 
     def test_the_logo_of_a_channel_that_rewinds_has_another_address(self):
         plain, marked = logos.link("http://coax:7780", self.logo), logos.link("http://coax:7780", self.logo, rewind=True)
@@ -186,4 +214,5 @@ class Logos(ApiTestCase):
             for _ in range(2):      # no real picture: ffmpeg is asked once, not at every request
                 status, body, _res = self.request("GET", "/logo?u=%s&b=rewind" % quote(self.logo, safe=""))
                 self.assertEqual((status, body), (200, PNG))
+                self.assertIn("max-age=600", _res.getheader("Cache-Control"))
         self.assertEqual(ran.call_count, 1)

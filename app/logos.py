@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import weakref
 
 from app import USER_AGENT
 from app import guide
@@ -25,7 +26,6 @@ log = logging.getLogger("coax.logos")
 MAX = 2 * 1024 * 1024
 RENEW = 7 * 24 * 3600
 RETRY = 600            # a logo that did not come is not asked for again this long: dead logo hosts are common
-BROWSER = "public, max-age=%d" % RENEW
 # By its first bytes, never by what the host says it is (many say octet-stream). Never SVG: it can carry script.
 _KINDS = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF8", "image/gif"))
 # ffmpeg reads a logo as the kind its first bytes say, never as whatever else it could take the file for.
@@ -38,9 +38,9 @@ _BADGED = ("[0:v]scale=360:270:force_original_aspect_ratio=decrease:flags=lanczo
            "[logo][mark]overlay=W-w:0:format=auto")
 
 _lock = threading.Lock()
-_downloads = [threading.Lock() for _ in range(128)]   # same URL waits for the first copy, with bounded lock storage
+_downloads = weakref.WeakValueDictionary()   # one lock per URL while requests for it are in flight
 _marking = threading.Lock()   # one ffmpeg at a time: a list of marked logos asks for them all at once, and /logo is open
-_given = set()         # addresses link() gave out (a game channel's logo is in no config)
+_given = {}         # addresses link() gave out (a game channel's logo is in no config)
 _failed = {}           # address -> when it may be asked for again
 
 
@@ -58,19 +58,13 @@ def link(base, url, rewind=False):
     """coax's own address for a logo, "" for none. `rewind`: of a channel that can be rewound, with the mark on it."""
     if not url:
         return ""
-    with _lock:
-        _given.add(url)
+    note(url)
     return "%s/logo?u=%s%s" % (base.rstrip("/"), urllib.parse.quote(url, safe=""), "&b=rewind" if rewind else "")
 
 
 def badged(path):
     """The bytes of the logo kept at `path` with the rewind mark on it, None when it cannot be made."""
     out = path + "-rewind"
-    with _marking:
-        return _badged(path, out)
-
-
-def _badged(path, out):
     try:
         if os.path.getmtime(out) >= os.path.getmtime(path):     # made from this copy of the logo
             with open(out, "rb") as f:
@@ -80,6 +74,11 @@ def _badged(path, out):
     with _lock:
         if _failed.get(out, 0) > time.time():   # a picture ffmpeg could not read is not tried at every request
             return None
+    with _marking:
+        return _badged(path, out)
+
+
+def _badged(path, out):
     tmp = "%s.%d.tmp" % (out, threading.get_ident())
     try:
         with open(path, "rb") as f:
@@ -106,7 +105,10 @@ def note(url):
     """`url`, now known as a logo: one that is in no config (a Channels DVR channel's on the Guide page)."""
     if url:
         with _lock:
-            _given.add(url)
+            _given.pop(url, None)
+            _given[url] = time.monotonic() + RENEW
+            if len(_given) > 16384:
+                del _given[next(iter(_given))]
     return url
 
 
@@ -129,7 +131,7 @@ def known(cfg, url):
     if not url or xmltv._icon_url(url) != url:
         return False
     with _lock:
-        if url in _given:
+        if _given.get(url, 0) > time.monotonic():
             return True
     # Asked again here, so an address given out before a restart is still known after it.
     return any(xmltv._icon_url(of(cfg, ch)) == url for ch in cfg.get("channels") or [])
@@ -137,27 +139,33 @@ def known(cfg, url):
 
 def _fetch(url):
     import requests
-    body, end = b"", time.monotonic() + 15    # the whole image: the 5 s only bounds one read
+    import urllib3
+    body, end = bytearray(), time.monotonic() + 15    # the whole image: the 5 s only bounds one read
     try:
-        with requests.get(url, allow_redirects=False, timeout=5, stream=True, headers={"User-Agent": USER_AGENT}) as resp:
+        with requests.get(url, allow_redirects=False, timeout=5, stream=True, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}) as resp:
             if resp.status_code != 200:
                 return None
-            for chunk in resp.iter_content(65536):
+            # read1 yields after one socket read, even when a slow host never fills a chunk.
+            read = getattr(resp.raw, "read1", None)
+            chunks = iter(lambda: read(65536, decode_content=True), b"") if read else resp.iter_content(1024)
+            for chunk in chunks:
                 body += chunk
                 if len(body) > MAX or time.monotonic() > end:
                     return None
-    except (requests.RequestException, ValueError):
+    except (requests.RequestException, urllib3.exceptions.HTTPError, ValueError):
         return None
-    return body if _kind(body) else None
+    return bytes(body) if _kind(body) else None
 
 
 def get(cfg, url, now=None, rewind=False):
-    """(content type, bytes) of a logo, None when there is none to give. `rewind`: with the mark, the plain logo when
+    """(content type, bytes, cache seconds) of a logo, None when there is none to give. `rewind`: with the mark, the plain logo when
     that cannot be made."""
     if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
         return None
     now = time.time() if now is None else now
-    with _downloads[hash(url) % len(_downloads)]:
+    with _lock:
+        gate = _downloads.setdefault(url, threading.Lock())
+    with gate:
         return _get(cfg, url, now, rewind)
 
 
@@ -186,15 +194,24 @@ def _get(cfg, url, now, rewind):
                 pass
         if fresh:
             body = fresh
+            tmp = "%s.%d.tmp" % (path, threading.get_ident())
             try:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
-                tmp = "%s.%d.tmp" % (path, threading.get_ident())
                 with open(tmp, "wb") as f:
                     f.write(body)
                 os.replace(tmp, path)
             except OSError as exc:
                 log.warning("could not keep a logo: %s", exc)
+                with _lock:
+                    _failed[url] = now + RETRY
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                return _kind(body), body, RETRY
     if not _kind(body):
         return None
     marked = badged(path) if rewind and os.path.exists(path) else None
-    return ("image/png", marked) if marked else (_kind(body), body)
+    if marked:
+        return "image/png", marked, RENEW
+    return _kind(body), body, RETRY if rewind else RENEW

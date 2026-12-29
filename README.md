@@ -3281,7 +3281,10 @@ home*.
   addresses, which many do as "DNS rebind protection". Allow the name in the router's settings, or use another DNS
   server on that device. The name also needs your internet connection to be looked up.
 
-Channel logos that come from an `http` address may not show on an `https` page: browsers block them.
+coax keeps a copy of channel logos so apps and the web interface can load them away from home.
+If a channel has no logo, coax uses its Gracenote station’s logo when available. In apps, a rewind
+mark in the top right means coax has seen a stream from that source with rewind support.
+If coax cannot copy a logo, the original `http` address may still be blocked on an `https` page.
 
 ## Updating
 
@@ -3326,6 +3329,7 @@ data/
   server.json            this server's id, how coax's own apps know it, and a secret key (mode 0600; not in backups)
   audit.jsonl            sign-ins, devices, changes and plays (audit.jsonl.1 is the one before; not in backups)
   cache/
+    logos/                    channel logos and copies with the rewind mark
     catalog-<provider>.json   last good catalog for each provider
     xmltv-<lineup>.xml        generated guide for each lineup
     xmltv-ids-<provider>.json XMLTV channel ids offered in the Guide picker

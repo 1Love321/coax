@@ -113,6 +113,22 @@ setTimeout(() => {
 
 @unittest.skipUnless(NODE, "node is not installed")
 class UiPageTests(unittest.TestCase):
+    def test_cached_logo_falls_back_to_original_then_initials(self):
+        listener = re.search(r'^document.addEventListener\("error".*?^}, true\);', source("../ui.js"), re.S | re.M).group(0)
+        got = run("""
+const location = {origin: 'https://coax.local'};
+let onError;
+const document = {addEventListener: (_, fn) => onError = fn};
+""" + listener + """
+const img = {tagName: "IMG", src: location.origin + "/logo?u=" + encodeURIComponent("https://host/icon?a=1&b=2"),
+             dataset: {fb: "CH"}, parentElement: {}, remove() { this.removed = true; }};
+onError({target: img});
+const first = [img.src, !!img.removed];
+onError({target: img});
+console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent]));
+""")
+        self.assertEqual(got, ["https://host/icon?a=1&b=2", False, True, "CH"])
+
     def test_busy_restores_focus_dropped_by_disabling(self):
         # Round 42: disabling the focused button drops focus to <body> (and a panel's
         # Escape handler with it); busy gives focus back when re-enabling leaves it

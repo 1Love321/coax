@@ -143,7 +143,7 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
     logos = os.path.join(cache, "logos")
     try:
         for name in os.listdir(logos):
-            if _age(os.path.join(logos, name), now) > STALE_DAYS * DAY:
+            if _age(os.path.join(logos, name), now) > (1 if name.endswith(".tmp") else STALE_DAYS) * DAY:
                 removed += _remove(os.path.join(logos, name))
     except OSError:
         pass

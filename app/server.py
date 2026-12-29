@@ -6619,7 +6619,7 @@ class Handler(BaseHTTPRequestHandler):
             if not logos.known(self.app.store.get(), self.query.get("u") or ""):
                 raise not_found("no such image")
             return self._send_bytes(302, b"", "text/plain", {"Location": self.query["u"], "Cache-Control": "max-age=%d" % logos.RETRY})
-        self._send_bytes(200, found[1], found[0], {"Cache-Control": logos.BROWSER, "X-Content-Type-Options": "nosniff"})
+        self._send_bytes(200, found[1], found[0], {"Cache-Control": "public, max-age=%d" % found[2], "X-Content-Type-Options": "nosniff"})
 
     # -- Channels DVR admin reads (app.dvradmin): stateless reads over channels_dvr._call, no generic proxy
     def _dvradm(self, method, *args, **kw):
