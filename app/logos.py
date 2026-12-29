@@ -78,8 +78,12 @@ def badged(path):
     copy = _marked_copy(path)
     if copy:
         return copy
-    with _marking:
+    if not _marking.acquire(timeout=1):   # a busy encoder leaves the plain copy available
+        return None
+    try:
         return _marked_copy(path) or _badged(path, path + "-rewind")
+    finally:
+        _marking.release()
 
 
 def _badged(path, out):

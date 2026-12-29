@@ -113,6 +113,12 @@ setTimeout(() => {
 
 @unittest.skipUnless(NODE, "node is not installed")
 class UiPageTests(unittest.TestCase):
+    def test_malformed_logo_does_not_break_the_channel_list(self):
+        cached = re.search(r"^export (const cached = .*?^};)", source("../ui.js"), re.S | re.M).group(1)
+        got = run("const location = {origin:'https://coax'};" + cached +
+                  r"""console.log(JSON.stringify([cached('https://host/\ud800'), cached('https://host/icon')]))""")
+        self.assertEqual(got, ["", "https://coax/logo?u=https%3A%2F%2Fhost%2Ficon"])
+
     def test_cached_logo_falls_back_to_original_then_initials(self):
         listener = re.search(r'^document.addEventListener\("error".*?^}, true\);', source("../ui.js"), re.S | re.M).group(0)
         got = run("""

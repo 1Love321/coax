@@ -5828,7 +5828,10 @@ class Handler(BaseHTTPRequestHandler):
                         log.warning("could not move playback off stream %s no longer playable on channel %s: %s",
                                     sid, channel_id, exc)
         cfg = self.app.store.get()
-        return self._channel_view(channel, cfg, self._lineup_map(cfg))
+        view = self._channel_view(channel, cfg, self._lineup_map(cfg))
+        if ("guide" in body or "logo" in body) and not view.get("logo"):
+            view["station_logo"] = lazy("app.logos").of(cfg, view)
+        return view
 
     def h_channel_delete(self, channel_id):
         return self._delete_channels([int(channel_id)])

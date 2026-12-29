@@ -2136,7 +2136,7 @@ function guideModal(c) {
       g.mode = g.station_id ? "gracenote" : g.mode === "xmltv" && g.xmltv_id ? "xmltv" : g.mode === "gracenote" ? "gracenote" : "none";
       if (g.station_id) { g.xmltv_id = ""; g.xmltv_provider = ""; }
       const r = await api.updateChannel(c.id, { guide: g });
-      { const ch = chById(c.id) || c; ch.guide = r && typeof r === "object" && r.id ? r.guide : g; }   // merge only the guide this save owns
+      { const ch = chById(c.id) || c; ch.guide = r && typeof r === "object" && r.id ? r.guide : g; ch.station_logo = r?.station_logo || ""; }   // merge only the guide this save owns
       settleHeld();   // drops the held guide suggestion only when a guide was saved or the channel was left as is
       toast("Guide saved", c.name, "ok", 1500);
       m.close();
@@ -2829,6 +2829,7 @@ function editModal(c) {
     if (!body.name) { toast("Name is required", "", "warn"); return; }
     try { const r = await api.updateChannel(c.id, body); const cur = chById(c.id) || c; const vals = r && r.id ? r : body;
       for (const k of ["name", "number", "group", "logo"]) if (k in vals) cur[k] = vals[k];   // only this dialog's fields, on the current record
+      cur.station_logo = vals.station_logo || "";
       m.close(); renderFrame(); loadView(); toast("Saved", c.name, "ok", 2000); }
     catch (err) { toastError("Could not save channel", err); }
   });

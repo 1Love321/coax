@@ -141,6 +141,10 @@ class Logos(ApiTestCase):
             time.sleep(.01)
         self.assertNotIn(self.logo, logos._renewing)
 
+    def test_a_busy_encoder_returns_the_plain_copy_with_a_short_lifetime(self):
+        with logos._marking:
+            self.assertEqual(logos.get(self.store.get(), self.logo, rewind=True), ("image/png", PNG, logos.RETRY))
+
     def test_plain_copy_does_not_wait_for_a_mark(self):
         cfg = self.store.get()
         plain = logos.get(cfg, self.logo)
@@ -215,6 +219,15 @@ class Logos(ApiTestCase):
         self.assertEqual(rows[902]["station_logo"], station)
         self.assertFalse(rows[902]["logo"])
         self.assertNotIn("station_logo", rows[901])
+        def save(**body):
+            status, row, _ = self.request("PUT", "/api/channels/902", body)
+            self.assertEqual(status, 200, row)
+            return row
+        self.assertFalse(save(logo=self.logo).get("station_logo"))
+        self.assertEqual(save(logo="")["station_logo"], station)
+        self.assertFalse(save(guide=dict(ch["guide"], station_id="10600"))["station_logo"])
+        self.assertEqual(save(guide=ch["guide"])["station_logo"], station)
+        self.assertNotIn("station_logo", self.store.get()["channels"][-1])
         self.assertEqual(self.get(station)[0], 200)                                 # and coax keeps a copy of it
         self.assertEqual(logos.of(cfg, dict(ch, logo=self.logo)), self.logo)        # its own logo wins
         self.assertEqual(logos.of(cfg, dict(ch, guide={"mode": "xmltv", "station_id": "10760"})), "")

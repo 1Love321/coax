@@ -182,7 +182,11 @@ function hue(name) {
   return HUES[h % HUES.length];
 }
 // A channel's logo from coax's own copy (app/logos.py). One coax does not have is loaded from its own address instead.
-export const cached = (src) => /^https?:/.test(src || "") ? `${location.origin}/logo?u=${encodeURIComponent(src)}` : src;
+export const cached = (src) => {
+  if (!/^https?:/i.test(src || "")) return src;
+  try { return `${location.origin}/logo?u=${encodeURIComponent(src)}`; }
+  catch { return ""; }   // a lone surrogate in a provider's address must not break the whole list
+};
 export function logo(src, name, size = "") {
   const h = hue(name);
   const style = `style="background: linear-gradient(135deg, hsl(${h} 45% 30% / .55), hsl(${h} 45% 20% / .35)); color: hsl(${h} 70% 82%)"`;
