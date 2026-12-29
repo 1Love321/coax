@@ -6590,10 +6590,10 @@ class Handler(BaseHTTPRequestHandler):
     def h_dvradm_frames(self):
         return self._dvradm_rows("frames_status")
 
-    # DVR admin writes (maintenance + client settings). MANUAL GATE: these routes existing is
-    # fine (API-only), but no UI button may ship for an action until the maintainer has clicked
-    # that action once against the real DVR and seen it behave as captured (plan Task 5
-    # enables buttons individually). DELETE /dvr/guide is excluded by design: the maintenance
+    # DVR admin writes (maintenance + client settings). MANUAL GATE: the buttons for these
+    # routes shipped on Dec 28, 2026 at the maintainer's go (Settings > Outputs, admins only);
+    # he clicks each action once on the real DVR before a release, and none was run against
+    # a real DVR when they were built. DELETE /dvr/guide is excluded by design: the maintenance
     # route rejects any action outside dvradmin.MAINTENANCE before dispatching.
     def h_dvradm_maintenance(self, action):
         if action not in lazy("app.dvradmin").MAINTENANCE:

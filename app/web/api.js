@@ -258,7 +258,7 @@ export const api = {
   dvrTrash: () => get("/api/dvr/trash", { timeout: 15000 }),
   dvrMissing: () => get("/api/dvr/missing", { timeout: 15000 }),
   dvrFrames: () => get("/api/dvr/frames", { timeout: 15000 }),
-  // DVR admin writes (API-only until each action is maintainer-verified against the real DVR).
+  // DVR admin writes: the buttons in Settings > Outputs (settings.js dvrAdminAct), admins only.
   // guide-force runs with the server's 30 s refresh timeout; other actions can take longer still, so the
   // browser budget (75 s) must outlast the server's or a started action reads as failed.
   dvrMaintenance: (action, body = {}) => post(`/api/dvr/maintenance/${action}`, body, { timeout: 75000 }),

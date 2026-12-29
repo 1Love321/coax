@@ -758,6 +758,18 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     what it has by then. Never timed on a real source;
   - a start of the same program while a recording is past its end with segments still to save extends it, and the
     tracks that were done can have a gap there.
+- Channels DVR admin buttons (Dec 28, 2026), Settings > Outputs, admins only: run as page tests against a fake fetch, and
+  rendered at phone and desktop width against a server with scratch data and made-up answers, every confirm dialog
+  opened and refused, one maintenance button and one rename clicked through. NO action was run against a real Channels
+  DVR; the maintainer clicks each once on his own before a release:
+  - maintenance: scan, prune-imports, reindex, movieinfo, fingerprint, guide-fetch, guide-force, virtual, logos,
+    frames, clear-cache, prune-deleted (it sends every listed missing item, with no picking);
+  - clients: rename, remove, set one setting, set it empty, back to default, copy from another client and from global,
+    reset, sidebar, channel collections;
+  - backups: create, delete, restore, restore from a file, and the three answers of a restore (up, still down, not
+    confirmed).
+  Known limits: *Backup made* is said when Channels DVR answers, which was never timed against the zip being done; a
+  setting's value is typed as text, whatever its type.
 - Favorites and notifications (`/client/v1/favorites`, `/client/v1/notifications`, the bell's messages), Dec 28: tested
   offline only, and no client uses either yet. Not run:
   - with a real client;
