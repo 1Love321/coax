@@ -2442,7 +2442,9 @@ many game channels there are for today. Channels DVR lists only the first 750 ch
 sync each change, so hundreds of channels would make the guide slow and unusable. A switch that would take a day in
 the known schedule past the limit is refused, and the page says why next to the switch, naming the local day and
 its count (for example "Saturday 00:00 to Sunday 00:00 would have 63 game channels"). A game that would go past the
-limit reads *Over the 100 a day limit* (with your limit's number).
+limit reads *Over the 100 a day limit* (with your limit's number). Game channels use numbers 6000 through 6599
+from 24 hours before kickoff through the end of the game. When games on adjacent days need all 600 numbers at
+once, the Sports page and the bell explain why a game has no number even if each day fits its limit.
 
 The schedules come from ESPN's public scoreboards and JustWatch Sports, which also says which channels and services
 carry a game. With a TheSportsDB key in **Settings > Sports schedules**, TheSportsDB adds the leagues the other two do

@@ -390,6 +390,14 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(card["game_key"], "main")
         self.assertEqual([p.get("info", {}).get("desc") for p in card["parts"]], ["Early fights.", None])
 
+    def test_exhausted_numbers_are_not_a_daily_limit(self):
+        bell = Bell()
+        with mock.patch.object(guide, "LAST", guide.FIRST):
+            channels.plan(cfg(("league", "l/epl")), NOW, bell,
+                          games=[game("a", NOW + H), game("b", NOW + 2 * H, teams=("t/c", "t/d"))])
+        self.assertEqual(len(bell.notes), 1)
+        self.assertIn("all game channel numbers", bell.notes[0][2])
+
     def test_overflow_rings_the_bell_once_per_game(self):
         many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(101)]
         bell = Bell()

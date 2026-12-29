@@ -327,9 +327,11 @@ def plan(games, config, now, held=None):
     placed, refused = _place(_units(chosen(games, config, now)), held, config, now)
     out = {}
 
-    def put(g, b, parts, state, number):
+    def put(g, b, parts, state, number, pool_full=False):
         for k in parts:
             out[k] = {"state": state, "channel": number, "from": g["start"] - AHEAD, "by": b}
+            if pool_full:
+                out[k]["pool_full"] = True
             if len(parts) > 1:
                 out[k]["card"] = g["key"]
 
@@ -382,7 +384,7 @@ def plan(games, config, now, held=None):
         if number is not None:
             taken.append((lo, hi, number, rank))
         put(g, b, parts, "over_limit" if number is None else "no_source" if not g.get("sources") else "in_guide",
-            number)
+            number, pool_full=number is None)
     for g, b in _followed(games, config):
         if not g.get("timed", True) and g["start"] + AHEAD > now:      # its start is 12:00 UTC of its date
             out[g["key"]] = {"state": "no_time", "channel": None, "from": None, "by": b}

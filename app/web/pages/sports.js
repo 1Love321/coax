@@ -725,6 +725,7 @@ export function noteHtml(x) {
   if (!x) return "";
   if (x.state === "no_source") return '<span class="sp-note bad small">In guide when a source is found</span>';
   if (x.state === "no_time") return '<span class="sp-note small">In guide once a start time is announced</span>';
+  if (x.pool_full) return '<span class="sp-note bad small">All game channel numbers are in use</span>';
   if (x.state === "over_limit") return `<span class="sp-note bad small">Over the ${fmtInt(st.counter?.limit || 100)} a day limit</span>`;
   const from = x.from > Date.now() / 1000 ? ` from ${when(x.from)}` : "";
   return `<span class="sp-note ok small">${icon("channels")}${x.channel ? `Channel ${esc(x.channel)}` : "In guide"}${esc(from)}</span>`;

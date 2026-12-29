@@ -129,6 +129,9 @@ Date.now = () => %d;
         self.assertIn('<span class="sp-note bad small">In guide when a source is found</span>', html)
         self.assertIn('<span class="sp-note bad small">Over the 100 a day limit</span>', html)
         self.assertRegex(html, r'class="badge badge-bad">No source<')
+        full = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_LIVE, "guide": dict(GAME_LIVE["guide"], pool_full=True)}))
+        self.assertIn("All game channel numbers are in use", full)
+        self.assertNotIn("a day limit", full)
         quiet = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_NONE, "guide": None}))
         self.assertRegex(quiet, r'class="badge">No source<')   # red only for a game in the guide
         row = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_FC, "on": ["ESPN", "B", "C", "D"]}))
