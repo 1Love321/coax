@@ -287,7 +287,7 @@ class Monitor:
         self.history_path = os.path.join(data_dir, "dvr-history.jsonl")
         self.open_path = os.path.join(data_dir, "cache", "dvr-open.json")
         self._lock = threading.Lock()
-        self._file_lock = threading.Lock()
+        self._file_lock = threading.RLock()     # prune() reads under it
         self._halt = threading.Event()
         self._cache = {}          # name: (expires, value)
         self._failing = set()     # reads failing now (logged once per streak)
@@ -780,7 +780,7 @@ class Monitor:
 
     def _load(self):
         try:
-            with open(self.history_path, encoding="utf-8") as f:
+            with self._file_lock, open(self.history_path, encoding="utf-8") as f:   # never half of a line being added
                 lines = f.readlines()
         except FileNotFoundError:
             return []
