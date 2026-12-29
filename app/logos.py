@@ -5,7 +5,8 @@ it is a week old; the old one stays when that fails. A channel without a logo of
 station's (of). The logo of a channel that can be rewound has a mark in its corner (badged): the picture is made
 once by ffmpeg and kept beside the logo, and its address differs, so an app that kept the plain one asks again.
 Only an address coax knows as a logo is ever fetched: a channel's
-in the config, or one coax itself gave out (link). The daily cleanup removes files not renewed for 30 days.
+(its own or its station's), or one coax itself gave out (link, note). A copy that could not be renewed counts as
+renewed, so the daily cleanup, which removes files not renewed for 30 days, takes only those nobody asks for.
 """
 
 import hashlib
@@ -81,6 +82,14 @@ def badged(path):
         return None
 
 
+def note(url):
+    """`url`, now known as a logo: one that is in no config (a Channels DVR channel's on the Guide page)."""
+    if url:
+        with _lock:
+            _given.add(url)
+    return url
+
+
 def of(cfg, ch):
     """A channel's logo: its own, else its Gracenote station's from the index on disk ("" for none)."""
     if ch.get("logo"):
@@ -91,9 +100,6 @@ def of(cfg, ch):
     from app.guide import gracenote
     matcher = gracenote.cached_matcher(gracenote.regions_of(cfg))
     url = ((matcher.by_id.get(str(g["station_id"])) if matcher else None) or {}).get("logo") or ""
-    if url:
-        with _lock:
-            _given.add(url)     # in no config, so known here
     return url
 
 
@@ -101,7 +107,9 @@ def _known(cfg, url):
     with _lock:
         if url in _given:
             return True
-    return any(ch.get("logo") == url for ch in cfg.get("channels") or [])
+    # Asked again here, so an address given out before a restart is still known after it.
+    from app.guide import xmltv
+    return any(xmltv._icon_url(of(cfg, ch)) == url for ch in cfg.get("channels") or [])
 
 
 def _fetch(url):
@@ -143,6 +151,11 @@ def get(cfg, url, now=None, rewind=False):
                 for old in [k for k, v in _failed.items() if v <= now]:
                     del _failed[old]
                 _failed[url] = now + RETRY
+        if not fresh and body:
+            try:
+                os.utime(path, (now, now))      # still asked for: the cleanup leaves it, and a week passes before the next try
+            except OSError:
+                pass
         if fresh:
             body = fresh
             try:

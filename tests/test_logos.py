@@ -95,6 +95,7 @@ class Logos(ApiTestCase):
         os.utime(logos._path(self.logo), (0, 0))
         self.host.body = b""
         self.assertEqual(logos.get(cfg, self.logo), ("image/gif", gif))
+        self.assertGreater(os.path.getmtime(logos._path(self.logo)), time.time() - 60)     # in use: the cleanup leaves it
 
     def test_cleanup_removes_a_logo_not_renewed_for_a_month(self):
         cfg = self.store.get()
@@ -113,15 +114,27 @@ class Logos(ApiTestCase):
         with open(index, "w") as f:
             json.dump({"stations": {"10760": {"station_id": "10760", "call_sign": "KTVU", "name": "KTVU", "logo": station},
                                     "10600": {"station_id": "10600", "call_sign": "KNTV", "name": "KNTV", "logo": ""}}}, f)
-        cfg = dict(self.store.get(), gracenote={"regions": [{"country": "USA", "postal": "94112"}]})
-        ch = {"id": 902, "name": "KTVU-HD", "logo": "", "guide": {"mode": "gracenote", "station_id": "10760"}}
+        ch = {"id": 902, "name": "KTVU-HD", "number": "902", "logo": "", "streams": [],
+              "guide": {"mode": "gracenote", "station_id": "10760"}}
+        self.store.update(lambda c: (c["channels"].append(dict(ch)),
+                                     c.setdefault("gracenote", {}).__setitem__("regions", [{"country": "USA", "postal": "94112"}])))
+        plain = dict(self.store.get(), gracenote={})
+        cfg = self.store.get()
         self.assertEqual(logos.of(cfg, ch), station)
         self.assertEqual(self.get(station)[0], 200)                                 # and coax keeps a copy of it
         self.assertEqual(logos.of(cfg, dict(ch, logo=self.logo)), self.logo)        # its own logo wins
         self.assertEqual(logos.of(cfg, dict(ch, guide={"mode": "xmltv", "station_id": "10760"})), "")
         self.assertEqual(logos.of(cfg, dict(ch, guide={"mode": "gracenote", "station_id": "10600"})), "")
         self.assertEqual(logos.of(cfg, dict(ch, guide={"mode": "gracenote", "station_id": "1"})), "")
-        self.assertEqual(logos.of(self.store.get(), ch), "")                        # no region, no index
+        self.assertEqual(logos.of(plain, ch), "")                                   # no region, no index
+        other = self.host.url + "/other-station.png"                                # after a restart: known from the config
+        with open(index, "w") as f:
+            json.dump({"stations": {"10760": {"station_id": "10760", "call_sign": "KTVU", "name": "KTVU", "logo": other}}}, f)
+        logos._given.clear()
+        self.assertEqual(logos.get(cfg, other), ("image/png", PNG))
+        self.assertIsNone(logos.get(cfg, self.host.url + "/nobody.png"))
+        self.assertEqual(logos.note(self.host.url + "/dvr.png"), self.host.url + "/dvr.png")
+        self.assertEqual(logos.get(cfg, self.host.url + "/dvr.png"), ("image/png", PNG))
 
     def test_the_logo_of_a_channel_that_rewinds_has_another_address(self):
         plain, marked = logos.link("http://coax:7780", self.logo), logos.link("http://coax:7780", self.logo, rewind=True)

@@ -1365,7 +1365,7 @@ def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False):
         rows.append(Row(
             key="c:%s" % ch.get("id"), kind="coax", name=channel_name(ch, logins),
             number=next((str(d["number"]) for d in data if d.get("number")), str(ch.get("number") or "")),
-            logo=logos.of(config, ch) or next((d["logo"] for d in data if d.get("logo")), ""), group=group,
+            logo=logos.of(config, ch) or logos.note(next((d["logo"] for d in data if d.get("logo")), "")), group=group,
             group_key="c:" + logins.text(group) if group else "",
             source_name="coax", feed=feed, quality=_quality(name, [d.get("hd") for d in data]),
             favorite=any(d.get("favorite") for d in data),
