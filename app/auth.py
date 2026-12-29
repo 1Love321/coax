@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -17,6 +18,8 @@ import threading
 import time
 
 from app.config import atomic_write
+
+log = logging.getLogger("coax.auth")
 
 LOCAL_NETS = [ipaddress.ip_network(n) for n in (
     "127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
@@ -837,7 +840,10 @@ class Sessions:
                 return None
             if now - item.get("used", 0) > TOUCH_EVERY:
                 item["used"] = now
-                self._save()
+                try:   # the token is good either way: a full disk must not fail the request
+                    self._save()
+                except OSError as exc:
+                    log.warning("cannot save when a session was last used: %s", type(exc).__name__)
             return item["user"]
 
     def end(self, token):
@@ -909,7 +915,10 @@ class Devices:
                 return None
             if now - item["used"] > TOUCH_EVERY:
                 item["used"] = now
-                _save(self.path, self.items)
+                try:   # as in Sessions.user_for
+                    _save(self.path, self.items)
+                except OSError as exc:
+                    log.warning("cannot save when a device was last used: %s", type(exc).__name__)
             return dict({k: item[k] for k in ("id", "user", "name", "kind", "cap")},
                         linked_by=item.get("linked_by") or item["user"], pin=item.get("pin"), top=item.get("top"),
                         profile=item.get("profile"))
