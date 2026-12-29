@@ -22,8 +22,8 @@ CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 _lock = threading.Lock()
 
 
-def _seconds(value):
-    if type(value) not in (int, float) or not abs(value) <= playing.MOST or not math.isfinite(value):
+def seconds(value, most=playing.MOST):
+    if type(value) not in (int, float) or not abs(value) <= most or not math.isfinite(value):
         raise ValueError("times must be plain numbers of seconds")
     return round(value, 3)
 
@@ -47,9 +47,9 @@ def read(body):
             raise ValueError("a line is [start, end or null, text]")
         start, end, text = line
         text = CONTROL.sub("", text.encode("utf-8", "replace").decode())[:LETTERS]
-        kept.append([_seconds(start), None if end is None else _seconds(end), text])
+        kept.append([seconds(start), None if end is None else seconds(end), text])
     return {"play": play, "stream": body["stream"], "state": body["state"], "track": body["track"],
-            "at": _seconds(body.get("at")), "lines": kept}
+            "at": seconds(body.get("at")), "lines": kept}
 
 
 def old(data_dir, now):

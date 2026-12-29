@@ -34,6 +34,7 @@ app/
   pvr.py             the lineups, channels (with every way to play each) and EPG /client/v1 answers with
   renditions.py      a direct HLS channel's separate audio and subtitle tracks, read through coax for a signed-in device
   playing.py         /client/v1/playing: what coax's own apps say they play, and how well, for Status
+  adbreaks.py        /client/v1/ads: where the ads are in a protected play, from the source's playlist, else its silent captions
   captionlog.py      /client/v1/captions: captions of what coax's own apps play, kept to build the search for ads on
   drmrelay.py        /client/v1/drm: a FastChannels channel's manifest, certificate and keys for coax's own apps
   recordings/        recordings of protected channels (/client/v1/recordings), saved encrypted; see "Client API"
@@ -1305,6 +1306,11 @@ Stream ids, URLs and credentials never reach the browser.
   never the report. `playing.join` puts the play of a clear channel on the viewer its device opened, else on one at its address
   (`clients[].app`), or adds a viewer to the channel's session (HLS players share one); protected ones and recordings are rows of `drm_plays`. The program
   is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
+- `POST /client/v1/ads` (`app/adbreaks.py`, `server.h_client_ads`): the ads in what an app plays, on the player's clock, asked
+  every `adbreaks.EVERY` seconds. The video of a protected channel never passes through coax, but its playlist is plain text:
+  `h_client_drm_manifest` tells `Ads.sent` which address the player got, and coax reads the same one (the master once, then its first
+  version) at most every `EVERY - 1` seconds per viewer, none for a clear stream. `admarks.Marks` reads the tags, `of_hls` makes times of day of them, and the app's `date` puts them on its
+  own clock. Beside that `Talk` is `captions.Quiet` for lines a player read. Nothing is kept, except the captions while an admin collects them.
 - `POST /client/v1/captions` (`app/captionlog.py`, `server.h_client_captions`): what an app reads of a channel's captions,
   shown or not, every `captionlog.EVERY` seconds. For building the search for ads: nothing reads them back yet. Only while
   an admin has `access.collect_captions` on (Settings > Access > Collect captions, off by default; `capabilities.captions`). One JSONL file a day (UTC) in `captions` in the data folder, with the
