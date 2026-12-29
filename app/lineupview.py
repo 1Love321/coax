@@ -151,7 +151,8 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         sizes = {part: row_parts.count(part) for part in parts}
         over_limit = sum(max(0, size - SOURCE_LIMIT) for size in sizes.values())
         lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added,
-                        **({"over_limit": over_limit} if over_limit else {}),
+                        **({"over_limit": over_limit, "source_limit": SOURCE_LIMIT}
+                           if over_limit and added and devices is not None and not numbering_failed else {}),
                         **({"refused": True} if refused else {}),
                         **({"numbering_failed": True} if numbering_failed else {}),
                         **({"missing": missing_parts} if missing_parts else {})})

@@ -715,7 +715,7 @@ function viewHeadHtml() {
   const refusedNote = (v.lineups || []).filter((l) => l.refused)
     .map((l) => `<span>${esc(name(l))} shares a Channels DVR source with another lineup, so coax cannot write that part.</span>`).join("");
   const limitNote = v.lineups.filter((l) => l.over_limit)
-    .map((l) => `<span>Channels DVR loads only the first 750 channels per source. ${esc(name(l))} has ${fmtInt(l.over_limit)} beyond that limit. Move them to another lineup.</span>`).join("");
+    .map((l) => `<span>Channels DVR loads only the first ${fmtInt(l.source_limit)} channels per source. ${esc(name(l))} has ${fmtInt(l.over_limit)} beyond that limit. Move them to another lineup.</span>`).join("");
   const numberingNote = (v.lineups || []).filter((l) => l.numbering_failed)
     .map((l) => `<span>${esc(name(l))}'s channel numbers could not be determined, so its comparison is unavailable.</span>`).join("");
   return `<div class="seg lv-tabs" role="group" aria-label="View">${tabs}</div>

@@ -16,6 +16,7 @@ log = logging.getLogger("coax.recordings")
 _PRUNE = threading.Lock()   # only one retention scan at a time
 
 FLOOR = 5 << 30   # bytes free below which nothing new is written
+PLAYBACK_GRACE = 120  # seconds after a media request during which cleanup leaves the recording alone
 ONE_PLAY = 120    # seconds in which a user's refused licenses are one play: it asks for a key per track, and again
 
 # Ids and names arrive from URLs: always fullmatch, "$" would let a trailing newline through.
@@ -208,7 +209,7 @@ class Store:
     def _prune(self, keep_days, max_gb, now):
         removed, kept = [], []
         with self._lock:
-            cutoff = time.monotonic() - ONE_PLAY
+            cutoff = time.monotonic() - PLAYBACK_GRACE
             self._playing = {k: v for k, v in self._playing.items() if v >= cutoff}
         failed = set()
 

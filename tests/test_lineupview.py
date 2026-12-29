@@ -417,7 +417,10 @@ class Dvr(Case):
         with mock.patch.object(lineupview, "SOURCE_LIMIT", 2):
             self.assertNotIn("over_limit", lineupview.build(cfg, {}, devices)["lineups"][0])
         with mock.patch.object(lineupview, "SOURCE_LIMIT", 1):
+            for absent in ([], None, devices[:1]):
+                self.assertNotIn("over_limit", lineupview.build(cfg, {}, absent)["lineups"][0])
             view = lineupview.build(cfg, {}, devices)
+        self.assertEqual(view["lineups"][0]["source_limit"], 1)
         self.assertEqual(view["lineups"][0]["over_limit"], 2)
         self.assertEqual([r["channel"] for r in view["rows"] if r["diff"]], [1, 2])
 

@@ -63,7 +63,7 @@ class StoreTests(unittest.TestCase):
             self.store.playing(playing)
             self.assertEqual([r["id"] for r in self.store.prune(0, 1.5 / 1024, 400)], [old])
             self.assertEqual(self.kept(), {playing, new})
-            clock.return_value += store.ONE_PLAY + 1
+            clock.return_value += store.PLAYBACK_GRACE + 1
             self.assertEqual([r["id"] for r in self.store.prune(0, 1.5 / 1024, 600)], [playing])
             self.assertEqual(self.kept(), {new})
 
