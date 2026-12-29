@@ -119,6 +119,14 @@ class UsersServerTests(ApiTestCase):
             self.assertEqual(self.request("PUT", path, body)[0], 200)
             self.assertEqual(self.ask("GET", "/me", token)[1].get("role"), role, path)
 
+    def test_a_home_device_is_offered_no_account_change(self):
+        token = self.ask("POST", "/profiles/select", body={"name": "default"})[1]["token"]
+        self.assertNotIn("email", self.ask("GET", "/me", token)[1])
+        refused = (403, {"error": "sign in to change your account"})
+        self.assertEqual(self.ask("PUT", "/me", token, {"email": "a@example.com"}), refused)
+        self.assertEqual(self.ask("PUT", "/me/password", token, {"current": "", "password": PASSWORD}), refused)
+        self.assertIn("email", self.ask("GET", "/me", self.login())[1])
+
     def test_a_report_names_nobody_in_the_household(self):
         self.users.add_profile("Sam", "Rosalind")
         self.users.update(self.users.default()["id"], name="Grandma")

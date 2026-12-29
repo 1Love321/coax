@@ -2791,13 +2791,14 @@ class Handler(BaseHTTPRequestHandler):
         body = {"user": self.user, "role": self.role, "device": device, "home": self.via == "local"}
         if self.profile:
             body.update(user_id=self.account["id"], profile=self.profile["name"], profile_id=self.profile["id"])
-        if not self.trusted and self._full_account():   # its presence tells an app it may show the profile
+        # Its presence tells an app it may show the profile. Not for the default user: no password to change.
+        if not self.trusted and not self.account["default"] and self._full_account():
             body["email"] = self.app.users.email(self.account["id"])
         return body
 
     def _need_profile(self):
         """A signed-in account that may change itself. 403, not 401: an app takes 401 as signed out."""
-        if self.trusted:   # at home without a sign-in there is no account to change
+        if self.trusted or self.account["default"]:   # at home without a sign-in, or on a home device: no account to change
             self.close_connection = True   # the body is left unread
             raise ApiError(403, "sign in to change your account")
         self._need_full_account()

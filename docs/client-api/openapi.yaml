@@ -173,7 +173,7 @@ paths:
     put:
       summary: Change the account's email address.
       description: >-
-        Contact information only: nobody signs in with it. 403 without a sign-in, and for a
+        Contact information only: nobody signs in with it. 403 without a sign-in, on the default user, and for a
         device that is below its account's role, on another profile than the main one, or signed in by another account
         without the PIN.
       requestBody:
