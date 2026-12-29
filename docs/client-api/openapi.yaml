@@ -1112,9 +1112,9 @@ paths:
       description: >-
         Only ever reached from a redirect; `t=` stands for the device's token. `warp` (from `warp/manifest`): all of
         it is read through WARP, and a playlist's key lines and a DASH manifest's `ContentProtection` are the
-        source's. A DASH manifest (`application/dash+xml`) has coax's complete address, with its `t=`, in place of
-        every address, and no `BaseURL` but that of a Representation that is one file; what is above a quality limit
-        is left out. `live` (FairPlay only, from `fairplay/manifest`, when the source's playlist says to start in the
+        source's. A DASH manifest (`application/dash+xml`) has coax's address, beside the manifest's own and with
+        its `t=`, in place of every address, no `BaseURL` but that of a Representation that is one file, and no
+        `Location`: the player reads the same address again. A clock asked over HTTP (`UTCTiming`) is coax's own time; what is above a quality limit is left out. `live` (FairPlay only, from `fairplay/manifest`, when the source's playlist says to start in the
         past): playlists only, without that tag, their segments at the source.
       parameters:
         - {$ref: "#/components/parameters/Uid"}

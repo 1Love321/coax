@@ -89,6 +89,12 @@ class Names:
             self._urls[(uuid, name)] = [url, origin, now, *(self._urls.get((uuid, name)) or [None] * 5)[3:]]
         return name
 
+    def move(self, uuid, name, url):
+        """The name stands for url from now on: a DASH manifest that says where it is read next."""
+        with self._lock:
+            if (uuid, name) in self._urls:
+                self._urls[(uuid, name)][0] = url
+
     def url(self, uuid, name):
         """(the address a name of this channel stands for, its origin), or None."""
         with self._lock:

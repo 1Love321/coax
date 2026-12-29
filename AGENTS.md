@@ -1308,14 +1308,14 @@ Stream ids, URLs and credentials never reach the browser.
   (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Its playlists
   are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Key lines (`skd://`, Widevine's `data:`) stay as the source sent them; certificate
   and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`).
-  A DASH manifest is coax's own copy (`drmrelay.warp_mpd`, served at a `.mpd` name): every address in it is coax's, complete and with the `t=`
+  A DASH manifest is coax's own copy (`drmrelay.warp_mpd`, served at a `.mpd` name): every address in it is coax's, resolved, beside the manifest's own like a playlist's
+  (a device can reach coax at another address than the Base URL) and with the `t=`
   (a file beside another loses that one's query), and no `BaseURL` is left but a one-file Representation's.
   A template (`$Number$`, `$Time$`) names files coax cannot list, so the source's address up to its first `$` is named once
   (`<name>.dir`) and the player's rest is read under it (`DRM_WARP_UNDER`, `drmrelay.under`: nothing with `..`, and
   `_checked` at each redirect as for any name). A template over a `BaseURL` is written out again below it; a
   `SegmentList` or `SegmentBase` address over one, and `xlink:href`, are refused. `ContentProtection` is the source's to
-  the letter, namespace prefixes included (players look for `cenc:pssh` by that name). `Location` and an HTTP
-  `UTCTiming` are named; `PatchLocation`, `ContentSteering` and `Metrics` are dropped. A quality limit leaves out the
+  the letter, namespace prefixes included (players look for `cenc:pssh` by that name). An HTTP `UTCTiming` becomes a `direct` one with coax's time (ExoPlayer takes a clock's address as it is, so one beside the manifest would not do); `Location` is taken out and followed by coax (`Names.move`: the player's `.mpd` name stands for it from then on); `PatchLocation`, `ContentSteering` and `Metrics` are dropped. A quality limit leaves out the
   pictures above it. A manifest FastChannels serves itself (`manifest_own`) is asked from FastChannels directly each
   time; it is served only when all it names is complete and at the source (`_stands_alone`), so its segments go through WARP.
 - A live stream whose playlist says to start in the past (`EXT-X-START` with a positive offset; Sling's RedZone and NFL

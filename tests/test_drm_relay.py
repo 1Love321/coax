@@ -870,7 +870,7 @@ class WarpTests(RelayCase):
         status, answer = self.ask("GET", "/drm/3/widevine/warp/manifest?as=json", self.token)[:2]
         self.assertEqual((status, answer["location"].partition("?t=")[0]), (200, location.partition("?t=")[0]))
         body, periods = self.manifest(location)
-        here = r"http://coax:7780/client/v1/drm/3/widevine/warp/[0-9a-f]{32}\.%s[?&]t=[\w-]+$"
+        here = r"^[0-9a-f]{32}\.%s[?&]t=[\w-]+$"   # beside the manifest: a device can reach coax at another address
         # The key system's part is the source's, to the letter.
         self.assertIn(b'<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed" cenc:default_KID="k">'
                       b"<cenc:pssh>AAAA</cenc:pssh></ContentProtection>", body)
@@ -904,34 +904,35 @@ class WarpTests(RelayCase):
         self.assertRegex(template.get("media"), here % r"dir/\$Time\$\.m4s")
         self.assertRegex(template.get("initialization"), here % "mp4")
         self.assertEqual([item.attrib for item in template.iter() if item.tag.endswith("}S")], [{"t": "0", "d": "2000", "r": "2"}])
-        self.source.update({"https://8.8.4.4/t/4000.m4s": b"TIMED", "https://8.8.4.4/i/init.mp4": b"INIT2", "https://8.8.8.8/time": b"NOW"})
+        self.source.update({"https://8.8.4.4/t/4000.m4s": b"TIMED", "https://8.8.4.4/i/init.mp4": b"INIT2"})
         self.assertEqual(self.get(fill(template.get("media"), "4000"), "widevine"), (200, b"TIMED"))
         self.assertEqual(self.get(template.get("initialization"), "widevine"), (200, b"INIT2"))
-        clock = periods[None]["UTCTiming", None].get("value")
-        self.assertRegex(clock, here % "bin")
-        self.assertEqual(self.get(clock, "widevine"), (200, b"NOW"))
+        clock = periods[None]["UTCTiming", None]   # coax's own time: a player takes a clock's address as it is
+        self.assertEqual(clock.get("schemeIdUri"), "urn:mpeg:dash:utc:direct:2014")
+        self.assertRegex(clock.get("value"), r"^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual([p for _, p in self.asked], [self.PROXIES] * len(self.asked))
         self.assertEqual([url for url, _ in self.asked], [
             DASH, "https://8.8.4.4/a/p1/v1/7.m4s?x=1", "https://8.8.4.4/a/p1/v1/init.mp4", "https://8.8.4.4/a/p1/hd/v1/7.m4s?x=1",
-            "https://8.8.4.4/a/p1/audio.mp4", "https://8.8.4.4/t/4000.m4s", "https://8.8.4.4/i/init.mp4", "https://8.8.8.8/time"])
+            "https://8.8.4.4/a/p1/audio.mp4", "https://8.8.4.4/t/4000.m4s", "https://8.8.4.4/i/init.mp4"])
         self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
         self.assertEqual([p["system"] for p in self.app.drm.plays()], ["widevine"])
 
     def test_a_dash_manifest_that_is_read_again_keeps_its_names(self):
         location = self.dash(DASH_MPD)
-        first, periods = self.manifest(location)
-        again = periods[None]["Location", None].text   # where the source says to read it next
-        self.assertRegex(again, r"^http://coax:7780/client/v1/drm/3/widevine/warp/[0-9a-f]{32}\.mpd\?t=")
-        self.assertNotEqual(again.partition("?")[0], location.partition("?")[0])
+        first = self.manifest(location)[0]
+        self.assertNotIn(b"Location", first)   # where the source says to read it next is coax's to follow
         self.source[DASH.replace("abc", "next")] = DASH_MPD.replace(b'r="2"', b'r="3"')
-        second = self.manifest(again)[0]
-        self.assertEqual(second, first.replace(b'r="2"', b'r="3"'))   # a segment's address never changes
+        second = self.manifest(location)[0]
+        clock = lambda body: body.partition(b"<UTCTiming")[0]   # noqa: E731 - after it is coax's time
+        self.assertEqual(clock(second), clock(first).replace(b'r="2"', b'r="3"'))   # a segment's address never changes
+        self.assertIn(b'r="3"', second)
         self.assertEqual(self.asked, [(DASH, self.PROXIES), (DASH.replace("abc", "next"), self.PROXIES)])
 
     def test_nothing_outside_a_dash_templates_address_is_read(self):
         location = self.dash(DASH_MPD)
         media = self.manifest(location)[1]["p1"]["SegmentTemplate", None].get("media")
-        base, token = media.partition("$")[0], media.rpartition("&")[2]
+        self.assertRegex(media, r"^[0-9a-f]{32}\.dir/")
+        base, token = urljoin(location, media.partition("$")[0]), media.rpartition("&")[2]
         del self.asked[:]
         with self.assertLogs("coax.server", "WARNING") as logs:
             for rest in ("../v1/7.m4s", "v1/../../7.m4s", "%2e%2e/7.m4s", "v1/..%2f..%2f7.m4s", "v1\\..\\..\\7.m4s", "./7.m4s"):
@@ -971,6 +972,7 @@ class WarpTests(RelayCase):
 
     def test_a_quality_limit_leaves_the_pictures_above_it_out_of_a_dash_manifest(self):
         location = self.dash(DASH_MPD)
+        self.source[DASH.replace("abc", "next")] = DASH_MPD   # where the first says to read it next
         with mock.patch.object(self.app, "limit_of", return_value=(720, 0)):
             one = self.manifest(location)[1]["p1"]
         self.assertEqual([key for key in one if key[0] == "Representation"], [("Representation", "v1"), ("Representation", "a")])

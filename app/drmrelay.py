@@ -296,8 +296,9 @@ def _xml(element, spaces, top=True):
 
 
 def warp_mpd(provider, body, url, name, limit=None):
-    """A DASH manifest (bytes) read from url, with coax's address in place of every address in it, complete: it has no
-    BaseURL left but a Representation's own file. name(address, ending) is coax's address of one file, and
+    """(a DASH manifest (bytes) read from url, where the source says to read it next or None). In place of every address
+    in it is coax's, as name() gives it, resolved (a clock's is coax's own time): it has no BaseURL left but a Representation's own file, and no
+    Location, which is coax's to follow. name(address, ending) is coax's address of one file, and
     name(address, "dir", rest) that of rest under an address ending in "/": a template ($Number$, $Time$) names files
     coax cannot list, so what it has before its first $ is named once. ContentProtection stays as the source sent it.
     limit: (max height, max kbps), 0 for none; the pictures above it are left out."""
@@ -312,9 +313,9 @@ def warp_mpd(provider, body, url, name, limit=None):
         root = None
     if root is None or _local(root) != "MPD":
         raise RelayError("manifest: the source sent no DASH manifest")
-    hosts = {}
+    hosts, moved = {}, []
 
-    def own(address, ending=None):
+    def own(address, ending=None, name=name):
         try:
             host = urlsplit(address)[:2]
         except ValueError:
@@ -366,6 +367,10 @@ def warp_mpd(provider, body, url, name, limit=None):
         if kind == "ContentProtection":
             return
         bases = [child for child in element if _local(child) == "BaseURL"]
+        for child in [child for child in element if _local(child) == "Location"]:
+            moved.append(join(url, child.text or ""))
+            own(moved[-1], name=lambda *_: None)   # only whether coax reads it
+            element.remove(child)
         for child in bases + [child for child in element if _local(child) in DROPPED]:
             element.remove(child)
         if bases:   # the first: the others are the same files elsewhere
@@ -388,11 +393,11 @@ def warp_mpd(provider, body, url, name, limit=None):
                 raise RelayError("manifest: parts of it are kept at another address")
             if key in ("media", "index", "sourceURL") and kind != "SegmentTemplate":
                 element.set(key, own(join(base, value)))
-        if kind == "Location":
-            element.text = own(join(url, element.text or ""), "mpd")
-        # A clock the player asks over HTTP ("direct" holds the time itself, "ntp" names no web address).
+        # A clock the player asks over HTTP: ExoPlayer takes its address as it is, so one beside the manifest would
+        # not do. It gets coax's time instead ("direct" holds the time itself, "ntp" names no web address).
         if kind == "UTCTiming" and (element.get("schemeIdUri") or "").startswith("urn:mpeg:dash:utc:http-"):
-            element.set("value", " ".join(own(join(base, value)) for value in (element.get("value") or "").split()))
+            element.attrib.update(schemeIdUri="urn:mpeg:dash:utc:direct:2014",
+                                  value=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         fixed = fixed or any(key in ("media", "index", "sourceURL") for child in element
                              if _local(child) in ("SegmentList", "SegmentBase", "SegmentTemplate")
                              for item in child.iter() if item is not child for key in item.attrib)
@@ -402,7 +407,7 @@ def warp_mpd(provider, body, url, name, limit=None):
 
     try:
         walk(root, url, {}, False, False)
-        return ('<?xml version="1.0" encoding="UTF-8"?>\n' + _xml(root, spaces)).encode()
+        return ('<?xml version="1.0" encoding="UTF-8"?>\n' + _xml(root, spaces)).encode(), moved[0] if moved else None
     except RecursionError:
         raise RelayError("manifest: the source sent no DASH manifest") from None
 

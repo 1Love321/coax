@@ -3450,13 +3450,15 @@ class Handler(BaseHTTPRequestHandler):
                     provider, url, origin[1], drmrelay.MAX_MANIFEST if is_mpd else renditions.MAX_PLAYLIST if is_list
                     else renditions.MAX_SEGMENT, asked, proxies, self.app.drm.cookies(origin))
             if is_mpd:
-                here = "%s/client/v1/drm/%s/%s/warp/" % (self._xc_base(), uid, system)
-
                 def own(address, ending, rest=""):
-                    at = here + self.app.renditions.name("drm/" + uid, address, origin, ending) + (rest and "/" + rest)
+                    # Beside the manifest, as a playlist's: a device can reach coax at another address than the Base URL.
+                    at = self.app.renditions.name("drm/" + uid, address, origin, ending) + (rest and "/" + rest)
                     # In every address: a file beside another one does not get the query of that one.
                     return at + ("&" if "?" in rest else "?") + "t=" + self.media_token if self.media_token else at
-                code, part, body = 200, None, drmrelay.warp_mpd(provider, body, at, own, self.app.limit_of(*self._viewer()))
+                body, moved = drmrelay.warp_mpd(provider, body, at, own, self.app.limit_of(*self._viewer()))
+                if moved and origin[1]:   # the player asks this address again; FastChannels' own is asked there each time
+                    self.app.renditions.move("drm/" + uid, name, moved)
+                code, part = 200, None
             if is_list and live and b"#EXT-X-DEFINE" in body:   # one only the first version was looked at for
                 return self._send_bytes(302, b"", "text/plain", {"Location": at, "Cache-Control": "no-store"})
             if is_list:
