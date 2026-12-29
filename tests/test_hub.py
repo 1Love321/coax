@@ -1528,6 +1528,12 @@ class SignalSwitchTest(unittest.TestCase):
         self.assertIsNone(self.check(h, cfg, s, "p5", "12.1"))
         self.assertEqual(self.used(h), [("p5", 2)])
 
+    def test_tuners_through_channels_dvr_have_the_cap_too(self):
+        h, cfg = self.lineup([])
+        for kind in ("hdhomerun", "dvrhdhr"):
+            self.assertEqual(h._provider_cap({"id": "p5", "type": kind, "tuners": 4}), 4)
+        self.assertEqual(h._provider_cap({"id": "p5", "type": "xtream", "tuners": 4}), 0)
+
     def test_a_signal_switch_to_another_antenna_channel_holds_one_tuner(self):
         h, cfg = self.lineup([])
         cfg["channels"][0] = channel(1, [("p5", "11.1"), ("p5", "12.1")])

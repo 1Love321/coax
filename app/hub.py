@@ -1668,10 +1668,10 @@ class Hub:
 
     def _provider_cap(self, provider):
         """The provider-wide tune cap: max_streams, and for an HDHomeRun also its tuner count
-        (the catalog's `tuners`, from discover.json; a `tuners` on the provider wins over the
-        cached catalog's), whichever is smaller. 0 = no cap."""
+        (the catalog's `tuners`, from discover.json, or from Channels DVR's devices for its tuners; a
+        `tuners` on the provider wins over the cached catalog's), whichever is smaller. 0 = no cap."""
         caps = [_int(provider.get("max_streams"))]
-        if (provider.get("type") or "").lower() == "hdhomerun":
+        if (provider.get("type") or "").lower() in ("hdhomerun", "dvrhdhr"):
             tuners = _int(provider.get("tuners"))
             if tuners <= 0:
                 from app.providers import catalog
