@@ -193,22 +193,31 @@ class AdsTests(RelayCase):
         self.assertEqual(self.ads(stream="hls", at=111, date=None, pts=True), [{"start": 110, "end": 120, "by": "source"}])
         self.assertEqual(self.ads(stream="hls", at=111, date=None, pts=False), [])
 
-    def test_switch_with_continuous_timestamps_starts_a_new_ad_clock(self):
-        shared, cut = share.Share(mock.Mock()), hlscut.Cut("test")
-        shared.viewers.append(mock.Mock(dropped=False, cut=cut))
-        cut.seq = 2
-        old = tables() + picture(106, more=adbreaks.admarks._sei("old", 20))
-        for ads in (shared.ads, cut.ads):
-            ads.sent(1, tables() + picture(100))
-            ads.sent(2, old)
-            ads.dates[2] = NOON
-            self.assertTrue(ads.during(113, pts=True))
-        shared.change_source()
-        for ads in (shared.ads, cut.ads):
-            ads.sent(2, old)
-            ads.sent(3, tables() + picture(112))
-            self.assertEqual(ads.dates[2], NOON)
-            self.assertEqual(ads.during(113, pts=True), [])
+    def test_published_break_separates_continuous_timestamps_even_with_a_late_old_request(self):
+        ads = adbreaks.Clear()
+        ads.window([[1, 6], [2, 6], [3, 6, 1]], dated=True)
+        ads.sent(3, tables() + picture(112))
+        ads.sent(2, tables() + picture(106, more=adbreaks.admarks._sei("old", 20)))
+        self.assertTrue(ads.during(107, pts=True))
+        self.assertTrue(ads.during(1, ads.dates[2] + 1))
+        self.assertEqual(ads.during(113, pts=True), [])
+        ads.window([[3, 6, 1], [4, 6]], run=0)
+        ads.sent(4, tables() + picture(20))
+        self.assertTrue(ads.during(107, pts=True))
+
+    def test_cut_in_progress_stays_on_the_previous_clock(self):
+        cut = hlscut.Cut("test")
+        cut.viewer = mock.Mock()
+        cut.viewer.session.cur_key = ("p", "1")
+        cut._begin(106, b"")
+        cut.viewer.session.cur_key = ("p", "2")
+        cut._end(6)
+        cut.ads.sent(cut.seq, tables() + picture(106, more=adbreaks.admarks._sei("old", 20)))
+        cut._begin(112, b"")
+        cut._end(6)
+        cut.ads.sent(cut.seq, tables() + picture(112))
+        self.assertTrue(cut.ads.during(107, pts=True))
+        self.assertEqual(cut.ads.during(113, pts=True), [])
 
     def test_by_time_stamps_only_the_segments_on_the_same_clock_count(self):
         clear, ad = adbreaks.Clear(), adbreaks.admarks._sei

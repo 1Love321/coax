@@ -1211,7 +1211,7 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
         from app import share
         self.session.share = share.Share(self.session)
         for kind, dated in (("AUDIO", False), ("SUBTITLES", True)):
-            line = '#EXT-X-MEDIA:TYPE=%s,GROUP-ID="a",NAME="English",URI="https://cdn.example/a.m3u8"' % kind
+            line = '#EXT-X-MEDIA:TYPE=%s,GROUP-ID="a",NAME="English, TYPE=AUDIO",URI="https://cdn.example/a.m3u8"' % kind
             for away in (contextlib.nullcontext(), remote()):
                 with away, mock.patch.object(servermod.Handler, "_tracks", return_value=([line], 0)):
                     _, variant, urls = self.follow("/stream/u1.m3u8?ads=1&t=" + self.mint())

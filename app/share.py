@@ -116,16 +116,6 @@ class Share:
         """The viewers still being served: a dropped one stays in `viewers` until its connection notices."""
         return [v for v in list(self.viewers) if not v.dropped]
 
-    def change_source(self):
-        """The hub confirmed a different stream, even if its first timestamp looks continuous."""
-        with self._ad_lock, self.cond:
-            self.ads = self.ads.next_source()
-            self._ad_offset = self.end
-            self._ad_skip = -self.end % 188
-            for viewer in self.live:
-                if viewer.cut:
-                    viewer.cut.ads = viewer.cut.ads.next_source(viewer.cut.seq)
-
     def add(self, viewer):
         """Take a viewer in; False when the stream has ended or its last viewer just left. Under the hub's lock."""
         with self.cond:

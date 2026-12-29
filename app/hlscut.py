@@ -40,6 +40,8 @@ class Cut:
         self.seen = {}                       # who asked -> when
         self.segments = collections.deque()
         self.ads = adbreaks.Clear()
+        self._ad_run = 0
+        self._ad_source = None
         self.seq = self.first = int(time.time())     # goes on over a restart of coax too: at most one segment a second
         self.gone_breaks = 0                 # discontinuities that left the window
         self.target = int(SEGMENT)
@@ -167,6 +169,10 @@ class Cut:
 
     def _begin(self, at, ahead):
         self._start, self._last, self._sps = at, at, _sps(ahead) or self._sps
+        source = getattr(getattr(self.viewer, "session", None), "cur_key", None)
+        if source != self._ad_source or self._break:
+            self._ad_run += 1
+            self._ad_source = source
         self._opens = self._break
         self._break = False
         self._data = bytearray(self._pat + self._pmt)
@@ -175,6 +181,8 @@ class Cut:
         seconds = max(seconds, 0.1)
         with self.cond:
             self.seq += 1
+            # A switch mid-cut cannot make the unfinished segment part of the next clock.
+            self.ads.window([(self.seq, seconds)], self._ad_run)
             self.segments.append(Segment(self.seq, seconds, bytes(self._data), int(self._opens)))
             # shortcut: a playlist's target should never change, but the source's longest keyframe distance is not known at
             # its start; announce LONGEST from the start if a player ever stumbles over that (it then asks far less often).

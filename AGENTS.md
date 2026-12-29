@@ -1352,6 +1352,8 @@ Stream ids, URLs and credentials never reach the browser.
   picture timestamps. Direct and cut HLS use program dates only when requested with `ads=1`, signed or unsigned
   to align each player's clock. A channel with audio tracks of its own gets `ads=marks` instead: no dates, the marks are still read.
   A player that knows the video's timestamps on HLS asks for `ads=marks` itself and sends `pts` (`Clear._near`). Cut HLS keeps its timeline in `Cut.ads`.
+  Separate HLS clocks at the published discontinuity, after the reserve drains. Cut segments keep the stream
+  they began on. Timestamp queries use only the run containing that position. Date queries retain earlier marks.
   The video of a protected channel never passes through coax, but its playlist is plain text:
   `h_client_drm_manifest` tells `Ads.sent` which address the player got, and coax reads the same one (the master once, then its first
   version) at most every `EVERY - 1` seconds per viewer, none for a clear stream. `admarks.Marks` reads the tags, `of_hls` makes times of day of them, and the app's `date` puts them on its

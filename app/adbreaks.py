@@ -196,9 +196,20 @@ class Clear:
     def __init__(self):
         self.pictures = Pictures()
         self.segments = {}
-        self.retired = -1
+        self.windows = {}   # seq -> (discontinuity sequence, duration) from the published video
         self.dates = {}
         self.lock = threading.Lock()
+
+    def window(self, segments, run=0, dated=False):
+        """Follow the published segments, including the old reserve still playing after a failover."""
+        with self.lock:
+            for row in segments:
+                if len(row) > 2 and isinstance(row[2], int) and row[2] > 0:
+                    run += row[2]
+                self.windows[int(row[0])] = (run, row[1])
+            if len(self.windows) > 360:
+                self.windows = dict(sorted(self.windows.items())[-240:])
+        return self.dates_for(segments) if dated else {}
 
     def dates_for(self, segments):
         """Give native HLS players a shared clock even when each starts its item at zero."""
@@ -224,17 +235,9 @@ class Clear:
             return {int(row[0]): datetime.fromtimestamp(self.dates[int(row[0])], timezone.utc).isoformat(timespec="milliseconds")
                     for row in segments if int(row[0]) in self.dates}
 
-    def next_source(self, through=-1):
-        """Keep playlist dates across a switch, but never carry marks to another source."""
-        fresh = Clear()
-        with self.lock:
-            fresh.dates = self.dates.copy()
-            fresh.retired = max(through, self.retired, max(self.segments, default=-1))
-        return fresh
-
     def has_segment(self, seq):
         with self.lock:
-            return seq <= self.retired or seq in self.segments
+            return seq in self.segments
 
     def sent(self, seq, data):
         """Scan a cut segment after sending the bytes to its player."""
@@ -245,8 +248,6 @@ class Clear:
 
     def segment(self, seq, pictures):
         with self.lock:
-            if seq <= self.retired:
-                return
             self.segments[seq] = pictures.events, pictures.first
             if len(self.segments) > 120:
                 del self.segments[min(self.segments)]
@@ -254,27 +255,28 @@ class Clear:
     @staticmethod
     def _near(segments, origin):
         """The marks of the segments on the clock of `origin`: a failover or a Switch brings another, which can overlap it."""
-        runs, last = [], None
-        for _, marks, first in segments:
+        runs, last, previous = [], None, None
+        for _, marks, first, (clock, duration) in segments:
             if first is None:
                 continue
-            if last is None or not 0 < admarks.elapsed(first, last) < 60:   # some are never asked for
+            if last is None or clock != previous or not 0 < admarks.elapsed(first, last) < 60:   # some are never asked for
                 runs.append([])
-            runs[-1].append((first, marks))
-            last = first
+            runs[-1].append((first, marks, duration))
+            last, previous = first, clock
         for run in reversed(runs):
-            if admarks.elapsed(run[0][0], origin) <= 1 and admarks.elapsed(origin, run[-1][0]) < NEAR:
-                return [marks for _, marks in run]
+            if any(0 <= admarks.elapsed(origin, first) < duration for first, _, duration in run):
+                return [marks for _, marks, _ in run]
         return []
 
     def during(self, at, date=None, pts=False):
         with self.lock:
-            segments = [(self.dates.get(seq), *self.segments[seq]) for seq in sorted(self.segments)]
+            segments = [(self.dates.get(seq), *self.segments[seq], self.windows.get(seq, (None, 60)))
+                        for seq in sorted(self.segments)]
         if segments and not pts:
             if date is None:
                 return []  # the time of most HLS players is unrelated to MPEG-TS timestamps
             events = [(at + (start - date) + admarks.elapsed(stamp, first), mark)
-                      for start, marks, first in segments if start is not None and first is not None
+                      for start, marks, first, _ in segments if start is not None and first is not None
                       for stamp, mark in marks]
         else:
             origin = round(at * admarks.TICKS)

@@ -4414,7 +4414,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.trusted:   # all but a machine at home without a sign-in, such as Channels DVR
             # The source's own addresses can hold its login, and can be out of reach away from home: coax's instead.
             media = self.app.renditions.tracks(uuid, media, self._origin(ch), token and "?t=" + token, shift)
-        query = self._hls_query(token, tracks=any("TYPE=AUDIO" in line for line in media))
+        query = self._hls_query(token, tracks=bool(_output._media_groups(media, "AUDIO")))
         desc = (ch.get("video") or {}) if isinstance(ch.get("video"), dict) else {}
         res = ""
         if desc.get("width") and desc.get("height"):
@@ -4437,7 +4437,12 @@ class Handler(BaseHTTPRequestHandler):
             state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
             # The same token each time: a segment whose address changes is a new one to a player.
             query = self._hls_query(self.media_token)
-            clock = session.share.ads.dates_for if self.query.get("ads") == "1" and hasattr(session, "share") else None
+            clock = None
+            mode = self.query.get("ads")
+            if mode in ("1", "marks") and hasattr(session, "share"):
+                def clock(rows):
+                    run = state.get("dseq")
+                    return session.share.ads.window(rows, run if isinstance(run, int) else 0, mode == "1")
             body = _output.variant_playlist(state, query, clock)
             if body is not None:
                 break
@@ -4461,11 +4466,10 @@ class Handler(BaseHTTPRequestHandler):
         hub.hls_touch(uuid)
         path = os.path.join(hub.segstore_dir(uuid, getattr(session, "instance", 0)), name)
         asked = self.query.get("ads") in ("1", "marks")
-        ads = session.share.ads if asked and hasattr(session, "share") else None
-        if ads and name.endswith(".ts") and not ads.has_segment(int(name[:-3])):
+        if asked and name.endswith(".ts") and hasattr(session, "share") and not session.share.ads.has_segment(int(name[:-3])):
             pictures = adbreaks.Pictures()
             if self._send_file(path, ctype, observe=pictures.feed):
-                ads.segment(int(name[:-3]), pictures)
+                session.share.ads.segment(int(name[:-3]), pictures)
         else:
             self._send_file(path, ctype)
 
