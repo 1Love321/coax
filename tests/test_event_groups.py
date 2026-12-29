@@ -830,6 +830,13 @@ class ClocksAndDatesTest(unittest.TestCase):
         p = events.parse("PPV 05: 9pm ET / 6pm Estudiantes vs River Plate", None, now, zoneinfo.ZoneInfo("America/New_York"))
         self.assertEqual(p["sides"], ["Estudiantes", "River Plate"])
 
+    def test_utc_aliases_use_the_same_date_order(self):
+        import zoneinfo
+        now = datetime.datetime(2026, 10, 10, 12, tzinfo=datetime.timezone.utc)
+        for zone in ("Etc/UTC", "Etc/GMT"):
+            item = events.parse("NFL 01: Ravens at Bills 10/11 8:00 PM", None, now, zoneinfo.ZoneInfo(zone))
+            self.assertEqual(item["start"].date(), datetime.date(2026, 10, 11))
+
     def test_utc_keeps_month_first(self):
         import zoneinfo
         now = datetime.datetime(2026, 10, 10, 12, tzinfo=datetime.timezone.utc)
@@ -870,6 +877,11 @@ class RobotsTest(unittest.TestCase):
                 events._web_text("https://fights.example/events/1")
             self.assertTrue(events._may_read("https://fights.example/fighter/2"))
         self.assertEqual(asked, ["https://fights.example/robots.txt"])      # read once a day
+
+    def test_gone_file_is_absent_but_access_errors_and_throttling_are_not(self):
+        for code in (410, 401, 403, 429):
+            with mock.patch.object(events, "_page", side_effect=urllib.error.HTTPError("url", code, "", {}, None)):
+                self.assertEqual(events._may_read("https://site%d.example/a" % code), code == 410, code)
 
     def test_no_file_forbids_nothing(self):
         with mock.patch.object(events, "_page", side_effect=urllib.error.HTTPError("url", 404, "missing", {}, None)):

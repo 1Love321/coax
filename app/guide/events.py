@@ -278,8 +278,9 @@ def _when(m, now, group_zone=None):
         else:
             month, day = int(g["m4"]), int(g["d4"])
             # UTC and GMT set the clock but leave date order to the group.
-            order = group_zone if group_zone is not None and tz.key in ("UTC", "GMT") else tz
-            month_first = order.key in ("UTC", "GMT") or order.key.startswith(("America/", "US/", "Canada/", "Pacific/Honolulu"))
+            neutral = ("UTC", "GMT", "Etc/UTC", "Etc/GMT")
+            order = group_zone if group_zone is not None and tz.key in neutral else tz
+            month_first = order.key in neutral or order.key.startswith(("America/", "US/", "Canada/", "Pacific/Honolulu"))
             if day <= 12 and (month > 12 or not month_first):
                 month, day = day, month
             year = g["y4"] or g["y"]
@@ -780,7 +781,7 @@ def _may_read(url, timeout=10):
             fresh.parse(_page(site + "/robots.txt", timeout).splitlines())
             rules = fresh
         except Exception as exc:  # noqa: BLE001 - a failed read is no reason to discard earlier rules
-            if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
+            if isinstance(exc, urllib.error.HTTPError) and exc.code in (404, 410):
                 rules = None
             else:
                 ttl = 5 * 60
