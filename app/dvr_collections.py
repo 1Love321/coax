@@ -127,12 +127,15 @@ def import_all(store, call=None):
                 path = "%s/%s" % (PATH, rec["slug"])
                 if any(r.get("slug") == rec["slug"] for r in (store.get().get("dvr_collections") or {}).values()):
                     continue
-                cur = call(cfg, "GET", path, missing_ok=True)
-                if not isinstance(cur, dict) or not linked(cur, name, rec) or cur.get("items") != []:
-                    continue
-                records = store.get().get("dvr_collections") or {}
-                if not any(r.get("slug") == rec["slug"] for r in records.values()):
-                    call(cfg, "DELETE", path, missing_ok=True)
+                try:
+                    cur = call(cfg, "GET", path, missing_ok=True)
+                    if not isinstance(cur, dict) or not linked(cur, name, rec) or cur.get("items") != []:
+                        continue
+                    records = store.get().get("dvr_collections") or {}
+                    if not any(r.get("slug") == rec["slug"] for r in records.values()):
+                        call(cfg, "DELETE", path, missing_ok=True)
+                except channels_dvr.DvrError:
+                    log.warning("Channel collections: could not clean up an unclaimed collection after import")
     return count
 
 
