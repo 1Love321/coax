@@ -719,9 +719,10 @@ class Whofights:
                     new = [e for e in data if isinstance(e, dict)]
                     # The list is upcoming cards only: one that has started stays from the kept copy for 2 days.
                     listed = {e.get("id") for e in new}
-                    since = (clock() - datetime.timedelta(days=2)).isoformat()
+                    since = clock() - datetime.timedelta(days=2)
                     kept["events"] = new + [e for e in kept["events"] if e.get("id") not in listed
-                                            and since <= str(e.get("startsAt") or "") <= clock().isoformat()]
+                                            and (at := _iso_time(e.get("startsAt"))) is not None
+                                            and since <= at <= clock()]
                 except Exception as exc:  # noqa: BLE001 - a volunteer's server: the name alone still gives a guide
                     log.warning("WhoFights fight cards not read (%s); using the kept copy", type(exc).__name__)
                 try:
@@ -861,9 +862,10 @@ class Sherdog:
                     raise ValueError("no cards in the page")
                 # Upcoming cards only: one that has started stays from the kept copy for 2 days.
                 listed = {e["url"] for e in new}
-                since = (clock() - datetime.timedelta(days=2)).isoformat()
+                since = clock() - datetime.timedelta(days=2)
                 kept["events"] = new + [e for e in kept["events"] if isinstance(e, dict) and e.get("url") not in listed
-                                        and since <= str(e.get("start") or "") <= clock().isoformat()]
+                                        and (at := _iso_time(e.get("start"))) is not None
+                                        and since <= at <= clock()]
                 kept["cards"] = {u: c for u, c in kept["cards"].items() if u in {e["url"] for e in kept["events"]}}
             except Exception as exc:  # noqa: BLE001 - a website: the name alone still gives a guide
                 log.warning("Sherdog fight cards not read (%s); using the kept copy", type(exc).__name__)

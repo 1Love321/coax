@@ -414,7 +414,11 @@ class FightCardTests(unittest.TestCase):
         self.assertEqual(retry.get_json.call_count, 0)
         # The list drops a card once it starts: it stays from the kept copy while it airs.
         started = {"id": 9, "title": "OKFC 97: Heron vs. Stoat", "startsAt": (NOW - datetime.timedelta(hours=1)).isoformat()}
-        answers = iter([[started], []])
+        zone = datetime.timezone(datetime.timedelta(hours=9))
+        started["startsAt"] = (NOW - datetime.timedelta(hours=1)).astimezone(zone).isoformat()
+        future = dict(started, id=10, startsAt=(NOW + datetime.timedelta(hours=6)).astimezone(
+            datetime.timezone(datetime.timedelta(hours=-7))).isoformat())
+        answers = iter([[started, future], []])
         os.remove(os.path.join(_TMP.name, "whofights-events.json"))
         first = events.Whofights(get_json=lambda url: next(answers))
         with mock.patch.object(events, "clock", lambda: NOW - datetime.timedelta(hours=2)):
