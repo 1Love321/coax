@@ -189,6 +189,10 @@ class AdsTests(RelayCase):
                 h._sessions.append(session)
             self.assertEqual(h.clear_ads("3", stream, 2, None, "tv2"), [{"start": 2, "end": 6, "by": "source"}])
             self.assertEqual(h.clear_ads("3", stream, 2, None, "unknown"), [])
+            self.assertEqual(h.clear_ads("3", stream, 2, None, None), [])
+            if stream == "hls":
+                session.hls_devices["tv2"] -= h.HLS_IDLE + 1
+                self.assertEqual(h.clear_ads("3", stream, 2, None, "tv2"), [])
             if stream == "ts":
                 session.share.viewers[0].engine = object()
                 self.assertEqual(h.clear_ads("3", stream, 2, None, "tv2"), [])
@@ -205,16 +209,24 @@ class AdsTests(RelayCase):
         self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", cut.playlist("?ads=1"))
         self.assertEqual(cut.segment(1), data)
         cut.ads.sent(1, data)
-        self.assertEqual(self.ads(stream="hls", at=2, date=cut.ads.dates[1] + 1), [{"start": 1, "end": 5, "by": "source"}])
+        expected = [{"start": 1, "end": 5, "by": "source"}]
+        date = cut.ads.dates[1] + 1
+        self.assertEqual(self.ads(stream="hls", at=2, date=date), expected)
+        other = hlscut.Cut("other")
+        session.share.viewers.append(mock.Mock(channel_id=3, dropped=False, cut=other))
+        cut.seen["tv"] = adbreaks.time.time()
+        self.assertEqual(self.app.hub.clear_ads("3", "hls", 2, date, "tv"), expected)
+        cut.seen["tv"] -= hlscut.IDLE + 1
+        self.assertEqual(self.app.hub.clear_ads("3", "hls", 2, date, "tv"), [])
 
     def test_reader_failure_is_logged_once_and_recovers(self):
         reader = adbreaks.Pictures()
         with self.assertLogs("coax.server", "WARNING") as logs:
             with mock.patch.object(adbreaks.Pictures, "_read", side_effect=ValueError):
-                reader.feed(b"bad")
-                reader.feed(b"bad")
+                reader.feed(bytes(188))
+                reader.feed(bytes(188) + tables()[:31])
         self.assertEqual(len(logs.output), 1)
-        reader.feed(tables() + picture(3))
+        reader.feed(tables()[31:] + picture(3))
         self.assertEqual(len(reader.events), 1)
 
     def test_clear_silence_is_open_until_a_plain_keyframe_even_across_wrap(self):

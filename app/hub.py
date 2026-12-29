@@ -426,7 +426,7 @@ class Session:
         self.as_sent = False        # the player decodes MPEG-2 itself, see play_as_sent
         self.transcoded = False     # whether the newest engine transcodes; tc_preset can already be the next one's
         self.limit = None           # LimitedEngine's (max height, max kbps), 0 for one not set
-        self.hls_devices = {}
+        self.hls_devices = {}       # device id to last request for this HLS clock, under the hub lock
         self.hls_viewers = {}       # the same of those who read it as HLS: when each last asked
         self.quality = None         # with a limit: the step the engine last said it sends, "720p60, 4.5 Mbps"
         self.spawned_at = self.tuned_at = time.monotonic()
@@ -2588,6 +2588,12 @@ class Hub:
     def _engines_locked(self, channel_id, instance=None):
         """The sessions whose engine runs as this channel id; with the engine's instance (it says which it is), at most one."""
         return [s for s in self._sessions if str(s.engine[0]) == str(channel_id) and instance in (None, s.engine[1])]
+
+    def hls_device(self, session, device):
+        with self._lock:
+            now = time.time()
+            session.hls_devices = {key: seen for key, seen in session.hls_devices.items() if now - seen <= self.HLS_IDLE}
+            session.hls_devices[device] = now
 
     def clear_ads(self, channel, stream, at, date, device):
         """A recording and a live tune can have different clocks. Prefer the session this device joined."""

@@ -942,7 +942,7 @@ paths:
         For clear MPEG-TS send the displayed picture's PTS from the stream received from coax in seconds as `at`. For HLS send
         the player position and the corresponding playlist `date`. On unsigned HLS URLs add `ads=1`
         to request dates. Quality-limited conversions have no synchronized break clock. Coax reads the outgoing marks once per
-        shared stream. An unmarked stream returns an empty list. Send empty `lines` and `track: false` unless
+        shared stream. An unmarked stream returns an empty list. For clear streams send empty `lines` and `track: false` unless
         the server advertises `capabilities.captions`.
 
         For protected streams send captions even when hidden. Skip the request when the player cannot read

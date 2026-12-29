@@ -4218,7 +4218,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "this segment is gone")
         data, ads = segment
         self._send_raw(200, data, "video/mp2t")
-        if self.media_token or self.query.get("ads") == "1":
+        if self._hls_query(self.media_token):
             ads.sent(seq, data)
 
     # -- HLS serving over the engine loop's segment store (opted-in direct-HLS lineups)
@@ -4249,8 +4249,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "no such HLS channel")
         session.hls_viewers[viewer] = time.time()
         if self.device and hasattr(session, "hls_devices"):
-            now = time.time()
-            session.hls_devices[self.device["id"]] = now
+            hub.hls_device(session, self.device["id"])
         cfg = self.app.store.get()
         ch = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
         return ch, session
@@ -4411,7 +4410,7 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         hub.hls_touch(uuid)
         path = os.path.join(hub.segstore_dir(uuid, getattr(session, "instance", 0)), name)
-        asked = self.media_token or self.query.get("ads") == "1"
+        asked = self._hls_query(self.media_token)
         if asked and name.endswith(".ts") and hasattr(session, "share") and not session.share.ads.has_segment(int(name[:-3])):
             pictures = adbreaks.Pictures()
             self._send_file(path, ctype, observe=pictures.feed)
@@ -4518,9 +4517,9 @@ class Handler(BaseHTTPRequestHandler):
                 chunk = f.read(min(left, 1024 * 256))
                 if not chunk:
                     break
+                self.wfile.write(chunk)
                 if observe:
                     observe(chunk)
-                self.wfile.write(chunk)
                 left -= len(chunk)
         finally:
             f.close()

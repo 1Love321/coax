@@ -133,28 +133,30 @@ class Pictures:
 
     def feed(self, chunk):
         # A broken picture must never interrupt the shared stream or a segment download.
+        data = self.rest + chunk
+        end = len(data) // 188 * 188
+        self.rest = data[end:]
         try:
-            self._read(chunk)
+            self._read(data[:end])
         except Exception as exc:
             if not self.failed:
                 log.warning("could not read ad marks (%s)", type(exc).__name__)
             self.__init__()
+            self.rest = data[end:]  # the next chunk still starts partway through this packet
             self.failed = True
 
-    def _read(self, chunk):
-        data = self.rest + chunk
-        end = len(data) // 188 * 188
-        self.rest, data = data[end:], data[:end]
+    def _read(self, data):
         for i, p, _, at, head, cut in self.reader.pictures(data, outgoing=True):
             if self.last is not None and abs(admarks.elapsed(at, self.last)) > admarks.NEAR:
                 self.events.clear()
+            # Retain a full break plus the API lookback. The engine uses a shorter window for clock jumps.
             while self.events and admarks.elapsed(at, self.events[0][0]) > admarks.LONGEST + NEAR:
                 self.events.popleft()
             self.last = at
             if self.first is None:
                 self.first = at
             if cut is None:
-                if end - i < admarks.AHEAD * 188:
+                if len(data) - i < admarks.AHEAD * 188:
                     self.rest = data[i:] + self.rest
                     break
                 continue
