@@ -412,7 +412,8 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
         scheme = (element.get("schemeIdUri") or "") if kind == "UTCTiming" else ""
         if scheme.startswith("urn:mpeg:dash:utc:http-"):
             told = scheme.startswith(("urn:mpeg:dash:utc:http-xsdate:", "urn:mpeg:dash:utc:http-iso:"))   # the body is the time
-            now = time.time() + (ahead(join(base, (element.get("value") or "").split()[0])) if ahead and told else 0.0)
+            named = (element.get("value") or "").split()   # none: coax's own time
+            now = time.time() + (ahead(join(base, named[0])) if ahead and told and named else 0.0)
             element.attrib.update(schemeIdUri="urn:mpeg:dash:utc:direct:2014", value=time.strftime(
                 "%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % (now % 1 * 1000))
         fixed = fixed or any(key in ("media", "index", "sourceURL") for child in element

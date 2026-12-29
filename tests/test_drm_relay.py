@@ -942,6 +942,13 @@ class WarpTests(RelayCase):
                               ("2026-12-28T12:00:00+02:00", 1798452000), ("2026-12-28T10:00:00", 1798452000), ("soon", None)):
             self.assertEqual(drmrelay.clock_time(text), seconds, text)
 
+    def test_a_dash_manifests_clock_without_an_address_is_coaxs_time(self):
+        told = lambda body: drmrelay.clock_time(body.partition(b'utc:direct:2014" value="')[2].partition(b'"')[0].decode())  # noqa: E731
+        for value in (b' value=""', b' value=" "', b""):
+            location = self.dash(DASH_MPD.replace(b' value="https://8.8.8.8/time"', value))
+            self.assertAlmostEqual(told(self.manifest(location)[0]), time.time(), delta=3, msg=value)
+            self.assertEqual(self.asked, [(DASH, self.PROXIES)])
+
     def test_nothing_outside_a_dash_templates_address_is_read(self):
         location = self.dash(DASH_MPD)
         media = self.manifest(location)[1]["p1"]["SegmentTemplate", None].get("media")
