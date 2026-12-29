@@ -265,6 +265,9 @@ class HubTests(SharedCase):
         c.viewer.session.close()
         self.assertTrue(wait_for(lambda: c.viewer is None))
         self.assertIsNone(h.cut_segment("uuid-1", 7, "phone"))
+        with c.cond:
+            c.segments.append(hlscut.Segment(8, 4, b"video", 0))
+        self.assertEqual(h.cut_segment("uuid-1", 8, "phone"), (b"video", c.ads))
         self.assertEqual((self.used(h), self.eng.count()), (0, 1))
 
     def test_an_unknown_channel(self):

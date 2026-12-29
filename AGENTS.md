@@ -1362,7 +1362,9 @@ Stream ids, URLs and credentials never reach the browser.
   is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
 - `POST /client/v1/ads` (`app/adbreaks.py`, `server.h_client_ads`): the ads in what an app plays, on the player's clock, asked
   every `adbreaks.EVERY` seconds. Clear streams share a bounded timeline in `Share.ads`. MPEG-TS uses the outgoing
-  picture timestamps. Direct and cut HLS use program dates only when requested with `ads=1`, signed or unsigned
+  picture timestamps. A repeated or earlier keyframe starts a new clock. Other pictures may reorder by up to
+  one second. Keep up to four earlier clocks for 60 seconds for buffered viewers. The newest matching clock wins.
+  Direct and cut HLS use program dates only when requested with `ads=1`, signed or unsigned
   to align each player's clock. A channel with audio tracks of its own gets `ads=marks` instead: no dates, the marks are still read.
   A player that knows the video's timestamps on HLS asks for `ads=marks` itself and sends `pts` (`Clear._near`). Cut HLS keeps its timeline in `Cut.ads`.
   Separate HLS clocks at the published discontinuity, after the reserve drains. Cut segments keep the stream

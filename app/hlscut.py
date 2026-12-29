@@ -206,7 +206,7 @@ class Cut:
     def _ready(self):
         return self._made >= READY or self._made and self.segments[-1].seconds > READY * SEGMENT
 
-    def playlist(self, query=""):
+    def playlist(self, query="", clock=None):
         """The media playlist, or None when the stream gave none in WAIT seconds or is not one for HLS (refused)."""
         with self.cond:
             self.cond.wait_for(lambda: self.refused or self._ready() or self.viewer is None, WAIT)
@@ -215,7 +215,7 @@ class Cut:
             lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:%d" % self.target,
                      "#EXT-X-MEDIA-SEQUENCE:%d" % self.segments[0].seq,
                      "#EXT-X-DISCONTINUITY-SEQUENCE:%d" % self.gone_breaks]
-            dates = self.ads.dates_for(self.segments) if "ads=1" in query.lstrip("?").split("&") else {}
+            dates = clock(self.segments) if clock else {}
             for s in self.segments:
                 lines += ["#EXT-X-DISCONTINUITY"] * s.breaks
                 if s.seq in dates:
@@ -225,8 +225,7 @@ class Cut:
 
     def segment(self, seq):
         with self.cond:
-            data = next((s.data for s in self.segments if s.seq == seq), None)
-        return data
+            return next((s.data for s in self.segments if s.seq == seq), None)
 
 
 def _sps(packets):

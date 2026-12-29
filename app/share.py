@@ -197,7 +197,7 @@ class Share:
                 gap = chunks and chunks[0][0] != self._ad_offset
                 self._ad_offset = self.end
             if gap:
-                self.ads.pictures = adbreaks.Pictures()
+                self.ads.pictures.gap()
                 self._ad_skip = -chunks[0][0] % 188
             for _, data in chunks:
                 # The next packet can be several short reads (or another poll) away.

@@ -3001,7 +3001,10 @@ class HlsServingTests(unittest.TestCase):
     def test_an_expired_store_and_old_devices_do_not_supply_a_clock(self):
         h, _ = make(hls_config([("fc", "x")], lines=(0, 0)))
         self.addCleanup(h.shutdown)
-        h._hls_dates["uuid-1"] = (time.monotonic() - 61, {10: 123})
+        h._hls_ads["expired"] = (time.monotonic() - 61, 0, object())
+        h._sweep_hls_idle()
+        self.assertNotIn("expired", h._hls_ads)
+        h._hls_ads["uuid-1"] = (time.monotonic() - 61, 0, object())
         session, _ = h.hls_session("uuid-1", "ip", "ua")
         self.assertEqual(session.share.ads.dates, {})
         session.hls_devices["old"] = time.time() - h.HLS_IDLE - 1
@@ -3014,11 +3017,18 @@ class HlsServingTests(unittest.TestCase):
         envs, real = [], hubmod.subprocess.Popen
         with mock.patch.object(hubmod.subprocess, "Popen", lambda cmd, **kw: envs.append(kw["env"]) or real(cmd, **kw)):
             first, _ = h.hls_session("uuid-1", "ip", "ua")
+            from app import adbreaks
+            from tests.test_admarks import picture, tables
             dates = first.share.ads.dates_for([[10, 5]])
+            first.share.ads.sent(10, tables() + picture(2, more=adbreaks.admarks._sei("a", 4)))
             first.proc.kill()
             self.assertTrue(wait_for(lambda: first.closed, 5))
             self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))   # after the wait of 1 s
             second, _ = h.hls_session("uuid-1", "ip", "ua")
+            second.share.ads.dates_for([[11, 6]])
+            self.assertEqual(second.share.ads.during(1, second.share.ads.dates[10] + 1),
+                             [{"start": 0, "end": 4, "by": "source"}])
+            self.assertEqual(second.share.ads.dates[11], second.share.ads.dates[10] + 5)
             self.assertEqual(second.share.ads.dates_for([[10, 5]]), dates)
             second.share.ads.dates_for([[10, 5], [11, 6]])
             self.assertEqual(second.share.ads.dates[11], second.share.ads.dates[10] + 5)
@@ -3151,6 +3161,7 @@ class HlsServingTests(unittest.TestCase):
         first = session.proc
         self.assertTrue(h.switch(1, session.instance, "fc", "y"))
         self.assertTrue(wait_for(lambda: session.proc not in (None, first), 5))
+        self.assertTrue(first.stdout.closed)
         self.assertFalse(session.closed)
         self.assertEqual((session.cur_key, session.spawns), (("fc", "y"), 2))
         self.assertEqual([p for p in problems if p[0] == "problem"], [])

@@ -21,6 +21,10 @@ info:
     goes on, until nothing asks with its `t=` for 2 minutes: then load the address with `?t=1` again. Treat it as a secret.
     `/client/v1/channels/{uid}/media-token` gives one before anything plays: add it to a clear address of either kind.
 
+    For clear HLS ad timing, request `?ads=1` or `?t=1&ads=1`. Coax carries the option into variant and segment
+    addresses and switches to `ads=marks` with separate audio. Kodi should use `ads=marks` for undated playlists.
+    See `/client/v1/ads`.
+
     An hls playlist can name audio and subtitle addresses of the source itself. A player that sends its headers with
     every request would send them the device's token, so give it a `t=` and no header. For any role but admin, and with
     a `t=` alone, an address with the provider's login in it is left out.
