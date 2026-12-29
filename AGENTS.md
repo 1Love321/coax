@@ -1440,6 +1440,7 @@ Stream ids, URLs and credentials never reach the browser.
   `recorder.pad.post` is the pad after a program. `recorder.keep_days` and `max_gb` (Settings > General >
   Recordings, admin only, 0 for no limit) delete the oldest finished recordings (`Store.prune`: by age, then by size,
   a file two recordings share counted once), after each recording (a background `Recorders.prune` worker) and in the daily cleanup.
+  Old settings and backups without `recorder.retention_version` start with both limits off.
   A discard removes the requested recording before pruning. A folder whose ID differs from its metadata is skipped.
   Daily cleanup uses the live Store and lock. Each playback request protects the recording from automatic
   deletion for another two minutes. If a new recording is immediately pruned, its owners get a removal notice.

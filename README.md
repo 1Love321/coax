@@ -2101,7 +2101,7 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
   keeps what it saved.
 - **How long they are kept:** for good, unless you set a limit in Settings > General > Recordings: *Delete after
   (days)* and *Keep at most (GB)*, 0 for none. coax then deletes the oldest finished recordings to stay within them,
-  after each recording and once a day, whoever made them. A recording still being made is never deleted. If the oldest finished recording is playing, size cleanup waits for a later pass before deleting newer ones. A file that cannot be deleted still counts toward the size limit, so cleanup tries the next oldest.
+  after each recording and once a day, whoever made them. Limits from versions that ignored these fields stay off on upgrade or restore. Set them in Settings to turn them on. A recording still being made is never deleted. If the oldest finished recording is playing, size cleanup waits for a later pass before deleting newer ones. A file that cannot be deleted still counts toward the size limit, so cleanup tries the next oldest.
 - **Which channels, and where they play:** coax saves one copy, and which one depends on the source.
   - One stream for both FairPlay (Apple) and Widevine (Android, Chrome): the recording plays on every device. When
     a channel has several FastChannels streams, coax tries those that may be like this first.

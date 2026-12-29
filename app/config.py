@@ -177,7 +177,7 @@ def default_recorder():
     """The recorder block (see default_config): defaults only, unknown keys survive."""
     # keep_days, max_gb: recordings older or beyond that are deleted, 0 for no limit (Store.prune). No "enabled": the
     # folder decides (not writable is off). No pad before: a recording starts when it is asked for.
-    return {"root": "/recordings", "max_gb": 0, "keep_days": 0, "pad": {"post": 120}}
+    return {"root": "/recordings", "retention_version": 1, "max_gb": 0, "keep_days": 0, "pad": {"post": 120}}
 
 
 def default_provider():
@@ -362,6 +362,12 @@ def _anchor_number_stream(channel):
 
 def fill_defaults(cfg):
     """Fill every missing key in place, including inside providers, lines and channels."""
+    # Older files and backups had inert limit fields. Never activate deletion on upgrade.
+    recorder = cfg.get("recorder")
+    if isinstance(recorder, dict) and "retention_version" not in recorder:
+        if recorder.get("keep_days") or recorder.get("max_gb"):
+            log.warning("old recording limits ignored, set limits in Settings > General to enable cleanup")
+        recorder.update(keep_days=0, max_gb=0)
     _fill(cfg, default_config())
     for provider in cfg.get("providers") or []:
         if isinstance(provider, dict):

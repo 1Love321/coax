@@ -451,7 +451,7 @@ class ManagerTests(ApiTestCase):
         self.store.update(lambda cfg: cfg["recorder"].update(root="/mnt/recordings", pad={"post": 180}))
         limits = {"keep_days": 7, "max_gb": 36}
         self.assertEqual(self.ask("PUT", "/api/config", {"recorder": limits}, user="Keith")[0], 200)
-        self.assertEqual(self.store.get()["recorder"], dict(limits, root="/mnt/recordings", pad={"post": 180}))
+        self.assertEqual(self.store.get()["recorder"], dict(limits, root="/mnt/recordings", retention_version=1, pad={"post": 180}))
 
     def test_a_managers_whole_config_save_deletes_nothing(self):
         stored = self.ask("GET", "/api/config")[1]

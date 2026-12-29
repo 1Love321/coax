@@ -645,7 +645,7 @@ class PvrPureGameEpgTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Task 3: inert recorder config block + capabilities
 
-RECORDER_DEFAULT = {"root": "/recordings", "max_gb": 0, "keep_days": 0, "pad": {"post": 120}}
+RECORDER_DEFAULT = {"root": "/recordings", "retention_version": 1, "max_gb": 0, "keep_days": 0, "pad": {"post": 120}}
 # A FastChannels state "resolved" entry of a Widevine channel, and what a channel with a FairPlay variant has beside it.
 FC_ENTRY = {"play_url": "/play/9.m3u8", "xmltv_id": "", "preview_url": "https://prov.example/master.m3u8",
             "license_url": "https://fc.example/play/9/license", "license_type": "widevine",
@@ -672,6 +672,15 @@ class RecorderConfigTests(unittest.TestCase):
         self.assertEqual(cfg["recorder"]["future_key"], 1)
         self.assertEqual(cfg["recorder"]["pad"], {"pre": 5, "post": 120})
         self.assertEqual((cfg["recorder"]["keep_days"], cfg["recorder"]["max_gb"]), (0, 0))
+
+    def test_upgrade_or_restore_does_not_activate_old_limits(self):
+        with self.assertLogs(configmod.log, "WARNING"):
+            cfg = self.filled({"recorder": {"keep_days": 1, "max_gb": 5, "root": "/older"}})
+        rec = cfg["recorder"]
+        self.assertEqual((rec["keep_days"], rec["max_gb"], rec["root"]), (0, 0, "/older"))
+        rec.update(keep_days=3, max_gb=10)
+        reloaded = self.filled(cfg)["recorder"]
+        self.assertEqual((reloaded["keep_days"], reloaded["max_gb"]), (3, 10))
 
     def test_limits_are_numbers_of_zero_or_more(self):
         for bad in (-1, "7", True, None):
