@@ -153,5 +153,9 @@ class Logos(ApiTestCase):
         self.assertEqual(len(self.host.hits), 1)
 
     def test_a_logo_the_mark_cannot_be_put_on_is_given_plain(self):
-        status, body, _ = self.request("GET", "/logo?u=%s&b=rewind" % quote(self.logo, safe=""))    # no real picture
-        self.assertEqual((status, body), (200, PNG))
+        run = logos.subprocess.run
+        with mock.patch.object(logos.subprocess, "run", side_effect=run) as ran:
+            for _ in range(2):      # no real picture: ffmpeg is asked once, not at every request
+                status, body, _res = self.request("GET", "/logo?u=%s&b=rewind" % quote(self.logo, safe=""))
+                self.assertEqual((status, body), (200, PNG))
+        self.assertEqual(ran.call_count, 1)

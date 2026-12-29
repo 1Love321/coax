@@ -36,6 +36,7 @@ _BADGED = ("[0:v]scale=360:270:force_original_aspect_ratio=decrease:flags=lanczo
            "[logo][mark]overlay=W-w:0:format=auto")
 
 _lock = threading.Lock()
+_marking = threading.Lock()   # one ffmpeg at a time: a list of marked logos asks for them all at once, and /logo is open
 _given = set()         # addresses link() gave out (a game channel's logo is in no config)
 _failed = {}           # address -> when it may be asked for again
 
@@ -62,12 +63,20 @@ def link(base, url, rewind=False):
 def badged(path):
     """The bytes of the logo kept at `path` with the rewind mark on it, None when it cannot be made."""
     out = path + "-rewind"
+    with _marking:
+        return _badged(path, out)
+
+
+def _badged(path, out):
     try:
         if os.path.getmtime(out) >= os.path.getmtime(path):     # made from this copy of the logo
             with open(out, "rb") as f:
                 return f.read()
     except OSError:
         pass
+    with _lock:
+        if _failed.get(out, 0) > time.time():   # a picture ffmpeg could not read is not tried at every request
+            return None
     tmp = "%s.%d.tmp" % (out, threading.get_ident())
     try:
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-i", BADGE, "-filter_complex", _BADGED,
@@ -79,6 +88,8 @@ def badged(path):
     except (OSError, subprocess.SubprocessError) as exc:
         log.warning("could not put the rewind mark on a logo: %s",
                     (getattr(exc, "stderr", b"") or b"").decode("utf-8", "replace").strip()[-200:] or exc)
+        with _lock:
+            _failed[out] = time.time() + RETRY
         return None
 
 
