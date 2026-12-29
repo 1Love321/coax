@@ -67,11 +67,15 @@ def fetch_catalog(provider):
     devices = data if isinstance(data, list) else (data.get("devices") if isinstance(data, dict) else None)
     if not isinstance(devices, list):
         raise ProviderError("Channels DVR /devices did not answer a device list")
-    streams = []
+    streams, tuners = [], 0
     for d in devices:
         if not is_hdhr_device(d):
             continue
         dev = str(d["DeviceID"])
+        try:
+            tuners += max(0, int(d.get("TunerCount") or 0))
+        except (TypeError, ValueError):
+            pass
         for ch in d.get("Channels") or []:
             if not isinstance(ch, dict) or ch.get("Hidden") or ch.get("Enabled") == 0:
                 continue
@@ -83,7 +87,8 @@ def fetch_catalog(provider):
             streams.append({"stream_id": sid, "name": name, "group": GROUP,
                             "logo": str(ch.get("Logo") or ""), "num": number, "tvg_id": "",
                             "url": stream_url(provider, sid), "format": "ts"})
-    return {"groups": [GROUP] if streams else [], "streams": streams}
+    # tuners: every tuner of these devices, the count the HDHomeRun output and the hub's cap go by
+    return {"groups": [GROUP] if streams else [], "streams": streams, "tuners": tuners}
 
 
 def test_connection(provider):

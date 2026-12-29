@@ -92,8 +92,8 @@ app/
                      watch). POST/DELETE /api/users/<name>/app-password
   hdhr.py            HDHomeRun emulation per lineup: /hdhr/<lineup>/discover.json, lineup.json, lineup_status.json,
                      device.xml (the first lineup switched on also at the root); TunerCount from the provider line
-                     limits (10 when any is unlimited). Answers SiliconDust's UDP discovery on 65001 (one reply
-                     per lineup switched on, LAN only, valid HDHomeRun device ids) and SSDP M-SEARCH on 1900
+                     limits and an antenna's tuners (10 when any is unlimited). Answers SiliconDust's UDP discovery
+                     on 65001 (one reply per lineup switched on, LAN only, valid HDHomeRun device ids) and SSDP M-SEARCH on 1900
                      (upnp:rootdevice, MediaServer:1 or the lineup's uuid; never unprompted NOTIFY). Never
                      answers the Channels DVR set in Settings (`dvr_addresses`, resolved at most every 5 minutes):
                      it has coax by M3U, so a tuner source would list every channel twice. On the DVR's own machine
