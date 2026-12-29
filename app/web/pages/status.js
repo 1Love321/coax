@@ -1,6 +1,6 @@
 // Status: live sessions with sparklines, line usage, refresh results, network, and the log tail. Polls every 3 s.
 import { api } from "../api.js";
-import { $, $$, esc, flag, icon, signInBadge, logo, brandIcon, emptyState, fmtBytes, fmtRate, fmtDuration, fmtAgo, fmtInt, toast, toastError, confirmDialog } from "../ui.js";
+import { $, $$, esc, flag, icon, signInBadge, logo, cached, brandIcon, emptyState, fmtBytes, fmtRate, fmtDuration, fmtAgo, fmtInt, toast, toastError, confirmDialog } from "../ui.js";
 import { refreshNetwork, placeName } from "../app.js";
 
 const POLL_MS = 3000;
@@ -305,7 +305,7 @@ function cardInner(x, key, plays = []) {
     const source = x.provider_type === "fastchannels" && (x.feeds || []).find((s) => s.playing)?.group;
     const via = [x.provider || x.provider_id || "", source || (x.line !== "Default" && x.line) || ""];
     const signal = x.signal || plays.find((p) => p.signal)?.signal;
-    return `<div class="head">${d && d.art ? dvrArt(d) : logo(x.logo, x.channel)}<div style="min-width:0;flex:1"><div class="title${d ? " two" : ""}"${d ? ` data-pop="${esc(d.show || d.title || name)}"` : ""}>${esc(d ? d.show || d.title || name : name)}</div>
+    return `<div class="head">${d && d.art ? dvrArt(d) : logo(cached(x.logo), x.channel)}<div style="min-width:0;flex:1"><div class="title${d ? " two" : ""}"${d ? ` data-pop="${esc(d.show || d.title || name)}"` : ""}>${esc(d ? d.show || d.title || name : name)}</div>
         ${d && epLine(d) ? `<div class="faint small ellip">${esc(epLine(d))}</div>` : ""}
         <div class="faint small ellip">${(d ? [d.channel, name === (d.show || d.title) ? "" : name, ...via] : via).filter(Boolean).map(esc).join(" · ")}</div></div>
         ${state === "live" || state === "running" ? `<span class="live-pill">LIVE</span>` : `<span class="badge badge-warn">${esc(state)}</span>`}</div>

@@ -64,6 +64,7 @@ app/
                      Gracenote station or call sign (`by_call`), never by name or tvg-id, also on the Guide page (`browse`)
   snapshots.py       backups of /data as .tar.gz (daily, manual, restore); old .json backups still restore
   cleanup.py         daily removal of stale engine files, orphaned caches and guide indexes
+  logos.py           channel logos kept in cache/logos and served at /logo; a station's for a channel without one; the rewind mark (assets/rewind-badge.png, scripts/make_rewind_badge.py)
   names.py           strips provider prefixes (US|, [US], NFL| ...) from names; always on
   screen.py          the message shown in place of the video when a channel fails
   streamprobe.py     probes another stream's format before a Switch with transcoding off (one HLS segment or a
@@ -1089,7 +1090,7 @@ Stream ids, URLs and credentials never reach the browser.
   on a `/stream` address, or a recording's playlist or file, is its device's account as a viewer; a local request is user `local`, an admin, with no
   cookie check (`self.trusted`); else the `coax_session` cookie. Without any of them: 401 (API and app paths) or a 302
   to `/login.html?next=` (page loads), except `OPEN_PATHS` / `OPEN_PREFIXES` (the sign-in page, its CSS, fonts and
-  brand, `/healthz`, `/tv`, `/api/auth/*`, `/invite.html`, `/invite.js`, `/api/invite/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
+  brand, `/healthz`, `/logo` (a channel's logo from coax's copy: it fetches only an address coax knows as a logo, and runs ffmpeg once for the rewind mark), `/tv`, `/api/auth/*`, `/invite.html`, `/invite.js`, `/api/invite/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
 - `/tv/` (`_serve_page`) serves static files the owner put into `<data folder>/tv`, to anybody without a sign-in; coax ships none, and without
   the folder it is a 404. Only files that resolve inside that folder: a name that starts with a dot, `..` in any form, and a link
   that leads out are 404. The folder itself may be no link either. Static files go out in pieces, never whole in memory (`_send_static`).
@@ -1314,7 +1315,8 @@ Stream ids, URLs and credentials never reach the browser.
   usual way, without the tag (the WARP ones lose it too), segments named at the source. A master `EXT-X-START` does not
   override the media playlist's in AVPlayer (tried on a Mac). A source that sets a cookie on the probe stays redirected.
   Each such play marks its source (the `xmltv_id` before the first ".") in the FastChannels state (`rewind`), and every
-  FairPlay entry of that source, direct and WARP, then says `drm.rewind`. Learned only there: no probe of its own.
+  FairPlay entry of that source, direct and WARP, then says `drm.rewind`. So does a direct play whose live playlist
+  holds 10 minutes or more (`drmrelay.KEEPS`; ESPN keeps 4 hours and starts at live). Learned only there: no probe of its own.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one (with `as=json` the address in a 200). A DASH manifest FastChannels serves itself (NBC, CNN, HLN) is
