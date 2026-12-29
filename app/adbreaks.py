@@ -163,6 +163,7 @@ class Ads:
                              exc if isinstance(exc, renditions.RenditionError) else "it cannot be read")
                 else:
                     source["spans"] = [s for s in source["spans"] if s[1] is not None]      # nobody would see it end
+                    source["marks"] = admarks.Marks()       # the next address can count its segments from elsewhere
                 source["media"] = None      # that address can have run out
                 source["failed"] = True
             source["read"] = time.monotonic()
@@ -182,7 +183,8 @@ class Ads:
         out = []
         if date is not None and source and source["uid"] == uid:
             out = [{"start": round(at + start - date, 3), "end": None if end is None else round(at + end - date, 3), "by": "source"}
-                   for start, end in self._announced(source) if start < date + NEAR and (end is None or end > date - NEAR)]
+                   for start, end in self._announced(source) if start < date + NEAR and (date < start + admarks.MOST if end is None     # else the playlist stands still
+                                             else end > date - NEAR)]
         with self._lock:
             talk.hear(at, batch["lines"], now)
             if any(ad["start"] <= at and (ad["end"] is None or at < ad["end"]) for ad in out):

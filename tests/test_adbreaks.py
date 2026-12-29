@@ -183,6 +183,11 @@ class AdsTests(RelayCase):
         self.clock += adbreaks.EVERY
         self.assertEqual(self.ads(at=530.0, date=NOON + 530), [])
 
+    def test_a_playlist_that_stands_still_does_not_mute_for_good(self):
+        self.media = playlist(10, {4: "#EXT-X-CUE-OUT"})
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual([len(self.ads(at=float(at), date=NOON + at)) for at in (30, 300, 21 + adbreaks.admarks.MOST)], [1, 1, 0])
+
     def test_the_sources_word_goes_before_the_silence(self):
         self.media = playlist(60, {20: "#EXT-X-CUE-OUT:60"})
         self.drm("/3/fairplay/manifest")
