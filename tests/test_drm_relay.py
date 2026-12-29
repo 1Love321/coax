@@ -1058,6 +1058,30 @@ class WarpTests(RelayCase):
         self.assertIsNone(rep.find("SegmentTemplate"))
         self.assertIn(".mp4", rep.findtext("BaseURL"))
 
+    def test_a_child_range_list_replaces_the_parent_files(self):
+        mpd = b"""<MPD><Period><AdaptationSet><BaseURL>all.mp4</BaseURL>
+        <SegmentList><SegmentURL media="part.mp4"/></SegmentList>
+        <Representation><SegmentList><SegmentURL mediaRange="0-99"/></SegmentList></Representation>
+        </AdaptationSet></Period></MPD>"""
+        body, _ = self.manifest(self.dash(mpd))
+        self.assertIn(".mp4", ET.fromstring(body).findtext(".//Representation/BaseURL"))
+
+    def test_audio_and_text_codecs_without_height_survive_a_picture_limit(self):
+        mpd = b"""<MPD><Period><AdaptationSet><Representation id="v" height="720"/>
+        <Representation id="a" codecs="mp4a.40.2"/><Representation id="s" mimeType="application/mp4" codecs="stpp"/>
+        </AdaptationSet></Period></MPD>"""
+        with mock.patch.object(self.app, "limit_of", return_value=(720, 0)):
+            body, _ = self.manifest(self.dash(mpd))
+        self.assertEqual([item.get("id") for item in ET.fromstring(body).iter("Representation")], ["v", "a", "s"])
+
+    def test_a_payload_can_reuse_a_prefix_and_set_a_default_namespace(self):
+        mpd = b"""<MPD xmlns:x="urn:one"><Period><EventStream><Event>
+        <x:a/><x:b xmlns:x="urn:two"/><c xmlns="urn:three"/></Event></EventStream></Period></MPD>"""
+        body, _ = self.manifest(self.dash(mpd))
+        root = ET.fromstring(body)
+        self.assertEqual(root.tag, "MPD")
+        self.assertEqual([item.tag for item in root.find(".//Event")], ["{urn:one}a", "{urn:two}b", "{urn:three}c"])
+
     def test_each_period_needs_regular_video_under_the_limit(self):
         mpd = b"""<MPD><Period><AdaptationSet contentType="video"><Representation height="720"/></AdaptationSet></Period>
         <Period><AdaptationSet><Representation codecs="avc1.42" bandwidth="5000000"/></AdaptationSet>
@@ -1092,6 +1116,7 @@ class WarpTests(RelayCase):
             with self.assertLogs("coax.server", "INFO"):
                 self.assertEqual((ahead(), asked[3:]), ([100.0, 50.0, 0.0], ["none", "down"]))
             now[0] += drmrelay.CLOCK_KEPT - drmrelay.CLOCK_FAILED   # the good ones after their 10 minutes
+            self.app.drm.ahead("other", lambda _: "2026-12-28T10:10:00Z")
             answers["good"] = "invalid"
             with self.assertLogs("coax.server", "INFO"):
                 self.assertEqual((ahead(), asked[5:]), ([100.0, 50.0, 0.0], ["good", "down"]))
@@ -1204,6 +1229,10 @@ class WarpTests(RelayCase):
         self.get(template.get("media").replace("$Number$", "7"), "widevine")
         self.get(template.get("initialization"), "widevine")
         self.assertEqual(self.sent[-2:], [{"token": "mine"}] * 2)
+        self.fake.set("/play/src/9.mpd", (302, {"Location": DASH}, b""))
+        self.source[DASH] = MPD
+        self.manifest(location)
+        self.assertEqual(self.asked[-1], (DASH, self.PROXIES))
         # What it names at home, FastChannels itself included, is not read for it.
         self.fake.set("/play/src/9.mpd", (200, {}, MPD.replace(b"https://8.8.8.8/live/", b"/proxy/")))
         self.assertEqual(self.get(location, "widevine")[0], 424)

@@ -1,8 +1,8 @@
 """The DRM relay (/client/v1/drm): a FastChannels channel's manifest address, certificate and keys, so an app plays the
 source's own encrypted stream without reaching FastChannels, at home or away.
 
-Addresses come only from the provider's server and what fastchannels.resolve stored for the channel, never from the
-request, and no redirect is followed. The video goes from the source to the player: no engine and no line slot.
+The provider and fastchannels.resolve supply the starting addresses. For DASH templates a player supplies a path
+and query under a named directory. The direct stream goes from the source to the player without an engine or line slot.
 
 A source can tell the player to start a live stream in the past (EXT-X-START, Sling). AVPlayer obeys, so coax hands out
 such a stream's playlists itself (/fairplay/live/), without that tag; the video still goes from the source to the player.
@@ -234,6 +234,12 @@ def starts_early(provider, url, kept=None):
     return True
 
 
+def _over_limit(limit, height, rate):
+    """Unknown height or bandwidth cannot satisfy a limit on that value."""
+    return any(most and (not value.isdigit() or int(value) > most)
+               for most, value in ((limit[0], height), (limit[1] * 1000, rate)))
+
+
 def warp_playlist(text, url, name, limit=None):
     """(text, whether it is a master playlist) of an HLS playlist read from url, with name(address, ending) in place of
     each web address. A key's own (FairPlay's skd://, Widevine's data:) stays: the player asks coax's license address. limit: (max height,
@@ -254,8 +260,7 @@ def warp_playlist(text, url, name, limit=None):
     def over(attrs):
         height = attrs.get("RESOLUTION", ("",))[0].lower().partition("x")[2]
         rate = attrs.get("BANDWIDTH", ("",))[0]
-        return any(most and (not value.isdigit() or int(value) > most)
-                   for most, value in ((limit[0], height), (limit[1] * 1000, rate)))
+        return _over_limit(limit, height, rate)
 
     out, version, left, master = [], None, 0, False   # version: whether the next address is a version to keep
     for line in map(str.strip, text.splitlines()):
@@ -377,8 +382,7 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
 
     def over(representation, group):
         height, rate = representation.get("height") or group.get("height") or "", representation.get("bandwidth") or ""
-        return any(most and (not value.isdigit() or int(value) > most)
-                   for most, value in ((limit[0], height), (limit[1] * 1000, rate)))
+        return _over_limit(limit, height, rate)
 
     # Every period needs playable video within the limit, including ad breaks.
     for period in [item for item in root.iter() if _local(item) == "Period"] if limit else ():
@@ -416,6 +420,9 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
             element.remove(child)
         for child in bases + [child for child in element if _local(child) in DROPPED]:
             element.remove(child)
+        segments = next((child for child in element if _local(child) == "SegmentList"), None)
+        if segments is not None and any(_local(child) == "SegmentURL" for child in segments):
+            listed = _listed(segments)   # the child list replaces the parent's files, even with byte ranges
         if bases:   # the first: the others are the same files elsewhere
             if fixed:
                 raise RelayError("manifest: it names its files above the address they are under")
@@ -434,7 +441,6 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
             above = dict(above, **mine)
             for key in above if bases else mine:
                 template.set(key, own(join(base, above[key])))
-        listed = listed or _listed(next((child for child in element if _local(child) == "SegmentList"), None))
         timing = {k: v for k, v in bases[0].attrib.items() if k in ("availabilityTimeOffset", "availabilityTimeComplete")} if bases else {}
         single = kind == "Representation" and "media" not in above and not listed
         if single or timing:
@@ -577,7 +583,10 @@ class Relay:
             kept = (after, told - (now + after) / 2, CLOCK_KEPT) if told is not None else \
                 (after, kept[1] if kept else 0.0, CLOCK_FAILED)
             with self._lock:
-                self._clocks = {k: v for k, v in self._clocks.items() if 0 <= after - v[0] < CLOCK_KEPT}
+                # A clock due for refresh still needs its offset if the next request fails.
+                self._clocks.pop(address, None)
+                if len(self._clocks) >= 256:
+                    del self._clocks[next(iter(self._clocks))]   # least recently refreshed
                 self._clocks[address] = kept
         return kept[1]
 
