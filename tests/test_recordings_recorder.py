@@ -1100,14 +1100,14 @@ class EndTests(RecorderCase):
         rec = {"id": "a" * 32, "channel": {"name": "News"}}
         self.recorders.config_get = lambda: {"recorder": {"keep_days": 1}}
         self.recorders.ended = mock.Mock()
-        self.recorders._pending = [None]
+        self.recorders._pending = [(None, False)]
 
         scans = iter(([rec], []))
 
         def scan(*args):
             removed = next(scans)
             if removed:
-                self.recorders._pending.append(rec)
+                self.recorders._pending.append((rec, False))
             return removed
 
         with mock.patch.object(self.store, "prune", scan):
@@ -1135,6 +1135,24 @@ class EndTests(RecorderCase):
             worker.join(3)
         self.assertIsNone(self.store.get(rec_id))
         self.assertEqual(heard, [(rec_id, "done", "", True)])
+
+    def test_manual_stop_notifies_only_if_the_limit_removes_it(self):
+        self.recorders.ended = mock.Mock()
+        self.recorders.config_get = lambda: {"providers": [PROVIDER], "recorder": {"max_gb": 1}}
+        for number in (1, 2):
+            rec_id = self.start(program=number)
+            if number == 2:
+                with open(os.path.join(self.root, rec_id, "large.ts"), "wb") as handle:
+                    handle.truncate(2 << 30)
+            self.recorders.stop(rec_id, "done")
+            worker = self.recorders._pruner
+            if worker:
+                worker.join(3)
+            if number == 1:
+                self.recorders.ended.assert_not_called()
+        self.recorders.ended.assert_called_once()
+        notice = self.recorders.ended.call_args.args[0]
+        self.assertEqual((notice["id"], notice["removed_by_limit"]), (rec_id, True))
 
     def test_stop_applies_age_limit_with_the_recorders_clock(self):
         old = self.start(program=1)

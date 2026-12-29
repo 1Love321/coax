@@ -871,13 +871,13 @@ class Recorders:
         self._pending = []
         self.ended = None        # ended(rec): told how a recording ended, unless it was stopped by hand
 
-    def prune(self, notice=None):
+    def prune(self, notice=None, *, only_if_removed=False):
         """Coalesce finishes while a scan runs. A slow recordings share must not stall the reader."""
         try:
             limits = self.config_get().get("recorder") or {}
             if limits.get("keep_days") or limits.get("max_gb"):
                 with self._lock:
-                    self._pending.append(notice)
+                    self._pending.append((notice, only_if_removed))
                     if not self._pruner:
                         worker = threading.Thread(target=self._prune, name="recording-cleanup", daemon=True)
                         worker.start()
@@ -885,7 +885,7 @@ class Recorders:
                 return
         except Exception as error:  # noqa: BLE001 - live TV goes on without cleanup
             log.warning("cannot schedule recording cleanup: %s", type(error).__name__)
-        if notice:
+        if notice and not only_if_removed:
             self._notify(notice)
 
     def _prune(self):
@@ -904,12 +904,12 @@ class Recorders:
                     log.info("recording %s (%s) deleted to keep within the limits in Settings", rec["id"], rec["channel"]["name"])
             except Exception as error:  # noqa: BLE001 - a recording ends and live TV goes on without it
                 log.warning("cannot delete old recordings: %s", type(error).__name__)
-            for rec in pending:
+            for rec, only_if_removed in pending:
                 if rec:
                     if rec["id"] in removed:
                         removed.discard(rec["id"])
                         self._notify(dict(rec, removed_by_limit=True))
-                    else:
+                    elif not only_if_removed:
                         self._notify(rec, check=True)
 
     def _notify(self, rec, check=False):
@@ -1138,5 +1138,6 @@ class Recorders:
         log.info("recording %s (%s) %s%s", rec_id, rec["channel"]["name"], state, reason and ": " + reason)
         # A plain stop precedes DELETE. Count the library only after the caller removes that folder.
         if state != "stopped" or reason:
-            self.prune(rec if self.ended and not cut else None)
+            # A manual Stop needs no completion alert, but the owner should know if nothing was kept.
+            self.prune(rec if self.ended else None, only_if_removed=cut)
         return reader, rec
