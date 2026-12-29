@@ -930,6 +930,53 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
         "413": {$ref: "#/components/responses/Error"}
+  /client/v1/ads:
+    post:
+      summary: Where the ads are in what the app plays.
+      description: |
+        Only while `capabilities.ads` is there: it is the number of seconds between two questions. For a stream coax
+        cannot mark itself: a protected one goes from the source to the player. Ask while it plays, with the body of
+        `/client/v1/captions`, and mute from `start` to `end`. Each answer replaces the one before; after a failed question
+        the last one holds. Send the captions also while they are not shown. Do not send the same batch to
+        `/client/v1/captions` too: where an admin collects captions, coax keeps those of this question.
+        `by: source` is the source's own announcement, minutes ahead at best. `by: captions` means that the captions have been
+        silent for so long that it is ads; it has no `end`, and is over with the next caption the player reads. Never
+        leave the channel for a break without an `end`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [play, id, stream, state, track, at, lines]
+              description: As /client/v1/captions, and `date`.
+              properties:
+                date:
+                  type: [number, "null"]
+                  description: "The time of day of the picture at `at`, in seconds since 1970: AVPlayerItem.currentDate(), Shaka's getPlayheadTimeAsDate(). Without it only the captions are gone by."
+      responses:
+        "200":
+          description: The ads near what is on the screen, those to come included as far as they are known.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ads]
+                properties:
+                  ads:
+                    type: array
+                    items:
+                      type: object
+                      required: [start, end, by]
+                      properties:
+                        start: {type: number, description: "A position like `at`."}
+                        end: {type: [number, "null"], description: "Null while it is not known."}
+                        by: {type: string, enum: [source, captions]}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
   /client/v1/capabilities:
     get:
       summary: What this server can do.
@@ -952,6 +999,7 @@ paths:
                   report: {type: boolean, description: "True: apps can send problem reports, see /client/v1/report. Absent from an older server."}
                   playing: {type: integer, description: "Seconds between an app's reports of what it plays, see /client/v1/playing. Absent from an older server, which takes none."}
                   captions: {type: integer, description: "Seconds between an app's batches of captions, see /client/v1/captions. Absent from a server that takes none."}
+                  ads: {type: integer, description: "Seconds between an app's questions of /client/v1/ads. Absent from an older server."}
                   hls_everywhere: {type: boolean, description: "True: every clear stream is HLS. False: some are MPEG-TS."}
                   abr: {type: boolean, description: "True: the server's own HLS has more than one quality."}
                   favorites: {type: boolean, description: "True: favorites are kept on the server, see /client/v1/favorites. Absent from an older server."}

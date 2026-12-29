@@ -896,6 +896,16 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - nothing reads them back: a protected channel (FairPlay, Widevine) that goes to the player as it is still has no ads found;
   - an app has to be built for it, and sends nothing to a server with the switch off;
   - switched off, the days already kept stay in `captions` until they are 14 days old.
+- Ads of protected channels (`app/adbreaks.py`, `POST /client/v1/ads`), Dec 28: the playlist reading was run on production's real
+  sources (read only, outside coax's own process); the route only offline, with no app. Announced in the HLS that a FairPlay
+  player gets: DirecTV, Fubo, Disney, ESPN, Versant, Peacock, Tennis, 156 of 183 protected channels; not Sling, HBO Max, NBC (once) or CNN.
+  Checked against DirecTV's plain subtitles: on Discovery breaks of 180 and 315 s began and ended within about 5 s of the program's words.
+  Known limits:
+  - some channels announce only a part of a break (the 60 s a distributor sells), and the rest of it is heard;
+  - ESPN's ads by day have captions (53 minutes without a silence over 32 s), so there only the announcement finds them;
+  - DASH is not read: Peacock's cues were 12 s off its own HLS. A Widevine player has only the captions there, HLS sources aside;
+  - after a restart of coax a play has only its captions until its next start;
+  - a source that names no time of day, or a player that does not know it, has only the captions.
 - Ads by their words, Dec 28: not in coax, measured on recorded captions only. A word model trained on podcast ads, as it is, told FXX's
   and NFL Network's captioned ads from FXX's film at AUC 0.87 and from news and sport at 0.94 (20 s of captions, 1.0 is perfect). With the
   silence and ad phrases beside it, 69 to 79% of the hand-labelled breaks was muted, where silence alone had 16%. In 9.7 hours of
