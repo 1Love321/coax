@@ -2094,6 +2094,9 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
   Docker created for it. A folder that already holds something must be owned by user 1000 (coax) or be writable by
   its group, which cannot be root. It is outside the data folder, so it is not in backups. When less than 5 GB is free on it, a recording stops and
   keeps what it saved.
+- **How long they are kept:** for good, unless you set a limit in Settings > General > Recordings: *Delete after
+  (days)* and *Keep at most (GB)*, 0 for none. coax then deletes the oldest finished recordings to stay within them,
+  after each recording and once a day, whoever made them. A recording still being made is never deleted.
 - **Which channels, and where they play:** coax saves one copy, and which one depends on the source.
   - One stream for both FairPlay (Apple) and Widevine (Android, Chrome): the recording plays on every device. When
     a channel has several FastChannels streams, coax tries those that may be like this first.
@@ -3325,12 +3328,13 @@ coax starts and then every 24 hours. It only ever touches the files listed here,
 | Lineup guides (`xmltv-<lineup>.xml`) | `cache/` | the lineup was deleted, and the file is older than 24 hours |
 | Channel health history (`history/<channel>.jsonl`) | `cache/history/` | the channel was deleted (after 24 hours), or the file was not written for 30 days |
 | Gracenote region index (`gracenote-index-*.json`) | `cache/` | not updated for 30 days; it is rebuilt the next time it is needed |
+| Recordings of protected channels | the recordings folder | only with a limit set in Settings > General > Recordings: older than *Delete after (days)*, or the oldest finished ones while all of them together are over *Keep at most (GB)*. Also checked after each recording. |
 | Stored segments of a channel in a lineup that hands Channels DVR HLS (`hlsseg/<channel>/`) | `hlsseg/` | the channel was not played for 24 hours. A playing channel adds a segment every few seconds, so a live stream is never affected. |
 
 It never deletes `config.json`, `config.json.bak`, backups (those follow the backup *keep* setting),
 or anything that belongs to a provider, lineup or channel you still have. Everything it removes is a cache coax
-can rebuild. When it deletes something, the log says `cleanup: removed N old files`. There is no setting for
-it.
+can rebuild, except recordings, which go only by the limits you set. When it deletes something, the log says
+`cleanup: removed N old files`, and names each recording. There is no other setting for it.
 
 ## Troubleshooting
 

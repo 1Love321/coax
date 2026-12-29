@@ -25,6 +25,31 @@ class StoreTests(unittest.TestCase):
         channel = {"uid": "c1", "name": "Raccoon Network HD", "url": "https://8.8.8.8/a.m3u8?token=abc"}
         return self.store.create(owner, channel, "p1", "s1", start, start + 60, "shared")
 
+    def done(self, end, megabytes=0):
+        rec = self.store.create("pat", {"uid": "c1", "name": "Raccoon Network HD"}, "p1", "s1", end - 60, end, "shared")
+        if megabytes:
+            self.store.write(rec["id"], "seg-1.m4s", b"x" * (megabytes << 20))
+        return self.store.update(rec["id"], state="done")["id"]
+
+    def kept(self):
+        return {rec["id"] for rec in self.store.all()}
+
+    def test_prune_by_age_spares_what_is_recording(self):
+        day = 86400
+        old, new = self.done(10 * day), self.done(19 * day)
+        running = self.store.create("pat", {"uid": "c1", "name": "Cat Courtroom"}, "p1", "s2", 0, 5 * day, "shared")["id"]
+        self.assertEqual(self.store.prune(0, 0, 20 * day), [])     # no limit
+        self.assertEqual([rec["id"] for rec in self.store.prune(7, 0, 20 * day)], [old])
+        self.assertEqual(self.kept(), {new, running})
+
+    def test_prune_by_size_deletes_the_oldest_first_and_counts_a_shared_file_once(self):
+        with mock.patch.object(self.store, "full", return_value=False):
+            first, second, third = self.done(100, 2), self.done(200, 2), self.done(300)
+            self.store.link(second, third, "seg-1.m4s")            # one file in both: 4 MB in all, not 6
+        self.assertEqual(self.store.prune(0, 5 / 1024, 1000), [])
+        self.assertEqual([rec["id"] for rec in self.store.prune(0, 3 / 1024, 1000)], [first])
+        self.assertEqual(self.kept(), {second, third})
+
     def read(self, rec_id, name="recording.json"):
         with open(os.path.join(self.root, rec_id, name), "rb") as handle:
             return handle.read()

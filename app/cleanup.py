@@ -156,6 +156,19 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
     except OSError:
         pass
 
+    # Recordings past the limits in Settings > General > Recordings (0: no limit). Also done after each recording.
+    try:
+        from app.recordings.store import Store
+        limits = cfg.get("recorder") or {}
+        recordings = Store(limits.get("root") or "")
+        if (limits.get("keep_days") or limits.get("max_gb")) and recordings.usable():
+            for rec in recordings.prune(limits.get("keep_days") or 0, limits.get("max_gb") or 0, now):
+                log.info("cleanup: recording %s (%s) deleted to keep within the limits in Settings",
+                         rec["id"], rec["channel"]["name"])
+                removed += 1
+    except Exception:  # noqa: BLE001 - the rest of the cleanup goes on
+        log.exception("cleanup: could not delete old recordings")
+
     history = os.path.join(cache, "history")
     try:
         for name in os.listdir(history):

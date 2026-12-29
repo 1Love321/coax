@@ -168,7 +168,9 @@ def default_tunnel():
 
 def default_recorder():
     """The recorder block (see default_config): defaults only, unknown keys survive."""
-    return {"enabled": False, "root": "/recordings", "max_gb": 0, "keep_days": 0, "pad": {"pre": 60, "post": 120}}
+    # keep_days, max_gb: recordings older or beyond that are deleted, 0 for no limit (Store.prune). No "enabled": the
+    # folder decides (not writable is off). No pad before: a recording starts when it is asked for.
+    return {"root": "/recordings", "max_gb": 0, "keep_days": 0, "pad": {"post": 120}}
 
 
 def default_provider():
@@ -685,6 +687,9 @@ def validate(cfg):
     if recorder is None:   # a config that never mentioned the recorder gets its defaults
         cfg["recorder"] = recorder = default_recorder()
     _require(isinstance(recorder, dict), "recorder must be an object")
+    for key in ("keep_days", "max_gb"):
+        value = recorder.get(key, 0)
+        _require(type(value) in (int, float) and 0 <= value <= 100000, "recorder.%s must be a number, 0 or more" % key)
 
     providers = cfg.get("providers")
     _require(isinstance(providers, list), "providers must be a list")

@@ -1393,8 +1393,11 @@ Stream ids, URLs and credentials never reach the browser.
   `SegmentBase`, open-ended timelines, encryption other than `cenc` and `cbcs`.
 - The folder is `recorder.root` (default `/recordings`, the compose mount `RECORDINGS_FOLDER`; no UI sets it). Not a
   writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.
-  Of `recorder.pad` only `post` is read;
-  `recorder.enabled`, `max_gb`, `keep_days` and `pad.pre` are not. Not in backups.
+  `recorder.pad.post` is the pad after a program. `recorder.keep_days` and `max_gb` (Settings > General >
+  Recordings, admin only, 0 for no limit) delete the oldest finished recordings (`Store.prune`: by age, then by size,
+  a file two recordings share counted once), after each recording (`Recorders.prune`) and in the daily cleanup.
+  There is no `enabled` (the folder decides) and no pad before (a recording starts when asked for); an old config
+  keeps those keys unread. Not in backups.
 - Playback: `GET <id>/play` names, per playable key system (FairPlay first), the master, certificate and license
   addresses with the position and length; then `<system>/master.m3u8`, track playlists and files. `hls.media` lists only that system's key lines and
   has `#EXT-X-ENDLIST` once the recording is over. With a device token the addresses carry a `t=` of the recording's

@@ -835,6 +835,16 @@ class Recorders:
         self._closed = False
         self.ended = None        # ended(rec): told how a recording ended, unless it was stopped by hand
 
+    def prune(self):
+        """Makes room by the user's limits (Settings > General > Recordings): after each recording, and daily
+        (app.cleanup). Never raises."""
+        try:
+            limits = self.config_get().get("recorder") or {}
+            for rec in self.store.prune(limits.get("keep_days") or 0, limits.get("max_gb") or 0, self.clock.time()):
+                log.info("recording %s (%s) deleted to keep within the limits in Settings", rec["id"], rec["channel"]["name"])
+        except Exception as error:  # noqa: BLE001 - a recording ends and live TV goes on without it
+            log.warning("cannot delete old recordings: %s", type(error).__name__)
+
     def fetch(self, url, provider, binary):
         """Every read of the source: a playlist must not make coax read its own network and serve that to a user."""
         if not drmrelay.public(url):
@@ -1046,6 +1056,7 @@ class Recorders:
             else:
                 reader = None
         log.info("recording %s (%s) %s%s", rec_id, rec["channel"]["name"], state, reason and ": " + reason)
+        self.prune()
         if self.ended and not cut and (state != "stopped" or reason):
             try:
                 self.ended(rec)

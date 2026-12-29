@@ -165,6 +165,42 @@ class Store:
             os.remove(os.path.join(folder, "recording.json"))
             os.rmdir(folder)
 
+    def _size(self, rec_id: str, seen: set) -> int:
+        """Bytes of a recording's files not yet in seen: one file can be in two recordings (link)."""
+        total = 0
+        for folder, _dirs, files in os.walk(os.path.join(self.root, rec_id)):
+            for name in files:
+                try:
+                    info = os.stat(os.path.join(folder, name))
+                except OSError:   # deleted meanwhile
+                    continue
+                if (info.st_dev, info.st_ino) not in seen:
+                    seen.add((info.st_dev, info.st_ino))
+                    total += info.st_size
+        return total
+
+    def prune(self, keep_days: float, max_gb: float, now: float) -> list:
+        """Deletes the recordings that ended more than keep_days ago, then the oldest ones until all of them
+        together are at most max_gb. 0 is no limit. Never one still recording. Returns what was deleted."""
+        if not (keep_days or max_gb):
+            return []
+        recordings = sorted(self.all(), key=lambda recording: recording["end"])   # oldest first
+        over = [r for r in recordings if r["state"] != "recording" and keep_days and r["end"] < now - keep_days * 86400]
+        if max_gb:
+            seen = set()
+            kept = [r for r in recordings if r not in over]
+            sizes = {r["id"]: self._size(r["id"], seen) for r in reversed(kept)}   # a shared file counts for the newer one
+            total = sum(sizes.values())
+            for r in kept:
+                if total <= max_gb * (1 << 30):
+                    break
+                if r["state"] != "recording":
+                    over.append(r)
+                    total -= sizes[r["id"]]
+        for r in over:
+            self.delete(r["id"])
+        return over
+
     def add_track(self, rec_id: str, track: dict):
         stored = {key: track[key] for key in ("id", "kind", "line")}
         # A source address is never written to disk. "" says the rendition has no playlist of its own.

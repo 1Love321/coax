@@ -4731,6 +4731,7 @@ class Handler(BaseHTTPRequestHandler):
         body.pop("access", None)
         body.pop("egress", None)   # provider requests, logins included, go through its endpoints
         body.pop("dvr_collections", None)   # not shown to it (_config_view)
+        body.pop("recorder", None)   # where recordings are and when they are deleted
         for key, fields in ADMIN_SETTINGS.items():
             if isinstance(body.get(key), dict):
                 for field in fields:
@@ -4836,7 +4837,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
             for key, value in body.items():
-                if key in ("server", "channels_dvr", "jellyfin", "emby", "gracenote", "access", "quality") \
+                if key in ("server", "channels_dvr", "jellyfin", "emby", "gracenote", "access", "quality", "recorder") \
                         and isinstance(value, dict):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}

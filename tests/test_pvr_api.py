@@ -645,8 +645,7 @@ class PvrPureGameEpgTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Task 3: inert recorder config block + capabilities
 
-RECORDER_DEFAULT = {"enabled": False, "root": "/recordings", "max_gb": 0, "keep_days": 0,
-                    "pad": {"pre": 60, "post": 120}}
+RECORDER_DEFAULT = {"root": "/recordings", "max_gb": 0, "keep_days": 0, "pad": {"post": 120}}
 # A FastChannels state "resolved" entry of a Widevine channel, and what a channel with a FairPlay variant has beside it.
 FC_ENTRY = {"play_url": "/play/9.m3u8", "xmltv_id": "", "preview_url": "https://prov.example/master.m3u8",
             "license_url": "https://fc.example/play/9/license", "license_type": "widevine",
@@ -672,7 +671,17 @@ class RecorderConfigTests(unittest.TestCase):
         self.assertEqual(cfg["recorder"]["root"], "/rec")
         self.assertEqual(cfg["recorder"]["future_key"], 1)
         self.assertEqual(cfg["recorder"]["pad"], {"pre": 5, "post": 120})
-        self.assertIs(cfg["recorder"]["enabled"], False)
+        self.assertEqual((cfg["recorder"]["keep_days"], cfg["recorder"]["max_gb"]), (0, 0))
+
+    def test_limits_are_numbers_of_zero_or_more(self):
+        for bad in (-1, "7", True, None):
+            cfg = self.filled()
+            cfg["recorder"]["keep_days"] = bad
+            with self.assertRaises(configmod.ConfigError, msg=bad):
+                configmod.validate(cfg)
+        cfg = self.filled()
+        cfg["recorder"].update(keep_days=30, max_gb=0.5)
+        configmod.validate(cfg)
 
     def test_non_object_block_replaced_by_fill_and_refused_by_validate(self):
         self.assertEqual(self.filled({"recorder": "x"})["recorder"], RECORDER_DEFAULT)

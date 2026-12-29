@@ -84,6 +84,7 @@ export async function mount(el) {
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
     quality: qualityOf(cfg),
+    recorder: { keep_days: Number(cfg.recorder?.keep_days) || 0, max_gb: Number(cfg.recorder?.max_gb) || 0 },
     plex_guide: cfg.plex_guide?.enabled === true,
     zap2it: JSON.parse(JSON.stringify(cfg.zap2it?.lineups || [])),
     audio_language: cfg.audio_language || "",
@@ -810,6 +811,11 @@ function render() {
           <div class="field"><label>Keep</label><input class="input input-sm mono" type="number" min="1" max="365" data-bk="keep" value="${esc(d.backups.keep)}"></div>
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
+
+    <section class="card" data-tab="general" data-need="admin"><div class="card-head"><div><h2>Recordings</h2><p class="faint small">Recordings of protected channels, made in coax's own apps and kept in the recordings folder (<code>RECORDINGS_FOLDER</code>). coax deletes the oldest finished ones to stay within these limits, after each recording and once a day. 0 is no limit: nothing is deleted, and recording stops when less than 5 GB is free.</p></div></div>
+      <div class="card-body"><div class="row row-wrap" style="gap:16px;align-items:end">
+        <div class="field"><label>Delete after (days)</label><input class="input input-sm mono" type="number" min="0" max="3650" data-rec="keep_days" value="${esc(d.recorder?.keep_days ?? 0)}"></div>
+        <div class="field"><label>Keep at most (GB)</label><input class="input input-sm mono" type="number" min="0" max="100000" data-rec="max_gb" value="${esc(d.recorder?.max_gb ?? 0)}"></div></div></div></section>
 
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Sign-in</h2><p class="faint small">Your home network and Tailscale do not sign in unless you say so below. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with an account from the <a href="#/users">Users page</a>.</p></div></div>
       <div class="card-body stack" style="gap:14px">
@@ -1689,6 +1695,7 @@ async function save() {
       timezone: (d.timezone || "").trim(),
       gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()), guide: d.gracenote_guide || "" },
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
+      ...(d.recorder ? { recorder: { keep_days: d.recorder.keep_days, max_gb: d.recorder.max_gb } } : {}),   // a draft from before it
       jellyfin,
       emby,
       egress: {
@@ -1796,6 +1803,8 @@ function wireExtra() {
       draft.regions[Number(t.dataset.rp)].postal = t.value.trim();
     } else if (t.dataset.bk) {
       draft.backups[t.dataset.bk] = t.type === "checkbox" ? t.checked : t.type === "number" ? Number(t.value) : t.value;
+    } else if (t.dataset.rec) {
+      (draft.recorder ||= {})[t.dataset.rec] = Math.max(0, Number(t.value) || 0);
     }
   });
   form.addEventListener("click", async (e) => {
