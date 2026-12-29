@@ -265,6 +265,9 @@ class HubTests(SharedCase):
         c.viewer.session.close()
         self.assertTrue(wait_for(lambda: c.viewer is None))
         self.assertIsNone(h.cut_segment("uuid-1", 7, "phone"))
+        with c.cond:
+            c.segments.append(hlscut.Segment(8, 4, b"video", 0))
+        self.assertEqual(h.cut_segment("uuid-1", 8, "phone"), (b"video", c.ads))
         self.assertEqual((self.used(h), self.eng.count()), (0, 1))
 
     def test_an_unknown_channel(self):
@@ -309,7 +312,7 @@ class RouteTests(_MediaTokenCase):
             self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", variant)
             path = next(line for line in variant.splitlines() if line.startswith("live/7.ts?ads=marks&t="))
             self.assertEqual(self.get("/stream/u1/" + path), (200, "SEG7"))
-            self.assertTrue(self.cut.ads.has_segment(7))
+            self.assertTrue(wait_for(lambda: self.cut.ads.has_segment(7)))
 
     def test_a_signed_player_opts_in_to_dates(self):
         with remote():

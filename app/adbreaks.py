@@ -126,9 +126,10 @@ class Pictures:
 
     def __init__(self):
         self.reader = admarks.Marks()
-        self.first = self.last = None
+        self.first = self.last = self.frame = self.prior = None
         self.rest = b""
         self.events = collections.deque(maxlen=2000)
+        self.previous = collections.deque(maxlen=4)
         self.failed = False
 
     def feed(self, chunk):
@@ -141,27 +142,42 @@ class Pictures:
         except Exception as exc:
             if not self.failed:
                 log.warning("could not read ad marks (%s)", type(exc).__name__)
-            self.__init__()
+            self.gap()
             self.rest = data[end:]  # the next chunk still starts partway through this packet
             self.failed = True
 
     def _read(self, data):
         for i, p, _, at, head, cut in self.reader.pictures(data, outgoing=True):
-            if self.last is not None and abs(admarks.elapsed(at, self.last)) > admarks.NEAR:
-                self.events.clear()
+            if cut is None and len(data) - i < admarks.AHEAD * 188:
+                # Revisit this picture once its header is complete. Count its timestamp only once.
+                self.rest = data[i:] + self.rest
+                break
+            key = cut is not None and self.reader.keyframe(p, head, through_slice=True)
+            # B pictures can arrive out of order. A keyframe repeating or crossing
+            # the latest PTS starts a new clock, even on a short replay.
+            step = admarks.elapsed(at, self.last) if self.last is not None else None
+            if step is not None and (step > admarks.NEAR or step < -1 or (key and step <= 0)):
+                self._archive()
+            elif self.prior is not None:
+                # Reordered pictures can be closer to their decode neighbor than to the highest PTS.
+                for spacing in (abs(step), abs(admarks.elapsed(at, self.prior))):
+                    if 0 < spacing <= 0.125:
+                        self.frame = min(self.frame or spacing, spacing)
+            self.prior = at
+            if self.last is None or step > 0:
+                self.last = at
             # Retain a full break plus the API lookback. The engine uses a shorter window for clock jumps.
             while self.events and admarks.elapsed(at, self.events[0][0]) > admarks.LONGEST + NEAR:
                 self.events.popleft()
-            self.last = at
             if self.first is None:
                 self.first = at
+            elif admarks.elapsed(at, self.first) > admarks.LONGEST + NEAR:
+                # Keep the interval unambiguous even on a day-long MPEG-TS stream.
+                self.first = (at - round((admarks.LONGEST + NEAR) * admarks.TICKS)) % admarks.WRAP
             if cut is None:
-                if len(data) - i < admarks.AHEAD * 188:
-                    self.rest = data[i:] + self.rest
-                    break
                 continue
             mark = self._mark(head)
-            if mark is None and not self.reader.keyframe(p, head):
+            if mark is None and not key:
                 continue
             if self.events:
                 last, old = self.events[-1]
@@ -173,6 +189,41 @@ class Pictures:
                         and abs(gap + mark[1] - old[1]) < 0.5):
                     continue    # a bridge can mark every frame
             self.events.append((at, mark))
+
+    def _archive(self):
+        # A player may still be displaying buffered pictures from before a switch.
+        if self.first is not None:
+            length = admarks.elapsed(self.last, self.first) + (self.frame or 0)
+            self.previous.append((time.monotonic(), self.first, self.last, self.events, length))
+            self.events = collections.deque(maxlen=2000)
+            self.first = self.last = self.frame = self.prior = None
+
+    def gap(self):
+        """Resume at a fresh packet boundary without joining marks across missing video."""
+        self._archive()
+        self.reader = admarks.Marks()
+        self.rest = b""
+
+    def parts(self):
+        """Each timestamp run in one segment, with its offset from the program date."""
+        offset = 0.0
+        for _, first, _, events, length in self.previous:
+            yield offset, first, events, length
+            offset += length
+        if self.first is not None:
+            yield offset, self.first, self.events, None
+
+    def events_at(self, pts):
+        """Prefer the newest clock containing this picture, including when timestamps repeat."""
+        if self.previous:
+            now = time.monotonic()
+            while self.previous and now - self.previous[0][0] > 60:
+                self.previous.popleft()
+            if self.first is None or admarks.elapsed(pts, self.first) < 0 or admarks.elapsed(pts, self.last) > 0:
+                for _, first, last, events, _ in reversed(self.previous):
+                    if admarks.elapsed(pts, first) >= 0 and admarks.elapsed(pts, last) <= 0:
+                        return events
+        return self.events
 
     @staticmethod
     def _mark(head):
@@ -198,7 +249,18 @@ class Clear:
         self.segments = {}
         self.windows = {}   # seq -> (discontinuity sequence, duration) from the published video
         self.dates = {}
+        self.ends = {}
         self.lock = threading.Lock()
+
+    def resume(self, old):
+        """Keep scans made before the engine published the identity of the resumed store."""
+        with old.lock:
+            dates, ends = old.dates.copy(), old.ends.copy()
+            windows, segments = old.windows.copy(), old.segments.copy()
+        with self.lock:
+            self.dates, self.ends, self.windows = dates, ends, windows
+            segments.update(self.segments)
+            self.segments = dict(list(segments.items())[-120:])
 
     def window(self, segments, run=0, dated=False):
         """Follow the published segments, including the old reserve still playing after a failover."""
@@ -211,9 +273,18 @@ class Clear:
                 self.windows = dict(sorted(self.windows.items())[-240:])
         return self.dates_for(segments) if dated else {}
 
+    def _published(self, segments):
+        return {int(row[0]): datetime.fromtimestamp(self.dates[int(row[0])], timezone.utc).isoformat(timespec="milliseconds")
+                for row in segments if int(row[0]) in self.dates}
+
     def dates_for(self, segments):
         """Give native HLS players a shared clock even when each starts its item at zero."""
+        if not segments:
+            return {}
+        first, last = int(segments[0][0]), int(segments[-1][0])
         with self.lock:
+            before = max((n for n in self.ends if n < first), default=None)
+            after = min((n for n in self.dates if n > last), default=None)
             # An older playlist request can finish after a newer one. Work back from
             # their first shared segment before assigning dates to the earlier ones.
             offset = 0.0
@@ -224,16 +295,41 @@ class Clear:
                     break
                 offset += row[1]
             else:
-                start = time.time() - offset
+                # Reserve space for missing segments at this window's average duration.
+                # Bound the estimate since a restarted store can jump in sequence number.
+                average = offset / len(segments)
+                if before is not None:
+                    start = self.ends[before] + min(first - before - 1, 240) * average
+                elif after is not None:
+                    start = self.dates[after] - offset - min(after - last - 1, 240) * average
+                else:
+                    start = time.time() - offset
+
+            # Never move a published date. Skip only the missing interval that
+            # cannot fit between two known dates. Resume at the next known one.
+            limit = self.dates.get(after, float("inf"))
+            limits = {}
+            for row in reversed(segments):
+                seq = int(row[0])
+                limits[seq] = limit
+                limit = self.dates.get(seq, limit)
+            floor = self.ends.get(before, float("-inf"))
             for row in segments:
                 seq = int(row[0])
-                # Refresh by use, since a new store can have lower sequence numbers.
-                self.dates[seq] = self.dates.pop(seq, start)
-                start = self.dates[seq] + row[1]
+                if seq in self.dates:
+                    # Refresh by use, since a new store can have lower sequence numbers.
+                    self.dates[seq] = self.dates.pop(seq)
+                    start = floor = self.ends.setdefault(seq, self.dates[seq] + row[1])
+                elif start < floor - 0.0005 or start + row[1] > limits[seq] + 0.0005:
+                    start += row[1]
+                else:
+                    self.dates[seq] = start
+                    start = floor = self.ends[seq] = start + row[1]
             while len(self.dates) > 240:
-                del self.dates[next(iter(self.dates))]
-            return {int(row[0]): datetime.fromtimestamp(self.dates[int(row[0])], timezone.utc).isoformat(timespec="milliseconds")
-                    for row in segments if int(row[0]) in self.dates}
+                oldest = next(iter(self.dates))
+                del self.dates[oldest]
+                self.ends.pop(oldest, None)
+            return self._published(segments)
 
     def has_segment(self, seq):
         with self.lock:
@@ -241,25 +337,33 @@ class Clear:
 
     def sent(self, seq, data):
         """Scan a cut segment after sending the bytes to its player."""
-        if not self.has_segment(seq):
-            pictures = Pictures()
-            pictures.feed(data)
+        def observe(feed):
+            if feed:
+                feed(data)
+            return True
+
+        self.scan(seq, observe)
+
+    def scan(self, seq, send):
+        """Supply an observer only for new segments. Publish only complete transfers."""
+        pictures = None if self.has_segment(seq) else Pictures()
+        if send(pictures.feed if pictures else None) and pictures:
             self.segment(seq, pictures)
 
     def segment(self, seq, pictures):
+        parts = list(pictures.parts())
         with self.lock:
-            self.segments[seq] = pictures.events, pictures.first
+            self.segments.pop(seq, None)
+            self.segments[seq] = parts
             if len(self.segments) > 120:
-                del self.segments[min(self.segments)]
+                del self.segments[next(iter(self.segments))]
 
     @staticmethod
     def _near(segments, origin):
         """The marks of the segments on the clock of `origin`: a failover or a Switch brings another, which can overlap it."""
         runs, last, previous = [], None, None
-        for _, marks, first, (clock, duration) in segments:
-            if first is None:
-                continue
-            if last is None or clock != previous or not 0 < admarks.elapsed(first, last) < 60:   # some are never asked for
+        for _, marks, first, clock, duration, restart in segments:
+            if restart or last is None or clock != previous or not 0 < admarks.elapsed(first, last) < 60:   # some are never asked for
                 runs.append([])
             runs[-1].append((first, marks, duration))
             last, previous = first, clock
@@ -272,18 +376,24 @@ class Clear:
 
     def during(self, at, date=None, pts=False):
         with self.lock:
-            segments = [(self.dates.get(seq), *self.segments[seq], self.windows.get(seq, (None, 60)))
-                        for seq in sorted(self.segments)]
+            segments = []
+            for seq in sorted(self.segments):
+                segment_date = self.dates.get(seq)
+                clock, duration = self.windows.get(seq, (None, 60))
+                for part, (offset, first, marks, length) in enumerate(self.segments[seq]):
+                    start = None if segment_date is None else segment_date + offset
+                    seconds = max(0, duration - offset) if length is None else length
+                    segments.append((start, marks, first, clock, seconds, part > 0))
         if segments and not pts:
             if date is None:
                 return []  # the time of most HLS players is unrelated to MPEG-TS timestamps
             events = [(at + (start - date) + admarks.elapsed(stamp, first), mark)
-                      for start, marks, first, _ in segments if start is not None and first is not None
+                      for start, marks, first, *_ in segments if start is not None
                       for stamp, mark in marks]
         else:
             origin = round(at * admarks.TICKS)
             events = [(at + admarks.elapsed(stamp, origin), mark)
-                      for marks in (self._near(segments, origin) if segments else [self.pictures.events]) for stamp, mark in marks]
+                      for marks in (self._near(segments, origin) if segments else [self.pictures.events_at(origin)]) for stamp, mark in marks]
         spans = []
         opened = None
         for when, mark in events:

@@ -100,6 +100,7 @@ class Share:
     def __init__(self, session):
         self.session = session
         self.ads = adbreaks.Clear()
+        self.store_id, self.store_at = None, 0.0    # the direct HLS engine state this timeline follows
         self._ad_lock = threading.Lock()
         self._ad_offset = self._ad_skip = 0
         self.viewers = []
@@ -197,7 +198,7 @@ class Share:
                 gap = chunks and chunks[0][0] != self._ad_offset
                 self._ad_offset = self.end
             if gap:
-                self.ads.pictures = adbreaks.Pictures()
+                self.ads.pictures.gap()
                 self._ad_skip = -chunks[0][0] % 188
             for _, data in chunks:
                 # The next packet can be several short reads (or another poll) away.

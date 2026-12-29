@@ -6,7 +6,7 @@ from unittest import mock
 
 from app import adbreaks, audit, hlscut, hub, renditions, share
 from app.guide import output
-from tests.test_admarks import cue, picture, tables
+from tests.test_admarks import VIDEO, cue, packet, picture, tables
 from tests.test_auth_server import remote
 from tests.test_captionlog import batch
 from tests.test_drm_relay import CDN, FP, MPD, RelayCase
@@ -105,6 +105,187 @@ class TalkTests(unittest.TestCase):
         self.assertEqual(talk.silent(), 129)
         talk.hear(150, [], 150)
         self.assertIsNone(talk.silent())
+
+
+class PictureClockTests(unittest.TestCase):
+    def test_adjacent_playlist_windows_have_one_clock_in_either_order(self):
+        windows = ([[1, 3], [2, 4]], [[3, 2], [4, 5]])
+        for first, second in (windows, windows[::-1]):
+            clear = adbreaks.Clear()
+            with mock.patch.object(adbreaks.time, "time", return_value=NOON):
+                original = clear.dates_for(first)
+                clear.dates_for(second)
+                self.assertEqual(clear.dates_for(first), original)
+            self.assertEqual(clear.dates[3], clear.dates[2] + 4)
+
+    def test_skipped_playlist_window_arriving_late_cannot_overlap(self):
+        from itertools import permutations
+        for order in permutations((1, 2, 3)):
+            clear = adbreaks.Clear()
+            with mock.patch.object(adbreaks.time, "time", return_value=NOON):
+                for seq in order:
+                    clear.dates_for([[seq, 5]])
+            self.assertEqual([clear.dates[n] - clear.dates[1] for n in range(1, 4)], [0, 5, 10], order)
+
+    def test_a_late_window_too_long_for_its_gap_keeps_published_dates(self):
+        clear = adbreaks.Clear()
+        with mock.patch.object(adbreaks.time, "time", return_value=NOON):
+            clear.dates_for([[1, 5]])
+            clear.dates_for([[3, 5]])
+            before = clear.dates.copy()
+            self.assertEqual(set(clear.dates_for([[1, 5], [2, 7], [3, 5]])), {1, 3})
+            self.assertEqual(clear.dates, before)
+            self.assertEqual(set(clear.dates_for([[1, 5], [2, 7], [3, 5], [4, 5]])), {1, 3, 4})
+            self.assertEqual(clear.dates[4], before[3] + 5)
+
+    def test_estimated_gap_is_bounded_in_either_direction(self):
+        for first, second, distance in ((1, 10001, 241), (10001, 1, -241)):
+            clear = adbreaks.Clear()
+            clear.dates_for([[first, 5]])
+            clear.dates_for([[second, 5]])
+            self.assertEqual(clear.dates[second] - clear.dates[first], 5 * distance)
+
+    def test_long_clock_across_wrap_then_switch(self):
+        clear = adbreaks.Clear()
+        reader = clear.pictures
+        reader.feed(tables() + b"".join(picture(t) for t in range(-2500, 101, 100)))
+        self.assertEqual(adbreaks.admarks.elapsed(reader.last, reader.first), 2400)
+        reader.feed(picture(102, more=adbreaks.admarks._sei("old", 4)) + picture(105, key=False))
+        reader.feed(picture(500, more=adbreaks.admarks._sei("new", 7)))
+        self.assertEqual(clear.during(103)[0]["start"], 102)
+        self.assertEqual(clear.during(500)[0]["start"], 500)
+
+    def test_repeated_sps_does_not_turn_a_b_picture_into_a_clock_reset(self):
+        clear = adbreaks.Clear()
+        sps = bytes.fromhex("00000167") + b"abc"
+        clear.pictures.feed(tables() + picture(10, more=adbreaks.admarks._sei("a", 5))
+                            + picture(10.12, key=False, more=sps) + picture(10.04, key=False, more=sps))
+        self.assertFalse(clear.pictures.previous)
+        self.assertEqual(clear.during(10.04), [{"start": 10, "end": 15, "by": "source"}])
+
+    def test_read_error_preserves_current_and_previous_breaks(self):
+        clear = adbreaks.Clear()
+        for at in (100, 500):
+            clear.pictures.feed(tables() + picture(at, more=adbreaks.admarks._sei("a", 5)))
+        with self.assertLogs("coax.server", "WARNING"), mock.patch.object(clear.pictures, "_read", side_effect=ValueError):
+            clear.pictures.feed(bytes(188))
+        for at in (100, 500):
+            self.assertEqual(clear.during(at)[0]["start"], at)
+
+    def test_non_keyframe_clock_jump_thresholds(self):
+        for step, reset in ((-1, False), (-1.01, True), (120, False), (121, True)):
+            reader = adbreaks.Pictures()
+            reader.feed(tables() + picture(200) + picture(200 + step, key=False))
+            self.assertEqual(bool(reader.previous), reset, step)
+
+    def test_replayed_program_replaces_old_ad_even_after_plain_keyframes(self):
+        stream = share.Share(mock.Mock())
+        stream._keep(tables() + picture(100, more=adbreaks.admarks._sei("old", 6)) + picture(106) + picture(110))
+        self.assertTrue(stream.breaks(102))
+        stream._keep(picture(99) + picture(102))
+        self.assertEqual(stream.breaks(102), [])
+
+    def test_newest_matching_archive_wins_and_the_fifth_expires(self):
+        clear = adbreaks.Clear()
+        clear.pictures.feed(tables())
+        for start, duration in ((100, 4), (100, 7), (500, 4), (900, 4), (1300, 4)):
+            clear.pictures.feed(picture(start, more=adbreaks.admarks._sei("a", duration)))
+        self.assertEqual(clear.during(100)[0]["end"], 107)
+        clear.pictures.feed(picture(1700))
+        self.assertEqual(clear.during(100)[0]["end"], 107)
+        clear.pictures.feed(picture(2100))
+        self.assertFalse(clear.during(100))
+
+    def test_buffered_ad_survives_a_clock_change_until_the_old_clock_expires(self):
+        clear = adbreaks.Clear()
+        with mock.patch.object(adbreaks.time, "monotonic", return_value=10):
+            clear.pictures.feed(tables() + picture(100, more=adbreaks.admarks._sei("old", 8))
+                                + picture(106, key=False) + picture(0))
+        with mock.patch.object(adbreaks.time, "monotonic", return_value=15):
+            self.assertEqual(clear.during(104), [{"start": 100, "end": 108, "by": "source"}])
+            self.assertEqual(clear.during(0), [])
+        with mock.patch.object(adbreaks.time, "monotonic", return_value=71):
+            self.assertEqual(clear.during(104), [])
+
+    def test_missing_packets_keep_buffered_breaks_without_extending_them(self):
+        stream = share.Share(mock.Mock())
+        stream._keep(tables() + picture(30, more=adbreaks.admarks._sei("a", 9)) + picture(34, key=False))
+        self.assertTrue(stream.breaks(32))
+        stream.chunks.clear()
+        stream.end += 188
+        stream._keep(tables() + picture(50))
+        self.assertEqual(stream.breaks(32), [{"start": 30, "end": 39, "by": "source"}])
+        self.assertEqual(stream.breaks(50), [])
+
+    def test_clock_restart_inside_hls_preserves_both_parts_of_segment(self):
+        clear = adbreaks.Clear()
+        clear.dates[1] = NOON
+        clear.sent(1, tables() + picture(100, more=adbreaks.admarks._sei("a", 1))
+                   + picture(101) + picture(101.96, key=False) + picture(102, key=False)
+                   + picture(0, more=adbreaks.admarks._sei("b", 3)))
+        self.assertEqual(clear.during(0, pts=True), [{"start": 0, "end": 3, "by": "source"}])
+        self.assertEqual(clear.during(100, pts=True), [{"start": 100, "end": 101, "by": "source"}])
+        self.assertEqual(clear.during(0, NOON), [{"start": 0, "end": 1, "by": "source"},
+                                               {"start": 2.04, "end": 5.04, "by": "source"}])
+
+    def test_reordered_frames_set_the_duration_before_an_hls_restart(self):
+        clear = adbreaks.Clear()
+        clear.window([[1, 6]], dated=True)
+        data = tables() + picture(100)
+        data += b"".join(picture(t, key=False) for t in (100.12, 100.04, 100.08, 100.24, 100.16, 100.20))
+        clear.sent(1, data + picture(0, more=adbreaks.admarks._sei("a", 3)))
+        self.assertEqual(clear.during(0, clear.dates[1]), [{"start": 0.28, "end": 3.28, "by": "source"}])
+
+    def test_interrupted_segment_is_scanned_again(self):
+        clear = adbreaks.Clear()
+        clear.dates[7] = NOON
+        data = tables() + picture(0, more=adbreaks.admarks._sei("a", 5))
+
+        def short(feed):
+            feed(data)
+            return False
+
+        clear.scan(7, short)
+        self.assertFalse(clear.has_segment(7))
+        clear.sent(7, data + picture(3))
+        self.assertEqual(clear.during(0, pts=True), [{"start": 0, "end": 3, "by": "source"}])
+        self.assertEqual(clear.during(0, NOON), [{"start": 0, "end": 3, "by": "source"}])
+
+    def test_segment_cache_accepts_lower_numbers_after_a_restart(self):
+        clear = adbreaks.Clear()
+        for n in range(1000, 1120):
+            clear.sent(n, b"")
+        clear.sent(1, tables() + picture(1))
+        self.assertTrue(clear.has_segment(1))
+        self.assertEqual(len(clear.segments), 120)
+
+    def test_same_timestamp_can_start_a_different_break(self):
+        clear = adbreaks.Clear()
+        clear.pictures.feed(tables() + picture(8, more=adbreaks.admarks._sei("source", 30)))
+        clear.pictures.feed(picture(8, more=adbreaks.admarks._sei("quiet-2", None)))
+        self.assertEqual(clear.during(9), [{"start": 8, "end": None, "by": "captions"}])
+
+    def test_reordered_pictures_across_wrap_keep_the_break(self):
+        clear = adbreaks.Clear()
+        clear.pictures.feed(tables() + picture(-2, more=adbreaks.admarks._sei("source", 8))
+                            + picture(0.04, key=False) + picture(-0.04, key=False) + picture(2))
+        self.assertEqual(clear.during(1), [{"start": -2, "end": 2, "by": "source"}])
+
+    def test_keyframe_split_before_its_slice_does_not_restart_the_clock(self):
+        clear = adbreaks.Clear()
+        frame = picture(12)
+        split = frame.index(b"\0\0\1\x65")
+        clear.pictures.feed(tables() + picture(10, more=adbreaks.admarks._sei("a", 6))
+                            + packet(VIDEO, frame[5 + frame[4]:split], rai=True))
+        clear.pictures.feed(packet(VIDEO, frame[split:], start=False))
+        self.assertEqual(clear.during(11), [{"start": 10, "end": 12, "by": "source"}])
+
+    def test_hls_segments_with_identical_timestamps_use_their_own_dates(self):
+        clear = adbreaks.Clear()
+        clear.dates = {1: NOON, 2: NOON + 5}
+        clear.sent(2, tables() + picture(0))
+        clear.sent(1, tables() + picture(0, more=adbreaks.admarks._sei("a", 30)))
+        self.assertEqual(clear.during(6, NOON + 6), [{"start": 0, "end": 5, "by": "source"}])
 
 
 class AdsTests(RelayCase):
@@ -259,7 +440,7 @@ class AdsTests(RelayCase):
                 device = "tv%d" % n
                 session = mock.Mock(closed=False, channel_id=3, hls_last_seen=1, hls_devices={device: adbreaks.time.time()})
                 session.share = share.Share(session)
-                session.share.viewers.append(mock.Mock(device=device, channel_id=3, dropped=False, cut=None, engine=None))
+                session.share.viewers.append(mock.Mock(device=device, started_at=1, channel_id=3, dropped=False, cut=None, engine=None))
                 data = tables() + picture(n, more=adbreaks.admarks._sei("x", 4))
                 date = NOON if stream == "hls" else None
                 if stream == "hls":
@@ -277,6 +458,25 @@ class AdsTests(RelayCase):
             if stream == "ts":
                 session.share.viewers[0].engine = object()
                 self.assertEqual(h.clear_ads("3", stream, 2, date, "tv2"), [])
+                session.share.viewers.append(mock.Mock(device="tv2", started_at=2, channel_id=3, dropped=False, cut=None, engine=None))
+                self.assertEqual(h.clear_ads("3", stream, 2, date, "tv2"), [{"start": 2, "end": 6, "by": "source"}])
+
+                session.share.viewers[0].started_at = 3
+                self.assertEqual(h.clear_ads("3", stream, 2, date, "tv2"), [])
+
+    def test_latest_device_request_selects_between_direct_and_cut_hls(self):
+        now = adbreaks.time.time()
+        session = mock.Mock(closed=False, channel_id=3, hls_last_seen=now, hls_devices={"tv": now - 1})
+        session.share = share.Share(session)
+        cut = hlscut.Cut("test")
+        cut.seen["tv"] = now
+        session.share.viewers.append(mock.Mock(channel_id=3, dropped=False, cut=cut))
+        self.app.hub._sessions.append(session)
+        cut.ads.window([[1, 5]])
+        cut.ads.sent(1, tables() + picture(100, more=adbreaks.admarks._sei("a", 4)))
+        self.assertTrue(self.app.hub.clear_ads("3", "hls", 101, None, "tv", pts=True))
+        cut.seen["tv"] = now - 2
+        self.assertFalse(self.app.hub.clear_ads("3", "hls", 101, None, "tv", pts=True))
 
     def test_cut_hls_uses_the_playlist_clock(self):
         cut = hlscut.Cut("test")
@@ -287,7 +487,7 @@ class AdsTests(RelayCase):
         data = tables() + picture(300, more=adbreaks.admarks._sei("bridge", 4))
         cut.segments.append(hlscut.Segment(1, 6, data, 0))
         cut._made = 1
-        self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", cut.playlist("?ads=1"))
+        self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", cut.playlist("?ads=1", cut.ads.dates_for))
         self.assertEqual(cut.segment(1), data)
         cut.ads.sent(1, data)
         expected = [{"start": 1, "end": 5, "by": "source"}]

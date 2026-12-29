@@ -1233,6 +1233,23 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
                 self.assertEqual("#EXT-X-PROGRAM-DATE-TIME:" in variant, dated)
                 self.assertTrue(all(("ads=1" if dated else "ads=marks") in url for url in urls))
 
+    @mock.patch("app.server.Handler._tracks", return_value=([], 0))
+    def test_signed_playlist_selects_its_device_clock_for_ads(self, tracks):
+        from app import adbreaks, share
+        from tests.test_admarks import picture, tables
+        from tests.test_captionlog import batch
+        other = mock.Mock(channel_id=9, closed=False, hls_last_seen=1, hls_devices={})
+        other.share = share.Share(other)
+        self.clocks._sessions.append(other)
+        with remote():
+            self.follow("/stream/u1.m3u8?ads=1&t=" + self.mint())
+            timeline = self.session.share.ads
+            timeline.sent(104, tables() + picture(5, more=adbreaks.admarks._sei("a", 4)))
+            status, body = self.ask("POST", "/ads", self.token, batch(id="9", stream="hls", at=1,
+                                    date=timeline.dates[104] + 1, track=False, lines=[]))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["ads"], [{"start": 0, "end": 4, "by": "source"}])
+
     def test_a_player_without_headers_plays(self):
         with remote():
             master, _variant, found = self.follow("/stream/u1.m3u8?t=1", self.token)

@@ -3001,12 +3001,60 @@ class HlsServingTests(unittest.TestCase):
     def test_an_expired_store_and_old_devices_do_not_supply_a_clock(self):
         h, _ = make(hls_config([("fc", "x")], lines=(0, 0)))
         self.addCleanup(h.shutdown)
-        h._hls_dates["uuid-1"] = (time.monotonic() - 61, {10: 123})
+        h._hls_ads["expired"] = (time.monotonic() - 61, 0, "store", object())
+        h._sweep_hls_idle()
+        self.assertNotIn("expired", h._hls_ads)
         session, _ = h.hls_session("uuid-1", "ip", "ua")
-        self.assertEqual(session.share.ads.dates, {})
+        h._hls_ads["uuid-1"] = (time.monotonic() - 61, 0, "store", object())
+        self.assertEqual(h.hls_timeline(session, {"store_id": "store"}).dates, {})
         session.hls_devices["old"] = time.time() - h.HLS_IDLE - 1
         h.hls_device(session, "now")
         self.assertEqual(set(session.hls_devices), {"now"})
+
+    def test_cold_hls_retune_uses_wall_time_after_idle(self):
+        h, _ = make(hls_config([("fc", "x")], lines=(0, 0)))
+        self.addCleanup(h.shutdown)
+        first, _ = h.hls_session("uuid-1", "ip", "ua")
+        h.hls_timeline(first, {"store_id": "first"}).window([[10, 6]], dated=True)
+        first.hls_last_seen -= h.HLS_IDLE + 1
+        self.assertTrue(h._sweep_hls_idle())
+        second, _ = h.hls_session("uuid-1", "ip", "ua")
+        now = time.time()
+        h.hls_timeline(second, {"store_id": "cold"}).window([[1000, 6]], dated=True)
+        self.assertAlmostEqual(second.share.ads.dates[1000], now - 6, delta=1)
+        self.assertNotIn(10, second.share.ads.windows)
+
+    def test_normal_retune_keeps_the_window_the_engine_actually_resumed(self):
+        h, _ = make(hls_config([("fc", "x")], lines=(0, 0)))
+        self.addCleanup(h.shutdown)
+        first, _ = h.hls_session("uuid-1", "ip", "ua")
+        state = {"store_id": "warm", "t": 10}
+        timeline = h.hls_timeline(first, state)
+        from app import adbreaks
+        from tests.test_admarks import picture, tables
+        dates = timeline.window([[50, 4], [51, 4]], dated=True)
+        timeline.sent(50, tables() + picture(100, more=adbreaks.admarks._sei("old", 2)))
+        first.close()
+        second, _ = h.hls_session("uuid-1", "ip", "ua")
+        pending = h.hls_timeline(second, {})
+        pending.sent(51, tables() + picture(104, more=adbreaks.admarks._sei("a", 2)))
+        resumed = h.hls_timeline(second, state)
+        self.assertTrue(resumed.has_segment(51))
+        self.assertEqual(resumed.window([[50, 4], [51, 4]], dated=True), dates)
+        self.assertEqual([ad["start"] for ad in resumed.during(105, pts=True)], [100, 104])
+        fresh = h.hls_timeline(second, {"store_id": "different", "t": 20})
+        self.assertFalse(fresh.dates)
+        self.assertIsNot(h.hls_timeline(second, state), fresh)
+        self.assertIs(second.share.ads, fresh)
+
+    def test_restart_rejects_another_store_instance(self):
+        h, _ = make(hls_config([("fc", "x")], lines=(0, 0)))
+        self.addCleanup(h.shutdown)
+        h._hls_died = {"uuid-1": (1, time.monotonic(), ("fc", "x"))}
+        h._hls_ads["uuid-1"] = (time.monotonic(), 1, "store", object())
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertEqual(session.instance, 0)
+        self.assertEqual(h.hls_timeline(session, {"store_id": "store"}).dates, {})
 
     def test_the_tune_after_an_engine_died_goes_on_where_it_was(self):
         h, _ = make(hls_config([("fc", "x"), ("fc", "y")], lines=(0, 0)))
@@ -3014,11 +3062,18 @@ class HlsServingTests(unittest.TestCase):
         envs, real = [], hubmod.subprocess.Popen
         with mock.patch.object(hubmod.subprocess, "Popen", lambda cmd, **kw: envs.append(kw["env"]) or real(cmd, **kw)):
             first, _ = h.hls_session("uuid-1", "ip", "ua")
-            dates = first.share.ads.dates_for([[10, 5]])
+            from app import adbreaks
+            from tests.test_admarks import picture, tables
+            dates = h.hls_timeline(first, {"store_id": "warm"}).dates_for([[10, 5]])
+            first.share.ads.sent(10, tables() + picture(2, more=adbreaks.admarks._sei("a", 4)))
             first.proc.kill()
             self.assertTrue(wait_for(lambda: first.closed, 5))
             self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))   # after the wait of 1 s
             second, _ = h.hls_session("uuid-1", "ip", "ua")
+            h.hls_timeline(second, {"store_id": "warm"}).dates_for([[11, 6]])
+            self.assertEqual(second.share.ads.during(1, second.share.ads.dates[10] + 1),
+                             [{"start": 0, "end": 4, "by": "source"}])
+            self.assertEqual(second.share.ads.dates[11], second.share.ads.dates[10] + 5)
             self.assertEqual(second.share.ads.dates_for([[10, 5]]), dates)
             second.share.ads.dates_for([[10, 5], [11, 6]])
             self.assertEqual(second.share.ads.dates[11], second.share.ads.dates[10] + 5)
@@ -3051,10 +3106,15 @@ class HlsServingTests(unittest.TestCase):
         h, _ = make(hls_config([("fc", "x"), ("fc", "y")], lines=(0, 0)))
         self.addCleanup(h.shutdown)
         first, _ = h.hls_session("uuid-1", "ip", "ua")
+        from app import adbreaks
+        from tests.test_admarks import picture, tables
+        h.hls_timeline(first, {"store_id": "warm"}).window([[10, 5]])
+        first.share.ads.sent(10, tables() + picture(100, more=adbreaks.admarks._sei("a", 4)))
         first.proc.kill()
         self.assertTrue(wait_for(lambda: first.closed, 5))
         self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))
         second, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertEqual(h.hls_timeline(second, {"store_id": "warm"}).during(101, pts=True), [{"start": 100, "end": 104, "by": "source"}])
         second.cur_key = ("fc", "y")
         second.close()
         envs, real = [], hubmod.subprocess.Popen
@@ -3151,6 +3211,7 @@ class HlsServingTests(unittest.TestCase):
         first = session.proc
         self.assertTrue(h.switch(1, session.instance, "fc", "y"))
         self.assertTrue(wait_for(lambda: session.proc not in (None, first), 5))
+        self.assertTrue(first.stdout.closed)
         self.assertFalse(session.closed)
         self.assertEqual((session.cur_key, session.spawns), (("fc", "y"), 2))
         self.assertEqual([p for p in problems if p[0] == "problem"], [])

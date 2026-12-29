@@ -4319,7 +4319,8 @@ class Handler(BaseHTTPRequestHandler):
         viewer = cut.viewer
         if viewer is not None and self.device:
             viewer.device = viewer.device or self.device["id"]
-        body = cut.playlist(self._hls_query(self.media_token))
+        clock = cut.ads.dates_for if self.query.get("ads") == "1" else None
+        body = cut.playlist(self._hls_query(self.media_token), clock)
         if cut.refused:
             raise ApiError(415, "this channel's picture is not H.264: it plays only as MPEG-TS, at /stream/%s.ts" % uuid)
         if body is None:
@@ -4363,7 +4364,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(503, "channel unavailable: every line is busy (stream limit)")
             raise ApiError(404, "no such HLS channel")
         session.hls_viewers[viewer] = time.time()
-        if self.device and hasattr(session, "hls_devices"):
+        if self.device:
             hub.hls_device(session, self.device["id"])
         cfg = self.app.store.get()
         ch = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
@@ -4475,6 +4476,8 @@ class Handler(BaseHTTPRequestHandler):
         # State/store bind to the serving session's instance (its own loop state file
         # and store dir), never to whatever session happens to be newest.
         state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
+        if self.query.get("ads") in ("1", "marks"):
+            self.app.hub.hls_timeline(session, state)
         token = self.media_token
         if not token and self.device and self.query.get("t") == "1":
             token = clientapi.mint(self.app.identity["key"], self.device["id"], uuid)
@@ -4507,9 +4510,9 @@ class Handler(BaseHTTPRequestHandler):
             query = self._hls_query(self.media_token)
             clock = None
             mode = self.query.get("ads")
-            if mode in ("1", "marks") and hasattr(session, "share"):
+            if mode in ("1", "marks"):
                 def clock(rows, run):
-                    return session.share.ads.window(rows, run, mode == "1")
+                    return self.app.hub.hls_timeline(session, state).window(rows, run, mode == "1")
             body = _output.variant_playlist(state, query, clock)
             if body is not None:
                 break
@@ -4533,10 +4536,9 @@ class Handler(BaseHTTPRequestHandler):
         hub.hls_touch(uuid)
         path = os.path.join(hub.segstore_dir(uuid, getattr(session, "instance", 0)), name)
         asked = self.query.get("ads") in ("1", "marks")
-        if asked and name.endswith(".ts") and hasattr(session, "share") and not session.share.ads.has_segment(int(name[:-3])):
-            pictures = adbreaks.Pictures()
-            if self._send_file(path, ctype, observe=pictures.feed):
-                session.share.ads.segment(int(name[:-3]), pictures)
+        if asked and name.endswith(".ts"):
+            state = hub.loop_state(ch["id"], session.instance)
+            hub.hls_timeline(session, state).scan(int(name[:-3]), lambda observe: self._send_file(path, ctype, observe=observe))
         else:
             self._send_file(path, ctype)
 

@@ -334,9 +334,20 @@ class BridgeHlsCase(ApiTestCase):
             f.write(b"SEG104")
         with open(_os.path.join(self.store_dir, "105.ts"), "wb") as f:
             f.write(b"SEG105")
-        self.state = {"segs": [[104, 6.006], [105, 6.006]], "init": False, "tgt": 7}
+        self.state = {"store_id": "bridge", "t": 10, "segs": [[104, 6.006], [105, 6.006]], "init": False, "tgt": 7}
         hub = self.hub
-        self.session = type("S", (), {"instance": 0, "hls_viewers": {}})()
+        from app import share
+        from app.hub import Hub
+        from types import SimpleNamespace
+        self.session = SimpleNamespace(instance=0, uuid="u1", hls_viewers={}, hls_devices={}, hls_last_seen=1,
+                                       channel_id=9, closed=False)
+        self.session.share = share.Share(self.session)
+        clocks = Hub(self.store.get)
+        clocks._sessions.append(self.session)
+        hub.hls_timeline = clocks.hls_timeline
+        hub.hls_device = clocks.hls_device
+        hub.clear_ads = clocks.clear_ads
+        self.clocks = clocks
         hub.hls_session = lambda uuid, ip="", ua="": (self.session, False) \
             if uuid == "u1" else (None, False)
         hub.hls_touch = lambda uuid: object()
@@ -362,9 +373,8 @@ class BridgeHlsEndpointTests(BridgeHlsCase):
 
     def test_a_stored_segment_populates_the_shared_breaks_without_changing_its_bytes(self):
         from pathlib import Path
-        from app import adbreaks, share
+        from app import adbreaks
         from tests.test_admarks import picture, tables
-        self.session.share = share.Share(self.session)
         data = tables() + picture(30, more=adbreaks.admarks._sei("bridge", 9)) + picture(37)
         Path(self.store_dir, "104.ts").write_bytes(data)
         self.assertEqual(self.request("HEAD", "/stream/u1/seg/104.ts?ads=1")[0], 200)
