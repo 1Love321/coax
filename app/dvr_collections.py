@@ -90,6 +90,7 @@ def import_all(store, call=None):
     off by hand there (collections_off), is switched on, a group that appeared since too. A name Channels DVR
     already has is added to, so the channels the user put there stay; else coax makes the collection. Returns how
     many groups it switched on. Raises DvrError."""
+    call = call or channels_dvr._call
     count = 0
     for lineup_id in [l["id"] for l in store.get().get("lineups") or [] if l.get("dvr") and l.get("collections_all")]:
         cfg = store.get()
@@ -101,17 +102,30 @@ def import_all(store, call=None):
             if name in skip:
                 continue
             cfg = store.get()
+            current = output.find_lineup(cfg, lineup_id)
+            if not current or not current.get("dvr") or not current.get("collections_all"):
+                break
+            if name in (current.get("collections") or []) or name in (current.get("collections_off") or []):
+                continue
             rec = None if name in (cfg.get("dvr_collections") or {}) else new_record(cfg, name, "shared", call)
 
             def mutate(c, name=name, rec=rec):
                 target = output.find_lineup(c, lineup_id)
-                if target is None or name in (target.get("collections") or []):
+                if (not target or not target.get("dvr") or not target.get("collections_all")
+                        or name in (target.get("collections_off") or []) or name in (target.get("collections") or [])):
+                    return False
+                if rec is None and name not in (c.get("dvr_collections") or {}):
                     return False
                 target["collections"] = list(target.get("collections") or []) + [name]
                 if rec is not None:
                     c.setdefault("dvr_collections", {}).setdefault(name, rec)
                 return True
             count += bool(store.update(mutate))
+            if rec and rec["mode"] == "mine":
+                # An edit during the POST can cancel the import or claim the group with another slug.
+                records = store.get().get("dvr_collections") or {}
+                if not any(r.get("slug") == rec["slug"] for r in records.values()):
+                    call(cfg, "DELETE", "%s/%s" % (PATH, rec["slug"]), missing_ok=True)
     return count
 
 

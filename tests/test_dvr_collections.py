@@ -335,6 +335,20 @@ class SyncTest(unittest.TestCase):
         dc.sync(self.store, self.state_path, call=call)
         self.assertEqual(self.store.get()["lineups"][0]["collections"], ["News", "Sports", "Kids"])
 
+    def test_import_cleans_up_only_its_own_unclaimed_collection(self):
+        cfg = base_config()
+        cfg["lineups"][0]["collections_all"] = True
+        self.save(cfg)
+
+        def cancel(method, path):
+            if method == "POST":
+                self.store.update(lambda c: c["lineups"][0].update(collections_all=False))
+
+        call = FakeCall([col("2", "News", ["hand-added"])], fail=cancel)
+        self.assertEqual(dc.import_all(self.store, call), 1)
+        self.assertEqual(self.store.get()["lineups"][0]["collections"], ["News"])
+        self.assertEqual([path for method, path, _ in call.calls if method == "DELETE"], [dc.PATH + "/77"])
+
     def test_without_import_every_group_nothing_is_switched_on(self):
         self.save(base_config())
         self.assertEqual(dc.import_all(self.store, FakeCall([])), 0)
