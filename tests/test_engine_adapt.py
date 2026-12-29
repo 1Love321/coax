@@ -614,6 +614,7 @@ class RetryAfterTest(unittest.TestCase):
 
 class GoneTest(unittest.TestCase):
     def test_first_gone_hands_off_even_with_a_full_reserve(self):
+        import requests
         from types import SimpleNamespace
         from unittest.mock import Mock
 
@@ -627,7 +628,7 @@ class GoneTest(unittest.TestCase):
                 failure = OSError("gone")
                 failure.response = SimpleNamespace(status_code=410, headers={})
                 handoff = Mock()
-                ns = dict(failure=failure, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
+                ns = dict(failure=failure, requests=requests, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
                           e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
                           FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
                           BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
@@ -648,6 +649,18 @@ class GoneTest(unittest.TestCase):
                     ns.update(stalled=True, ph=0)
                     exec(compile(test, name, "exec"), ns)
                     ns["time"].sleep.assert_called_once_with(0.2)
+                    failure = requests.HTTPError("HTTP 503 for https://example.test/?token=private")
+                    failure.response = SimpleNamespace(status_code=503, headers={})
+                    ns.update(failure=failure, stalled=False)
+                    exec(compile(test, name, "exec"), ns)
+                    logged = ns["log"].call_args.args[0]
+                    self.assertIn("503", logged)
+                    self.assertNotIn("private", logged)
+                    ns.update(got=-100)
+                    handoff.reset_mock()
+                    exec(compile(test, name, "exec"), ns)
+                    handoff.assert_called_once()
+                    self.assertNotIn("private", handoff.call_args.args[0])
 
     def test_not_found_before_the_first_video_hands_off_at_once(self):
         # A playlist answering 404 at the tune waited out the 30 s no-video clock (41 s of keepalive, Dec 25, 2026).

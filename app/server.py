@@ -1786,8 +1786,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True   # the body is left unread
                 raise ApiError(401, "this device is not signed in")
             self._set_account(account, device["profile"])
-            if account["default"] and device.get("home"):
-                device["cap"] = account["role"]
             self.role, self.device = self._device_role(account, self.profile, device), device
             return
         if media:
@@ -1986,7 +1984,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         base = (cfg.get("server") or {}).get("base_url") or ""
         try:
-            return host == (urllib.parse.urlsplit(base).hostname or "").lower()
+            return host == (urllib.parse.urlsplit(base).hostname or "").rstrip(".").lower()
         except ValueError:
             return False
 
@@ -2571,7 +2569,8 @@ class Handler(BaseHTTPRequestHandler):
         if "grants" in fields:
             fields["grants"] = self._known_lineups(fields["grants"])
         self._users_call(lambda: self.app.users.update(uid, **fields))
-        # Direct home devices follow the default role at request time. Linked TVs keep their chosen ceiling.
+        if "role" in fields and account["default"]:
+            self.app.devices.set_home_role(uid, self.app.users.role(uid))
         if ("role" in fields or "password" in fields or fields.get("blocked")) and not account["default"]:
             self._sign_out(uid)
         if (fields.get("role", "admin") != "admin" or fields.get("blocked")) and not account["default"]:
@@ -2602,7 +2601,9 @@ class Handler(BaseHTTPRequestHandler):
         name = urllib.parse.unquote(name)
         stored = self._users_call(self.app.users.set_role, name, self._body_object().get("role"))
         account = self.app.users.get(stored)
-        if not account["default"]:   # as in h_users_update
+        if account["default"]:   # as in h_users_update
+            self.app.devices.set_home_role(account["id"], account["role"])
+        else:
             self._sign_out(stored)
             if account["role"] != "admin":
                 self.app.invites.drop_maker(account["id"])

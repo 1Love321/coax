@@ -118,6 +118,8 @@ class AuthServerTests(ApiTestCase):
             self.assertEqual(self.raw("GET", "/api/config", headers={"Host": host})[0], 200, host)
         self.app.store.update(lambda c: c.setdefault("server", {}).update(base_url="http://tv.example.com:7780"))
         self.assertEqual(self.raw("GET", "/api/config", headers={"Host": "tv.example.com:7780"})[0], 200)
+        self.app.store.update(lambda c: c["server"].update(base_url="http://tv.example.com.:7780"))
+        self.assertEqual(self.raw("GET", "/api/config", headers={"Host": "tv.example.com:7780"})[0], 200)
         self.assertEqual(self.raw("GET", "/api/config", headers={"Host": "other.example.com:7780"})[0], 401)
 
     def test_forwarding_headers_ignored_on_main_port(self):

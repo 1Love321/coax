@@ -912,6 +912,8 @@ class Devices:
             if home:
                 kept[Sessions._key(token)]["home"] = True
             self._keep(kept)
+            if len(own) >= DEVICE_MAX:
+                log.info("device limit reached, signed out %d least recently used device(s)", len(own) - DEVICE_MAX + 1)
         return device_id, token
 
     def lookup(self, token):
@@ -930,7 +932,7 @@ class Devices:
                     log.warning("cannot save when a device was last used: %s", type(exc).__name__)
             return dict({k: item[k] for k in ("id", "user", "name", "kind", "cap")},
                         linked_by=item.get("linked_by") or item["user"], pin=item.get("pin"), top=item.get("top"),
-                        profile=item.get("profile"), **({"home": True} if item.get("home") else {}))
+                        profile=item.get("profile"))
 
     def list(self, user=None):
         """Every device, or one account's. Never a token or its hash."""
@@ -955,6 +957,16 @@ class Devices:
 
     def rename(self, device_id, name):
         return self._set(device_id, name=self._name(name))
+
+    def set_home_role(self, user, role):
+        """Only direct home tokens follow an explicit admin edit. A linked TV keeps its chosen ceiling."""
+        with self.lock:
+            kept = self.items.copy()
+            for key, item in self.items.items():
+                if item["user"] == user and item.get("home") and item["cap"] != role:
+                    kept[key] = dict(item, cap=role)
+            if kept != self.items:
+                self._keep(kept)
 
     def _keep(self, kept):
         """Drop every other device: saved first, so one that could not be dropped on disk can be dropped again."""

@@ -75,6 +75,14 @@ class DeviceStoreTests(unittest.TestCase):
         for devices in (self.devices, auth.Devices(self.dir)):
             self.assertEqual([devices.lookup(t) for t in (t1, t2, t3)], [None] * 3)
 
+    def test_explicit_role_changes_only_raise_marked_home_devices_after_restart(self):
+        _, older = self.devices.create("Sam", "Old", "home", "viewer")
+        _, linked = self.devices.create("Sam", "Linked", "tv", "viewer", linked_by="Sam")
+        _, direct = self.devices.create("Sam", "Direct", "tv", "viewer", home=True)
+        auth.Devices(self.dir).set_home_role("Sam", "admin")
+        again = auth.Devices(self.dir)
+        self.assertEqual([again.lookup(t)["cap"] for t in (older, linked, direct)], ["viewer", "viewer", "admin"])
+
     def test_a_failed_replacement_keeps_the_existing_device(self):
         _, token = self.devices.create("Sam", "Den TV", "tv", "viewer")
         with mock.patch.object(auth, "DEVICE_MAX", 1), mock.patch.object(auth, "_save", side_effect=OSError("full")):
