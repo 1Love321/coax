@@ -1420,6 +1420,12 @@ class ResolveTests(unittest.TestCase):
         self.fake.json(self.PATH, "fc_preview_aetv.json")
         self.assertTrue(providers.stream_url(self.provider, self.line, "2709").endswith("/aetv.m3u8"))
 
+    def test_one_channel_fc_does_not_have_leaves_the_others_asked(self):
+        self.fake.set(self.PATH, (404, {}, b"gone"))
+        with self.assertRaises(ProviderError):
+            providers.stream_url(self.provider, self.line, "2709")
+        self.assertEqual(fastchannels._down, {})
+
     def test_stream_url_raises_without_play_url(self):
         self.fake.set(self.PATH, (200, {"Content-Type": "application/json"}, b'{"channel": {}}'))
         with self.assertRaises(ProviderError):

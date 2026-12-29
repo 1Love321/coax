@@ -1273,8 +1273,10 @@ def stream_url(provider, stream_id, line=None):
                            gen=resets(pid))["play_url"]
         except NoPlayUrl:
             raise
-        except ProviderError:
-            _down[pid] = time.monotonic() + DOWN_FOR
+        except ProviderError as exc:
+            # A 4xx is FastChannels answering about this one channel (one it dropped): the others are still asked.
+            if not 400 <= (_paired_status(exc) or 0) < 500:
+                _down[pid] = time.monotonic() + DOWN_FOR
             raise
     return _abs_url(base(provider), play)
 
