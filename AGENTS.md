@@ -1302,12 +1302,13 @@ Stream ids, URLs and credentials never reach the browser.
   change its route. The served video is behind the source by the reserve (`store_behind`, "behind" in the engine's state),
   and a track's playlist is held back as far (`Names._hold_back`): at the source's newest the sound started 36 s ahead of
   the picture. A track is read beside the engine's own connection and not counted on the line, as when players read it themselves, and has no reserve of its own: when the source stops, the picture goes on and the sound does not. Channels DVR reads the source's own track, not held back. The tracks are the main stream's, also after a failover.
-- With a usable WARP endpoint (`egress.warp_socks`) a FairPlay channel has a second FairPlay entry, at home too (Tailscale
+- With a usable WARP endpoint (`egress.warp_socks`) an HLS DRM entry, FairPlay or Widevine, has a twin, at home too (Tailscale
   counts as home, and an app keeps the list it read there), after the direct one, or before it for a viewer known to be in another country
-  than the endpoint (`_abroad`: `CF-IPCountry` on the tunnel, else `viewers.describe`, which knows an address only after its first list), `/fairplay/warp/manifest`: `drmrelay.warp_playlist` renames every web address in the source's playlists
+  than the endpoint (`_abroad`: `CF-IPCountry` on the tunnel, else `viewers.describe`, which knows an address only after its first list), `/<system>/warp/manifest`: `drmrelay.warp_playlist` renames every web address in the source's playlists
   (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Its playlists
-  are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Keys (`skd://`), certificate
-  and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`). HLS only: no DASH.
+  are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Key lines (`skd://`, Widevine's `data:`) stay as the source sent them; certificate
+  and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`). HLS only: a
+  Widevine DASH entry has no twin, and its `/widevine/warp/manifest` answers 404.
 - A live stream whose playlist says to start in the past (`EXT-X-START` with a positive offset; Sling's RedZone and NFL
   Network, up to 155 minutes back, Dec 27, 2026) is not redirected to: AVPlayer obeys and the viewer is not live. The
   direct manifest is then coax's `/fairplay/live/<name>` (`drmrelay.starts_early`): playlists only, read the provider's

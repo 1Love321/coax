@@ -7,8 +7,8 @@ request, and no redirect is followed. The video goes from the source to the play
 A source can tell the player to start a live stream in the past (EXT-X-START, Sling). AVPlayer obeys, so coax hands out
 such a stream's playlists itself (/fairplay/live/), without that tag; the video still goes from the source to the player.
 
-With a WARP endpoint a FairPlay channel has a second entry (/fairplay/warp/): the same encrypted stream, its playlists and
-segments read by coax through the WARP endpoint, for a source that refuses the place the player is in.
+With a WARP endpoint an HLS stream, FairPlay or Widevine, has a second entry (/<system>/warp/): the same encrypted stream,
+its playlists and segments read by coax through the WARP endpoint, for a source that refuses the place the player is in.
 """
 import base64
 import logging
@@ -222,7 +222,7 @@ def starts_early(provider, url):
 
 def warp_playlist(text, url, name, limit=None):
     """(text, whether it is a master playlist) of an HLS playlist read from url, with name(address, ending) in place of
-    each web address. A key's own (skd://) stays: the player asks for it at coax's license address. limit: (max height,
+    each web address. A key's own (FairPlay's skd://, Widevine's data:) stays: the player asks coax's license address. limit: (max height,
     max kbps), 0 for none; versions above it are left out of a master playlist."""
     text = text.lstrip("\ufeff")
     if not text.startswith("#EXTM3U"):

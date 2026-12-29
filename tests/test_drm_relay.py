@@ -558,6 +558,8 @@ seg7.m4s
 """
 
 
+WIDEVINE_KEY = (b'METHOD=SAMPLE-AES-CTR,URI="data:text/plain;base64,AAAAOHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7Q==",'
+                b'KEYID=0x00112233445566778899aabbccddeeff,KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"')
 START = b"#EXT-X-START:TIME-OFFSET=2.036,PRECISE=YES"
 
 
@@ -590,7 +592,7 @@ class RewindTests(RelayCase):
 
 
 class WarpTests(RelayCase):
-    """The WARP entry of a FairPlay channel: the encrypted stream read through the WARP endpoint."""
+    """The WARP entry of an HLS stream, FairPlay or Widevine: the encrypted stream read through the WARP endpoint."""
     PROXIES = {"http": "socks5h://coax-warp:1080", "https": "socks5h://coax-warp:1080"}
 
     def setUp(self):
@@ -623,11 +625,11 @@ class WarpTests(RelayCase):
         self.mutate(lambda cfg: cfg["egress"].update(enabled=on, endpoints=[
             dict({"id": "w", "kind": "warp", "name": "WARP", "socks": "coax-warp:1080", "enabled": True}, **more)]))
 
-    def get(self, address):
+    def get(self, address, system="fairplay"):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         self.addCleanup(conn.close)
         # With its t= only, as AVPlayer asks; what a playlist names is beside it.
-        conn.request("GET", urljoin("http://coax:7780/client/v1/drm/3/fairplay/warp/", address)[len("http://coax:7780"):])
+        conn.request("GET", urljoin("http://coax:7780/client/v1/drm/3/%s/warp/" % system, address)[len("http://coax:7780"):])
         response = conn.getresponse()
         return response.status, response.read()
 
@@ -767,6 +769,53 @@ class WarpTests(RelayCase):
         self.assertEqual([p for _, p in self.asked], [self.PROXIES] * 4)
         self.assertEqual(self.sent, [{}] + [{"hdnts": "abc"}] * 3)   # Fubo's CDN refuses the rest without it
         self.assertEqual([p["system"] for p in self.app.drm.plays()], ["fairplay"])
+
+    def widevine(self, **more):
+        """The channel's stream is Widevine: HLS, unless more says otherwise."""
+        self.resolve(dict(WIDEVINE, preview_url="/play/src/9.m3u8", manifest_kind="hls"), **more)
+        for path in ("/play/src/9.m3u8", "/play/src/9.mpd"):
+            self.fake.set(path, (302, {"Location": CDN}, b""))
+        self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
+        for url in (CDN, "https://8.8.8.8/hi.m3u8?q=1"):
+            self.source[url] = self.source[url].replace(b'METHOD=SAMPLE-AES,URI="skd://key/1",KEYFORMAT="com.apple.streamingkeydelivery"', WIDEVINE_KEY)
+
+    def test_a_widevine_hls_stream_goes_through_warp_too(self):
+        self.widevine()
+        self.assertEqual(self.streams(), ["3/widevine/manifest", "3/widevine/warp/manifest"])
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        direct, twin = row["streams"]
+        self.assertEqual(twin, dict(direct, drm=dict(direct["drm"], manifest_url=twin["drm"]["manifest_url"])))   # kind and license
+        status, _, location = self.drm("/3/widevine/warp/manifest")
+        self.assertEqual(status, 302)
+        self.assertRegex(location, r"^http://coax:7780/client/v1/drm/3/widevine/warp/[^/]+\.m3u8\?t=")
+        status, body = self.ask("GET", "/drm/3/widevine/warp/manifest?as=json", self.token)[:2]
+        self.assertEqual((status, body["location"].partition("?t=")[0]), (200, location.partition("?t=")[0]))
+        status, master = self.get(location, "widevine")
+        lines = master.decode().splitlines()
+        self.assertEqual(status, 200)
+        self.assertEqual(lines[1], "#EXT-X-SESSION-KEY:" + WIDEVINE_KEY.decode())   # as the source sent it
+        self.assertNotIn("8.8.", master.decode())
+        status, variant = self.get(lines[4], "widevine")
+        self.assertEqual(status, 200)
+        self.assertNotIn("8.8.", variant.decode())
+        self.assertIn("#EXT-X-KEY:" + WIDEVINE_KEY.decode(), variant.decode().splitlines())
+        named = [variant.decode().splitlines()[-1], variant.decode().partition('MAP:URI="')[2].partition('"')[0], lines[4]]
+        self.assertTrue(all("?t=" in name and "/" not in name for name in named), named)   # beside the playlist, on coax
+        self.assertEqual([self.get(name, "widevine") for name in named[:2]], [(200, b"ENCRYPTED"), (200, b"INIT")])
+        self.assertEqual([p for _, p in self.asked], [self.PROXIES] * 4)
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
+        self.assertEqual([p["system"] for p in self.app.drm.plays()], ["widevine"])
+        # /live/ is FairPlay's, and without WARP nothing is read another way.
+        self.assertEqual(self.get(location.replace("/warp/", "/live/"), "widevine")[0], 404)
+        self.warp(False)
+        self.assertEqual((self.get(location, "widevine")[0], self.drm("/3/widevine/warp/manifest")[0]), (404, 404))
+        self.assertEqual(self.streams(), ["3/widevine/manifest"])
+
+    def test_a_widevine_dash_stream_has_no_warp_entry(self):
+        self.widevine(preview_url="/play/src/9.mpd", manifest_kind="dash")
+        self.assertEqual(self.streams(), ["3/widevine/manifest"])
+        self.assertStep(self.drm("/3/widevine/warp/manifest"), 404, "this channel's widevine stream is not HLS")
+        self.assertEqual(self.app.drm.held(), [])   # it gave its place on the source back
 
     def test_a_source_with_a_cookie_is_left_alone(self):
         self.source["https://8.8.8.8/hi.m3u8?q=1"] = VARIANT.replace(b"#EXTM3U", b"#EXTM3U\n" + START)

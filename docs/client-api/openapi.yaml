@@ -1071,15 +1071,17 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
         "424": {$ref: "#/components/responses/DrmStep"}
-  /client/v1/drm/{uid}/fairplay/warp/manifest:
+  /client/v1/drm/{uid}/{system}/warp/manifest:
     get:
-      summary: Where the FairPlay stream's playlist is on coax, its video read through the server's WARP endpoint.
+      summary: Where the HLS stream's playlist is on coax, its video read through the server's WARP endpoint.
       description: |
-        For a source that refuses the place the player is in. With a WARP endpoint, a FairPlay channel
-        has another FairPlay entry in `streams` with this `manifest_url`; its certificate and license addresses are the
-        direct one's. It is after the direct one, or before it for a viewer in another country than the endpoint. The video stays encrypted.
+        For a source that refuses the place the player is in. With a WARP endpoint, a FairPlay entry and a Widevine
+        entry whose `kind` is `hls` have a twin in `streams` with this `manifest_url`; its `kind`, certificate and
+        license addresses are the direct one's. It is after the direct one, or before it for a viewer in another country
+        than the endpoint. The video stays encrypted. A Widevine entry whose `kind` is `dash` has no twin, and 404 here.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
+        - {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
         - {name: as, in: query, schema: {type: string, enum: [json]}, description: As at `manifest`.}
       responses:
         "200":
@@ -1104,15 +1106,17 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "424": {$ref: "#/components/responses/DrmStep"}
-  /client/v1/drm/{uid}/fairplay/{way}/{name}:
+  /client/v1/drm/{uid}/{system}/{way}/{name}:
     get:
-      summary: A playlist, segment or init file of the channel's FairPlay stream, from coax.
+      summary: A playlist, segment or init file of the channel's encrypted HLS stream, from coax.
       description: >-
         Only ever reached from a redirect; `t=` stands for the device's token. `warp` (from `warp/manifest`): all of
-        it is read through WARP. `live` (from `fairplay/manifest`, when the source's playlist says to start in the
-        past): playlists only, without that tag, their segments at the source.
+        it is read through WARP, and a playlist's key lines are the source's. `live` (FairPlay only, from
+        `fairplay/manifest`, when the source's playlist says to start in the past): playlists only, without that tag,
+        their segments at the source.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
+        - {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
         - {name: way, in: path, required: true, schema: {type: string, enum: [warp, live]}}
         - {name: name, in: path, required: true, schema: {type: string}}
         - {name: t, in: query, required: false, schema: {type: string}}
