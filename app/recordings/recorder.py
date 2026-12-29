@@ -871,12 +871,10 @@ class Recorders:
         self._pending = []
         self.ended = None        # ended(rec): told how a recording ended, unless it was stopped by hand
 
-    def prune(self, notice=None, *, only_if_removed=False):
+    def prune(self):
         """Coalesce finishes while a scan runs. A slow recordings share must not stall the reader."""
         with self._lock:
-            queued = self._queue_locked(notice, only_if_removed)
-        if not queued and notice and not only_if_removed:
-            self._notify(notice)
+            self._queue_locked(None, False)
 
     def _queue_locked(self, notice, only_if_removed):
         """The worker must see a completion before it can retire and forget what it removed."""

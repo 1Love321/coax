@@ -93,10 +93,10 @@ import quality  # noqa: E402
 import unusual  # noqa: E402
 try:
     import requests
-    import provider_error
 except ImportError:
     print("[tsloop stream] python requests module not found", file=sys.stderr)
     sys.exit(1)
+import provider_error  # noqa: E402
 src, ua = (sys.argv[1], sys.argv[2])
 chid = sys.argv[3] if len(sys.argv) > 3 else ""
 cdvr = CHANNELS_DVR.strip().rstrip("/")

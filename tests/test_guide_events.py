@@ -806,7 +806,7 @@ class EspnScoreboardTests(unittest.TestCase):
             self.assertNotIn(day, events._kept_stamps())
             retry = mock.Mock(return_value={})
             events.Espn(get_json=retry, fresh=events.RESOLVE_RETRY)._day(day)
-            self.assertEqual(retry.call_count, 2)
+            retry.assert_called_once_with(events.ESPN_SCOREBOARD % ("b", day))
 
     def test_rate_limit_stops_the_board_pass(self):
         import urllib.error

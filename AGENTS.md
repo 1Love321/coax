@@ -1461,7 +1461,8 @@ Stream ids, URLs and credentials never reach the browser.
   a file two recordings share counted once), after each recording (a background `Recorders.prune` worker) and in the daily cleanup.
   Old settings and backups without `recorder.retention_version` start with both limits off.
   A discard removes the requested recording before pruning. A folder whose ID differs from its metadata is skipped.
-  Daily cleanup uses the live Store and lock. Each playback request protects the recording from automatic
+  Daily cleanup uses the same recording worker as a completed recording. A .played marker renewed at most once
+  per minute preserves playback protection across restarts. Each playback request protects the recording from automatic
   deletion for another four hours, also renewed when a player saves its position. If a new recording is immediately pruned, its owners get a removal notice.
   There is no `enabled` (the folder decides) and no pad before (a recording starts when asked for); an old config
   keeps those keys unread. Not in backups.

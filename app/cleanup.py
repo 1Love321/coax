@@ -56,7 +56,7 @@ def _ids(items):
     return {str(x.get("id")) for x in items or [] if isinstance(x, dict) and x.get("id") is not None}
 
 
-def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None, recordings=None):
+def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None, recordings=None, prune_recordings=None):
     """One cleanup pass. Returns the number of files removed."""
     now = time.time() if now is None else now
     removed = 0
@@ -170,13 +170,17 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None, recordings=None):
     try:
         from app.recordings.store import Store
         limits = cfg.get("recorder") or {}
-        if recordings is None:
-            recordings = Store(limits.get("root") or "")
-        if (limits.get("keep_days") or limits.get("max_gb")) and recordings.usable():
-            for rec in recordings.prune(limits.get("keep_days") or 0, limits.get("max_gb") or 0, now):
-                log.info("cleanup: recording %s (%s) deleted to keep within the limits in Settings",
-                         rec["id"], rec["channel"]["name"])
-                removed += 1
+        if prune_recordings is not None:
+            # The same worker handles daily and end-of-recording scans so removal notices stay ordered.
+            prune_recordings()
+        else:
+            if recordings is None:
+                recordings = Store(limits.get("root") or "")
+            if (limits.get("keep_days") or limits.get("max_gb")) and recordings.usable():
+                for rec in recordings.prune(limits.get("keep_days") or 0, limits.get("max_gb") or 0, now):
+                    log.info("cleanup: recording %s (%s) deleted to keep within the limits in Settings",
+                             rec["id"], rec["channel"]["name"])
+                    removed += 1
     except Exception:  # noqa: BLE001 - the rest of the cleanup goes on
         log.exception("cleanup: could not delete old recordings")
 
@@ -194,11 +198,11 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None, recordings=None):
     return removed
 
 
-def start(store, data_dir, interval=CLEANUP_INTERVAL, recordings=None):
+def start(store, data_dir, interval=CLEANUP_INTERVAL, prune_recordings=None):
     def loop():
         while not _STOP.is_set():
             try:
-                n = run(store.get(), data_dir, recordings=recordings)
+                n = run(store.get(), data_dir, prune_recordings=prune_recordings)
                 if n:
                     log.info("cleanup: removed %d old file%s", n, "" if n == 1 else "s")
             except Exception:  # noqa: BLE001 - cleanup never takes coax down

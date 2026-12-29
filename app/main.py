@@ -388,7 +388,7 @@ def main(argv=None):
     # Only the process that owns the port knows which recordings are playing.
     try:
         importlib.import_module("app.cleanup").start(store, os.path.dirname(os.path.abspath(path)),
-                                                    recordings=app.recorders.store)
+                                                    prune_recordings=app.recorders.prune)
     except Exception:  # noqa: BLE001 - cleanup is optional
         log.exception("cleanup scheduler failed to start")
     resume_recordings(app)   # not before the port is coax's: another coax may be running, recording the same

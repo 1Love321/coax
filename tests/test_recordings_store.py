@@ -56,6 +56,14 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.get(live)["state"], "recording")
         self.assertTrue(os.path.isfile(os.path.join(moved, "recording.json")))
 
+    def test_first_cleanup_after_restart_respects_recent_playback(self):
+        rec = self.done(120)
+        self.store.playing(rec)
+        restarted = store.Store(self.root)
+        self.assertEqual(restarted.prune(1, 0, 3 * 86400), [])
+        os.utime(os.path.join(self.root, rec, ".played"), (1, 1))
+        self.assertEqual([r["id"] for r in restarted.prune(1, 0, 3 * 86400)], [rec])
+
     def test_size_limit_waits_for_playback_before_deleting_a_newer_recording(self):
         with mock.patch.object(self.store, "full", return_value=False):
             old, playing, new = (self.done(end, 1) for end in (100, 200, 300))

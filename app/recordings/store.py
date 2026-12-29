@@ -47,6 +47,7 @@ class Store:
         self.root = root
         self._lock = threading.RLock()
         self._playing = {}   # last media request, monotonic seconds
+        self._marked = {}   # monotonic time of the last playback marker write
         self._unreadable = set()   # ids all() has already warned about
 
     def usable(self) -> bool:
@@ -178,6 +179,7 @@ class Store:
             os.remove(os.path.join(folder, "recording.json"))
             os.rmdir(folder)
             self._playing.pop(rec_id, None)
+            self._marked.pop(rec_id, None)
 
     def _size(self, rec_id: str, seen: set) -> int:
         """Bytes of a recording's files not yet in seen: one file can be in two recordings (link)."""
@@ -196,7 +198,20 @@ class Store:
     def playing(self, rec_id):
         """Each media or position request protects a paused player for four hours, as for a live DRM play."""
         with self._lock:
-            self._playing[rec_id] = time.monotonic()
+            now = self._playing[rec_id] = time.monotonic()
+            if rec_id not in self._marked or now - self._marked[rec_id] >= 60:
+                self._marked[rec_id] = now
+                try:
+                    folder = self._folder(rec_id)
+                    if folder:
+                        # Keep protection across a restart without writing on every segment.
+                        fd = os.open(os.path.join(folder, ".played"), os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+                        try:
+                            os.utime(fd)
+                        finally:
+                            os.close(fd)
+                except (OSError, ValueError) as exc:
+                    log.warning("could not save playback time for %s (%s)", rec_id, type(exc).__name__)
 
     def prune(self, keep_days: float, max_gb: float, now: float) -> list:
         """Deletes the recordings that ended more than keep_days ago, then the oldest ones until all of them
@@ -218,6 +233,15 @@ class Store:
                 with self._lock:
                     if rec["id"] in self._playing:
                         return False
+                    if rec["id"] not in self._marked:
+                        marker = os.path.join(self.root, rec["id"], ".played")
+                        try:
+                            age = time.time() - os.stat(marker, follow_symlinks=False).st_mtime
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            if age < PLAYBACK_GRACE + 60:
+                                return False
                     self.delete(rec["id"])
             except (OSError, ValueError) as error:
                 log.warning("cannot delete recording %s: %s", rec["id"], type(error).__name__)

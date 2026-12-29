@@ -359,6 +359,11 @@ class BellTests(ClientApiCase):
         with mock.patch.object(self.app.health, "undo", return_value={"id": sent}):
             self.assertEqual(call("POST", "/%s/undo" % sent, {})[0], 200)
         self.assertEqual(call("DELETE", "/" + sent)[0], 200)
+        # The handler audits changes in finally, after the response reaches the client.
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not any(
+                r.get("path") == "/api/notifications/" + sent for r in self.events()):
+            time.sleep(0.01)
         self.assertEqual([r["path"] for r in self.events() if r["event"] == "change"],
                          ["/api/notifications", "/api/notifications/%s/undo" % sent, "/api/notifications/" + sent])
 

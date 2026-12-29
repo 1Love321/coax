@@ -150,6 +150,9 @@ class GuideRefreshRequests(unittest.TestCase):
     def test_a_changed_xmltv_source_refreshes_the_guide_now_and_at_its_own_interval(self):
         from app.providers import scheduler
         runs = []
+        import threading
+        from unittest import mock
+        self.enterContext(mock.patch.object(scheduler, "_guide_wanted", threading.Event()))
         saved = scheduler.refresh_guide
         scheduler.refresh_guide = lambda cfg: runs.append(1)
         try:
