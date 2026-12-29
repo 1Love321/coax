@@ -3765,7 +3765,7 @@ class Handler(BaseHTTPRequestHandler):
         provider, entry = self._recording_entry(rec)
         if not entry:
             self._drm_failed(name, system, step, "its channel is gone from FastChannels, or the provider is off")
-            raise ApiError(410, "this channel is gone from FastChannels, so its recordings cannot get a key")
+            raise ApiError(410, "this channel is gone from FastChannels or its provider is switched off, so its recordings cannot get a key")
         return name, provider, entry
 
     def h_client_recordings_certificate(self, rec_id):

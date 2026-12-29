@@ -14,7 +14,7 @@ from tests.test_drm_relay import FAIRPLAY, FP, KEY_REQUEST
 from tests.test_recordings_api import BESIDE, UNKNOWN, RecordingsCase
 from tests.test_recordings_recorder import FAIRPLAY_KEY, MUXED, TOKEN, VARIANT
 
-GONE = {"error": "this channel is gone from FastChannels, so its recordings cannot get a key"}
+GONE = {"error": "this channel is gone from FastChannels or its provider is switched off, so its recordings cannot get a key"}
 
 
 class PlaybackCase(RecordingsCase):
