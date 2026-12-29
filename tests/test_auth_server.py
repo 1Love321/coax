@@ -125,6 +125,16 @@ class AuthServerTests(ApiTestCase):
             for header in ("X-Forwarded-For", "CF-Connecting-IP", "X-Real-IP"):
                 self.assertEqual(self.raw("GET", "/api/config", headers={header: "192.168.1.2"})[0], 401)
 
+    def test_internal_is_not_for_a_sign_in_through_a_proxy_on_this_host(self):
+        self.assertEqual(self.raw("GET", "/internal/channels/1")[0], 404)   # an engine: loopback, no sign-in; no channel 1
+        self.app.users.add("Keith", "s3cret-pass")
+        self.app.users.add("Sam", "s3cret-pass", "viewer")
+        for name in ("Keith", "Sam"):
+            headers = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(name))),
+                       "X-Forwarded-For": "203.0.113.9"}
+            self.assertEqual(self.raw("GET", "/internal/channels/1", headers=headers)[0], 403, name)
+        self.assertEqual(self.raw("GET", "/internal/channels/1")[0], 404)
+
     def test_tunnel_port_always_remote(self):
         port = self.start_tunnel()
         self.app.users.add("Keith", "s3cret-pass")

@@ -2127,7 +2127,8 @@ class Handler(BaseHTTPRequestHandler):
                 path_matched = True
                 if route_method != lookup:
                     continue
-                if path.startswith("/internal/") and (self.server.tunnel or
+                # Not trusted: a signed-in visitor through a proxy on coax's own host. The engines send no sign-in.
+                if path.startswith("/internal/") and (not self.trusted or self.server.tunnel or
                                                       self.client_address[0] not in LOCAL_ADDRESSES):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \

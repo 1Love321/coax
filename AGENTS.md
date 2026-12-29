@@ -1111,7 +1111,8 @@ Stream ids, URLs and credentials never reach the browser.
   Playlists for players (`/output`, `/livetv`, `/hdhr`, Xtream Codes) carry the real names whoever asks. `egress` is the
   admin's too, its three POST routes included: a provider request, login and all, goes through its endpoints.
 - On 7781, `Handler.parse_request` replaces `client_address` with `CF-Connecting-IP` when it is a valid address,
-  so Status viewers, Watch and the audit all see the visitor. `/internal/` is refused on 7781.
+  so Status viewers, Watch and the audit all see the visitor. `/internal/` is refused on 7781, and to a
+  request that is not home's without a sign-in (a signed-in visitor through a proxy on coax's own host).
 - Sessions survive a restart (`sessions.json`), last 30 days from last use, and end on logout, password change, role
   change, block or account delete; the last four also end its devices and the links it approved (`Handler._sign_out`; `Links.approve` asks again, under its lock, whether the approver is signed in) (`Users.login` makes the session under the users lock only if the hash is still the one checked).
   `GET /api/auth/me` re-sends the cookie, so it too lasts 30 days from the last visit. `FailLimit`: 10 failed
