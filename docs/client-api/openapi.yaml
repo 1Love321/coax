@@ -1567,7 +1567,8 @@ components:
               type: boolean
               description: |
                 FairPlay only. True once coax knows this source keeps history before live to go back through; absent
-                otherwise. coax learns it from a play, so a source nobody has played yet is without it.
+                otherwise. coax learns it from a play (the live playlist starts in the past, or holds 10 minutes or more), so a
+                source nobody has played yet is without it.
             server_certificate: {type: string}
             content_id: {type: string}
             req_data: {type: string}

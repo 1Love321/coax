@@ -1284,7 +1284,8 @@ Stream ids, URLs and credentials never reach the browser.
   usual way, without the tag (the WARP ones lose it too), segments named at the source. A master `EXT-X-START` does not
   override the media playlist's in AVPlayer (tried on a Mac). A source that sets a cookie on the probe stays redirected.
   Each such play marks its source (the `xmltv_id` before the first ".") in the FastChannels state (`rewind`), and every
-  FairPlay entry of that source, direct and WARP, then says `drm.rewind`. Learned only there: no probe of its own.
+  FairPlay entry of that source, direct and WARP, then says `drm.rewind`. So does a direct play whose live playlist
+  holds 10 minutes or more (`drmrelay.KEEPS`; ESPN keeps 4 hours and starts at live). Learned only there: no probe of its own.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one (with `as=json` the address in a 200). A DASH manifest FastChannels serves itself (NBC, CNN, HLN) is

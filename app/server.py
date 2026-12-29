@@ -3317,9 +3317,10 @@ class Handler(BaseHTTPRequestHandler):
         with contextlib.nullcontext() if own else self._drm_starting():
             with self._drm_step(channel, system, step, repeats=own):
                 url = self.app.drm.manifest(provider, found)
-            early = system == "fairplay" and isinstance(url, str) and drmrelay.starts_early(provider, url)
+            kept = []
+            early = system == "fairplay" and isinstance(url, str) and drmrelay.starts_early(provider, url, kept)
         self._drm_play(uid, channel, system, self._drm_asked)
-        if early:
+        if early or sum(kept) >= drmrelay.KEEPS:   # ESPN keeps 4 hours and starts at live
             try:
                 lazy("app.providers.fastchannels").mark_rewind(provider, entry)
             except OSError:   # the play goes on; the next one tries again
@@ -3329,6 +3330,7 @@ class Handler(BaseHTTPRequestHandler):
             if own:
                 return self._send_bytes(200, url, "application/dash+xml", {"Cache-Control": "no-store"})
             token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
+        if early:
             url = "%s/client/v1/drm/%s/%s/manifest.mpd%s" % (self._xc_base(), uid, system, "?t=" + token if token else "")
         if "as" in self.query:   # for a client that cannot read where a redirect leads
             return {"location": url}
