@@ -1630,6 +1630,7 @@ saved in `data/config.json`.
 | Outputs | Emby | *Serve live channels to Emby* (off by default): the Emby URL and API key (both required when on; the key is never shown again in full). One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Emby](#live-tv-in-emby). A lineup added to a live destination carries a block on the lineup in `config.json` (`lineups[].jellyfin` or `lineups[].emby`: `{tuner_id, guide_id, name, added_at, dest_url}`); its presence is the opt-in, and coax only ever removes the tuner and guide whose ids it recorded there. |
 | Users page | Users | Who may sign in: each user's name, password and role, what they may watch, profiles and PINs, *App password* for IPTV apps, devices, Block and [invite links](#users). From coax's own apps a signed-in user can change their own password and email address; nobody signs in with the email, and coax sends mail only for invites and for *Send a test*, through the mail server you set up. See [Users](#users). |
 | Access | Require sign-in at home | Off by default. On, browsers, coax's own apps and the Kodi add-on sign in on your home network and Tailscale too. It needs an account first. See [Remote access](#remote-access). |
+| Access | Collect captions | Off by default, admins only. On, coax's own apps send the closed captions of every channel they play, shown or not, to teach coax to find ads. It mutes nothing by itself. The channel, the time and the words are kept for 14 days in `captions` in the data folder, not who watched, and nothing leaves your server. |
 | Access | Devices | The devices signed in to coax's own apps and the Kodi add-on, with their account and when each was last used. *Revoke* signs one out, *Link a TV* opens the page where you type a TV's code. See [Client apps](#client-apps). |
 | Access | Tunnel | The Cloudflare Tunnel for reaching coax from anywhere without opening a port. See [Remote access](#remote-access). |
 | Access | Secure address at home | An `https` address for your home network, on your own Cloudflare domain. See [https at home](#https-at-home). |
@@ -1920,9 +1921,16 @@ take its place.
 block ends, does not move back on its own, so channels do not flip back and forth.
 
 **6. Every change is under the bell.** Each entry says what happened, to which stream and why, with **Undo**
-(restores the order and lifts the block), an **X** to dismiss it, and **Clear all**. A channel with one stream is
-never changed, and neither is a channel with only one stream left enabled. A disabled stream never becomes the
-main stream.
+(restores the order and lifts the block), an **X** to dismiss it, and **Clear all**. Reading, dismissing and
+clearing are your own: the other managers' bells stay as they were, though at home without a sign-in everyone shares
+one bell. Undo counts for everyone. A channel with one stream is never changed, and neither is a channel with only one
+stream left enabled. A disabled stream never becomes the main stream.
+
+The bell is for managers and admins. It also tells them how a
+[recording of a protected channel](#recordings-of-protected-channels) they started ended.
+An admin can send a message from it with **Send a message** (up to 280 characters). A message is for everyone, not
+only for managers. Today it shows in the web UI's bell, which managers and admins have, for 7 days, or until an admin
+presses **Delete for everyone**.
 
 **With transcoding off,** coax does not fail over on its own once a channel is playing, so Smart Standby mostly works at the next tune:
 the channel starts on the best stream, and offline slates still block a stream at once. Blocks for streams
@@ -2089,8 +2097,14 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
   Docker created for it. A folder that already holds something must be owned by user 1000 (coax) or be writable by
   its group, which cannot be root. It is outside the data folder, so it is not in backups. When less than 5 GB is free on it, a recording stops and
   keeps what it saved.
-- **Which channels:** only one whose source has a single copy that both FairPlay devices (Apple) and Widevine
-  devices can play. Any other channel is refused, with the reason.
+- **Which channels, and where they play:** coax saves one copy, and which one depends on the source.
+  - One stream for both FairPlay (Apple) and Widevine (Android, Chrome): the recording plays on every device. When
+    a channel has several FastChannels streams, coax tries those that may be like this first.
+  - Two separate streams: coax saves the Widevine one. It plays on Android and in Chrome, never on an iPhone, iPad or
+    Apple TV. When the Widevine stream does not answer, coax tries the channel's next
+    FastChannels stream, and without one the recording is refused and can be tried again.
+  - FairPlay only, or a Widevine stream in a form coax cannot read: it plays on Apple devices only.
+  - Neither in a form coax can read: refused, with the reason.
 - **Who:** every signed-in user sees and plays every recording of a channel they may watch, and their own; a manager or an admin also sees who made it. Starting
   one takes the Recorder role or higher, and only its owner or an admin can stop or delete it (a stop keeps what is saved). A recording runs from now until a
   set time, at most 12 hours ahead, or without one until 2 minutes after the program on now ends. At home, while *Require

@@ -33,7 +33,7 @@ class StoreTests(unittest.TestCase):
         rec = self.new()
         self.assertRegex(rec["id"], r"\A[0-9a-f]{32}\Z")
         self.assertEqual(rec, {
-            "id": rec["id"], "owner": "pat", "channel": {"uid": "c1", "name": "Raccoon Network HD"},
+            "id": rec["id"], "owner": "pat", "profiles": [], "channel": {"uid": "c1", "name": "Raccoon Network HD"},
             "provider": "p1", "stream": "s1", "start": 100.0, "end": 160.0, "copy": "shared", "systems": [],
             "key_ids": [], "state": "recording", "reason": "", "refused": [], "tracks": [], "program": None})
         self.assertEqual(store.Store(self.root).get(rec["id"]), rec)

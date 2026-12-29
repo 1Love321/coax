@@ -1,12 +1,14 @@
 """HTTP tests for app.server with stub providers, guide and hub modules (no network beyond localhost)."""
 
 import datetime
+import fcntl
 import http.client
 import json
 import os as _os
 
 _os.environ.setdefault("COAX_SKIP_URL_CHECK", "1")
 import os
+import resource
 import shutil
 import socket
 import sys
@@ -1365,6 +1367,61 @@ class InternalAndStream(ApiTestCase):
         self._wait(lambda: len(self.hub.closed) == 1)
         status, body, _ = self.request("GET", "/healthz")
         self.assertEqual(body, b"ok")
+
+    def _stalled(self, chunks):
+        """A player that has asked for the stream and stopped reading it, with coax's send waiting on it."""
+        self.hub.chunks = chunks
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        self.addCleanup(sock.close)
+        sock.sendall(("GET /stream/%s.ts HTTP/1.1\r\nHost: x\r\n\r\n" % self.channel["uuid"]).encode())
+        self.first = sock.recv(4096)
+        self.assertIn(b"200", self.first)
+        time.sleep(0.5)
+        self.assertEqual(self.hub.closed, [])
+        return sock
+
+    def test_a_player_that_closed_during_a_send_frees_the_line(self):
+        # Its close reached coax and nothing after it: the send waits for an answer that never comes (Dec 28, 2026:
+        # an antenna tuner was held 60 s after the player had quit).
+        self._stalled([b"G" * 188 * 100000] * 20).shutdown(socket.SHUT_WR)
+        self._wait(lambda: len(self.hub.closed) == 1, seconds=5)
+
+    def test_a_player_that_stalls_and_reads_on_misses_nothing(self):
+        chunks = [bytes([n]) * 188 * 50000 for n in range(4)]
+        sock = self._stalled(chunks)
+        time.sleep(2.5)     # several looks at a connection that is still open
+        self.assertEqual(self.hub.closed, [])
+        got = self.first + b"".join(iter(lambda: sock.recv(1 << 20), b""))
+        body, sent = got.partition(b"\r\n\r\n")[2], b"".join(chunks)
+        self.assertEqual(len(body), len(sent))
+        self.assertTrue(body == sent)     # not assertEqual: its message would hold all of both
+
+    def test_a_player_that_never_reads_on_is_let_go(self):
+        with unittest.mock.patch.object(servermod, "STREAM_CHUNK_TIMEOUT", 2):
+            self._stalled([b"G" * 188 * 100000] * 20)
+            self._wait(lambda: len(self.hub.closed) == 1, seconds=6)
+
+    def test_a_player_on_a_high_descriptor_is_not_taken_for_gone(self):
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft < 1200:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1200, hard))
+            self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        ours, theirs = socket.socketpair()
+        self.addCleanup(theirs.close)
+        high = socket.socket(fileno=fcntl.fcntl(ours, fcntl.F_DUPFD, 1100))
+        ours.close()
+        self.addCleanup(high.close)
+        handler = types.SimpleNamespace(connection=high)
+        self.assertFalse(servermod.Handler._client_gone(handler))
+        theirs.shutdown(socket.SHUT_WR)
+        self.assertTrue(servermod.Handler._client_gone(handler))
+
+    def test_a_player_that_reads_far_too_slowly_is_let_go(self):
+        with unittest.mock.patch.object(servermod, "STREAM_CHUNK_TIMEOUT", 2):
+            sock = self._stalled([b"G" * 188 * 200000])
+            # A little at a time: some of the chunk goes out every second, but not all of it in the time a chunk has.
+            self._wait(lambda: self.hub.closed or not sock.recv(1 << 18), seconds=6)
+        self.assertEqual(len(self.hub.closed), 1)
 
     def _wait(self, condition, seconds=10):
         deadline = time.time() + seconds

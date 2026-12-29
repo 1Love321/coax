@@ -1808,7 +1808,7 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
         after = re.search(r"^    Object\.assign\(d, accessOf\(cfg\)\);.*?(?=^    // The key fields empty again)", js, re.S | re.M).group(0)
         self.assertRegex(js, r"(?m)^      access,$")
         got = run(fn + """const root = {}, boxes = {}, $ = (sel) => (boxes[sel] ||= {}), $$ = () => [], out = [];
-const saved = (signin) => ({ access: { require_signin_at_home: signin } });
+const saved = (signin) => ({ access: { require_signin_at_home: signin, collect_captions: !signin } });
 for (const [shown, click, answer] of [[{}, {}, saved(true)], [{}, { signin_home: true }, saved(true)],
      [saved(true), { signin_home: false }, saved(false)]]) {
   let cfg = shown;
@@ -1823,7 +1823,7 @@ for (const [shown, click, answer] of [[{}, {}, saved(true)], [{}, { signin_home:
 }
 console.log(JSON.stringify(out));""" % (before, after))
         on, off = {"require_signin_at_home": True}, {"require_signin_at_home": False}
-        self.assertEqual(got, [{}, {}, [True], on, {}, [True], off, {}, [False]])
+        self.assertEqual(got, [{}, {}, [True, False], on, {}, [True, False], off, {}, [False, True]])
 
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")

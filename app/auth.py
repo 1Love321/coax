@@ -461,6 +461,31 @@ class Users:
                 self._check_pin_digits(digits, profile_role(self._role(user), profile))
             _save(self.path, users)
 
+    def _marked(self, users, key, pid):
+        """The profile that holds favorites; one without an id goes by its user's id."""
+        user = self._need(users, key)
+        return self._need_profile(user, None if pid == self._id(user) else pid)
+
+    @staticmethod
+    def _stars(profile):
+        """What is good of the stored list: a damaged file must not fail every ask. A change then repairs it."""
+        held = profile.get("favorites")
+        return [i for i in held if isinstance(i, str) and re.fullmatch(r"[0-9]{1,128}", i)] \
+            if isinstance(held, list) else []
+
+    def favorites(self, key, pid):
+        return self._stars(self._marked(self._all(), key, pid))
+
+    def change_favorites(self, key, pid, add, remove):
+        """Onto the stored list, so two devices never undo each other. Returns the new list."""
+        add, remove = self._ids(add), self._ids(remove)
+        with self.lock:
+            users = self._all()
+            profile = self._marked(users, key, pid)
+            profile["favorites"] = self._delta(self._stars(profile), add, remove)
+            _save(self.path, users)
+        return list(profile["favorites"])
+
     def delete_profile(self, key, pid):
         with self.lock:
             users = self._all()

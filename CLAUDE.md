@@ -697,7 +697,19 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - playing it again a day and a week later. The week-old play is the gate for a release: nobody has played a
     protected recording made through coax that is older than a few minutes (saved segments of two sources played
     with fresh Widevine licenses about 24 hours later, outside coax);
-  - a recording longer than 10 minutes, or two at once.
+  - a recording longer than 10 minutes, or two at once;
+  - a FairPlay-only recording (Dec 27, MPEG-TS SAMPLE-AES included), from a real source or on an Apple device: made-up
+    segments only;
+  - a recording of a separate Widevine DASH copy on production, in a coax app or on an Android device, or its license
+    more than a few minutes old. Run Dec 27 on the development machine with this recorder and its client routes: about
+    4 minutes each of a Sling and a Fubo channel, all levels, no gaps, and 10 minutes of Fubo over an ad break. Each
+    played in Chrome (Shaka, 9 s at several places, one while recording): 30 frames a second, none dropped, sound
+    decoded, no error or stall, the change from protected to clear and back included. Whether sound and picture are
+    in step was not looked at. The manifest reader read 11 of 12 real sources; ViX, which lists its segments
+    (`SegmentList`), is refused. Such a recording does not play on Apple devices. The fixes from three reviews came
+    after those recordings: run offline, and the reader once more on 10 real manifests, not recorded or played again.
+    Known limit: a source that states only the length of its segments and keeps few of them, seen by a coax whose clock
+    is 14 s or more behind, can stop saving after one missing segment (each missing one is held 300 s);
   Added for client apps (Dec 27), tested offline only: not run on production, with no client app and with no real
   source. Every user lists and plays every recording (an account's limits still apply to other users' recordings);
   starting needs the recorder role, stop and delete are for the owner or an admin; a recording keeps the program and
@@ -709,9 +721,13 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   Needs FastChannels: its FairPlay license proxy answers 502 for every source failure, so a FairPlay refusal is never
   marked; a source whose FairPlay server wants the content ID without `skd://` needs `fairplay_content_id` sent.
   To settle before a release:
-  - tracks are not lined up with each other: each starts at its own newest three segments, every playlist starts at
-    sequence 0 and no `EXT-X-PROGRAM-DATE-TIME` is kept. A player that syncs audio and video by sequence number rather
-    than by timestamps could be a segment off; not checked on any player;
+  - tracks can start a segment apart (each starts at its own newest three). Seen Dec 28: a Fubo recording played its sound
+    4 s late in Chrome (Shaka). Playlists now say when they start (`EXT-X-PROGRAM-DATE-TIME`), which put a Fubo
+    recording started that way on purpose in step in Chrome, by the timestamps in its segments. Not run in ExoPlayer, in Kodi or on an Apple device. A plain
+    HLS source has to send the tag: 9 of 9 that answered did. A recording saved from one before this has no times;
+  - a play in Chrome of a recording still being made can stop for good at the newest segment with Shaka 5.3.10 (Dec 28: 4 of
+    4 started in the recording's first seconds, 3 of 14 before that), with and without the tag. The player asks for no more
+    segments. With Shaka 5.4.0 it was 0 of 4: the web client needs that version;
   - every track's playlist is checked at the start (Dec 26), so one more request per quality level and audio track
     before a recording begins, and one track that does not answer refuses the start. A source that goes to one key
     system for good after the start gives a recording that ends done with only its first segments, the one sign being
@@ -724,7 +740,11 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a stalled track asks FastChannels for the manifest again every 60 s until the end.
   Known limits:
   - a gap is marked per track, so one in only the audio or only the video of separate tracks can put them out of line
-    on some players;
+    on some players, when the source gives no start times. With them the other track's playlist time is kept (`EXT-X-GAP`)
+    and lengths end where the next period starts (`hls._lengths`): Dec 28 in Chrome, a lost 4 s sound segment and breaks of
+    Fubo and CNN stayed in step, by the timestamps in the segments. A player passes over the time where one is missing.
+    `EXT-X-GAP` was not run in ExoPlayer, in Kodi or on an Apple device. While recording, a track more than 20 s behind
+    (`hls.SETTLED`) that then fills a hole changes a playlist already loaded;
   - the FairPlay content ID header is never sent until `fastchannels.resolve` keeps the field;
   - a key group with both systems and a third key line keeps that line as sent, an https key address included;
   - an unreadable FastChannels state answers 410;
@@ -737,6 +757,28 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     what it has by then. Never timed on a real source;
   - a start of the same program while a recording is past its end with segments still to save extends it, and the
     tracks that were done can have a gap there.
+- Favorites and notifications (`/client/v1/favorites`, `/client/v1/notifications`, the bell's messages), Dec 28: tested
+  offline only, and no client uses either yet. Not run:
+  - with a real client;
+  - with a real recording ending;
+  - on the production server or a real phone;
+  - a manager's view of the bell in a browser, or problem-report cards beside the new entries.
+  Known limits:
+  - at home, apps and browsers without a sign-in are one person: they share favorites and read marks, everyone there
+    sees stream alerts, and anyone can send a message;
+  - a backup restored on a server that has accounts brings back no favorites;
+  - an app's alert can be 30 s late;
+  - dismissed and expired notes stay in the file until their audience's limit pushes them out;
+  - up to 50 notes of a deleted profile stay in the file;
+  - an admin who dismissed or cleared a message has no *Delete for everyone* for it any more (another admin has);
+  - the channel picked for a message shows only as a button in apps, not in the web bell;
+  - the web picker can offer a channel the server refuses (one a TV lineup alone leaves out);
+  - a recording from before owners were stored by id, its owner a name, can alert a newer account of that name;
+  - after going back to an earlier version, every manager sees every profile's recording alerts and all messages, and
+    read marks are shared again;
+  - a restore during a recording can lose its alert;
+  - an account whose grants cut a channel still gets the alert of a recording it started in a browser at home, though
+    its list does not show that recording.
 - What coax's apps report about their plays (`POST /client/v1/playing`, `app/playing.py`), Dec 27: run offline only (the
   suite, the Status page rendered at phone and desktop width with made-up plays, and one app on a computer against a
   server with scratch data: a play, its 30 s report, pause, a channel change, leaving). Not run:
@@ -854,9 +896,29 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a transcoded stream has no marks (the encoder drops them), so nothing is known of its ads;
   - no marks for HEVC, MPEG-2 or fMP4 HLS, nor for a picture that does not begin its PES packet;
   - an announced length over 30 minutes is taken for a program, and a cue more than 2 minutes ahead for another clock's;
-  - a channel that announces nothing has no marks. Captions with black and silent moments, then transcription, are the next
-    steps, not built. A sample of FastChannels sources had cues on some; the Xtream provider was not measured;
+  - a channel that announces nothing has marks only where its captions fall silent (next item). Ads with captions of their
+    own (NFL Network: 106 s of them before its announced slot) are not found: that takes their wording, not built, as only one
+    such break was recorded. Transcription is not built. The Xtream provider was not measured;
   - a cue can be a break the provider fills with its own programs, or an ad that is not announced.
+- Ads by silent captions (`app/engine/captions.py`), Dec 28: measured on recorded captions only (Disney's and ESPN's channels,
+  NCAA, NFL Network, overnight), and both real engines run on made-up captions. ESPNews and
+  ABC7 Chicago, 7.1 hours besides their ads: 27 s muted that were no announced ads; of 3,900 s of announced ads, 3,250 s muted. A film
+  on FXX: three mutes of 1 to 4 s in music scenes. Not run: on a player through a real break. Known limits:
+  - a break of ads with and without captions is muted in parts (FXX);
+  - the mute begins 8 s into the silence after words that lead to a break, else 30 s into it, and ends with the next caption,
+    which on a live program comes 5 to 11 s after its sound;
+  - a program that is quiet for over 30 s (8 s after such words) is muted until its next caption, 5 minutes at most;
+  - H.264 with CEA-608 only: nothing is read of CEA-708 alone, WebVTT or TTML, nor in protected streams that go to a player as they are.
+- Captions from coax's own apps (`app/captionlog.py`, Settings > Access > Collect captions, off by default), Dec 28: run offline
+  only (the suite). Known limits:
+  - nothing reads them back: a protected channel (FairPlay, Widevine) that goes to the player as it is still has no ads found;
+  - an app has to be built for it, and sends nothing to a server with the switch off;
+  - switched off, the days already kept stay in `captions` until they are 14 days old.
+- Ads by their words, Dec 28: not in coax, measured on recorded captions only. A word model trained on podcast ads, as it is, told FXX's
+  and NFL Network's captioned ads from FXX's film at AUC 0.87 and from news and sport at 0.94 (20 s of captions, 1.0 is perfect). With the
+  silence and ad phrases beside it, 69 to 79% of the hand-labelled breaks was muted, where silence alone had 16%. In 9.7 hours of
+  news and sport, mutes in no break went from 58 s to about 255 s, so it waits for recordings it was not tuned on. The thresholds
+  were picked on these same recordings.
 - Shared streams (`app/share.py`), Dec 27: run offline only (real server, hub and engines on local HLS and MPEG-TS feeds:
   a join, the first viewer leaving, an engine killed after that, a Switch, a stalled viewer). Not run: against a real
   Channels DVR, on a player, or a real recording. Known limits:

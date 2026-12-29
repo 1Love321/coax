@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from collections import namedtuple
+from datetime import datetime, timezone
 from unittest import mock
 
 from app import drmrelay
@@ -18,7 +19,7 @@ PROVIDER = {"id": "fc1", "type": "fastchannels", "server": "http://127.0.0.1:500
 FP = "/play/src/9/fairplay"
 ENTRY = {"license_type": "fairplay", "xmltv_id": "src.9", "preview_url": FP + ".m3u8", "license_url": FP + "/license",
          "server_certificate_url": FP + "/certificate",
-         "widevine": {"license_type": "widevine", "preview_url": "/play/src/9.mpd", "manifest_kind": "dash",
+         "widevine": {"license_type": "widevine", "preview_url": "/play/src/9.m3u8",
                       "license_url": "/play/src/license/9"}}
 FAIRPLAY_KEY = '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://%s",KEYFORMAT="com.apple.streamingkeydelivery"'
 WIDEVINE_KEY = ('#EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,%s",'
@@ -190,22 +191,29 @@ class RecorderCase(unittest.TestCase):
 
 class SharedCopyTests(RecorderCase):
     def copy(self):
-        return recorder.shared_copy(PROVIDER, ENTRY, self.source, self.source)
+        """What the source is a copy for, None for no copy."""
+        found = recorder.source_copy(PROVIDER, ENTRY, self.source, self.source)
+        return found and found[1]
 
     def test_both_systems_on_fmp4(self):
-        self.assertEqual(self.copy(), "%s/1/master.m3u8?t=%s" % (CDN, TOKEN))
+        self.assertEqual(recorder.source_copy(PROVIDER, ENTRY, self.source, self.source),
+                         ("%s/1/master.m3u8?t=%s" % (CDN, TOKEN), "shared"))
 
     def test_a_later_group_without_widevine(self):
         self.source.keys = {104: ("#EXT-X-KEY:METHOD=NONE",) + both()[:1]}
+        self.assertEqual(self.copy(), "fairplay")
+
+    def test_a_group_without_fairplay(self):
+        self.source.keys = {104: ("#EXT-X-KEY:METHOD=NONE",) + both()[1:]}
         self.assertIsNone(self.copy())
 
     def test_a_track_only_one_system_can_play(self):
-        """Every track is read: an audio track or a second quality level without Widevine would be saved empty."""
+        """Every track is read: an audio track or a second quality level without Widevine is for Apple devices only."""
         whole = self.source.media
         for odd in ("a", "v"):
             self.source.master = [AUDIO + ',URI="a.m3u8"', VARIANT, "w.m3u8", VARIANT, "v.m3u8"]
             self.source.media = lambda track: whole(track).replace(both()[1] + "\n", "") if track == odd else whole(track)
-            self.assertIsNone(self.copy(), odd)
+            self.assertEqual(self.copy(), "fairplay", odd)
         clear = "\n".join(line for line in whole("a").split("\n") if not line.startswith(("#EXT-X-KEY", "#EXT-X-MAP")))
         for sound, playable in ((clear, True), ("#EXTM3U", False)):   # clear sound plays everywhere, none says nothing
             self.source.media = lambda track: sound if track == "a" else whole(track)
@@ -239,17 +247,19 @@ class SharedCopyTests(RecorderCase):
 
     def test_mpeg_ts_segments(self):
         self.source.inits = {}
-        self.assertIsNone(self.copy())
+        self.assertEqual(self.copy(), "fairplay")
 
     def test_no_widevine_license_address(self):
         """The playlist has a Widevine key all the same."""
-        without = {key: value for key, value in ENTRY.items() if key != "widevine"}
+        without = dict(ENTRY, widevine={})
+        self.assertRaises(recorder.Refused, recorder.source_copy, PROVIDER,     # not known yet
+                          {key: value for key, value in ENTRY.items() if key != "widevine"}, self.source, self.source)
+        self.source.keys = {0: both()[:1]}
         for entry in (without, dict(without, widevine=dict(ENTRY["widevine"], license_url=""))):
-            self.assertIsNone(recorder.shared_copy(PROVIDER, entry, self.source, self.source))
-        self.assertEqual(self.source.asked, 0)
+            self.assertEqual(recorder.source_copy(PROVIDER, entry, self.source, self.source)[1], "fairplay")
 
     def test_no_fairplay_entry(self):
-        self.assertIsNone(recorder.shared_copy(PROVIDER, {}, self.source, self.source))
+        self.assertIsNone(recorder.source_copy(PROVIDER, {}, self.source, self.source))
         self.assertEqual(self.source.asked, 0)
 
 
@@ -259,9 +269,9 @@ class StartTests(RecorderCase):
             self.start(**more)
         self.assertEqual(str(caught.exception), text)
 
-    def test_a_manifest_served_as_bytes_is_no_shared_copy(self):
+    def test_a_manifest_served_as_bytes_is_no_copy(self):
         self.source.manifest = lambda provider, found: b"<MPD/>"
-        self.assertIsNone(recorder.shared_copy(PROVIDER, ENTRY, self.source, self.source))
+        self.assertIsNone(recorder.source_copy(PROVIDER, ENTRY, self.source, self.source))
 
     def test_an_end_that_passes_while_the_stream_is_read_is_refused(self):
         self.source.on_fetch = lambda url: setattr(self.clock, "now", self.clock.now + 10)
@@ -275,10 +285,33 @@ class StartTests(RecorderCase):
             rec = self.store.get(self.start(seconds=5))
         self.assertLess(rec["start"], rec["end"])
 
-    def test_no_shared_copy_is_refused(self):
-        self.source.keys = {0: both()[:1]}
-        self.refused("this channel has no copy that plays on every device yet")
+    def test_no_copy_is_refused(self):
+        self.source.keys = {0: both()[1:]}
+        self.refused(recorder.NO_COPY)
         self.assertEqual(self.store.all(), [])
+
+    def test_fairplay_only_on_mpeg_ts_is_recorded_for_apple_devices(self):
+        self.source.keys, self.source.inits = {0: both()[:1], 104: both()}, {}
+        whole = self.source.__call__
+
+        def fetch(url, provider, binary):   # pictures in MPEG-TS, the sound packed AAC
+            status, body, url = whole(url, provider, binary)
+            return status, (b"G" if body[:1] == b"v" else b"ID3") + body if binary else body, url
+        self.recorders._fetch = fetch
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.poll(rec_id, 2)
+        rec = self.store.get(rec_id)
+        self.assertEqual((rec["copy"], rec["systems"]), ("fairplay", ["fairplay"]))   # a later Widevine key is not learned
+        self.assertEqual(self.files(rec_id), ["v0-%d.ts" % n for n in range(103, 108)])
+        self.assertEqual(self.files(rec_id, "a0"), ["a0-%d.aac" % n for n in range(103, 108)])
+        self.assertEqual([row["keys"] for row in self.rows(rec_id)][0], list(both()[:1]))
+
+    def test_a_recording_that_joins_has_the_copy_of_the_reader(self):
+        self.source.keys = {0: both()[:1]}
+        self.start()
+        joined, new = self.recorders.start("pat", dict(CHANNEL, uid="c2"), PROVIDER, ENTRY, "s1", self.clock.now + 600)
+        self.assertEqual((joined["copy"], new, len(self.recorders._running)), ("fairplay", True, 1))
 
     def test_no_folder_is_refused(self):
         self.store.root = os.path.join(self.root, "missing")
@@ -426,6 +459,36 @@ class StartTests(RecorderCase):
 
 
 class PollTests(RecorderCase):
+    def dated(self, *tracks):
+        """The source dates these tracks, and lists a segment more of the picture than of the sound."""
+        media = self.source.media
+
+        def listed(track):
+            self.source.first += track == "v"
+            try:
+                return media(track).replace("#EXTINF", "#EXT-X-PROGRAM-DATE-TIME:%s\n#EXTINF" % datetime.fromtimestamp(
+                    self.source.first * 4, timezone.utc).isoformat() if track in tracks else "#EXTINF", 1)
+            finally:
+                self.source.first -= track == "v"
+        return mock.patch.object(self.source, "media", listed)
+
+    def test_sound_that_starts_a_segment_early_says_when_it_starts(self):
+        with self.dated("a", "v"):
+            rec_id = self.start()
+            self.poll(rec_id)
+            self.poll(rec_id, 1)
+        self.assertEqual((self.saved(rec_id, "a0")[0], self.saved(rec_id)[0]), ("a-103.mp4", "v-104.mp4"))
+        self.assertEqual([[row["at"] for row in self.rows(rec_id, track)] for track in ("a0", "v0")],
+                         [[412, 416, 420, 424], [416, 420, 424, 428]])
+
+    def test_start_times_on_one_track_only_are_not_kept(self):
+        with self.dated("v"):
+            rec_id = self.start()
+            self.poll(rec_id)
+        with self.dated("a", "v"):      # decided at the start
+            self.poll(rec_id, 1)
+        self.assertEqual({"at" in row for track in ("a0", "v0") for row in self.rows(rec_id, track)}, {False})
+
     def test_first_poll_takes_newest_three(self):
         rec_id = self.start()
         self.assertEqual(self.poll(rec_id), recorder.POLL)
@@ -976,6 +1039,60 @@ class EndTests(RecorderCase):
             self.assertIsNone(self.poll(rec_id, 1))
         self.assertEqual((os.listdir(self.root), self.recorders._running), ([], {}))
 
+    def heard(self):
+        """What Recorders.ended is called with, each time without the lock."""
+        heard = []
+
+        def ended(rec):
+            self.assertTrue(self.recorders._lock.acquire(timeout=1))
+            self.recorders._lock.release()
+            heard.append((rec["id"], rec["state"], rec["reason"], "duration" in rec))
+        self.recorders.ended = ended
+        return heard
+
+    def test_ended_is_told_once_at_the_end(self):
+        heard, rec_id = self.heard(), self.start(seconds=6)
+        self.poll(rec_id)
+        self.assertEqual(heard, [])
+        self.poll(rec_id, 2)
+        self.recorders.stop(rec_id)
+        self.recorders.resume_all()
+        self.assertEqual(heard, [(rec_id, "done", "", True)])
+
+    def test_ended_is_told_of_a_full_disk(self):
+        heard, rec_id = self.heard(), self.start()
+        self.poll(rec_id)
+        self.usage.return_value = Usage(9, 9, 0)
+        self.poll(rec_id, 1)
+        self.assertEqual(heard, [(rec_id, "stopped", recorder.FULL, True)])
+
+    def test_ended_is_told_of_an_unreadable_stream(self):
+        heard, rec_id = self.heard(), self.start()
+        self.poll(rec_id)
+        self.source.extra = "#EXT-X-BYTERANGE:100@0"
+        self.poll(rec_id)
+        self.wait(rec_id, 300)
+        self.assertEqual(heard, [(rec_id, "stopped", recorder.UNREADABLE, True)])
+
+    def test_ended_is_not_told_of_a_stop_by_hand_or_a_delete(self):
+        heard = self.heard()
+        stopped, done = self.start(program=1), self.start(program=2)
+        self.recorders.stop(stopped)
+        self.recorders.stop(done, "done")
+        deleted = self.start(program=3)
+        self.store.delete(deleted)
+        self.recorders.stop(deleted)
+        self.assertEqual(heard, [])
+
+    def test_ended_that_fails_is_logged_and_changes_nothing(self):
+        rec_id = self.start(seconds=4)
+        self.recorders.ended = mock.Mock(side_effect=RuntimeError("x"))
+        self.poll(rec_id)
+        with self.assertLogs("coax.recordings", "WARNING") as logs:
+            self.assertIsNone(self.poll(rec_id, 1))
+        self.assertIn("cannot tell how recording %s ended: RuntimeError" % rec_id, logs.output[0])
+        self.assertEqual((self.state(rec_id), self.recorders._running), (("done", ""), {}))
+
 
 class ResumeTests(RecorderCase):
     def test_resume_after_restart(self):
@@ -1010,9 +1127,11 @@ class ResumeTests(RecorderCase):
     def test_resume_marks_ended_ones_done(self):
         rec_id, other = self.start(seconds=10, program=1), self.start(program=2)
         self.recorders = self.make()
+        self.recorders.ended = mock.Mock()
         self.clock.now += 11
         self.recorders.resume_all()
         self.assertEqual(self.store.get(rec_id)["state"], "done")
+        self.assertEqual([call.args[0]["id"] for call in self.recorders.ended.call_args_list], [rec_id])
         self.assertEqual([m.id for m in reader_of(self.recorders, other).members], [other])
 
     def test_a_stopped_one_stays_stopped(self):

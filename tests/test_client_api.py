@@ -19,7 +19,9 @@ from app import VERSION
 from app import audit
 from app import auth
 from app import clientapi
+from app import feedhealth
 from app import main
+from app import pvr
 from app import server as servermod
 from app.providers import net
 from tests.test_auth_server import remote
@@ -319,6 +321,337 @@ class ClientApiTests(ClientApiCase):
         self.assertEqual({(m, re.sub(r"\{[^}]*\}", "{}", p)) for m, p in found}, routes)
 
 
+class BellTests(ClientApiCase):
+    """The web bell: each profile reads and dismisses for itself."""
+    def setUp(self):
+        super().setUp()
+        self.app.users.add("Mia", PASSWORD, "manager")
+        self.app.health = feedhealth.FeedHealth(self.store, self.store.data_dir)
+
+    def bell(self, name, method="GET", path=""):
+        cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(name)))
+        status, answer = self.request(method, "/api/notifications" + path, {} if method == "POST" else None,
+                                      headers={"Cookie": cookie})[:2]
+        self.assertEqual(status, 200)
+        return answer
+
+    def test_each_browser_has_its_own_count(self):
+        first = self.app.health.note("too many", "Sports", "Too many games")
+        self.app.health.note("too many", "Sports", "Still too many")
+        self.assertEqual(self.bell("Keith", "POST", "/read")["unread"], 0)
+        self.assertEqual(self.bell("Mia")["unread"], 2)
+        self.assertEqual(len(self.bell("Keith", "POST", "/%s/dismiss" % first)["items"]), 1)
+        self.assertEqual(self.bell("Keith", "POST", "/clear")["items"], [])
+        self.assertEqual((len(self.bell("Mia")["items"]), self.bell("Mia")["unread"]), (2, 2))
+
+    def test_only_what_changes_it_for_everyone_is_in_the_audit_log(self):
+        keith = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Keith")))
+
+        def call(method, path, body=None):
+            return self.request(method, "/api/notifications" + path, body, headers={"Cookie": keith})[:2]
+        first = self.app.health.note("too many", "Sports", "Too many games")
+        for path in ("/read", "/%s/dismiss" % first, "/clear"):
+            self.assertEqual(call("POST", path, {})[0], 200, path)
+        status, answer = call("POST", "", {"text": "Dinner"})
+        sent = answer["items"][0]["id"]
+        with mock.patch.object(self.app.health, "undo", return_value={"id": sent}):
+            self.assertEqual(call("POST", "/%s/undo" % sent, {})[0], 200)
+        self.assertEqual(call("DELETE", "/" + sent)[0], 200)
+        self.assertEqual([r["path"] for r in self.events() if r["event"] == "change"],
+                         ["/api/notifications", "/api/notifications/%s/undo" % sent, "/api/notifications/" + sent])
+
+    def test_a_note_for_a_profile_or_for_everyone(self):
+        def main_profile(name):
+            account = self.app.users.get(name)
+            return account["profiles"][0]["id"] or account["id"]
+        keith = main_profile("Keith")
+        self.app.users.set_profile("Keith", None, cut=["2"])
+        for text, to, uid in (("all", "all", None), ("mine", {"profile": keith}, 1), ("cut", {"profile": keith}, 2),
+                              ("theirs", {"profile": main_profile("Mia")}, 1), ("odd", "nobody", None)):
+            self.app.health.note("message", "Sam", text, to=to, uid=uid)
+        # A cut counts for a filtered request only: at home without a sign-in needed the alert is announced.
+        self.assertEqual({n["text"] for n in self.bell("Keith")["items"]}, {"all", "mine", "cut"})
+        with remote():
+            self.assertEqual({n["text"] for n in self.bell("Keith")["items"]}, {"all", "mine"})
+
+
+class FavoriteTests(ClientApiCase):
+    """The stars of a profile, the same on every device that opens it."""
+    def setUp(self):
+        super().setUp()
+        self.store.update(lambda cfg: cfg.update(channels=[
+            {"id": 1, "number": "1", "name": "Raccoon Network HD", "streams": []},
+            {"id": 2, "number": "2", "name": "Cat Courtroom", "streams": []}]))
+
+    def token(self, name="Sam"):
+        return self.login(name)[1]["token"]
+
+    def change(self, token=None, **body):
+        return self.ask("POST", "/favorites", token, body)
+
+    def stars(self, token=None, **headers):
+        return self.ask("GET", "/favorites", token, **headers)
+
+    def cookie(self, name):
+        return "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(name)))
+
+    def test_a_profile_shares_them_between_its_devices(self):
+        phone, tv = self.token(), self.token()
+        status, answer = self.change(phone, add=[1, 2])
+        self.assertEqual((status, answer), (200, {"favorites": [1, 2]}))
+        self.assertAnswer(answer, "favorites")
+        self.assertEqual(self.stars(tv), (200, {"favorites": [1, 2]}))
+        self.app.users.add_profile("Sam", "Kids")
+        self.assertEqual(self.ask("POST", "/profiles/select", tv, {"name": "Kids"})[0], 200)
+        self.assertEqual(self.stars(tv), (200, {"favorites": []}))
+        self.assertEqual(self.change(phone, remove=[1]), (200, {"favorites": [2]}))
+
+    def test_what_is_added_has_to_be_a_channel(self):
+        token = self.token()
+        self.assertEqual(self.change(token, add=[1, 999, pvr.GAME_UID_BASE + 6000]), (200, {"favorites": [1]}))
+        self.app.users.change_favorites("Sam", None, ["999"], [])   # a channel deleted since
+        self.assertEqual(self.change(token, remove=[999]), (200, {"favorites": [1]}))
+
+    def test_a_star_is_no_change_in_the_audit_log(self):
+        self.assertEqual(self.change(self.token(), add=[1])[0], 200)
+        self.assertEqual([r["path"] for r in self.events() if r["event"] == "change"], [])
+
+    def test_bad_bodies(self):
+        token = self.token()
+        for body in ([], {"add": "1"}, {"add": [True]}, {"add": ["1"]}, {"remove": [1.0]}):
+            self.assertEqual(self.ask("POST", "/favorites", token, body)[0], 400, body)
+
+    def test_a_damaged_list_is_read_for_what_is_good_and_a_change_repairs_it(self):
+        token = self.token()
+        sam = self.app.users.id_of("Sam")
+
+        def stored():
+            with open(self.app.users.path) as handle:
+                return next(u for u in json.load(handle) if u.get("id") == sam)
+
+        for damaged, good in ((["abc"], []), ([None], []), (5, []), ("12", []), ({"1": 1}, []),
+                              (["2", "²", "-1", 1, "9" * 5000], [2])):
+            with open(self.app.users.path) as handle:
+                users = json.load(handle)
+            next(u for u in users if u.get("id") == sam)["profiles"][0]["favorites"] = damaged
+            with open(self.app.users.path, "w") as handle:
+                json.dump(users, handle)
+            self.assertEqual(self.stars(token), (200, {"favorites": good}), damaged)
+            self.assertEqual(self.change(token, add=[1]), (200, {"favorites": [*good, 1]}), damaged)
+            self.assertEqual(stored()["profiles"][0]["favorites"], [str(i) for i in [*good, 1]])
+
+    def test_at_home_without_a_token(self):
+        self.assertEqual(self.change(add=[1]), (200, {"favorites": [1]}))
+        default = self.app.users.default()["id"]
+        self.assertEqual(self.app.users.favorites(default, None), ["1"])
+        cookie = self.cookie("Keith")   # a browser signed in at home has its own
+        self.assertEqual(self.ask("POST", "/favorites", body={"add": [2]}, Cookie=cookie), (200, {"favorites": [2]}))
+        self.assertEqual(self.stars(Cookie=cookie), (200, {"favorites": [2]}))
+        self.assertEqual(self.app.users.favorites("Keith", None), ["2"])
+        self.assertEqual(self.app.users.favorites(default, None), ["1"])
+
+    def test_who_may(self):
+        _, tv = self.app.devices.create(self.app.users.id_of("Keith"), "TV", "tv", "viewer")
+        with remote():
+            self.assertEqual(self.stars()[0], 401)
+            self.assertEqual(self.change(add=[1])[0], 401)
+            self.assertEqual(self.change(tv, add=[1]), (200, {"favorites": [1]}))
+
+
+class NotificationTests(ClientApiCase, PvrCase):
+    """What an app is told: each profile's own list, and an admin's messages to everyone."""
+    def setUp(self):
+        super().setUp()
+        self.store.update(lambda cfg: cfg.update(
+            channels=[{"id": 1, "uuid": "u1", "number": "1", "name": "Raccoon Network HD", "streams": []}],
+            lineups=[{"id": "main", "name": "Main", "guide": "per-channel", "channels": [1], "enabled": True}]))
+        self.app.health = feedhealth.FeedHealth(self.store, self.store.data_dir)
+
+    def token(self, name="Sam"):
+        return self.login(name)[1]["token"]
+
+    def alert(self, order=None, name="Raccoon Network HD"):
+        """A managers' note with Undo."""
+        return self.app.health._note("blocked", 1, name, ("p1", "1"), "Blocked a stream.",
+                                     {"order": order or [], "block": None}, time.time())
+
+    def send(self, body, name="Keith"):
+        cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(name)))
+        return self.request("POST", "/api/notifications", body, headers={"Cookie": cookie})[:2]
+
+    def notes(self, token=None):
+        status, answer = self.ask("GET", "/notifications", token)
+        self.assertEqual(status, 200, answer)
+        return answer
+
+    def kinds(self, token):
+        return [n["kind"] for n in self.notes(token)["items"]]
+
+    def actions(self, token, nid):
+        return next(n for n in self.notes(token)["items"] if n["id"] == nid)["actions"]
+
+    def test_the_role_of_the_request_decides(self):
+        self.alert()
+        self.assertEqual(self.send({"text": "Raccoons at 8"})[0], 200)
+        _, tv = self.app.devices.create(self.app.users.id_of("Keith"), "TV", "tv", "viewer")
+        self.assertEqual(self.kinds(self.token()), ["message"])
+        self.assertEqual(self.kinds(self.token("Keith")), ["message", "blocked"])
+        self.assertEqual(self.kinds(tv), ["message"])
+
+    def test_a_message(self):
+        with remote():   # at home without a sign-in the log would say "local"
+            status, answer = self.send({"text": "Raccoons at 8", "channel": 1})
+        self.assertEqual((status, [n["text"] for n in answer["items"]]), (200, ["Raccoons at 8"]))
+        row = next(r for r in self.events() if r["event"] == "message_sent")
+        self.assertEqual((row["user"], row["channel"]), ("Keith", 1))
+        self.assertNotIn("text", row)
+        token = self.token()
+        answer = self.notes(token)
+        self.assertAnswer(answer, "notifications")
+        item, = answer["items"]
+        self.assertEqual(answer["unread"], 1)
+        self.assertIs(type(item["t"]), int)
+        self.assertEqual({k: item[k] for k in item if k not in ("id", "t")}, {
+            "kind": "message", "title": "Message", "text": "Raccoons at 8", "popup": True, "read": False,
+            "undone": False, "actions": [{"type": "channel", "label": "Watch Raccoon Network HD", "uid": 1}]})
+        self.app.users.set_profile("Sam", None, cut=["1"])
+        self.assertEqual(self.actions(token, item["id"]), [])
+        self.assertEqual(self.notes(token)["items"][0]["text"], "Raccoons at 8")
+        other = self.token("Keith")
+        self.assertEqual(len(self.actions(other, item["id"])), 1)
+        self.store.update(lambda cfg: cfg.update(channels=[], lineups=[dict(cfg["lineups"][0], channels=[])]))
+        self.assertEqual(self.actions(other, item["id"]), [])
+
+    def test_a_login_in_a_channel_name_stays_hidden(self):
+        self.store.update(lambda cfg: cfg["channels"][0].update(name="http://tv.example/x?username=sam&password=pw"))
+        name = self.store.get()["channels"][0]["name"]
+        self.send({"text": "Raccoons at 8", "channel": 1})
+        self.alert(name=name)
+        _, tv = self.app.devices.create(self.app.users.id_of("Keith"), "TV", "tv", "manager")
+        text = json.dumps(self.notes(tv))
+        self.assertNotIn("password", text)
+        self.assertIn('"Stream blocked: Channel 1"', text)
+
+    def test_a_message_is_shown_as_written(self):
+        texts = ["username=sam&password=pw", "Scores at http://tv.example/scores tonight"]   # newest last
+        for text in texts:
+            self.assertEqual(self.send({"text": text})[0], 200)
+        self.app.users.add("Mia", PASSWORD, "manager")
+        viewer = self.token()
+        cookie = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Mia")))}
+        with remote():   # at home the bell's request would be an admin's
+            self.assertEqual([n["text"] for n in self.notes(viewer)["items"]], texts[::-1])
+            for method, path in (("GET", ""), ("POST", "/read")):
+                answer = self.request(method, "/api/notifications" + path, {} if method == "POST" else None,
+                                      headers=cookie)[1]
+                self.assertEqual([n["text"] for n in answer["items"]], texts[::-1], path)
+
+    def test_a_providers_login_is_in_no_message(self):
+        texts = ["http://tv.example/live/raccoon/trashcan9/1.ts", "The password is trashcan9"]
+        self.assertEqual(self.send({"text": texts[0]})[0], 200)   # no login of a provider yet
+        self.store.update(lambda cfg: cfg.update(providers=[
+            {"id": "p1", "name": "P", "type": "xtream", "server": "http://tv.example",
+             "lines": [{"id": "l1", "username": "raccoon", "password": "trashcan9"}]}]))
+        for text in texts:
+            status, answer = self.send({"text": text})
+            self.assertEqual(status, 400, text)
+            self.assertIn("login", json.dumps(answer))
+        self.assertEqual(self.send({"text": "The raccoon is at http://tv.example/scores"})[0], 200)
+        shown = json.dumps(self.notes(self.token()))
+        self.assertNotIn("trashcan9", shown)
+        self.assertIn("The raccoon is at http://tv.example/scores", shown)
+
+    def test_titles(self):
+        for kind, name, title in (("promoted", "Sports", "New main stream: Sports"), ("reordered", "", "Streams reordered"),
+                                  ("overflow", "Sports", "Over the game channel limit"), ("message", "", "Message"),
+                                  ("recording_stopped", "", "Recording incomplete"),
+                                  ("recording_done", "", "Recording finished"), ("desync", "Sports", "Notification")):
+            self.assertEqual(clientapi.notification({"id": "1", "t": 1.5, "kind": kind, "channel": name,
+                                                     "read": False}, False, None)["title"], title)
+
+    def test_what_is_not_a_message(self):
+        for body in ({}, {"text": 5}, {"text": ""}, {"text": "  \n "}, {"text": "r" * 281},
+                     {"text": "a\x00"}, {"text": "hi", "channel": 9}, {"text": "hi", "channel": "1"},
+                     {"text": "hi", "channel": True}):
+            self.assertEqual(self.send(body)[0], 400, body)
+        # A game some lineup lists: refused for being a game, not for being unknown.
+        with mock.patch.object(pvr, "listed_channel", return_value=({}, "Game")):
+            self.assertEqual(self.send({"text": "hi", "channel": pvr.GAME_UID_BASE + 6000})[0], 400)
+        self.assertEqual(self.app.health.list(keep=None)["items"], [])
+        self.assertEqual(self.send({"text": "r" * 280})[0], 200)
+        self.assertEqual(self.send({"text": "two\r\nlines", "channel": None})[1]["items"][0]["text"], "two\nlines")
+        self.assertEqual(self.send({"text": "\ta\t\tb\t"})[1]["items"][0]["text"], "a  b")   # pasted text
+
+    def test_a_message_with_nothing_to_see_is_not_one(self):
+        for text in ("\u200b", "\ufeff", "\u00ad", "\u200b \n\u00ad\ufeff"):
+            self.assertEqual(self.send({"text": text})[0], 400, ascii(text))
+        self.assertEqual(self.app.health.list(keep=None)["items"], [])
+        for text in ("\U0001F469\u200d\U0001F373", "a\u200bb"):   # beside what can be seen they stay
+            self.assertEqual(self.send({"text": text})[1]["items"][0]["text"], text, ascii(text))
+
+    def test_undo(self):
+        nid = self.alert()
+        stale = self.alert(order=[["p1", "gone"]])
+        admin, viewer = self.token("Keith"), self.token()
+        self.send({"text": "hi"})
+        self.assertEqual(self.actions(admin, nid), [{"type": "undo", "label": "Undo"}])
+        message = self.notes(viewer)["items"][0]
+        self.assertEqual(message["actions"], [])
+        undo = lambda note, token=admin: self.ask("POST", "/notifications/%s/undo" % note, token, {})
+        self.assertEqual(undo(nid, viewer)[0], 403)
+        self.assertEqual(undo("999")[0], 404)
+        self.assertEqual(undo(message["id"])[0], 404)   # nothing to undo
+        status, answer = undo(stale)
+        self.assertEqual(status, 409)
+        self.assertIn("changed since", answer["error"])
+        status, answer = undo(nid)
+        item = next(n for n in answer["items"] if n["id"] == nid)
+        self.assertEqual((status, item["undone"], item["actions"]), (200, True, []))
+        self.assertTrue(item["read"])
+        self.app.users.add("Mia", PASSWORD, "manager")
+        other = next(n for n in self.notes(self.token("Mia"))["items"] if n["id"] == nid)
+        self.assertEqual((other["undone"], other["read"]), (True, False))
+        gone = self.alert()
+        self.ask("POST", "/notifications/%s/dismiss" % gone, admin, {})
+        self.assertEqual(undo(gone)[0], 404)   # one this profile no longer sees
+
+    def test_read_dismiss_and_clear_are_the_profiles_own(self):
+        self.send({"text": "one"})
+        self.send({"text": "two"})
+        sam, keith = self.token(), self.token("Keith")
+        two, one = [n["id"] for n in self.notes(sam)["items"]]
+        self.assertEqual(self.ask("POST", "/notifications/read", sam, {"ids": [one]})[1]["unread"], 1)
+        answer = self.ask("POST", "/notifications/%s/dismiss" % two, sam, {})[1]
+        self.assertEqual([n["id"] for n in answer["items"]], [one])
+        self.assertEqual(self.ask("POST", "/notifications/999/dismiss", sam, {})[0], 404)
+        self.assertEqual(self.ask("POST", "/notifications/clear", sam, {}), (200, {"unread": 0, "items": []}))
+        self.assertEqual((self.notes(keith)["unread"], len(self.notes(keith)["items"])), (2, 2))
+        for body in ({}, {"ids": "x"}, {"ids": [1]}, []):
+            self.assertEqual(self.ask("POST", "/notifications/read", keith, body)[0], 400, body)
+        self.assertEqual(self.notes(keith)["unread"], 2)
+
+    def test_marking_read_is_no_change_in_the_audit_log(self):
+        nid = self.alert()
+        token = self.token("Keith")
+        for path, body in (("/read", {"ids": [nid]}), ("/%s/undo" % nid, {}), ("/%s/dismiss" % nid, {}), ("/clear", {})):
+            self.assertEqual(self.ask("POST", "/notifications" + path, token, body)[0], 200, path)
+        self.assertEqual([r["path"] for r in self.events() if r["event"] == "change"],
+                         ["/client/v1/notifications/%s/undo" % nid])
+
+    def test_an_admin_deletes_a_message_for_everyone(self):
+        alert = self.alert()
+        message = self.send({"text": "hi"})[1]["items"][0]["id"]
+        self.assertEqual(self.request("DELETE", "/api/notifications/" + alert)[0], 404)
+        status, answer = self.request("DELETE", "/api/notifications/" + message)[:2]
+        self.assertEqual((status, [n["id"] for n in answer["items"]]), (200, [alert]))
+        self.assertEqual(self.notes(self.token())["items"], [])
+
+    def test_without_feed_health(self):
+        self.app.health = None
+        self.assertEqual(self.ask("GET", "/notifications")[0], 503)
+        self.assertEqual(self.send({"text": "hi"})[0], 503)
+
+
 class ChannelTests(ClientApiCase, PvrChannelsCase):
     """The read routes: app.pvr's answers as an app gets them. More of them: test_pvr_api."""
     def setUp(self):
@@ -493,7 +826,7 @@ class ProfileTests(ClientApiCase):
             self.assertEqual(self.request("PUT", "/api/config", {"access": {"home_device_admin": "no"}},
                                           headers={"Cookie": cookie["Keith"]})[0], 400)
             self.assertEqual(self.request("PUT", "/api/config", off, headers={"Cookie": cookie["Keith"]})[0], 200)
-        self.assertEqual(self.store.get()["access"], {"require_signin_at_home": False, "home_device_admin": False})
+        self.assertEqual(self.store.get()["access"], {"require_signin_at_home": False, "home_device_admin": False, "collect_captions": False})
         self.app.users.set_role(self.default(), "viewer")
         status, answer = self.pick()
         token = answer["token"]

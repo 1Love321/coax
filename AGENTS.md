@@ -34,6 +34,7 @@ app/
   pvr.py             the lineups, channels (with every way to play each) and EPG /client/v1 answers with
   renditions.py      a direct HLS channel's separate audio and subtitle tracks, read through coax for a signed-in device
   playing.py         /client/v1/playing: what coax's own apps say they play, and how well, for Status
+  captionlog.py      /client/v1/captions: captions of what coax's own apps play, kept to build the search for ads on
   drmrelay.py        /client/v1/drm: a FastChannels channel's manifest, certificate and keys for coax's own apps
   recordings/        recordings of protected channels (/client/v1/recordings), saved encrypted; see "Client API"
     hls.py           reads a source playlist and builds coax's own for one key system; no I/O
@@ -113,7 +114,9 @@ app/
     admarks.py       ads a channel announces (HLS cue tags, EXT-X-DATERANGE, the SCTE 35 track of MPEG-TS) as an SEI message on
                      each keyframe of the ad, `{"ad": id, "left": seconds to the break's end}`, for coax's players. The DRM bridge writes the
                      same message (the UUID and the two keys are a contract; a marked picture is not marked again). A keyframe
-                     without one is in no ad that anybody announced. H.264 in MPEG-TS only, and a transcode drops the marks
+                     without one is in no ad that anybody knows of. H.264 in MPEG-TS only, and a transcode drops the marks
+    captions.py      for admarks: ads that nobody announced, by the CEA-608 captions falling silent, sooner after words such as
+                     "we'll be right back". What the channel or the bridge announces goes first. Never an end time
     gpu.py           which encoder: VAAPI, NVENC or the CPU, and when to check again
     quality.py       quality limits: the steps under a limit, and Viewer, which picks one from the writes to the viewer
     unusual.py       formats players cannot decode (DTS, LATM, VC-1 ...): with Transcode off the hub gives the engine
@@ -186,7 +189,7 @@ mode gracenote|xmltv|none, station_id, xmltv_id, ...; one source only: `config.o
 drops the XMLTV id beside it, on every load and save; new channels start as gracenote with the provider tvg-id
 as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `lineups`
 (id, name, guide source, channel ids, sort, start_number, enabled, DVR options), `xmltv_sources`, `gracenote.regions`,
-`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true; saved by an admin only, kept through a restore; `home_device_admin` has no switch and is read only when the default user is first made (`auth.migrate` at startup or a restore, `Users.default()` after), as its first role, and ignored after), `plex` and the other video on demand settings (kept and validated, unused since VOD was removed; `PUT /api/config` ignores a `plex` block; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
+`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true, `collect_captions` false; saved by an admin only, kept through a restore; `home_device_admin` has no switch and is read only when the default user is first made (`auth.migrate` at startup or a restore, `Users.default()` after), as its first role, and ignored after), `plex` and the other video on demand settings (kept and validated, unused since VOD was removed; `PUT /api/config` ignores a `plex` block; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
 suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), `sports.game_limit` (100: the game channels one local day of
 coax's time zone may hold, `guide.limit`; the Sports page's box calls `POST /api/sports/limit`), per provider `event_groups` (group name -> `{kind: slots, zone}` or
@@ -218,7 +221,7 @@ Always change config through `ConfigStore.update(mutate)`: it deep-copies, valid
 listeners (time zone, DVR sync). Never write the file directly.
 
 Other files: `users.json` (a list of users: `id`, `name`, `hash`, `role`, `email`, `app`, `default`, `blocked`,
-`grants` `{lineups: "all" or ids, add, cut}` and `profiles` `[{id, name, owner, pin, pin_digits, role, cut}]`;
+`grants` `{lineups: "all" or ids, add, cut}` and `profiles` `[{id, name, owner, pin, pin_digits, role, cut, favorites}]`;
 passwords and PINs as scrypt hashes; the default user has no `hash`), 0600 and in backups. `invites.json` (below, "Invites"), `sessions.json` and
 `devices.json` (sessions and device tokens as SHA-256; `user` and `linked_by` are user ids, a device's `profile` a
 profile id) and `server.json` (this server's id and signing key, `clientapi.identity`; a new one makes every app see
@@ -229,7 +232,7 @@ when a user lacks an id or there is no default user) writes `users.json.bak`, `d
 until theirs are moved,
 non-admins cannot delete their older recordings. A restore takes the backup's `users.json` only on a server
 with no account (`snapshots._restore_users`), then migrates it, all or nothing.
-Also `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (static files the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
+Also `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (static files the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell and apps' notifications), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
 guide refresh, numbers channels left, source-clash refused parts and their held numbers, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
 as a renumber anyway, and refused parts are re-judged against the restored config), `cache/` (catalogs, XMLTV,
@@ -654,9 +657,15 @@ Keeps each channel's saved stream order stable and good, acting only on real tro
   below a lower-priority provider's stream. Only a proven stream of its own provider may replace it, and it then
   stays right behind. Channels with one provider are unaffected; the FastChannels rule takes precedence.
 - `rank()` = (blocked, weighted fading problems minus clean minutes). Used by `backup_urls`.
-- Every change goes to the bell (`notifications.json`, max 200) with Undo (restores the old order and lifts the
+- Every change goes to the bell (`notifications.json`) with Undo (restores the old order and lifts the
   block; refuses with 409 if the channel's streams changed), dismiss and clear. Messages are plain English with
   the provider's name.
+- The same file holds every notification. A note's `to` is `"managers"` (the default, and every older note), `"all"`
+  (an admin's message) or `{"profile": id}` (a recording's end). `read_by` and `gone_for` hold profile ids (a record
+  from before ids goes by its user's id): read, dismiss and clear act for the caller's profile only, Undo for everyone.
+  An old `read: true` is read by all. A damaged entry (no string `id` and `kind`, no finite `t`, or `read_by` or
+  `gone_for` not a list) is dropped when the file is loaded, and counted in the log. Kept per audience: 200 for managers (`MAX_NOTES`), 50 messages and 50 per
+  profile (`MAX_OTHER_NOTES`). A message is hidden after 7 days (`MESSAGE_FOR`).
 
 ## Channels DVR integration (app/channels_dvr.py)
 
@@ -1303,6 +1312,8 @@ Stream ids, URLs and credentials never reach the browser.
   direct manifest is then coax's `/fairplay/live/<name>` (`drmrelay.starts_early`): playlists only, read the provider's
   usual way, without the tag (the WARP ones lose it too), segments named at the source. A master `EXT-X-START` does not
   override the media playlist's in AVPlayer (tried on a Mac). A source that sets a cookie on the probe stays redirected.
+  Each such play marks its source (the `xmltv_id` before the first ".") in the FastChannels state (`rewind`), and every
+  FairPlay entry of that source, direct and WARP, then says `drm.rewind`. Learned only there: no probe of its own.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one (with `as=json` the address in a 200). A DASH manifest FastChannels serves itself (NBC, CNN, HLN) is
@@ -1323,6 +1334,10 @@ Stream ids, URLs and credentials never reach the browser.
   never the report. `playing.join` puts the play of a clear channel on the viewer its device opened, else on one at its address
   (`clients[].app`), or adds a viewer to the channel's session (HLS players share one); protected ones and recordings are rows of `drm_plays`. The program
   is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
+- `POST /client/v1/captions` (`app/captionlog.py`, `server.h_client_captions`): what an app reads of a channel's captions,
+  shown or not, every `captionlog.EVERY` seconds. For building the search for ads: nothing reads them back yet. Only while
+  an admin has `access.collect_captions` on (Settings > Access > Collect captions, off by default; `capabilities.captions`). One JSONL file a day (UTC) in `captions` in the data folder, with the
+  channel, the time and the text, never a user, device or address; 10 MB a day, 14 days, older ones dropped by the daily cleanup (`app/cleanup.py`).
 - The log has one line for each step of a protected play (`_drm_step`: manifest, certificate, license), with the channel,
   or the id of the recording, the viewer's address and app (`_log_viewer`: the name and kind the device signed in with, else
   its User-Agent), and why one failed. A report leaves out the device's name. A name goes in without a URL or a login
@@ -1331,16 +1346,41 @@ Stream ids, URLs and credentials never reach the browser.
   (a DASH `manifest update`, a playlist or segment of the `stream` through WARP) is logged only when it fails, the same
   failure at most once a minute (`Relay.is_news`).
 
+- Favorites and notifications belong to a profile (`Handler._me`). At home without a sign-in that is the main profile
+  of the browser's session account, else of the default user; the role stays the request's. Both routes are viewer
+  and up.
+- `GET`/`POST /client/v1/favorites`: channel uids on the profile in users.json, at most `auth.MAX_IDS`. `POST`
+  takes `add` and `remove`, never a whole list, and skips an added uid that is no config channel (game channels
+  included). A star is no change for the audit log. `capabilities.favorites`. Of a damaged list only the strings of
+  digits are read, and a change repairs it.
+- `/client/v1/notifications` (list, `read`, `clear`, `<id>/dismiss`, and `<id>/undo` for managers): managers' notes
+  need the manager role, a profile's note its profile (and is hidden from a filtered request while the channel is cut
+  from it, as `_hidden_recording` does). `title`, `text` and `actions` are made per request (`clientapi.notification`;
+  `actions` are not stored): `undo`, and `channel` only for a profile that may play it. A message's text is not passed
+  through `_named`. Marks are not in the audit log, the web bell's (`/api/notifications`) included. `capabilities.notifications` is the seconds between asks
+  (`NOTES_EVERY`).
+- `POST /api/notifications` (admin) sends a message: at most `MESSAGE_MAX` 280 characters, optionally a channel a
+  switched-on lineup lists, no game channel. A text with nothing visible (only Unicode C and Z) is refused. The audit log has the channel, not the text. `DELETE
+  /api/notifications/<id>` removes a message for everyone.
+- `Recorders.ended` (`App._recording_ended`) notes how a recording ended to each profile that started it
+  (`profiles` in recording.json, a joining start adds its own; without any, the owner's main one): `recording_stopped`, which pops up, when it stopped with a
+  reason or saved under 90% of its time, else `recording_done`. One stopped by hand says nothing.
+
 ### Recordings of protected channels (app/recordings/)
 
-- Start (`POST /client/v1/recordings`, `server.h_client_recordings_start`): the channel's main stream from FastChannels
-  (`pvr.drm_sources`), or the next the relay plays while its source is full (409 when all are), an end at most 12 hours ahead (`RECORD_AHEAD`); without `end`, the end
+- Start (`POST /client/v1/recordings`, `server.h_client_recordings_start`): the channel's streams from FastChannels
+  (`pvr.drm_sources`; the main stream must be one of them), an end at most 12 hours ahead (`RECORD_AHEAD`); without `end`, the end
   of the program on now plus `recorder.pad.post`, capped there, and 400 when the guide has none. The program's EPG row is
   kept in `recording.json` (`program`), and `duration` (the longest video track's row durations) is added when it ends. A disk already under `store.FLOOR` (5 GB free) is
-  refused before the source is asked. `recorder.shared_copy` needs a license address for FairPlay and for Widevine in the
-  FastChannels entry, then asks the relay for the FairPlay play address and takes it only when every protected segment of
-  every track's playlist (each quality level, and each audio track with a playlist of its own) has both a FairPlay and
-  a Widevine key on fMP4; a quality level needs at least one protected segment, and a playlist that lists nothing yet
+  refused before the source is asked. `recorder.source_copy` says what a stream can be a copy for (`hls.COPIES`). It asks
+  the relay for the FairPlay play address and reads every track's playlist (each quality
+  level, and each audio track with a playlist of its own): `shared` when the entry has a Widevine license
+  address too and every protected segment has both a FairPlay and a Widevine key on fMP4. Else `widevine` when the entry's
+  Widevine stream is a DASH one that can be read (`_apart`, `_dash_copy`), not for Apple devices. One that does not answer, or that FastChannels was not asked about yet (no `widevine` in the entry; `{}` is none), is refused, not recorded for Apple devices. Else `fairplay` when
+  every protected segment has a FairPlay key (MPEG-TS SAMPLE-AES included; saved as `.ts`, packed audio as `.aac`, Apple devices only).
+  Streams whose stored fields allow `shared` are tried first, then those with a DASH Widevine stream, then FairPlay alone
+  (`recorder.reach`), until one has a copy, answers and has room (`TRY_NEXT`); the answer is `copy` in
+  `recording.json`, and every recording on one reader has the same. A quality level needs at least one protected segment, and a playlist that lists nothing yet
   is no copy. Else 409 with the reason. A stream that is being
   recorded is not asked for again, whoever starts: the same program (the same channel, on any service, and equal `program.start` or both without one) is the
   recording there is, with the later of the two ends and its owner (200, not 201), and another program or channel is a new recording
@@ -1358,11 +1398,28 @@ Stream ids, URLs and credentials never reach the browser.
 - The reader's thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
   segments with their key lines, four tracks at a time (`WORKERS`; one request at a time fell behind a real source), starting with the newest 3 and going on by media sequence number. A missing segment
   and a window that moved past what is saved become a discontinuity. So does a protected segment that arrives later
-  without both keys on fMP4 (`hls.on_every_device`): it is not fetched and its key lines are not written; clear segments
+  without the keys its copy needs (`hls.plays`): it is not fetched and its key lines are not written; clear segments
   are saved. It asks FastChannels for fresh addresses when a playlist fails or nothing is new for 60 s. A recording ends at
   its `end` (`done`), on a stop (`POST <id>/stop`: `done`, `end` moved to now but never later, files kept; one that is over
   is answered unchanged), on a delete, or `stopped` with a reason (the disk under `store.FLOOR`, 5 GB free; a playlist that
   cannot be read). `main.resume_recordings` goes on after a restart.
+- A row's `at` is when its segment starts by the source's clock (`EXT-X-PROGRAM-DATE-TIME` of a playlist, counted on from
+  its first one; the timeline of a manifest). Every playlist of a recording gives that of its first segment, and players line
+  sound up with picture by it, since tracks can start a segment apart. When one track has none at the start, none is kept (`_Reader.timed`).
+  At a discontinuity a player goes by the lengths before it, so those follow `at` too (`hls._lengths`): within `HOLE` a
+  segment is as long as the time to the next one; of more than that, what another track has is an `EXT-X-GAP` and what none
+  has is left out. Nothing listed may change while recording, so the newest segment is left out, and what follows a hole is
+  until the other tracks are past it (or for `SETTLED` seconds of segments).
+- A `widevine` copy is read by `app/recordings/dash.py`, which gives a manifest as the tracks and segments `hls` gives of
+  a playlist, so saving and playing are the same code; what a player gets is HLS with `SAMPLE-AES-CTR` (`cenc`) or `SAMPLE-AES` (`cbcs`) key lines made from
+  the manifest's Widevine data, or the init segment's when it has none (`with_pssh`). One manifest a poll serves
+  all tracks; one FastChannels serves itself is asked of it each time. Tracks are those of the newest protected period, one
+  codec for sound (AAC first); in any other period (an ad break) each takes the nearest level (`_same`), and every
+  period change is a discontinuity. DASH counts segments anew per period, so coax numbers them by when they start
+  (`first_number`); a row keeps that time (`at`), so a restart goes on at the next segment, and when the source's own clock was 0
+  (`zero`), so a new period after one is still a discontinuity. An older manifest from a cache changes no numbers for `BEHIND_FOR`. A manifest that
+  is no manifest, lists nothing or nothing protected (an ad break) is no answer at a start. Refused: `SegmentList`,
+  `SegmentBase`, open-ended timelines, encryption other than `cenc` and `cbcs`.
 - The folder is `recorder.root` (default `/recordings`, the compose mount `RECORDINGS_FOLDER`; no UI sets it). Not a
   writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.
   Of `recorder.pad` only `post` is read;
@@ -1521,7 +1578,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   inline-styled `.grid`s to one `minmax(0, 1fr)` column. Grid tracks that must shrink use `minmax(0, 1fr)`,
   not `1fr`.
 - Popovers via `data-pop` / `data-pop-sub`. Mono inputs disable ligatures (the `http://` slash bug).
-- The bell polls `/api/notifications` every 15 s.
+- The bell polls `/api/notifications` every 15 s. Admins also get *Send a message* in it and *Delete for everyone* on
+  messages.
 
 ## Build, test, release
 

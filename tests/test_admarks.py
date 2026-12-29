@@ -14,6 +14,7 @@ sys.path.insert(0, str(ENGINE))
 try:
     import admarks
     import aslots
+    import captions
 finally:
     sys.path.remove(str(ENGINE))
 
@@ -39,10 +40,17 @@ def tables(video=0x1B):
     return packet(0, b"\0" + pat) + packet(PMT, b"\0" + pmt)
 
 
-def picture(seconds, key=True):
+def caption(text):
+    """The SEI message with these CEA-608 characters, two at most, as roll-up captions send them."""
+    cc = bytes([0xFC, *text.encode().ljust(2, b"\x80")])
+    body = b"\xb5\0\x31GA94\x03\x41\xff" + cc + b"\xff"
+    return b"\0\0\1\6\4" + bytes([len(body)]) + body + b"\x80"
+
+
+def picture(seconds, key=True, more=b""):
     t = round(seconds * 90000) % (1 << 33)
     stamp = bytes([0x21 | t >> 29 & 14, t >> 22 & 255, 1 | t >> 14 & 254, t >> 7 & 255, 1 | t << 1 & 254])
-    es = b"\0\0\0\1\x09\xf0" + (b"\0\0\0\1\x67abc" if key else b"") + b"\0\0\1" + (b"\x65" if key else b"\x41") + b"slice"
+    es = b"\0\0\0\1\x09\xf0" + (b"\0\0\0\1\x67abc" if key else b"") + more + b"\0\0\1" + (b"\x65" if key else b"\x41") + b"slice"
     return packet(VIDEO, b"\0\0\1\xe0\0\0\x80\x80\5" + stamp + es, rai=key)
 
 
@@ -247,6 +255,134 @@ class ScteTests(unittest.TestCase):
         self.assertIsNone(admarks.splice(b""))
 
 
+class QuietTests(unittest.TestCase):
+    """The ads that only the captions tell of: they stop."""
+    TALK = "THE BEARS HAVE THE BALL ON THEIR OWN TWENTY AND IT IS THIRD DOWN. " * 4
+
+    def said(self, m, text, at):
+        """The pictures of these words, and when they are over."""
+        data = b"".join(picture(at + k * 0.1, k % 20 == 0, caption(text[2 * k:2 * k + 2])) for k in range((len(text) + 1) // 2))
+        return marks(m.put(data)), at + (len(text) + 1) // 2 * 0.1
+
+    def silence(self, m, at, seconds):
+        """The seconds of it that are marked."""
+        got = marks(m.put(b"".join(picture(at + k, more=caption("")) for k in range(seconds))))
+        return [k for k, x in enumerate(got) if x], got
+
+    def start(self, end="AND THAT IS THE GAME."):
+        m = admarks.Marks()
+        m.put(tables())
+        got, at = self.said(m, self.TALK + end, 100)
+        self.assertFalse(any(got))
+        return m, at
+
+    def test_a_long_silence_is_ads_until_the_next_words(self):
+        m, at = self.start()
+        on, got = self.silence(m, at, 100)
+        self.assertEqual((on[0], on[-1]), (30, 99))
+        self.assertEqual(set(got[50]), {"ad"}, "nobody knows when it ends")
+        self.assertEqual(len({x["ad"] for x in got if x}), 1)
+        self.assertFalse(any(self.said(m, "WELCOME BACK TO THE SHOW.", at + 100)[0]))
+
+    def test_a_silence_is_ads_sooner_when_the_host_said_so(self):
+        for said in ("WE'LL BE RIGHT BACK.", "STILL TO COME, THE WEATHER.", "HE JOINS US NEXT."):
+            m, at = self.start(said)
+            self.assertEqual(self.silence(m, at, 60)[0][0], 8, said)
+
+    def test_what_led_to_a_break_leads_to_no_second_one(self):
+        m, at = self.start("WE'LL BE RIGHT BACK.")
+        self.assertEqual(self.silence(m, at, 90)[0][0], 8)
+        _, at = self.said(m, "WELCOME BACK. SECOND QUARTER HERE IN CHICAGO.", at + 90)
+        self.assertEqual(self.silence(m, at, 40)[0][0], 30)
+
+    def test_lost_video_is_no_silence(self):
+        for said, lost, n in (("COMING UP, THE WEATHER.", 10, None), ("COMING UP, THE WEATHER.", 10, 7), ("AND THAT IS IT.", 28, None)):
+            m, at = self.start(said)
+            got = marks(m.put(b"".join(picture(at + lost + k, more=caption("")) for k in range(7)), n))
+            self.assertEqual(got, [None] * 7, said)
+
+    def test_a_program_without_captions_is_left_alone(self):
+        m = admarks.Marks()
+        m.put(tables())
+        self.assertEqual(self.silence(m, 100, 200)[0], [], "none at all")
+        _, at = self.said(m, "A FEW WORDS.", 300)
+        self.assertEqual(self.silence(m, at, 200)[0], [], "next to none")
+        m, at = self.start()
+        self.assertEqual(self.silence(m, at, 1000)[0][-1], 299, "they stopped for good")
+
+    def test_the_words_are_read_in_the_order_they_are_shown(self):
+        m = captions.Quiet()
+        text = self.TALK + "WE'LL BE RIGHT BACK."
+        shown = [text[k:k + 2].encode().ljust(2, b"\0") for k in range(0, len(text), 2)]
+        order = [k for g in range(0, len(shown), 4) for k in (g + 3, g + 1, g, g + 2) if k < len(shown)]
+        at = 0
+        for k in order:
+            m.put((k - at) * 0.1, shown[k])
+            at = k
+        for _ in range(9):
+            quiet = m.put(1.0, b"")
+        self.assertTrue(quiet)
+
+    def test_the_channels_own_word_goes_first(self):
+        m, at = self.start("WE'LL BE RIGHT BACK.")
+        m.put(cue(at + 5, 60))
+        on, got = self.silence(m, at, 80)
+        self.assertEqual(on, list(range(5, 65)), "the captions that are late after it are no more ads")
+        self.assertTrue(all("left" in got[k] for k in on))
+
+    def test_the_bridges_marks_go_first(self):
+        m, at = self.start("WE'LL BE RIGHT BACK.")
+        theirs = admarks.Marks()
+        data = theirs.put(tables() + cue(at, 55) + b"".join(picture(at + k) for k in range(55)))
+        self.assertEqual(sum(map(bool, marks(data))), 55)
+        self.assertEqual(m.put(data), data)
+        self.assertEqual(self.silence(m, at + 55, 20)[0], [], "captions come late after a break")
+
+    def test_an_announced_break_in_a_program_without_captions(self):
+        m, at = self.start()
+        self.silence(m, at, 400)
+        m.put(cue(at + 400, 60))
+        self.assertEqual(self.silence(m, at + 400, 200)[0], list(range(60)))
+
+    def test_ads_put_in_that_each_begin_their_clock_anew(self):
+        m, _ = self.start()
+        on = [k for ad in range(5) for k, x in enumerate(marks(m.put(b"".join(picture(10 + s) for s in range(15)), ad)), 15 * ad) if x]
+        self.assertIn(on[0], range(30, 37), "a step to another clock counts for nothing")
+        self.assertEqual(on, list(range(on[0], 75)), "without a gap")
+
+    def test_segments_numbered_anew_in_a_silence(self):
+        m, at = self.start()
+        self.silence(m, at, 40)
+        m.anew()
+        m.put(tables())
+        self.assertEqual(len(self.silence(m, at + 40, 20)[0]), 20)
+
+    def test_a_restart_that_sends_the_program_again(self):
+        m, at = self.start("WE'LL BE RIGHT BACK.")
+        self.silence(m, at, 40)
+        again = admarks.Marks(json.loads(json.dumps(m.keep())))
+        self.assertEqual(self.silence(again, at - 5, 10)[0], [])
+
+    def test_words_that_only_look_like_the_hosts(self):
+        for said in ("THE TOWN IS NEXT TO THE RIVER.", "HE PLAYS RIGHT BACK FOR SPAIN.", "AFTER THIS THEY MOVED TO OHIO.", "SHE WILL BE BACK ON MONDAY."):
+            self.assertIsNone(captions.HINT.search(said), said)
+
+    def test_only_whole_captions_of_the_first_field_are_read(self):
+        whole = caption("HI")
+        self.assertEqual(captions.words(captions.pairs(whole)), "HI")
+        self.assertEqual(captions.pairs(whole.replace(b"\xfcHI", b"\xfdHI")), b"", "the second field")
+        for k in range(len(whole)):
+            captions.pairs(whole[:k])
+
+    def test_another_clock_and_a_restart_in_the_silence(self):
+        m, at = self.start()
+        self.silence(m, at, 20)
+        for x in (admarks.Marks(json.loads(json.dumps(m.keep()))), m):
+            on, _ = self.silence(x, 5000, 30)
+            self.assertIn(on[0], (10, 11, 12))
+        self.assertFalse(any(self.said(m, "HELLO AGAIN.", 5030)[0]))
+
+
 class PlaylistTests(unittest.TestCase):
     def read(self, text, m=None, first=0, each=6.0):
         lines = text.split("\n")
@@ -341,6 +477,28 @@ class PlaylistTests(unittest.TestCase):
         both = tag % ("a", "00", "END-ON-NEXT=YES,SCTE35-OUT=0xFC30") + tag % ("b", "06", "END-ON-NEXT=YES")
         for more in ("", "PLANNED-DURATION=30,"):
             self.assertEqual(self.read(head + both.replace("END-ON", more + "END-ON", 1) + "a\nb\nc")[1], {0: [6.0], 1: [], 2: []})
+
+    def test_a_date_range_ended_without_saying_when_ends_at_its_tag(self):
+        head, out, back = ("#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n", '#EXT-X-DATERANGE:ID="a",START-DATE="2026-12-27T19:12:06Z",SCTE35-OUT=0xFC30\n',
+                           '#EXT-X-DATERANGE:ID="a",SCTE35-IN=0xFC30\n')
+        m, got = self.read(head + "a\n" + out + "b\nc\n" + back + "d")
+        self.assertEqual(got, {0: [], 1: [12.0], 2: [6.0], 3: []})
+        self.assertEqual(self.read(head + "a\n" + out + "b\nc\n" + back + "d\ne", m)[1], {0: [], 1: [12.0], 2: [6.0], 3: [], 4: []})
+        self.assertEqual(self.read(head + out + back + "a\nb\nc")[1], {0: [], 1: [None], 2: [None]}, "at the top it says nothing of when")
+        later = head.replace("12:00Z", "12:12Z")
+        self.assertEqual(self.read(later + out + back + "c\nd")[1], {0: [None], 1: [None]}, "nor once the start has left the playlist")
+
+    def test_a_date_range_that_ends_before_its_planned_length(self):
+        head, out, back = ("#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n",
+                           '#EXT-X-DATERANGE:ID="a",START-DATE="2026-12-27T19:12:00Z",PLANNED-DURATION=60,SCTE35-OUT=0xFC30\n',
+                           '#EXT-X-DATERANGE:ID="a",SCTE35-IN=0xFC30\n')
+        m, got = self.read(head + out + "a\nb\n" + back + "c\nd")
+        self.assertEqual(got, {0: [12.0], 1: [6.0], 2: [], 3: []})
+        m = admarks.Marks(json.loads(json.dumps(m.keep())))
+        self.assertEqual(self.read(head + out + "a\nb\n" + back + "c\nd\ne", m)[1], {0: [12.0], 1: [6.0], 2: [], 3: [], 4: []})
+        kept = m.keep()
+        kept[3] = {i: r[:6] for i, r in kept[3].items()}       # as the version before kept them
+        self.read(head + out + "a\nb\n" + back + "c\nd\ne", admarks.Marks(json.loads(json.dumps(kept))))
 
     def test_the_messages_that_playlists_carry(self):
         out, back = (base64.b64encode(splice_insert(None, length, out)).decode() for length, out in ((12, True), (None, False)))

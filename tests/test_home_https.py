@@ -175,6 +175,36 @@ class TLSPortTests(ApiTestCase):
             self.assertTrue(done.wait(5))
             self.assertTrue(seen[-1])
 
+    def stalled(self, chunks):
+        """A viewer over TLS that stopped reading, with coax's send waiting on it."""
+        self.hub.chunks = chunks
+        self.add_provider()
+        channel = self.request("POST", "/api/channels", {"name": "One", "streams": [{"provider": "p1", "stream_id": "5"}]})[1]["uuid"]
+        raw = socket.create_connection(self.tls.server_address[:2], 10)
+        self.addCleanup(raw.close)
+        conn = self.client.wrap_socket(raw.dup(), server_hostname=HOME)
+        self.addCleanup(conn.close)
+        conn.sendall(("GET /stream/%s.ts HTTP/1.0\r\n\r\n" % channel).encode())
+        first = conn.recv(4096)
+        self.assertIn(b"200", first)
+        time.sleep(0.5)
+        self.assertEqual(self.hub.closed, [])
+        return raw, conn, first
+
+    def test_a_viewer_that_closed_during_a_send_frees_the_line(self):
+        raw, _conn, _first = self.stalled([b"G" * 188 * 100000] * 20)
+        raw.shutdown(socket.SHUT_WR)
+        self.assertTrue(eventually(lambda: len(self.hub.closed) == 1))
+
+    def test_a_viewer_that_stalls_and_reads_on_misses_nothing(self):
+        # A TLS send that timed out has to go on with the same bytes, with questions about the viewer in between.
+        chunks = [os.urandom(188 * 50000) for _ in range(4)]
+        _raw, conn, first = self.stalled(chunks)
+        time.sleep(2.5)
+        self.assertEqual(self.hub.closed, [])
+        got = first + b"".join(iter(lambda: conn.recv(1 << 20), b""))
+        self.assertTrue(got.partition(b"\r\n\r\n")[2] == b"".join(chunks))   # not assertEqual: it would print both
+
     def test_a_write_to_a_closed_connection_is_a_broken_pipe(self):
         a, b = socket.socketpair()
         got = {}
