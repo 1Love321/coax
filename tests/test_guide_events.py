@@ -813,11 +813,13 @@ class EspnScoreboardTests(unittest.TestCase):
         with mock.patch.object(events, "ESPN_BOARDS", ["a", "b", "c"]):
             for day, error in [("20261030", urllib.error.HTTPError("url", 429, "busy", {}, None)),
                                ("20261031", TimeoutError())]:
+                events._keep_day(day, [{"path": p, "start": NOW} for p in ("a", "b")])
                 get = mock.Mock(side_effect=[{}, error])
                 partial = events.Espn(get_json=get)
                 partial._day(day)
                 self.assertEqual(partial.partial_days, {day})
                 self.assertEqual(get.call_count, 2)
+                self.assertEqual([g["path"] for g in events.Espn(offline=True)._day(day)], ["b"])
                 retry = mock.Mock(return_value={})
                 events.Espn(get_json=retry, fresh=events.RESOLVE_RETRY)._day(day)
                 self.assertEqual(retry.call_args_list, [mock.call(events.ESPN_SCOREBOARD % (p, day)) for p in ("b", "c")])

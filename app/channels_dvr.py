@@ -1023,8 +1023,8 @@ class Syncer:
                     # The game moved before it began: the job coax made is one fixed time in Channels DVR and
                     # stays at the old one. Delete it and schedule again (below, or once the guide has the new
                     # program). A job the DVR already had (no id kept) is the user's and is left alone.
-                    # Postponed by more than a day, it has no channel until the old time is past: the new start
-                    # reschedule that case too, but never cut a running recording for a short delay.
+                    # Postponed by more than a day, it has no channel until the old time is past.
+                    # Reschedule that case too, but never cut a running recording for a short delay.
                     if (r.get("state") != "scheduled" or not r.get("job_id") or not isinstance(r.get("at"), int)
                             or key not in live):
                         continue

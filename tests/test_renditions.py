@@ -261,6 +261,22 @@ class NamesTests(unittest.TestCase):
             names.name("u1", "other", ORIGIN)
             self.assertIsNone(names.url("drm/3", audio))
 
+    def test_a_paused_dash_play_keeps_its_latest_files(self):
+        names = renditions.Names(KEY)
+        origin = ("p1", "https://example.org/live", "play")
+        with mock.patch.object(renditions.time, "monotonic", return_value=1000) as now:
+            manifest, audio, old = [names.name("drm/3", url, origin) for url in ("v.mpd", "audio", "old")]
+            names.dash_files("play", {manifest, audio})
+            now.return_value += renditions.KEEP + 1
+            names.name("u1", "other", ORIGIN)
+            self.assertIsNone(names.url("drm/3", old))
+            self.assertIsNotNone(names.url("drm/3", audio))
+            self.assertIsNotNone(names.url("drm/3", manifest))
+            now.return_value += renditions.PLAY_KEEP + 1
+            names.name("u1", "other", ORIGIN)
+            self.assertIsNone(names.url("drm/3", manifest))
+            self.assertIsNone(names.url("drm/3", audio))
+
     def test_a_name_unused_for_long_is_forgotten(self):
         names = renditions.Names(KEY)
         with mock.patch("app.renditions.time.monotonic", return_value=100.0) as now:

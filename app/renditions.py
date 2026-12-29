@@ -96,6 +96,9 @@ class Names:
                 # A static MPD may be read once. Keep its alternate tracks while any file
                 # is in use, but release files dropped on each live manifest refresh.
                 active = {origin[2] for _, origin in live if len(origin) == 3}
+                active.update(v[1][2] for k, v in self._urls.items()
+                              if len(v[1]) == 3 and k[0].startswith("drm/") and k[1].endswith(".mpd")
+                              and now - v[2] < PLAY_KEEP)
                 self._dash = {play: names for play, names in self._dash.items() if play in active}
                 self._urls = {k: v for k, v in self._urls.items()
                               if now - v[2] < KEEP or (len(v[1]) == 3 and k[1] in self._dash.get(v[1][2], ()))

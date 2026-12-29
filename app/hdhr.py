@@ -44,6 +44,7 @@ def device_id(lineup_id):
 
 def tuner_count(config):
     """How many streams the providers switched on can play at once, UNLIMITED_TUNERS when there is no limit."""
+    from app.hub import Hub
     through_dvr = tuners.via_dvr(config)
     total = 0
     for provider in config.get("providers") or []:
@@ -54,7 +55,6 @@ def tuner_count(config):
         limits = [int(line.get("max_streams") or 0) for line in usable_lines(provider)]
         # 0 is no limit: a line without one, a provider without lines (a plain M3U), FastChannels.
         lines = 0 if provider.get("type") == "fastchannels" or not limits or 0 in limits else sum(limits)
-        from app.hub import Hub
         cap = Hub._provider_cap(provider)
         n = min(lines, cap) if lines and cap else lines or cap
         if n == 0:

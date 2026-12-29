@@ -869,7 +869,7 @@ class Recorders:
         self._closed = False
         self._pruner = None
         self._pending = []
-        self.ended = None        # ended(rec): told how a recording ended, unless it was stopped by hand
+        self.ended = None        # ended(rec): told how a recording ended, including a manual stop only if retention removed it
 
     def prune(self):
         """Coalesce finishes while a scan runs. A slow recordings share must not stall the reader."""

@@ -1705,7 +1705,11 @@ def _keep_day(day, games, complete=True, partial=None):
             log.warning("could not read the kept ESPN scoreboards (%s); starting fresh", exc)
             stored = {}
         stored = {d: g for d, g in stored.items() if d >= oldest}
-        stored[day] = [dict(g, start=g["start"].isoformat()) for g in games]
+        rows = [dict(g, start=g["start"].isoformat()) for g in games]
+        if not complete and partial and isinstance(stored.get(day), list):
+            # Offline readers still need the last games on boards the refresh could not reach.
+            rows.extend(g for g in stored[day] if isinstance(g, dict) and g.get("path") not in partial[1])
+        stored[day] = rows
         stamps = {d: at.isoformat() for d, at in _kept_stamps().items() if d in stored}
         if complete:
             stamps[day] = (partial[0] if partial else clock()).isoformat()
