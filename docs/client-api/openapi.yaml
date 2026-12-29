@@ -1131,7 +1131,7 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
         "424": {$ref: "#/components/responses/DrmStep"}
-  /client/v1/drm/{uid}/{system}/warp/{name}/{file}:
+  /client/v1/drm/{uid}/{system}/{way}/{name}/{file}:
     get:
       summary: A segment or init file that a DASH manifest's template names, from coax.
       description: >-
@@ -1142,6 +1142,7 @@ paths:
       parameters:
         - {$ref: "#/components/parameters/Uid"}
         - {name: system, in: path, required: true, schema: {type: string, enum: [widevine]}}
+        - {name: way, in: path, required: true, schema: {type: string, enum: [warp]}}
         - {name: name, in: path, required: true, schema: {type: string}}
         - {name: file, in: path, required: true, schema: {type: string}, description: Can hold `/`.}
         - {name: t, in: query, required: false, schema: {type: string}}
