@@ -162,7 +162,7 @@ class HomeHTTPS:
         self._status["address"] = address
         if any(record[k] != conf[k] for k in record) or conf["record_name"] != host:
             self._save_record(record, host)
-        times = certificate_times(self._file(host), host)
+        times = self._saved(host)[0]
         if not times or time.time() >= times[0] + (times[1] - times[0]) * RENEW_AT:
             chain, key = acme.Client(self._account(), self.directory, self.verify).certificate(
                 host, lambda name, value: cloudflare.txt_record(token, record["zone_id"], name, value))
@@ -184,6 +184,8 @@ class HomeHTTPS:
         except (ValueError, ssl.SSLError) as exc:
             log.warning("home https: the new certificate is of no use (%s)", exc)
             raise Problem("Let's Encrypt sent a certificate that coax cannot use") from None
+        except OSError as exc:
+            raise Problem("coax cannot save the new certificate (%s)" % (exc.strerror or exc)) from None
         finally:
             if os.path.exists(fresh):
                 os.remove(fresh)
@@ -236,15 +238,26 @@ class HomeHTTPS:
             log.warning("home https: cannot write %s (%s)", path, exc)
 
     # -- the port
+    def _saved(self, host):
+        """The times of the saved certificate and a TLS context with it. (None, None) without one that works: a new one is due."""
+        times = certificate_times(self._file(host), host) if host else None
+        if not times:
+            return None, None
+        context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        try:
+            context.load_cert_chain(self._file(host))
+        except OSError as exc:   # ssl.SSLError too
+            log.warning("home https: the saved certificate is of no use (%s)", exc)
+            return None, None
+        return times, context
+
     def _serve_saved(self):
         """Serve with the saved certificate, or not at all."""
         host = self.store.get()["home_https"]["hostname"]
-        times = certificate_times(self._file(host), host) if host else None
+        times, context = self._saved(host)
         self._status["until"] = int(times[1]) if times else 0
         if not times or times[1] <= time.time():
             return self._close()
-        context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-        context.load_cert_chain(self._file(host))
         with self._lock:
             if self._server is not None:
                 self._server.use_tls(context)   # for new connections; the open ones go on

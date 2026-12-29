@@ -498,6 +498,23 @@ class HomeHTTPSTests(ApiTestCase):
                 self.assertEqual((self.home.status()["state"], self.port_made.closed), ("on", 0))
                 self.assertEqual([n for n in os.listdir(self.home.dir) if n.endswith(".new")], [])
 
+    def test_a_saved_certificate_that_does_not_load_is_replaced(self):
+        configmod.atomic_write(self.home._file(HOME), certificate()[0] + certificate()[1])   # another one's key
+        self.home._serve_saved()
+        self.assertNotEqual(self.home.status()["state"], "on")
+        self.home._pass()
+        self.assertEqual((len(self.issued), self.home.status()["state"]), (1, "on"))
+
+    def test_a_full_disk_is_named_and_the_port_stays(self):
+        self.home._pass()   # the record and the account are there
+        self.home._account()
+        configmod.atomic_write(self.home._file(HOME), b"".join(certificate(begins=-70)))
+        with mock.patch.object(configmod, "atomic_write", side_effect=OSError(28, "No space left on device")), \
+                self.assertRaisesRegex(homehttps.Problem, "No space left"):
+            self.home._serve_saved()
+            self.home._pass()
+        self.assertEqual(self.home.status()["state"], "on")
+
     def test_a_record_of_somebody_else_is_never_changed(self):
         for other in ({"type": "A", "content": "203.0.113.9"}, {"type": "CNAME", "content": "example.net"},
                       {"type": "AAAA", "content": "2001:db8::1"}, {"type": "A", "content": LAN, "proxied": True}):
