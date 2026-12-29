@@ -56,6 +56,17 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.get(live)["state"], "recording")
         self.assertTrue(os.path.isfile(os.path.join(moved, "recording.json")))
 
+    def test_size_limit_waits_for_playback_before_deleting_a_newer_recording(self):
+        with mock.patch.object(self.store, "full", return_value=False):
+            old, playing, new = (self.done(end, 1) for end in (100, 200, 300))
+        with mock.patch.object(store.time, "monotonic", return_value=10) as clock:
+            self.store.playing(playing)
+            self.assertEqual([r["id"] for r in self.store.prune(0, 1.5 / 1024, 400)], [old])
+            self.assertEqual(self.kept(), {playing, new})
+            clock.return_value += store.ONE_PLAY + 1
+            self.assertEqual([r["id"] for r in self.store.prune(0, 1.5 / 1024, 600)], [playing])
+            self.assertEqual(self.kept(), {new})
+
     def test_prune_keeps_counting_a_folder_it_cannot_delete(self):
         with mock.patch.object(self.store, "full", return_value=False):
             first, second, third = (self.done(end, 1) for end in (100, 200, 300))

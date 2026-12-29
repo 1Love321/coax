@@ -210,18 +210,17 @@ class Store:
         with self._lock:
             cutoff = time.monotonic() - ONE_PLAY
             self._playing = {k: v for k, v in self._playing.items() if v >= cutoff}
-            protected = set(self._playing)
+        failed = set()
 
         def remove(rec):
             try:
                 with self._lock:
                     if rec["id"] in self._playing:
-                        protected.add(rec["id"])
                         return False
                     self.delete(rec["id"])
             except (OSError, ValueError) as error:
                 log.warning("cannot delete recording %s: %s", rec["id"], type(error).__name__)
-                protected.add(rec["id"])
+                failed.add(rec["id"])
                 return False
             removed.append(rec)
             return True
@@ -236,14 +235,17 @@ class Store:
         # failed delete: it may have removed some files and left links to others.
         while max_gb:
             seen = set()
-            candidates = [r for r in kept if r["state"] != "recording" and r["id"] not in protected]
-            total = sum(self._size(r["id"], seen) for r in kept if r["state"] == "recording" or r["id"] in protected)
+            candidates = [r for r in kept if r["state"] != "recording" and r["id"] not in failed]
+            total = sum(self._size(r["id"], seen) for r in kept if r["state"] == "recording" or r["id"] in failed)
             sizes = {r["id"]: self._size(r["id"], seen) for r in reversed(candidates)}
             total += sum(sizes.values())
             for rec in candidates:
                 if total <= max_gb * (1 << 30):
                     return removed
                 if not remove(rec):
+                    # Playback is temporary. Wait for the next scan rather than erase newer recordings.
+                    if rec["id"] not in failed:
+                        return removed
                     deleted = {r["id"] for r in removed}
                     kept = [r for r in kept if r["id"] not in deleted]
                     break

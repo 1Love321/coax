@@ -1096,6 +1096,24 @@ class EndTests(RecorderCase):
         self.recorders.ended = ended
         return heard
 
+    def test_notice_queued_during_scan_keeps_the_deletion_reason(self):
+        rec = {"id": "a" * 32, "channel": {"name": "News"}}
+        self.recorders.config_get = lambda: {"recorder": {"keep_days": 1}}
+        self.recorders.ended = mock.Mock()
+        self.recorders._pending = [None]
+
+        scans = iter(([rec], []))
+
+        def scan(*args):
+            removed = next(scans)
+            if removed:
+                self.recorders._pending.append(rec)
+            return removed
+
+        with mock.patch.object(self.store, "prune", scan):
+            self.recorders._prune()
+        self.recorders.ended.assert_called_once_with(dict(rec, removed_by_limit=True))
+
     def test_finish_prunes_off_the_reader_and_reports_a_removed_recording(self):
         heard, rec_id = self.heard(), self.start(seconds=6)
         self.poll(rec_id)

@@ -873,13 +873,14 @@ class Recorders:
             self._notify(notice)
 
     def _prune(self):
+        # A scan can delete a recording whose notice arrived after we took this batch.
+        removed = set()
         while True:
             with self._lock:
                 if not self._pending:
                     self._pruner = None
                     return
                 pending, self._pending = self._pending, []
-            removed = set()
             try:
                 limits = self.config_get().get("recorder") or {}
                 for rec in self.store.prune(limits.get("keep_days") or 0, limits.get("max_gb") or 0, self.clock.time()):
@@ -890,6 +891,7 @@ class Recorders:
             for rec in pending:
                 if rec:
                     if rec["id"] in removed:
+                        removed.discard(rec["id"])
                         self._notify(dict(rec, removed_by_limit=True))
                     else:
                         self._notify(rec, check=True)
