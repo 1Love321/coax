@@ -505,15 +505,38 @@ async function loadDvrAdminMaintenance() {
   if ("e" in m) dvrAdminMissingError = m.e?.message || String(m.e); else dvrAdminMissing = m.v;
   if (root === mine) drawDvrAdminMaintenance();
 }
+// A write refreshes one section. Restore edits and focus only in the same client's editor.
+function redrawDvrEditor(draw) {
+  const editor = () => root?.querySelector?.("[data-dvrclienteditor]");
+  const before = editor();
+  if (!before) return draw();
+  const fields = (el) => el.querySelectorAll("[data-dvrf], [data-dvrside], [data-dvract]");
+  const key = (el) => el.dataset.dvrf || el.dataset.dvract || "side:" + el.value;
+  const edits = new Map();
+  const focus = before.contains(document.activeElement) ? key(document.activeElement) : null;
+  for (const el of fields(before)) {
+    if (el.dataset.edited) edits.set(key(el), el.type === "checkbox" ? el.checked : el.value);
+  }
+  draw();
+  const after = editor();
+  if (after?.dataset.dvrclienteditor !== before.dataset.dvrclienteditor) return;
+  for (const el of fields(after)) {
+    if (edits.has(key(el))) {
+      el[el.type === "checkbox" ? "checked" : "value"] = edits.get(key(el));
+      el.dataset.edited = "1";
+    }
+    if (focus === key(el)) el.focus({ preventScroll: true });
+  }
+}
 async function loadDvrAdminClients() {
   const mine = root, turn = ++dvrAdminTurns.clients;
-  dvrAdminClientsError = ""; drawDvrAdminClients();
+  dvrAdminClientsError = ""; redrawDvrEditor(drawDvrAdminClients);
   let got;
   try { got = await api.dvrClients(cfg?.channels_dvr?.url); }
   catch (e) { if (turn === dvrAdminTurns.clients) dvrAdminClientsError = e?.message || String(e); }
   if (turn !== dvrAdminTurns.clients) return;
   if (got !== undefined) dvrAdminClients = got;
-  if (root === mine) drawDvrAdminClients();
+  if (root === mine) redrawDvrEditor(drawDvrAdminClients);
 }
 async function loadDvrAdminTrash() {
   const mine = root, turn = ++dvrAdminTurns.trash;
@@ -548,19 +571,8 @@ async function openDvrAdminClient(cid, again) {   // again: read the open client
   if ("e" in got) dvrAdminSettingsError = got.e?.message || String(got.e); else dvrAdminSettings = got.v || {};
   if ("e" in glob) dvrAdminGlobalError = glob.e?.message || String(glob.e); else dvrAdminGlobal = glob.v || {};
   if (root !== mine) return;
-  // Each button saves just one part of this editor. Keep edits in the other fields across the redraw.
-  const fields = () => $$("[data-dvrclienteditor] [data-dvrf], [data-dvrclienteditor] [data-dvrside]", root);
-  const key = (el) => el.dataset.dvrf || "side:" + el.value;
-  const edits = new Map();
-  if (again) for (const el of fields()) {
-    if (el.type === "checkbox") {
-      if (el.checked !== el.defaultChecked) edits.set(key(el), el.checked);
-    } else if (el.tagName === "SELECT" || el.value !== el.defaultValue) edits.set(key(el), el.value);
-  }
-  drawDvrAdminClientList();
-  if (edits.size) for (const el of fields()) {
-    if (edits.has(key(el))) el[el.type === "checkbox" ? "checked" : "value"] = edits.get(key(el));
-  }
+  if (again) redrawDvrEditor(drawDvrAdminClientList);
+  else drawDvrAdminClientList();
 }
 // What a restore answers ({ok, state, path}): Channels DVR is back, or it is not known to be.
 function dvrAdminRestored(r) {
@@ -963,8 +975,8 @@ function render() {
 
     <section class="card" data-tab="general" data-need="admin"><div class="card-head"><div><h2>Recordings</h2><p class="faint small">Recordings of protected channels, made in coax's own apps and kept in the recordings folder (<code>RECORDINGS_FOLDER</code>). coax deletes the oldest finished ones to stay within these limits, after each recording and once a day. 0 is no limit: nothing is deleted, and recording stops when less than 5 GB is free.</p></div></div>
       <div class="card-body"><div class="row row-wrap" style="gap:16px;align-items:end">
-        <div class="field"><label>Delete after (days)</label><input class="input input-sm mono" type="number" min="0" max="3650" data-rec="keep_days" value="${esc(d.recorder?.keep_days ?? 0)}"></div>
-        <div class="field"><label>Keep at most (GB)</label><input class="input input-sm mono" type="number" min="0" max="100000" data-rec="max_gb" value="${esc(d.recorder?.max_gb ?? 0)}"></div></div></div></section>
+        <div class="field"><label for="recDays">Delete after (days)</label><input id="recDays" class="input input-sm mono" type="number" min="0" max="3650" data-rec="keep_days" value="${esc(d.recorder?.keep_days ?? 0)}"></div>
+        <div class="field"><label for="recSize">Keep at most (GB)</label><input id="recSize" class="input input-sm mono" type="number" min="0" max="100000" data-rec="max_gb" value="${esc(d.recorder?.max_gb ?? 0)}"></div></div></div></section>
 
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Sign-in</h2><p class="faint small">Your home network and Tailscale do not sign in unless you say so below. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with an account from the <a href="#/users">Users page</a>.</p></div></div>
       <div class="card-body stack" style="gap:14px">
@@ -1626,6 +1638,7 @@ function wire() {
     const t = e.target;
     if (t.closest("#tnBody, #hsBody, #mlBody")) return;   // the Tunnel, Secure address and Mail server cards save themselves
     if (t.closest("[data-dvradmin]")) {   // the DVR admin reads: a search, never a setting, and never dirty
+      if (t.matches("[data-dvrf], [data-dvrside]")) t.dataset.edited = "1";
       if (t.matches("[data-dvrclientq]")) { dvrAdminClientQ = t.value; drawDvrAdminClientList(); }
       return;
     }
@@ -1708,7 +1721,14 @@ function wire() {
       return;
     }
     const dact = e.target.closest("[data-dvract]");
-    if (dact) { busy(dact, () => dvrAdminAct(dact)); return; }
+    if (dact) {
+      // A later input event marks this field again, even if it restores the original value.
+      const submitted = { sidebar: "[data-dvrside]", collections: '[data-dvrf="slugs"]', rename: '[data-dvrf="alias"]' };
+      const selector = submitted[dact.dataset.dvract];
+      if (selector) for (const field of $$(selector, root)) delete field.dataset.edited;
+      busy(dact, () => dvrAdminAct(dact));
+      return;
+    }
     const dcl = e.target.closest("[data-dvrclient]");
     if (dcl) { openDvrAdminClient(dcl.dataset.dvrclient); return; }
     const zf = e.target.closest("[data-zapfind]");

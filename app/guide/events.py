@@ -23,8 +23,8 @@ Credits list them all):
   * Reading a slot name alone: the label, then the date, time and zone, then trailing notes, each piece on its
     own. What "nothing on" looks like (NO EVENT, TBD, an empty slot, a 2060-2099 sentinel date), and a "No event
     scheduled" block for it: an empty guide cell looks broken rather than empty.
-  * "EST" all year means New York (providers never write "EDT"); a numeric date with a month over 12 is
-    day-first; a date with no year takes the year nearest today.
+  * "EST" all year means New York (providers never write "EDT"); a numeric date that works both ways follows the
+    group zone (month first in the Americas, Hawaii, UTC and GMT). The year is the one nearest today.
   * The episode-num value starts with "episode/". Channels DVR uses such a value as the airing's identity
     whatever its system attribute says; any other episode-num is ignored and the sub-title decides. The id is
     the same on every channel carrying the event, so Channels DVR records it once.

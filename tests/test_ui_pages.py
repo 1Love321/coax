@@ -1880,7 +1880,7 @@ console.log(JSON.stringify(out));""" % (before, after))
                       + re.search(r"^export const SIDEBAR = \[.*?^\];$", catalog, re.S | re.M).group(0).replace("export const", "const", 1)
                       + re.search(r"^export const NAVIGATION_ITEMS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1)
                       + re.search(r"^export const CHANNEL_COLLECTIONS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1))
-        names = ["resetDvrAdmin", "dvrAdminDest", "plural", "dvrAdminMissingIds", "dvrAdminClientWritesHtml", "dvrAdminRestored", "loadDvrAdmin", "dvrAdminErrorHtml", "dvrAdminField", "dvrAdminText", "dvrAdminItems",
+        names = ["redrawDvrEditor", "resetDvrAdmin", "dvrAdminDest", "plural", "dvrAdminMissingIds", "dvrAdminClientWritesHtml", "dvrAdminRestored", "loadDvrAdmin", "dvrAdminErrorHtml", "dvrAdminField", "dvrAdminText", "dvrAdminItems",
                  "dvrAdminHead", "dvrAdminBackupsHtml", "dvrAdminFramesLine", "dvrAdminMaintenanceHtml",
                  "dvrAdminTrashHtml", "dvrAdminClientId", "dvrAdminClientName", "dvrAdminClientSeen",
                  "dvrAdminClientMatches", "dvrAdminClientRowHtml", "dvrAdminClientsListHtml", "dvrAdminValueText",
@@ -1944,6 +1944,20 @@ const api = {
 };
 """
         return stubs + catalog_js + fns
+
+    def test_dvr_reads_send_the_displayed_destination(self):
+        result = run(source("../api.js").replace("export ", "") + """
+const calls = [];
+globalThis.fetch = async (url) => {
+  calls.push(new URL(url, "http://coax").searchParams.get("dvr"));
+  return { ok: true, status: 200, text: async () => "{}" };
+};
+const dest = "http://dvr-a:8089";
+Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("den", dest),
+             api.dvrTrash(dest), api.dvrMissing(dest), api.dvrFrames(dest)])
+  .then(() => console.log(JSON.stringify(calls)));
+""")
+        self.assertEqual(result, ["http://dvr-a:8089"] * 6)
 
     def test_settings_dvr_admin_read_sections(self):
         # What a manager gets: the reads. Sections render from the payloads, a failed read is a

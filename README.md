@@ -2796,7 +2796,9 @@ recording of a channel they may not watch. The recordings they made themselves s
 TV linked at home without a sign-in, and an IPTV app at home with a login that is not an app password. You can rename
 it and set its role, lineups and profiles, but it has no password and cannot be blocked or deleted. On a fresh setup
 it is an Admin. Lower it to Viewer if devices at home should only watch. Changing its role keeps its devices
-signed in: a lower role holds from their next request.
+signed in. A lower role holds from their next request. Raising the role also raises the limit for apps
+that picked a profile directly at home with this version. Linked TVs keep their chosen limits. Older apps
+may need to sign out and pick a profile again because their saved tokens do not distinguish the two cases.
 Browsers at home without a sign-in, Channels DVR and player addresses do not go by the default user: they stay open.
 A home device already on an account belongs to the account it first picked: one that had since switched to another
 account is on the first one, with the lower of the two accounts' rights. Check each user's devices.
@@ -3509,7 +3511,8 @@ Actions by commit SHA.
     zone, then trailing notes, each piece classified on its own;
   - what "nothing on" looks like: `NO EVENT`, `TBD`, an empty slot, and a far-future sentinel date
     (`2098 12 31`);
-  - `EST` meaning New York all year (providers never write `EDT`), a day-first date when the month is over 12,
+  - `EST` meaning New York all year (providers never write `EDT`), month-first dates in the Americas, Hawaii, UTC and GMT,
+    day-first dates elsewhere when both orders work,
     and the year that puts the date nearest today;
   - a time with no day is not today (providers keep a finished game's name on the slot);
   - a `start: ... stop: ...` window is not a time: it names no zone, and its stop is the provider's block

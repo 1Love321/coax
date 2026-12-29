@@ -718,7 +718,8 @@ channel a new event does the full `xmltv.refresh` (once per pass, whatever the n
 guide, except on a tick whose only difference is such an entry (a dated name aging out): that waits for the next
 config change. The syncer ticks every 300 s (`TICK_SECONDS`) with no change, so game channels that start or end
 move in and out of the M3U. A change of the game channels alone (`games`) rewrites just their part of the XMLTV
-(`xmltv.refresh_events`, once per pass, no provider download) and then downloads the guide. The snapshot keeps both sets: `listed`, every listed channel outside an event group, and `channels`, the visible subset (`events.visible`, so a slot or team channel becoming visible or hidden is a change the syncer sees).
+(`xmltv.refresh_events`, once per pass, no provider download) and then downloads the guide. The snapshot takes both
+`listed` and `channels` from `output.listed_channels`. This excludes event sources and applies TV lineup restrictions.
 
 Channel collections (app/dvr_collections.py): `lineup["collections"]` lists the groups a lineup switches on;
 `cfg["dvr_collections"]` maps each group name to `{"mode": "mine"|"shared", "slug", "separate"?, "name"}` (`name`: the DVR collection's name when coax linked it). After every
@@ -1245,7 +1246,8 @@ Stream ids, URLs and credentials never reach the browser.
   the DRM routes answer a redirect or raw bytes.
 - A device token comes from `login` (cap: the account's role, on the main profile), a link (cap: the role picked at the approval, up to the
   approver's own) or, at home without a sign-in, `profiles/select` (cap: the default
-  user's role, `_home_cap`; a link approved at home without a sign-in too). devices.json and sessions.json hold user ids,
+  user's role, `_home_cap`). New direct home tokens carry `home` and follow explicit admin role edits.
+  Linked TVs and older unmarked devices keep their stored ceilings. devices.json and sessions.json hold user ids,
   and a device the id of its open profile (None: the owner one; a device whose profile was deleted is 401). A blocked user's token is 401, its cookie
   signed out. Blocking or deleting a user removes its devices, so its `t=` then counts as none (at home the stream
   plays as for any machine); `_media_device`'s 403 is only the fallback for a device that survived. Its rights are the lowest of the
@@ -1435,7 +1437,8 @@ Stream ids, URLs and credentials never reach the browser.
   writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.
   `recorder.pad.post` is the pad after a program. `recorder.keep_days` and `max_gb` (Settings > General >
   Recordings, admin only, 0 for no limit) delete the oldest finished recordings (`Store.prune`: by age, then by size,
-  a file two recordings share counted once), after each recording (`Recorders.prune`) and in the daily cleanup.
+  a file two recordings share counted once), after each recording (a background `Recorders.prune` worker) and in the daily cleanup.
+  A discard removes the requested recording before pruning. A folder whose ID differs from its metadata is skipped.
   There is no `enabled` (the folder decides) and no pad before (a recording starts when asked for); an old config
   keeps those keys unread. Not in backups.
 - Playback: `GET <id>/play` names, per playable key system (FairPlay first), the master, certificate and license

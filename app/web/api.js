@@ -255,7 +255,7 @@ export const api = {
   dvrJob: (op, id) => post(`/api/dvr/jobs/${op}`, { id }),
   dvrHistory: (p) => get(`/api/dvr/history?${new URLSearchParams(p)}`),
   // Channels DVR admin reads (app.dvradmin via the h_dvradm_* routes): on-demand per click, no caching.
-  dvrBackups: () => get("/api/dvr/backups", { timeout: 15000 }),
+  dvrBackups: (dvr) => get(dvrPath("/api/dvr/backups", dvr), { timeout: 15000 }),
   dvrClients: (dvr) => get(dvrPath("/api/dvr/clients", dvr), { timeout: 15000 }),
   dvrClientSettings: (cid, dvr) => get(dvrPath(`/api/dvr/clients/${enc(cid)}/settings`, dvr), { timeout: 15000 }),
   dvrTrash: (dvr) => get(dvrPath("/api/dvr/trash", dvr), { timeout: 15000 }),
