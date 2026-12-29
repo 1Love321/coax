@@ -196,8 +196,20 @@ class Clear:
     def __init__(self):
         self.pictures = Pictures()
         self.segments = {}
+        self.windows = {}   # seq -> (discontinuity sequence, duration) from the published video
         self.dates = {}
         self.lock = threading.Lock()
+
+    def window(self, segments, run=0, dated=False):
+        """Follow the published segments, including the old reserve still playing after a failover."""
+        with self.lock:
+            for row in segments:
+                if len(row) > 2 and isinstance(row[2], int) and row[2] > 0:
+                    run += row[2]
+                self.windows[int(row[0])] = (run, row[1])
+            if len(self.windows) > 360:
+                self.windows = dict(sorted(self.windows.items())[-240:])
+        return self.dates_for(segments) if dated else {}
 
     def dates_for(self, segments):
         """Give native HLS players a shared clock even when each starts its item at zero."""
@@ -240,18 +252,38 @@ class Clear:
             if len(self.segments) > 120:
                 del self.segments[min(self.segments)]
 
-    def during(self, at, date=None):
+    @staticmethod
+    def _near(segments, origin):
+        """The marks of the segments on the clock of `origin`: a failover or a Switch brings another, which can overlap it."""
+        runs, last, previous = [], None, None
+        for _, marks, first, (clock, duration) in segments:
+            if first is None:
+                continue
+            if last is None or clock != previous or not 0 < admarks.elapsed(first, last) < 60:   # some are never asked for
+                runs.append([])
+            runs[-1].append((first, marks, duration))
+            last, previous = first, clock
+        for run in reversed(runs):
+            # The next picture timestamp is more precise than a rounded playlist duration.
+            end, _, duration = run[-1]
+            if 0 <= admarks.elapsed(origin, run[0][0]) < admarks.elapsed(end, run[0][0]) + duration + 0.05:
+                return [marks for _, marks, _ in run]
+        return []
+
+    def during(self, at, date=None, pts=False):
         with self.lock:
-            segments = [(self.dates.get(seq), *self.segments[seq]) for seq in sorted(self.segments)]
-        if segments:
+            segments = [(self.dates.get(seq), *self.segments[seq], self.windows.get(seq, (None, 60)))
+                        for seq in sorted(self.segments)]
+        if segments and not pts:
             if date is None:
-                return []  # HLS item time is unrelated to MPEG-TS timestamps
-            events = [(at + (start - date) + admarks.elapsed(pts, first), mark)
-                      for start, marks, first in segments if start is not None and first is not None
-                      for pts, mark in marks]
+                return []  # the time of most HLS players is unrelated to MPEG-TS timestamps
+            events = [(at + (start - date) + admarks.elapsed(stamp, first), mark)
+                      for start, marks, first, _ in segments if start is not None and first is not None
+                      for stamp, mark in marks]
         else:
             origin = round(at * admarks.TICKS)
-            events = [(at + admarks.elapsed(pts, origin), mark) for pts, mark in self.pictures.events]
+            events = [(at + admarks.elapsed(stamp, origin), mark)
+                      for marks in (self._near(segments, origin) if segments else [self.pictures.events]) for stamp, mark in marks]
         spans = []
         opened = None
         for when, mark in events:

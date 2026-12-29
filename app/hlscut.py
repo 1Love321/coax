@@ -188,6 +188,9 @@ class Cut:
         seconds = max(seconds, 0.1)
         with self.cond:
             self.seq += 1
+            # Use the playlist's breaks. The engine may still send buffered pictures after a switch.
+            run = self.gone_breaks + sum(s.breaks for s in self.segments)
+            self.ads.window([(self.seq, seconds, int(self._opens))], run)
             self.segments.append(Segment(self.seq, seconds, bytes(self._data), int(self._opens)))
             # shortcut: a playlist's target should never change, but the source's longest keyframe distance is not known at
             # its start; announce LONGEST from the start if a player ever stumbles over that (it then asks far less often).

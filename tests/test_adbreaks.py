@@ -184,12 +184,72 @@ class AdsTests(RelayCase):
         self.assertEqual(self.ads(stream="hls", at=111, date=None), [])
         self.assertEqual(self.ads(stream="ts", at=111), [])
         self.assertEqual(self.ads(stream="hls", at=111, date=NOON), [])
-        clock = session.share.ads.dates_for
+        clock = lambda rows, run: session.share.ads.window(rows, run, dated=True)
         with mock.patch.object(adbreaks.time, "time", return_value=NOON + 20):
             playlist = output.variant_playlist({"segs": [[1, 10], [2, 10]]}, "?t=test", clock)
         self.assertIn("#EXT-X-PROGRAM-DATE-TIME:2026-12-29T12:00:00.000+00:00", playlist)
         self.assertEqual(self.ads(stream="hls", at=111, date=None), [])
         self.assertEqual(self.ads(stream="hls", at=2, date=NOON + 1), [{"start": 1, "end": 11, "by": "source"}])
+        self.assertEqual(self.ads(stream="hls", at=111, date=None, pts=True), [{"start": 110, "end": 120, "by": "source"}])
+        self.assertEqual(self.ads(stream="hls", at=111, date=None, pts=False), [])
+
+    def test_published_break_separates_continuous_timestamps_even_with_a_late_old_request(self):
+        ads = adbreaks.Clear()
+        ads.window([[1, 6], [2, 6], [3, 6, 1]], dated=True)
+        ads.sent(3, tables() + picture(112))
+        ads.sent(2, tables() + picture(106, more=adbreaks.admarks._sei("old", 20)))
+        self.assertTrue(ads.during(107, pts=True))
+        self.assertTrue(ads.during(1, ads.dates[2] + 1))
+        self.assertEqual(ads.during(113, pts=True), [])
+        ads.window([[3, 6, 1], [4, 6]], run=0)
+        ads.sent(4, tables() + picture(20))
+        self.assertTrue(ads.during(107, pts=True))
+
+    def test_cut_in_progress_stays_on_the_previous_clock(self):
+        cut = hlscut.Cut("test")
+        cut.viewer = mock.Mock()
+        cut.viewer.session.cur_key = ("p", "1")
+        cut._begin(106, b"")
+        cut.viewer.session.cur_key = ("p", "2")
+        cut._end(6)
+        cut.ads.sent(cut.seq, tables() + picture(106, more=adbreaks.admarks._sei("old", 20)))
+        cut._begin(112, b"")
+        cut._end(6)
+        cut.ads.sent(cut.seq, tables() + picture(112, more=adbreaks.admarks._sei("old", 20)))
+        self.assertEqual(len({run for run, _ in cut.ads.windows.values()}), 1)
+        cut._break = True
+        cut._begin(118, b"")
+        cut._end(6)
+        cut.ads.sent(cut.seq, tables() + picture(118))
+        self.assertTrue(cut.ads.during(107, pts=True))
+        self.assertTrue(cut.ads.during(113, pts=True))
+        self.assertEqual(cut.ads.during(119, pts=True), [])
+
+    def test_short_extinf_rounding_gap(self):
+        ads = adbreaks.Clear()
+        ads.window([[1, 6]])
+        ads.sent(1, tables() + picture(100, more=adbreaks.admarks._sei("ad", 10)))
+        self.assertTrue(ads.during(106.01, pts=True))
+        ads.window([[2, 6]])
+        ads.sent(2, tables() + picture(107))
+        self.assertTrue(ads.during(106.4, pts=True))
+
+    def test_old_playlist_metadata_is_bounded(self):
+        ads = adbreaks.Clear()
+        ads.window([[i, 6] for i in range(361)])
+        self.assertEqual(sorted(ads.windows), list(range(121, 361)))
+
+    def test_by_time_stamps_only_the_segments_on_the_same_clock_count(self):
+        clear, ad = adbreaks.Clear(), adbreaks.admarks._sei
+        # Another stream from the third on. The mark of the first falls on its clock too.
+        for seq, data in enumerate([picture(100, more=ad("old", 9)), picture(106), picture(96), picture(102, more=ad("new", 5)), picture(108)]):
+            clear.sent(seq, tables() + data)
+        self.assertEqual(clear.during(103, pts=True), [{"start": 102, "end": 107, "by": "source"}])
+        clear.sent(5, tables() + picture(400, more=ad("later", 5)))
+        self.assertEqual(clear.during(103, pts=True), [{"start": 102, "end": 107, "by": "source"}])
+        self.assertEqual(clear.during(401, pts=True), [{"start": 400, "end": 405, "by": "source"}])
+        self.assertEqual(clear.during(9000, pts=True), [])
+        self.assertEqual(self.ads(stream="hls", date=None, pts="yes"), 400)
 
     def test_only_the_device_timeline_is_used_when_two_sessions_play(self):
         h = self.app.hub

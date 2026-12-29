@@ -372,7 +372,7 @@ class BridgeHlsEndpointTests(BridgeHlsCase):
         for _ in range(2):
             status, body, _headers = self.request("GET", "/stream/u1/seg/104.ts?ads=1")
             self.assertEqual((status, body), (200, data))
-        self.request("GET", "/stream/u1/seg/105.ts?ads=1")
+        self.request("GET", "/stream/u1/seg/105.ts?ads=marks")
         from tests.fixtures.hub.support import wait_for
         self.assertTrue(wait_for(lambda: self.session.share.ads.has_segment(105)))
         self.session.share.ads.dates_for([[104, 6], [105, 6]])

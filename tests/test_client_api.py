@@ -1196,10 +1196,21 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
     def mint(self):
         return clientapi.mint(self.app.identity["key"], self.device_id, "u1")
 
+    def test_marks_follow_the_served_discontinuity_sequence(self):
+        from app import share
+        self.session.share = share.Share(self.session)
+        self.state.update({"from": 2, "dseq": 7, "segs": [[1, 6], [2, 6, 1], [3, 6]]})
+        _, variant, _ = self.follow("/stream/u1.m3u8?ads=marks&t=" + self.mint())
+        self.assertIn("#EXT-X-DISCONTINUITY-SEQUENCE:8", variant)
+        self.assertEqual(self.session.share.ads.windows, {2: (8, 6), 3: (8, 6)})
+
     def test_app_playlists_get_dates_without_changing_dvr_playlists(self):
         from app import share
         self.session.share = share.Share(self.session)
         self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", self.follow("/stream/u1.m3u8")[1])
+        muxed = mock.patch.object(servermod.Handler, "_tracks", return_value=([], 0))
+        muxed.start()
+        self.addCleanup(muxed.stop)
         self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", self.follow("/stream/u1.m3u8?ads=1")[1])
         with remote():
             path = "/stream/u1.m3u8?t=" + self.mint()
@@ -1207,6 +1218,20 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
             _, variant, urls = self.follow(path + "&ads=1")
             self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", variant)
             self.assertTrue(all("ads=1" in url and "t=" in url for url in urls))
+            _, variant, urls = self.follow(path + "&ads=marks")
+            self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", variant)
+            self.assertTrue(all("ads=marks" in url for url in urls))
+
+    def test_a_channel_with_its_own_audio_tracks_gets_no_dates(self):
+        from app import share
+        self.session.share = share.Share(self.session)
+        for kind, dated in (("AUDIO", False), ("SUBTITLES", True)):
+            line = '#EXT-X-MEDIA:TYPE=%s,GROUP-ID="a",NAME="English, TYPE=AUDIO",URI="https://cdn.example/a.m3u8"' % kind
+            for away in (contextlib.nullcontext(), remote()):
+                with away, mock.patch.object(servermod.Handler, "_tracks", return_value=([line], 0)):
+                    _, variant, urls = self.follow("/stream/u1.m3u8?ads=1&t=" + self.mint())
+                self.assertEqual("#EXT-X-PROGRAM-DATE-TIME:" in variant, dated)
+                self.assertTrue(all(("ads=1" if dated else "ads=marks") in url for url in urls))
 
     def test_a_player_without_headers_plays(self):
         with remote():

@@ -111,6 +111,10 @@ class CutTests(unittest.TestCase):
                 c = cut(video(8), second)
                 self.assertEqual(sum(s.breaks for s in c.segments), 1)
                 self.assertTrue(all(0 < s.seconds < 5 for s in c.segments))
+                run = c.gone_breaks
+                for segment in c.segments:
+                    run += segment.breaks
+                    self.assertEqual(c.ads.windows[segment.seq], (run, segment.seconds))
 
     def test_the_clock_can_wrap(self):
         c = cut(video(20, offset=2 ** 33 // 90000 - 10))
@@ -297,6 +301,15 @@ class RouteTests(_MediaTokenCase):
         handler.query["ads"] = "1"
         Handler.h_stream_live_segment(handler, "u1", "7")
         self.assertTrue(self.cut.ads.has_segment(7))
+
+    def test_cut_marks_without_dates(self):
+        with remote():
+            master = self.get("/stream/u1/live.m3u8?t=1&ads=marks", self.token)[1]
+            variant = self.get(master.splitlines()[-1])[1]
+            self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", variant)
+            path = next(line for line in variant.splitlines() if line.startswith("live/7.ts?ads=marks&t="))
+            self.assertEqual(self.get("/stream/u1/" + path), (200, "SEG7"))
+            self.assertTrue(self.cut.ads.has_segment(7))
 
     def test_a_signed_player_opts_in_to_dates(self):
         with remote():
