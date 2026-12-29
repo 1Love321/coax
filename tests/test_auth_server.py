@@ -190,8 +190,10 @@ class AuthServerTests(ApiTestCase):
         self.assertEqual(status, 400)
         self.assertIn("turn the tunnel off", data["error"])
         self.assertEqual(self.app.users.list(), ["Keith"])   # still there
-        self.raw("POST", "/api/users", {"name": "Sam", "password": "other-pass"})
-        self.assertEqual(self.raw("DELETE", "/api/users/Keith")[0], 200)   # a second account: allowed
+        self.raw("POST", "/api/users", {"name": "Pat", "password": "other-pass"})
+        self.assertEqual(self.app.users.role("Pat"), "viewer")   # no role given: the least, after the first account
+        self.raw("POST", "/api/users", {"name": "Sam", "password": "other-pass", "role": "admin"})
+        self.assertEqual(self.raw("DELETE", "/api/users/Keith")[0], 200)   # a second admin: allowed
 
     def test_change_audited_without_body(self):
         status, _, _ = self.raw("PUT", "/api/config?x=1", {"timezone": "America/New_York"})

@@ -2527,7 +2527,9 @@ class Handler(BaseHTTPRequestHandler):
         name = str(body.get("name") or "").strip()
         if name and not self.app.users.find_name(name):   # what is left of an earlier account of this name (users.json removed)
             self._sign_out(name)
-        self._users_call(self.app.users.add, body.get("name"), body.get("password"), body.get("role", "admin"))
+        # No role sent: the least, but for the first account, which must be an admin.
+        role = body.get("role", "admin" if self.app.users.none_made() else "viewer")
+        self._users_call(self.app.users.add, body.get("name"), body.get("password"), role)
         return {"users": self.app.users.list()}
 
     def _sign_out(self, key, session=None, device=None):
