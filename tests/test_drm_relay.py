@@ -1038,6 +1038,14 @@ class WarpTests(RelayCase):
         self.assertEqual(self.get(template.get("media").replace("$Number$", "7"), "widevine"), (200, b"ENCRYPTED"))
         self.assertEqual(self.get(template.get("initialization"), "widevine"), (200, b"INIT"))
         self.assertEqual(self.asked, [("https://8.8.8.8/7.m4s", self.PROXIES), ("https://8.8.8.8/i.mp4", self.PROXIES)])
+        # Its cookies are this manifest's, not those of every such channel of the provider.
+        mine = self.app.renditions.url("drm/3", location.rpartition("/")[2].partition("?")[0])[1]
+        self.assertEqual(mine, ("fc1", self.fake.url + "/play/src/9.mpd"))
+        self.app.drm.cookies(mine).set("token", "mine")
+        self.app.drm.cookies(("fc1", "")).set("token", "another channel's")
+        self.get(template.get("media").replace("$Number$", "7"), "widevine")
+        self.get(template.get("initialization"), "widevine")
+        self.assertEqual(self.sent[-2:], [{"token": "mine"}] * 2)
         # What it names at home, FastChannels itself included, is not read for it.
         self.fake.set("/play/src/9.mpd", (200, {}, MPD.replace(b"https://8.8.8.8/live/", b"/proxy/")))
         self.assertEqual(self.get(location, "widevine")[0], 424)

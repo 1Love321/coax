@@ -3430,6 +3430,7 @@ class Handler(BaseHTTPRequestHandler):
             self._drm_failed(channel, system, "stream", "no WARP endpoint can be used", True)
             raise not_found("no WARP endpoint can be used")
         (url, origin), is_list, is_mpd = found, name.endswith(".m3u8"), name.endswith(".mpd")
+        jar = lambda: self.app.drm.cookies((origin[0], origin[-1]))   # noqa: E731 - one per manifest, never per provider
         asked = self.headers.get("Range") or ""
         asked = asked if not (is_list or is_mpd) and re.fullmatch(r"bytes=\d+-\d*", asked) else None
         try:
@@ -3441,14 +3442,15 @@ class Handler(BaseHTTPRequestHandler):
                     del query[-1]
                 url = drmrelay.under(url, under, "&".join(query))
             if is_mpd and drmrelay._at_fastchannels(provider, url):
-                # FastChannels' own manifest, asked as ever. What it names is at the source, and none of it at home.
-                url, origin = self.app.drm.manifest(provider, addresses), (origin[0], "")
+                # FastChannels' own manifest, asked as ever. What it names is at the source, and none of it at home:
+                # its files have no source address (""), and its own after that, so each channel keeps its cookies.
+                url, origin = self.app.drm.manifest(provider, addresses), (origin[0], "", origin[1])
             if isinstance(url, bytes):
                 code, body, at, part = 200, url, found[0], None
             else:
                 code, body, at, part = renditions.read(
                     provider, url, origin[1], drmrelay.MAX_MANIFEST if is_mpd else renditions.MAX_PLAYLIST if is_list
-                    else renditions.MAX_SEGMENT, asked, proxies, self.app.drm.cookies(origin))
+                    else renditions.MAX_SEGMENT, asked, proxies, jar())
             if is_mpd:
                 def own(address, ending, rest=""):
                     # Beside the manifest, as a playlist's: a device can reach coax at another address than the Base URL.
@@ -3456,8 +3458,7 @@ class Handler(BaseHTTPRequestHandler):
                     # In every address: a file beside another one does not get the query of that one.
                     return at + ("&" if "?" in rest else "?") + "t=" + self.media_token if self.media_token else at
                 def clock(address):   # the source's own, through WARP like the rest; never one at home
-                    return renditions.read(provider, address, "", 4096, None, proxies,
-                                           self.app.drm.cookies(origin))[1].decode("ascii", "replace")
+                    return renditions.read(provider, address, "", 4096, None, proxies, jar())[1].decode("ascii", "replace")
                 body, moved = drmrelay.warp_mpd(provider, body, at, own, self.app.limit_of(*self._viewer()),
                                                 lambda address: self.app.drm.ahead(address, clock))
                 if moved and origin[1]:   # the player asks this address again; FastChannels' own is asked there each time
