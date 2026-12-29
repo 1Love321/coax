@@ -1,4 +1,5 @@
 """Account mode: Test and Connect against a fake Cloudflare API."""
+import itertools
 import json
 import re
 import threading
@@ -21,6 +22,7 @@ class FakeCloudflare:
         self.zones = [{"id": "zone1", "name": "example.com", "account": {"id": "acc1", "name": "Home"}}]
         self.tunnels = {}       # id -> {"id", "name", "deleted_at", "config"}
         self.records = []       # {"id", "type", "name", "content", "proxied"}
+        self.ids = itertools.count(1)
         self.dns_forbidden = False
         self.zone_hidden = False   # a token with tunnel rights but no zone rights
         self.calls = []
@@ -57,9 +59,14 @@ class FakeCloudflare:
                 if path == "/accounts":
                     return self._send(200, [{"id": "acc1", "name": "Home"}])
                 m = re.fullmatch(r"/zones/zone1/dns_records/([^/]+)", path)
-                if m and method == "PATCH":
-                    rec = next(r for r in fake.records if r["id"] == m.group(1))
-                    rec.update(body)
+                if m:
+                    rec = next((r for r in fake.records if r["id"] == m.group(1)), None)
+                    if rec is None:
+                        return self._send(404, errors=[{"code": 81044, "message": "Record does not exist."}])
+                    if method == "PATCH":
+                        rec.update(body)
+                    elif method == "DELETE":
+                        fake.records.remove(rec)
                     return self._send(200, rec)
                 m = re.fullmatch(r"/accounts/acc1/cfd_tunnel(?:/([^/]+))?(/token|/configurations)?", path)
                 if m:
@@ -87,7 +94,9 @@ class FakeCloudflare:
                         return self._send(403, errors=[{"code": 10000, "message": "Authentication error"}])
                     if method == "GET":
                         return self._send(200, [r for r in fake.records if r["name"] == q.get("name")])
-                    record = dict(body, id="rec%d" % (len(fake.records) + 1))
+                    if any(r["type"] == "TXT" and (r["name"], r["content"]) == (body["name"], body["content"]) for r in fake.records):
+                        return self._send(400, errors=[{"code": 81058, "message": "An identical record already exists."}])
+                    record = dict(body, id="rec%d" % next(fake.ids))
                     fake.records.append(record)
                     return self._send(200, record)
                 return self._send(404, errors=[{"code": 7003, "message": "No route"}])
@@ -103,6 +112,9 @@ class FakeCloudflare:
 
             def do_PATCH(self):
                 self._route("PATCH")
+
+            def do_DELETE(self):
+                self._route("DELETE")
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()

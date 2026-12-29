@@ -185,6 +185,7 @@ services:
       - ${GPU_DEVICE:-/dev/null} # GPU transcoding on Intel or AMD only. Set GPU_DEVICE=/dev/dri. The default /dev/null always exists and does nothing
     ports:
       - ${HOST_PORT:-7780}:7780 # Port for the web UI and the streams. Base URL in coax Settings must use this port
+      - 7782:7782 # The same over https, for Settings > Access > Secure address at home. Nothing listens there while that is off. coax gives out addresses with this port, so it cannot be another one: if something else here uses 7782, remove this line
       - 65001:65001/udp # HDHomeRun discovery for an app given coax's address. For apps that find coax by themselves, add docker-compose.discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
@@ -478,11 +479,12 @@ services:
       - /dev/net/tun:/dev/net/tun
     ports:
       - ${HOST_PORT:-7780}:7780 # coax shares Gluetun's network, so coax's port is published here. Base URL in coax Settings must use this port
+      - 7782:7782 # The same over https, published here for the same reason, for Settings > Access > Secure address at home. Nothing listens there while that is off. coax gives out addresses with this port, so it cannot be another one: if something else here uses 7782, remove this line
       - 65001:65001/udp # HDHomeRun discovery, published here for the same reason, for an app given coax's address. For apps that find coax by themselves, add docker-compose.vpn-discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
       # ── Your LAN ────────────────────────────────────────────────────────────
       - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS in .env} # Your LAN, for example 192.168.1.0/24, so coax can reach Channels DVR. Required
-      - FIREWALL_INPUT_PORTS=7780,65001 # Lets your LAN in: 7780 for coax's web UI and streams, 65001 for HDHomeRun discovery. LAN traffic (Channels DVR, browsers), not VPN traffic. Leave as is
+      - FIREWALL_INPUT_PORTS=7780,7782,65001 # Lets your LAN in: 7780 for coax's web UI and streams, 7782 for the same over https, 65001 for HDHomeRun discovery. LAN traffic (Channels DVR, browsers), not VPN traffic. Leave as is
       # ── VPN ─────────────────────────────────────────────────────────────────
       # Set VPN_SERVICE_PROVIDER and VPN_TYPE, then the values your provider's page lists:
       # https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers. Leave the rest empty; Gluetun ignores empty values.
@@ -1300,7 +1302,7 @@ docker network create coax
 docker network create coax-egress   # for the VPN and WARP endpoints (Choosing the path)
 
 docker run -d --name coax --network coax --restart unless-stopped \
-  -p 7780:7780 -p 65001:65001/udp \
+  -p 7780:7780 -p 7782:7782 -p 65001:65001/udp \
   -e TZ="$TZ" \
   -v "$PWD/data:/data" \
   ghcr.io/keithah/coax:latest
@@ -1324,8 +1326,8 @@ docker network create coax
 
 docker run -d --name coax-gluetun --network coax --restart unless-stopped \
   --cap-add NET_ADMIN --device /dev/net/tun:/dev/net/tun \
-  -p 7780:7780 -p 65001:65001/udp \
-  -e TZ="$TZ" -e FIREWALL_OUTBOUND_SUBNETS="$LAN_SUBNETS" -e FIREWALL_INPUT_PORTS=7780,65001 \
+  -p 7780:7780 -p 7782:7782 -p 65001:65001/udp \
+  -e TZ="$TZ" -e FIREWALL_OUTBOUND_SUBNETS="$LAN_SUBNETS" -e FIREWALL_INPUT_PORTS=7780,7782,65001 \
   -e VPN_SERVICE_PROVIDER="$VPN_SERVICE_PROVIDER" -e VPN_TYPE=wireguard \
   -e WIREGUARD_PRIVATE_KEY="$WIREGUARD_PRIVATE_KEY" -e WIREGUARD_ADDRESSES="$WIREGUARD_ADDRESSES" \
   -e BLOCK_MALICIOUS=off -e BLOCK_SURVEILLANCE=off -e BLOCK_ADS=off \
@@ -1631,6 +1633,7 @@ saved in `data/config.json`.
 | Access | Collect captions | Off by default, admins only. On, coax's own apps send the closed captions of every channel they play, shown or not, to teach coax to find ads. To find the ads of protected channels, the apps send their captions to coax also with this off: it then writes none down, and holds the last words in memory only while the channel plays. With it on, the channel, the time and the words are kept for 14 days in `captions` in the data folder, not who watched, and nothing leaves your server. |
 | Access | Devices | The devices signed in to coax's own apps and the Kodi add-on, with their account and when each was last used. *Revoke* signs one out, *Link a TV* opens the page where you type a TV's code. See [Client apps](#client-apps). |
 | Access | Tunnel | The Cloudflare Tunnel for reaching coax from anywhere without opening a port. See [Remote access](#remote-access). |
+| Access | Secure address at home | An `https` address for your home network, on your own Cloudflare domain. See [https at home](#https-at-home). |
 | Access | Mail server | Optional, admins only: lets coax mail an invite link and check the email address of the person accepting it. See [Mail server](#mail-server). |
 | VPN | VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves the tunnel, its exit IP and, for WARP, that Cloudflare reports `warp=on`, then measures each provider through it. *Apply location now* moves a Gluetun to another country, city or server without a restart. *Test paths* measures every provider against every endpoint, one at a time. *Automatic* keeps each provider on its own best path, *Fixed* keeps your choice, and *Send every provider through* pins one path for everything. *Measure every* sets how often a round runs (6 hours by default). A new pick applies at the next tune; a playing stream keeps its address until it moves to another provider's stream (a Switch, or an HLS failover), which leaves by that provider's route. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
 
@@ -3235,9 +3238,50 @@ Requests from your network without a sign-in show as `local`, with the device's 
 hold provider passwords) are never written. The log is `audit.jsonl` in the data folder; past 5 MB it starts over
 and keeps the previous file as `audit.jsonl.1`.
 
-**Do not port-forward 7780.** Docker usually keeps a visitor's public address, which coax would make sign in, but
+**Do not port-forward 7780 or 7782.** Docker usually keeps a visitor's public address, which coax would make sign in, but
 some setups show Docker's own private address instead, and then the whole internet would look like your home
 network. Use the tunnel or Tailscale.
+
+### https at home
+
+Browsers allow a page to do some things only at an `https` address, such as playing protected video. coax can have one
+for your home network, with a real certificate, so no browser warns about it. Your video stays at home: it goes
+straight from coax to your device, never through Cloudflare. The plain `http` address keeps working exactly as before,
+for Channels DVR and everything else.
+
+**What you need.** Your own domain at Cloudflare, connected under Settings > Access > Tunnel (*Your Cloudflare
+account*), whose API token coax uses here too. The Base URL under Settings > General has to hold coax's address on your
+network, best as an IP address like `http://192.168.1.50:7780`: coax cannot see that address from inside its container.
+And port 7782 has to be published, as the compose files here do. If yours is older, add the line (see
+[Updating](#updating)).
+
+**Turn it on** in Settings > Access > *Secure address at home*. coax suggests a name beside the tunnel's, like
+`coax-home.example.com`. It adds a DNS record that points the name at coax's home address, gets a certificate from
+[Let's Encrypt](https://letsencrypt.org) and answers at `https://coax-home.example.com:7782`. It renews the certificate
+itself, long before it ends and without interrupting anybody who is watching. The tunnel can be switched off
+afterwards; the API token has to stay.
+
+**What becomes public.** Anyone can look the name up in DNS and see coax's address on your home network, like
+`192.168.1.50`. The name also appears in the public logs that list every certificate. Neither lets anybody reach coax
+from outside your home. Turning it off removes the DNS record; the certificate logs are permanent.
+
+**Who gets in** is decided exactly as at the `http` address: free at home, unless you turned on *Require sign-in at
+home*.
+
+**When it does not work**, the card says why:
+
+- *The API token needs Zone > DNS > Edit*: give the token that permission in the Cloudflare dashboard.
+- *The name already has a record*: coax never changes a DNS record it did not make. Pick another name, or delete the
+  record in Cloudflare yourself.
+- *coax may not remove the DNS record*: the API token was replaced or taken out before the old name was switched off.
+  Delete that record in Cloudflare yourself.
+- *Cloudflare or Let's Encrypt cannot be reached*: coax tries again by itself, first after an hour, then less often. A
+  certificate you already have keeps working meanwhile. *Try again* on the card tries at once.
+- *This browser cannot open it*: either port 7782 is not published, or your router blocks public names that lead to home
+  addresses, which many do as "DNS rebind protection". Allow the name in the router's settings, or use another DNS
+  server on that device. The name also needs your internet connection to be looked up.
+
+Channel logos that come from an `http` address may not show on an `https` page: browsers block them.
 
 ## Updating
 
@@ -3249,7 +3293,8 @@ never updates itself; updating is a deliberate step:
 2. Back up `./data` (it is small), or press *Back up now* in Settings.
 3. On `TAG=latest`, just pull. If you froze a version, change `TAG` in `.env` to the new one.
 4. Compare your saved `docker-compose.yml` (and `docker-compose.vpn.yml`) with the ones in this README and copy
-   over any new lines. A feature can need one: HDHomeRun discovery needs the `65001:65001/udp` port, and on the
+   over any new lines. A feature can need one: [https at home](#https-at-home) needs the `7782:7782` port, and on the
+   VPN setup `7782` in Gluetun's `FIREWALL_INPUT_PORTS`. HDHomeRun discovery needs the `65001:65001/udp` port, and on the
    VPN setup `65001` in Gluetun's `FIREWALL_INPUT_PORTS`. Your `.env` stays as it is.
 5. `docker compose pull && docker compose up -d` (add `-f docker-compose.vpn.yml` for the VPN setup).
 6. Check the version at the bottom of the sidebar in the web UI (above the page on a phone, or the first lines
