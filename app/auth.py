@@ -26,6 +26,7 @@ LOCAL_NETS = [ipaddress.ip_network(n) for n in (
     "fc00::/7", "fe80::/10", "100.64.0.0/10")]
 SESSION_DAYS = 30
 DEVICE_DAYS = 180   # a device unused this long is refused, and dropped at the next start
+DEVICE_MAX = 50   # of one user: a sign-in past it ends the user's device that was used longest ago
 DEVICE_KINDS = ("app", "tv", "home")
 TOUCH_EVERY = 60.0
 # A TV's link: how long, how often it asks, how many wait in all and from one address, the code's length.
@@ -897,6 +898,11 @@ class Devices:
         Users._check_role(cap)
         token, device_id, now = secrets.token_urlsafe(32), secrets.token_hex(8), time.time()
         with self.lock:
+            # An app that signs in again instead of keeping its token would otherwise add a device each time.
+            own = sorted((k for k, v in self.items.items() if v["user"].casefold() == user.casefold()),
+                         key=lambda k: self.items[k]["used"])
+            for key in own[:max(0, len(own) - DEVICE_MAX + 1)]:
+                del self.items[key]
             # linked_by: the account it was signed in with (for a TV linked by a device, that device's). "user" is the
             # profile it is on now.
             self.items[Sessions._key(token)] = {"id": device_id, "user": user, "linked_by": linked_by or user, "name": name,

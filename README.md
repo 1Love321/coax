@@ -2817,7 +2817,8 @@ from, and every device that wants that profile.
 
 **Devices.** Open a user to see their devices, with the profile open on each and when it was last used. *Rename* it
 or *Sign out*; something it is playing may go on until it is stopped. Changing a user's password or role, or deleting
-the user, signs out all of their devices and browsers. A device not used for 180 days has to sign in again.
+the user, signs out all of their devices and browsers. A device not used for 180 days has to sign in again, and so does
+a user's device used longest ago once that user has more than 50.
 
 **Block.** The *Blocked* switch signs a user out everywhere and stops them signing in, and their app password stops
 working away from home. (At home, IPTV apps accept any login, so theirs is treated as the default user's.) Nothing is

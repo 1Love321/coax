@@ -35,6 +35,14 @@ class DeviceStoreTests(unittest.TestCase):
             self.assertNotIn(token, handle.read())
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
 
+    def test_a_user_past_the_most_devices_loses_the_one_used_longest_ago(self):
+        _, other = self.devices.create("Keith", "Phone", "app", "admin")
+        with mock.patch.object(auth, "DEVICE_MAX", 3), mock.patch.object(auth.time, "time", side_effect=range(100, 200)):
+            tokens = [self.devices.create("Sam", "Phone %d" % i, "app", "viewer")[1] for i in range(4)]
+            self.assertIsNone(self.devices.lookup(tokens[0]))
+            self.assertEqual([self.devices.lookup(t)["name"] for t in tokens[1:]], ["Phone 1", "Phone 2", "Phone 3"])
+        self.assertIsNotNone(self.devices.lookup(other))
+
     def test_a_list_has_no_token_or_hash(self):
         _, token = self.devices.create("Sam", "Den TV", "tv", "viewer")
         self.devices.create("Keith", "Phone", "app", "admin")

@@ -1222,7 +1222,8 @@ Stream ids, URLs and credentials never reach the browser.
   whatever the body names). A TV linked by a device a PIN lifted gets that device's
   cap and PIN mark, and the picked role as its `top` while the PIN holds. It ends with a logout, a revoke or `_sign_out` of its account or of the
   one that signed it in (`linked_by`, which a TV takes from the device that approved it; none on devices stored before
-  it was kept); one unused for 180 days is refused (`Devices.lookup`) and dropped at the next start.
+  it was kept); one unused for 180 days is refused (`Devices.lookup`) and dropped at the next start. A user has at most `DEVICE_MAX` (50): the next one
+  ends the one used longest ago (`Devices.create`).
 - A PIN is 4 to 8 digits, at least `auth.LONG_PIN` for a manager or an admin: checked when it is set and when the role is raised
   (`pin_digits` in users.json; one of unknown length counts as short).
 - Profiles in `/client/v1` belong to the signed-in user: `GET /client/v1/profiles` lists its own (`id`, `name`, `role`,
