@@ -1,4 +1,5 @@
 """Channel logos from coax's own copy: the real HTTP server against a fake logo host. Nothing leaves 127.0.0.1."""
+import json
 import os
 import threading
 import time
@@ -101,3 +102,20 @@ class Logos(ApiTestCase):
         self.assertTrue(os.path.exists(path))
         cleanup.run(cfg, data_dir, tmp_dir=os.path.dirname(path), now=time.time() + 31 * 86400)
         self.assertFalse(os.path.exists(path))
+
+    def test_a_channel_without_a_logo_has_its_gracenote_stations(self):
+        station = self.host.url + "/station.png"
+        index = os.path.join(self.dir, "cache", "gracenote-index-USA94112.json")
+        os.makedirs(os.path.dirname(index), exist_ok=True)
+        with open(index, "w") as f:
+            json.dump({"stations": {"10760": {"station_id": "10760", "call_sign": "KTVU", "name": "KTVU", "logo": station},
+                                    "10600": {"station_id": "10600", "call_sign": "KNTV", "name": "KNTV", "logo": ""}}}, f)
+        cfg = dict(self.store.get(), gracenote={"regions": [{"country": "USA", "postal": "94112"}]})
+        ch = {"id": 902, "name": "KTVU-HD", "logo": "", "guide": {"mode": "gracenote", "station_id": "10760"}}
+        self.assertEqual(logos.of(cfg, ch), station)
+        self.assertEqual(self.get(station)[0], 200)                                 # and coax keeps a copy of it
+        self.assertEqual(logos.of(cfg, dict(ch, logo=self.logo)), self.logo)        # its own logo wins
+        self.assertEqual(logos.of(cfg, dict(ch, guide={"mode": "xmltv", "station_id": "10760"})), "")
+        self.assertEqual(logos.of(cfg, dict(ch, guide={"mode": "gracenote", "station_id": "10600"})), "")
+        self.assertEqual(logos.of(cfg, dict(ch, guide={"mode": "gracenote", "station_id": "1"})), "")
+        self.assertEqual(logos.of(self.store.get(), ch), "")                        # no region, no index

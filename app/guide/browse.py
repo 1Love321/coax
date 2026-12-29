@@ -16,7 +16,7 @@ import time
 import zlib
 from typing import NamedTuple
 
-from app import backups, channels_dvr, guide
+from app import backups, channels_dvr, guide, logos
 from app import config as configmod
 from app.guide import dvrguide, eventindex, events, gracenote, index, match, output, xmltv
 from app.providers import catalog, tuners
@@ -1365,7 +1365,7 @@ def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False):
         rows.append(Row(
             key="c:%s" % ch.get("id"), kind="coax", name=channel_name(ch, logins),
             number=next((str(d["number"]) for d in data if d.get("number")), str(ch.get("number") or "")),
-            logo=ch.get("logo") or next((d["logo"] for d in data if d.get("logo")), ""), group=group,
+            logo=logos.of(config, ch) or next((d["logo"] for d in data if d.get("logo")), ""), group=group,
             group_key="c:" + logins.text(group) if group else "",
             source_name="coax", feed=feed, quality=_quality(name, [d.get("hd") for d in data]),
             favorite=any(d.get("favorite") for d in data),

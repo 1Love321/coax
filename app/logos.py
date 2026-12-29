@@ -1,7 +1,8 @@
 """Channel logos kept on disk, so a page or an app loads them from coax and not one by one from wherever each is.
 
 A logo is fetched once into <data>/cache/logos (the file is named by the hash of its address) and fetched again when
-it is a week old; the old one stays when that fails. Only an address coax knows as a logo is ever fetched: a channel's
+it is a week old; the old one stays when that fails. A channel without a logo of its own has its Gracenote
+station's (of). Only an address coax knows as a logo is ever fetched: a channel's
 in the config, or one coax itself gave out (link). The daily cleanup removes files not renewed for 30 days.
 """
 
@@ -47,6 +48,22 @@ def link(base, url):
         _given.add(url)
     return "%s/logo?u=%s" % (base.rstrip("/"), urllib.parse.quote(url, safe=""))
 
+
+
+def of(cfg, ch):
+    """A channel's logo: its own, else its Gracenote station's from the index on disk ("" for none)."""
+    if ch.get("logo"):
+        return ch["logo"]
+    g = ch.get("guide") if isinstance(ch.get("guide"), dict) else {}
+    if g.get("mode") != "gracenote" or not g.get("station_id"):
+        return ""
+    from app.guide import gracenote
+    matcher = gracenote.cached_matcher(gracenote.regions_of(cfg))
+    url = ((matcher.by_id.get(str(g["station_id"])) if matcher else None) or {}).get("logo") or ""
+    if url:
+        with _lock:
+            _given.add(url)     # in no config, so known here
+    return url
 
 
 def _known(cfg, url):

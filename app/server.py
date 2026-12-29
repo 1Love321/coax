@@ -5603,6 +5603,8 @@ class Handler(BaseHTTPRequestHandler):
             gracenote = lazy("app.guide.gracenote")
             matcher = gracenote.cached_matcher(self._countries(None))
             for view in views if matcher else []:
+                if not view.get("logo"):    # shown, never saved: the Logo field stays the channel's own
+                    view["station_logo"] = lazy("app.logos").of(cfg, view)
                 g = view.get("guide") or {}
                 if g.get("mode") == "gracenote" and not view.get("event"):
                     view["guide_doubt"] = gracenote.saved_doubt(matcher, view.get("name") or "", g.get("station_id"))
