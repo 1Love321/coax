@@ -523,6 +523,19 @@ class HomeHTTPSTests(ApiTestCase):
         self.home._pass()
         self.assertEqual((len(self.issued), self.home.status()["state"]), (1, "on"))
 
+    def test_an_open_port_outlives_its_file(self):
+        self.home._pass()
+        configmod.atomic_write(self.home._file(HOME), certificate()[0] + certificate()[1])
+        self.home._serve_saved()
+        self.assertEqual((self.home.status()["state"], self.port_made.closed), ("on", 0))
+        self.home._pass()   # and the file is replaced
+        self.assertEqual(len(self.issued), 2)
+        self.assertTrue(self.home._saved(HOME)[0])
+        os.remove(self.home._file(HOME))
+        self.home._status["until"] = time.time() - 1   # until the one in memory is over
+        self.home._serve_saved()
+        self.assertEqual(self.port_made.closed, 1)
+
     def test_a_certificate_that_comes_after_the_stop_opens_no_port(self):
         self.home.stop()
         self.home._pass()

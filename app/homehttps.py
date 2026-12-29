@@ -255,6 +255,8 @@ class HomeHTTPS:
         """Serve with the saved certificate, or not at all."""
         host = self.store.get()["home_https"]["hostname"]
         times, context = self._saved(host)
+        if not times and host and self._serving == host and self._status["until"] > time.time():
+            return   # the open port has a good one in memory, and _pass replaces the file
         self._status["until"] = int(times[1]) if times else 0
         if not times or times[1] <= time.time():
             return self._close()
