@@ -262,6 +262,24 @@ class TLSPortTests(ApiTestCase):
         self.assertTrue(gone)
         self.assertFalse(any(gone))
 
+    def test_the_question_never_undoes_a_new_timeout(self):
+        # _send_live sets one second in its own thread, while the shared stream asks from another.
+        a, b = socket.socketpair()
+        self.addCleanup(b.close)
+        tls = self.context.wrap_socket(a, server_side=True, do_handshake_on_connect=False)
+        self.addCleanup(tls.close)
+        tls.settimeout(60)
+        sender = threading.Thread(target=tls.settimeout, args=(1.0,), daemon=True)
+
+        def recv(_n):
+            sender.start()
+            sender.join(0.2)
+            raise ssl.SSLWantReadError()
+        tls.recv = recv
+        self.assertFalse(tls.closed_by_peer())
+        sender.join(5)
+        self.assertEqual(tls.gettimeout(), 1.0)
+
     def test_the_goodbye_and_the_question_never_meet(self):
         # Two threads in one TLS connection corrupt its memory and end the whole process, so this runs in one of its own.
         script = """

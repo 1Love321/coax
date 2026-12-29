@@ -9540,8 +9540,12 @@ class TLSConnection(ssl.SSLSocket):
 
     def __new__(cls, *args, **kwargs):   # ssl makes these without calling __init__
         self = super().__new__(cls, *args, **kwargs)
-        self._sending = threading.Lock()
+        self._sending = threading.RLock()
         return self
+
+    def settimeout(self, value):   # never while closed_by_peer has its own set in another thread: it puts back the one before
+        with self._sending:
+            super().settimeout(value)
 
     def send(self, data, flags=0):   # sendall comes through here too
         try:
