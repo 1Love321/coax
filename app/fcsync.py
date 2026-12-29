@@ -246,7 +246,13 @@ def reconcile(provider, cfg, gen=None):
             state = fastchannels.load_state(pid)
             if new_owned is not None:
                 state["owned"] = sorted(new_owned)
-            state["in_use"] = sorted(used(cfg, pid))
+            in_use = used(cfg, pid)
+            state["in_use"] = sorted(in_use)
+            if not errors and by_id:
+                # Keep configured streams (even disabled ones) and any preview refreshed during this pass.
+                for sid in resolved_before.keys() - by_id.keys() - in_use:
+                    if state["resolved"].get(sid) == resolved_before[sid]:
+                        state["resolved"].pop(sid, None)
             state["provider"] = str(pid)
             if fastchannels.base(provider):
                 state["server"] = fastchannels.base(provider)   # keep last-known: a cleared address must not erase it

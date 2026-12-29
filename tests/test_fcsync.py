@@ -141,6 +141,19 @@ class ReconcileTests(FcCase):
         self.addCleanup(fastchannels.forget_bridged, "p9")
         return provider
 
+    def test_only_unused_vanished_previews_are_pruned_after_a_good_listing(self):
+        cfg = self.cfg("gone")
+        cfg["channels"][0]["enabled"] = False
+        state = fastchannels.load_state("p9")
+        state["resolved"] = {sid: {"xmltv_id": sid} for sid in ("gone", "old", AETV)}
+        fastchannels.save_state("p9", state)
+        self.fake.set("/api/channels", (200, JSON, b'{"channels":[]}'))
+        fcsync.reconcile(self.provider, cfg)
+        self.assertEqual(fastchannels.load_state("p9")["resolved"], state["resolved"])
+        self.serve_pages()
+        self.assertFalse(fcsync.reconcile(self.provider, cfg)["error"])
+        self.assertEqual(set(fastchannels.load_state("p9")["resolved"]), {"gone", AETV})
+
     def test_patches_and_records_owned(self):
         sync = fcsync.reconcile(self.provider, self.cfg(COOKING, AETV))
         self.assertEqual(self.patches(), [{"method": "PATCH", "key": "/api/channels/" + COOKING,
