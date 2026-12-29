@@ -211,6 +211,9 @@ _CLOCK = r"(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>[ap])\.?m\.?(?:\s*\(?(?P<t
 _NIGHT = r"(?:(?:snf|mnf|tnf|sunday night|monday night|thursday night)\s+)?"
 CLOCK_FIRST = re.compile(r"^%s%s\s+%s(?P<body>.+)$" % (_NIGHT, _CLOCK, _NIGHT), re.I)
 CLOCK_LAST = re.compile(r"^(?P<body>.+?)\s*[@|,-]?\s*%s\s*$" % _CLOCK, re.I)
+# Both coasts: "9pm ET / 6pm PT Fury vs Usyk". The first clock and its zone are the time, the second says nothing new.
+_COAST = re.compile(r"(\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\s*\(?(?:%s)\)?)\s*/\s*\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?"
+                    r"(?:\s*\(?(?:%s)\)?)?" % (_ZONE, _ZONE), re.I)
 # The same on a 24-hour clock, read only in an event group: "19:30 Snowball Derby", "Snowball Derby 07:05 PT".
 _CLOCK24 = r"(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?(?:\s*\(?(?P<tz>%s)\)?)?" % _ZONE
 CLOCK24_FIRST = re.compile(r"^%s%s\s+%s(?P<body>.+)$" % (_NIGHT, _CLOCK24, _NIGHT), re.I)
@@ -274,7 +277,9 @@ def _when(m, now, group_zone=None):
             month, day, year = int(g["m3"]), int(g["d3"]), g["y3"]
         else:
             month, day = int(g["m4"]), int(g["d4"])
-            if month > 12 >= day:     # a day-first feed
+            # A day-first feed: the month cannot be one, or the clock is not an American one ("01/02" is 1 February
+            # in London). The user said the group's clock, so no setting.
+            if day <= 12 and (month > 12 or not tz.key.startswith(("America/", "US/", "Canada/", "Pacific/Honolulu"))):
                 month, day = day, month
             year = g["y4"] or g["y"]
         if year:
@@ -453,6 +458,7 @@ def _bare(base, rest, notes, zone, now, group_zone, day, seen=None):
     takes fold 0. With seen (when the name first appeared), a time that had already ended by then is the next
     day's when that start is at most ROLL_HOURS after seen: providers post a late-night card in the evening. A time
     further off stays on day (a name left up from an event already over)."""
+    rest = _COAST.sub(r"\1", rest)
     if any(c.match(rest) for c in _CLOCK_ONLY):
         return None    # a time and no name
     m = None

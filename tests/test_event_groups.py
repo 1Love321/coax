@@ -812,3 +812,27 @@ class TeamTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClocksAndDatesTest(unittest.TestCase):
+    """Names as providers write them (Dec 28, 2026 review): both coasts' times, and day-first dates."""
+
+    def test_both_coasts_leave_the_name_and_the_first_clock(self):
+        import zoneinfo
+        now = datetime.datetime(2026, 12, 28, 12, tzinfo=datetime.timezone.utc)
+        for name, zone in (("PPV 05: 9pm ET / 6pm PT Fury vs Usyk", "America/New_York"),
+                           ("PPV 05: 9pm ET/6pm PT Fury vs Usyk", "Europe/London"),
+                           ("PPV 05: Fury vs Usyk 9pm ET / 6pm PT", "America/New_York")):
+            p = events.parse(name, None, now, zoneinfo.ZoneInfo(zone))
+            self.assertEqual((p["event"], p["sides"], p["start"].isoformat()),
+                             ("Fury vs Usyk", ["Fury", "Usyk"], "2026-12-28T21:00:00-05:00"), name)
+
+    def test_a_numeric_date_is_day_first_off_american_clocks(self):
+        import zoneinfo
+        now = datetime.datetime(2027, 1, 30, 12, tzinfo=datetime.timezone.utc)
+        london, east = zoneinfo.ZoneInfo("Europe/London"), zoneinfo.ZoneInfo("America/New_York")
+        for name, zone, start in (("SKY 03: Arsenal v Spurs 01/02 17:30", london, "2027-02-01T17:30:00+00:00"),
+                                  ("SKY 03: Arsenal v Spurs 13/02 17:30", london, "2027-02-13T17:30:00+00:00"),
+                                  ("NFL 01: Ravens at Bills 02/01 1:00 PM", east, "2027-02-01T13:00:00-05:00"),
+                                  ("NFL 01: Ravens at Bills 02/01 1:00 PM ET", london, "2027-02-01T13:00:00-05:00")):
+            self.assertEqual(events.parse(name, None, now, zone)["start"].isoformat(), start, name)
