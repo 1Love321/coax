@@ -1837,6 +1837,13 @@ class SignalSwitchTest(unittest.TestCase):
         health.switched.assert_not_called()
         self.assertFalse(self.judged(h, s))     # judged on a stream it no longer plays
 
+    def test_an_app_playing_the_antenna_as_sent_is_not_judged(self):
+        h, eng, health = self.make()
+        s = self.play(h)
+        s.as_sent, s.tc_preset = True, None     # no failover there: a backup would only be probed and marked bad
+        self.assertFalse(self.judged(h, s))
+        self.untouched(h, eng, health, s)
+
     def test_a_tuner_without_video_yet_is_not_judged(self):
         h, eng, health = self.make()
         s = self.play(h)

@@ -1910,7 +1910,8 @@ class Hub:
         # can fail for a whole tune.
         if proc is None or session.video_proc is not proc or session.fresh or session.locking \
                 or (str(session.cur_key[0]), str(session.cur_key[1])) != key \
-                or session.hand_picked or time.monotonic() < session.signal_wait:
+                or session.hand_picked or time.monotonic() < session.signal_wait \
+                or (session.as_sent and not session.tc_preset):   # MPEG-2 as sent: no backup it could switch to
             return False
         return self._engine_stuck(session, True, bad_key=key)
 
