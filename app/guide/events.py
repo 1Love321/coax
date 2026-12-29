@@ -1530,6 +1530,9 @@ class Espn:
                 data = get_json(ESPN_SCOREBOARD % (path, day)) or {}
             except urllib.error.HTTPError as exc:
                 log.warning("ESPN scoreboard %s not read (HTTP %s); skipped", path, exc.code)
+                if exc.code == 429:   # stop the pass, as with an outage, instead of asking every remaining board
+                    self._down = True
+                    break
                 if exc.code not in (400, 403, 404, 410):  # absent or refused boards can wait for normal refresh
                     self.partial_days.add(day)
                 continue    # one board ESPN renamed or refuses: the others still count
@@ -1546,7 +1549,7 @@ class Espn:
             self._down = True
         self._days[day] = games
         if not self._down:
-            _keep_day(day, games, complete=day not in self.partial_days)    # every board answered or refused: the events-only rebuild reads this copy
+            _keep_day(day, games, complete=day not in self.partial_days)    # offline reads can use a partial copy
         return games
 
     def logo(self, league, p):

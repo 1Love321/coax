@@ -50,6 +50,15 @@ class DvrHdhrTests(unittest.TestCase):
         got = dvrhdhr.fetch_catalog(self.provider)
         self.assertEqual(len(got["streams"]), 2)
         self.assertEqual(got["tuners"], 0)
+        import tempfile
+        from unittest import mock
+        from app.providers import catalog
+        with tempfile.TemporaryDirectory() as data, mock.patch.object(catalog, "DATA_DIR", data):
+            self.fake.set("/devices", (200, {"Content-Type": "application/json"}, json.dumps(DEVICES).encode()))
+            self.assertEqual(catalog.refresh(self.provider)["tuners"], 4)
+            self.fake.set("/devices", (200, {"Content-Type": "application/json"}, json.dumps(DEVICES + [other]).encode()))
+            catalog.refresh(self.provider)
+            self.assertNotIn("tuners", catalog.load("d1"))
 
     def test_catalog_fetch_dispatches_dvrhdhr(self):
         # Round 47: catalog.fetch must route dvrhdhr like every other type (the scheduler and

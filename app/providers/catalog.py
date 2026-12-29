@@ -177,7 +177,10 @@ def refresh(provider, get_config=None):
         # HDHomeRun: the cap the hub tunes by (hub._provider_cap); a discover that failed (0) keeps the last one
         # ... but never another device's: the count is kept only while the address is the same
         same = (previous or {}).get("tuner_server") == provider.get("server")
-        tuners = fresh.get("tuners") or ("tuners" in fresh and same and previous.get("tuners"))
+        # A DVR reports several devices. A partial count cannot inherit yesterday's total.
+        tuners = fresh.get("tuners")
+        if not tuners and provider.get("type") == "hdhomerun" and same:
+            tuners = previous.get("tuners")
         device = fresh.get("device_id") or ("device_id" in fresh and same and previous.get("device_id"))
         if tuners:
             catalog["tuners"], catalog["tuner_server"] = tuners, provider.get("server")

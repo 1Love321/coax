@@ -316,7 +316,8 @@ def _place(units, held, config, now):
 
 def plan(games, config, now, held=None):
     """{game key: {"state": "in_guide", "no_source" or "over_limit", "channel": number or None, "from", "by"}} of
-    every followed game not over yet; the parts of a card also carry "card", the card's key. held: {game key: number}
+    every followed game not over yet. pool_full distinguishes exhausted numbers from a daily limit.
+    For combat sports, the parts of a card also carry "card", the card's key. held: {game key: number}
     of the stored game channels (a card is held when any of its parts is). A followed untimed game is
     {"state": "no_time", "channel": None, "from": None, "by"} until its date is over everywhere."""
     held = held or {}

@@ -1438,6 +1438,14 @@ class ResolveTests(unittest.TestCase):
             providers.stream_url(self.provider, self.line, "2709")
         self.assertEqual(fastchannels._down, {})
 
+    def test_service_errors_pause_uncached_tunes(self):
+        for status in (401, 403, 408, 429):
+            fastchannels._down.clear()
+            self.fake.set(self.PATH, (status, {}, b"unavailable"))
+            with self.assertRaises(ProviderError):
+                providers.stream_url(self.provider, self.line, "2709")
+            self.assertIn(str(self.provider["id"]), fastchannels._down, status)
+
     def test_stream_url_raises_without_play_url(self):
         self.fake.set(self.PATH, (200, {"Content-Type": "application/json"}, b'{"channel": {}}'))
         with self.assertRaises(ProviderError):

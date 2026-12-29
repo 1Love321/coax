@@ -1278,8 +1278,8 @@ def stream_url(provider, stream_id, line=None):
         except NoPlayUrl:
             raise
         except ProviderError as exc:
-            # A 4xx is FastChannels answering about this one channel (one it dropped): the others are still asked.
-            if not 400 <= (_paired_status(exc) or 0) < 500:
+            # Missing or invalid channels are local failures. Back off for auth errors, throttling and outages.
+            if _paired_status(exc) not in (400, 404, 410, 422):
                 _down[pid] = time.monotonic() + DOWN_FOR
             raise
     return _abs_url(base(provider), play)

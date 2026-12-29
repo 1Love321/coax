@@ -808,6 +808,15 @@ class EspnScoreboardTests(unittest.TestCase):
             events.Espn(get_json=retry, fresh=events.RESOLVE_RETRY)._day(day)
             self.assertEqual(retry.call_count, 2)
 
+    def test_rate_limit_stops_the_board_pass(self):
+        import urllib.error
+        read = mock.Mock(side_effect=urllib.error.HTTPError("https://example.org", 429, "slow down", {}, None))
+        espn = events.Espn(get_json=read)
+        with mock.patch.object(events, "_keep_day") as kept:
+            espn.game(parse("ESPN+ 110: Georgia Southern vs. Kentucky @ Oct 30 7:00PM ET"))
+            kept.assert_not_called()
+        self.assertEqual(read.call_count, 1)
+
     def test_every_board_refused_is_down_not_an_empty_day(self):
         # Every board answering HTTP error (an ESPN outage) used to keep an authoritative empty day:
         # resolve() stored the miss for RESOLVE_RETRY and the kept copy read as "no games" for 2 h.
