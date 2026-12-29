@@ -48,7 +48,7 @@ import urllib.parse
 log = logging.getLogger("coax.hub")
 
 READ_SIZE = 64 * 1024
-from app import USER_AGENT, hlscut, screen as screenmod, share, viewers
+from app import USER_AGENT, adbreaks, hlscut, screen as screenmod, share, viewers
 from app.engine import quality
 from app.guide import _url_logins
 ENGINE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
@@ -1277,7 +1277,7 @@ class Hub:
         self._lock = threading.Lock()   # guards _slots and _sessions (ah4c tunerLock)
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
-        self._hls_ads = {}       # uuid -> (closed at, store instance, timeline), for warm restarts
+        self._hls_ads = {}       # uuid -> (closed at, instance, store id, timeline), for warm restarts
         # [(key, name, provider id, stream id)] playing without a session: protected channels in the apps and recordings
         # of them. Set by server.App; called under _lock, so it never waits for the hub or a disk.
         self.outside = lambda: []
@@ -1534,12 +1534,6 @@ class Hub:
                 session.fresh = died[2] != session.cur_key   # another stream: only the window goes on, not the place in it
             # Before the spawn: it is what puts the engine in store mode. After the restart state above: from here on
             # another request finds this session and may start its engine first.
-            # A warm store can reuse segments after its serving session closes.
-            with self._lock:
-                now = time.monotonic()
-                saved = self._hls_ads.pop(uuid, None)
-                if session.spawns and saved and now - saved[0] < 60 and saved[1] == session.instance:
-                    session.share.ads = saved[2]
             session.hls_last_seen = time.time()
             self._ensure_started(session)
             self._prune_segstore(uuid, getattr(session, "instance", 0))
@@ -1736,8 +1730,8 @@ class Hub:
             for key in keys:
                 self._drop_locked(session, key)
             if session in self._sessions:
-                if getattr(session, "hls_last_seen", None) is not None:
-                    self._hls_ads[session.uuid] = (time.monotonic(), session.instance, session.share.ads)
+                if session.share.store_id:
+                    self._hls_ads[session.uuid] = (time.monotonic(), session.instance, session.share.store_id, session.share.ads)
                 self._sessions.remove(session)
 
     def live_egress(self, provider_id):
@@ -2603,6 +2597,25 @@ class Hub:
         """The sessions whose engine runs as this channel id; with the engine's instance (it says which it is), at most one."""
         return [s for s in self._sessions if str(s.engine[0]) == str(channel_id) and instance in (None, s.engine[1])]
 
+    def hls_timeline(self, session, state):
+        """Only the engine knows whether it adopted the old window, including on a quick normal retune."""
+        store_id, at = state.get("store_id"), state.get("t", 0)
+        shared = session.share
+        with self._lock:
+            if not store_id:
+                return shared.ads
+            if at < shared.store_at or session.closed:
+                return shared.ads if shared.store_id == store_id else adbreaks.Clear()
+            shared.store_at = at
+            if shared.store_id != store_id:
+                saved = self._hls_ads.pop(session.uuid, None)
+                if saved and time.monotonic() - saved[0] < 60 and saved[1:3] == (session.instance, store_id):
+                    shared.ads = saved[3]
+                else:
+                    shared.ads = adbreaks.Clear()
+                shared.store_id = store_id
+            return shared.ads
+
     def hls_device(self, session, device):
         with self._lock:
             now = time.time()
@@ -2614,40 +2627,37 @@ class Hub:
         stamp of the video also for HLS."""
         with self._lock:
             matches, own = set(), set()
-            latest = None
-            limited = False
+            now = time.time()
+            active = []
             for s in self._sessions:
                 if s.closed:
                     continue
                 if stream == "hls":
                     if getattr(s, "hls_last_seen", None) is not None and str(s.channel_id) == channel:
                         matches.add(s.share.ads)
-                        if device and time.time() - s.hls_devices.get(device, 0) <= self.HLS_IDLE:
-                            own.add(s.share.ads)
+                        seen = s.hls_devices.get(device)
+                        if device and seen is not None and now - seen <= self.HLS_IDLE:
+                            active.append((seen, s.share.ads))
                     for v in s.share.live:
                         if str(v.channel_id) == channel and v.cut:
                             matches.add(v.cut.ads)
-                            if device and time.time() - v.cut.seen.get(device, 0) <= hlscut.IDLE:
-                                own.add(v.cut.ads)
+                            seen = v.cut.seen.get(device)
+                            if device and seen is not None and now - seen <= hlscut.IDLE:
+                                active.append((seen, v.cut.ads))
                     continue
                 for v in s.share.live:
                     if str(v.channel_id) != channel or v.cut:
                         continue
                     if device and v.device == device:
                         # A quality switch can leave both connections alive until the old socket closes.
-                        if latest is None or v.started_at > latest:
-                            latest = v.started_at
-                            own.clear()
-                            limited = False
-                        if v.started_at == latest:
-                            if v.engine:    # the limited viewer has its own clock and no marks
-                                limited = True
-                            else:
-                                own.add(s.share)
+                        active.append((v.started_at, None if v.engine else s.share))
                     if not v.engine:
                         matches.add(s.share)
-        if limited:
-            return []
+        if active:
+            latest = max(seen for seen, _ in active)
+            own = {timeline for seen, timeline in active if seen == latest}
+            if None in own:    # the limited viewer has its own clock and no marks
+                return []
         candidates = own or matches
         if len(candidates) != 1:
             return []

@@ -20,7 +20,8 @@ SRC = os.path.join(HERE, "..", "app", "engine", "hlsloop.py")
 
 
 def load_store(segstore):
-    src = open(SRC).read()
+    with open(SRC) as source:
+        src = source.read()
     start = src.index("# Optional HLS serving store")
     end = src.index("last = None", start)
     code = src[start:end]
@@ -301,6 +302,16 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(ns["store_win"], [])
         self.assertTrue(ns["store_init"][0])
         self.assertEqual(self.files(), ["init.mp4"])
+
+    def test_only_a_resumed_window_keeps_its_ad_clock(self):
+        ns = self.ns
+        ns["store_reconcile"]([], False, 0)
+        first = ns["store_id"][0]
+        self.assertTrue(first)
+        ns["store_reconcile"]([[10, 6]], False, 11, resumed_id=first)
+        self.assertEqual(ns["store_id"][0], first)
+        ns["store_reconcile"]([], False, 0, resumed_id=first)
+        self.assertNotEqual(ns["store_id"][0], first)
 
     def test_reconcile_adopts_resumed_window_and_deletes_stale(self):
         ns = self.ns

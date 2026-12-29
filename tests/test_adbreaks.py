@@ -166,6 +166,17 @@ class PictureClockTests(unittest.TestCase):
         stream._keep(picture(99) + picture(102))
         self.assertEqual(stream.breaks(102), [])
 
+    def test_newest_matching_archive_wins_and_the_fifth_expires(self):
+        clear = adbreaks.Clear()
+        clear.pictures.feed(tables())
+        for start, duration in ((100, 4), (100, 7), (500, 4), (900, 4), (1300, 4)):
+            clear.pictures.feed(picture(start, more=adbreaks.admarks._sei("a", duration)))
+        self.assertEqual(clear.during(100)[0]["end"], 107)
+        clear.pictures.feed(picture(1700))
+        self.assertEqual(clear.during(100)[0]["end"], 107)
+        clear.pictures.feed(picture(2100))
+        self.assertFalse(clear.during(100))
+
     def test_buffered_ad_survives_a_clock_change_until_the_old_clock_expires(self):
         clear = adbreaks.Clear()
         with mock.patch.object(adbreaks.time, "monotonic", return_value=10):
@@ -433,6 +444,20 @@ class AdsTests(RelayCase):
 
                 session.share.viewers[0].started_at = 3
                 self.assertEqual(h.clear_ads("3", stream, 2, date, "tv2"), [])
+
+    def test_latest_device_request_selects_between_direct_and_cut_hls(self):
+        now = adbreaks.time.time()
+        session = mock.Mock(closed=False, channel_id=3, hls_last_seen=now, hls_devices={"tv": now - 1})
+        session.share = share.Share(session)
+        cut = hlscut.Cut("test")
+        cut.seen["tv"] = now
+        session.share.viewers.append(mock.Mock(channel_id=3, dropped=False, cut=cut))
+        self.app.hub._sessions.append(session)
+        cut.ads.window([[1, 5]])
+        cut.ads.sent(1, tables() + picture(100, more=adbreaks.admarks._sei("a", 4)))
+        self.assertTrue(self.app.hub.clear_ads("3", "hls", 101, None, "tv", pts=True))
+        cut.seen["tv"] = now - 2
+        self.assertFalse(self.app.hub.clear_ads("3", "hls", 101, None, "tv", pts=True))
 
     def test_cut_hls_uses_the_playlist_clock(self):
         cut = hlscut.Cut("test")

@@ -312,7 +312,7 @@ class RouteTests(_MediaTokenCase):
             self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", variant)
             path = next(line for line in variant.splitlines() if line.startswith("live/7.ts?ads=marks&t="))
             self.assertEqual(self.get("/stream/u1/" + path), (200, "SEG7"))
-            self.assertTrue(self.cut.ads.has_segment(7))
+            self.assertTrue(wait_for(lambda: self.cut.ads.has_segment(7)))
 
     def test_a_signed_player_opts_in_to_dates(self):
         with remote():

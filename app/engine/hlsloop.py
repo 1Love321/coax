@@ -903,6 +903,7 @@ st = "/tmp/hlsloop-" + hashlib.md5(("ch" + chid if chid.isdigit() else src).enco
 # master+variant playlists over the loop's segments — the reserve/lead/failover loop above is
 # unchanged, and subtitle renditions ride in the served master. Store failures never fail the loop.
 SEGSTORE = os.environ.get("COAX_SEGSTORE", "") if os.environ.get("COAX_HLS_SERVE") == "1" else ""
+store_id = [None]       # follows the window across warm restarts so ad dates stay with the same store
 store_win = []          # [[outseq, duration], ...] newest last, mirrors the files on disk
 store_init = [False]    # an init segment is currently stored
 store_bad = [False]     # a store failure was already logged
@@ -1139,7 +1140,7 @@ def store_clear():
     store_init[0] = False
     store_gc(SEGSTORE, set())
 
-def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0, resumed_src=None, resumed_sx=None, resumed_brk=None, resumed_lo=None, resumed_ns=None, same=None):
+def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0, resumed_src=None, resumed_sx=None, resumed_brk=None, resumed_lo=None, resumed_ns=None, same=None, resumed_id=None):
     """Reconcile this process's store with its resumed state at startup: adopt the resumed
     window (files named by output seq, init flag as saved) and delete every other file, so
     segments left by earlier processes cannot grow the store past STORE_MAX unbounded.
@@ -1184,6 +1185,10 @@ def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0, res
     if win:
         store_lo[0] = resumed_lo
         store_ns.update((a, b) for a, b in resumed_ns or [])
+    if win and isinstance(resumed_id, str) and resumed_id:
+        store_id[0] = resumed_id
+    else:
+        store_id[0] = os.urandom(12).hex()
     if gone:
         log("segment store: removed %d stale file(s) from earlier runs" % len(gone))
 
@@ -1271,12 +1276,14 @@ if SEGSTORE:
     # Adopt the resumed window (if any) and delete every other file a previous process left:
     # eviction alone only ever removes what this process tracked.
     try:
-        store_reconcile(*(resumed_store or ([], False, 0)), same=resumed_same)
+        store_reconcile(*(resumed_store or ([], False, 0)), same=resumed_same,
+                        resumed_id=j.get("store_id") if resumed_store else None)
     except Exception as e:  # noqa: BLE001 - reconciliation must never stop the loop starting
         log("segment store reconcile failed (%s); continuing with an empty store" % e)
         store_win.clear()
         store_init[0] = False
         store_next[0] = int(time.time())
+        store_id[0] = os.urandom(12).hex()
 
 MARKS = [resumed_ads[0], admarks.Marks(resumed_ads[1]), None]    # the stream whose ads are read, its admarks.Marks, and the last error
 
@@ -1285,7 +1292,7 @@ def save():
         part = wpart            # the writer changes it meanwhile
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": part and [part[0], MARKS[1].plain(*part)], "ads": MARKS[1].keep() if MARKS[0] == cur else None, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": part and [part[0], MARKS[1].plain(*part)], "ads": MARKS[1].keep() if MARKS[0] == cur else None, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "store_id": store_id[0], "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass

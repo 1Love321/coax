@@ -4476,6 +4476,8 @@ class Handler(BaseHTTPRequestHandler):
         # State/store bind to the serving session's instance (its own loop state file
         # and store dir), never to whatever session happens to be newest.
         state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
+        if self.query.get("ads") in ("1", "marks"):
+            self.app.hub.hls_timeline(session, state)
         token = self.media_token
         if not token and self.device and self.query.get("t") == "1":
             token = clientapi.mint(self.app.identity["key"], self.device["id"], uuid)
@@ -4510,7 +4512,7 @@ class Handler(BaseHTTPRequestHandler):
             mode = self.query.get("ads")
             if mode in ("1", "marks"):
                 def clock(rows, run):
-                    return session.share.ads.window(rows, run, mode == "1")
+                    return self.app.hub.hls_timeline(session, state).window(rows, run, mode == "1")
             body = _output.variant_playlist(state, query, clock)
             if body is not None:
                 break
@@ -4535,7 +4537,8 @@ class Handler(BaseHTTPRequestHandler):
         path = os.path.join(hub.segstore_dir(uuid, getattr(session, "instance", 0)), name)
         asked = self.query.get("ads") in ("1", "marks")
         if asked and name.endswith(".ts"):
-            session.share.ads.scan(int(name[:-3]), lambda observe: self._send_file(path, ctype, observe=observe))
+            state = hub.loop_state(ch["id"], session.instance)
+            hub.hls_timeline(session, state).scan(int(name[:-3]), lambda observe: self._send_file(path, ctype, observe=observe))
         else:
             self._send_file(path, ctype)
 
