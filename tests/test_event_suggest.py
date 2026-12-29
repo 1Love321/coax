@@ -67,6 +67,13 @@ class SuggestGroupTest(unittest.TestCase):
     def test_too_few_streams(self):
         self.assertIsNone(self.suggest("PPV Events", slots("PPV", 3, ["Otters vs. Badgers @ 9 Dec 08:15 PM ET"])))
 
+    def test_groups_dialog_uses_a_short_team_lookup(self):
+        with mock.patch.object(events, "_league_teams", return_value=None), \
+                mock.patch.object(events, "teams_cache_path", return_value="/missing/teams.json"), \
+                mock.patch.object(events, "_espn_json", side_effect=TimeoutError) as read:
+            self.suggest("NFL", ["One", "Two", "Three", "Four", "Five"])
+            read.assert_called_once_with(events.ESPN_TEAMS % "football/nfl", timeout=5)
+
     def test_team_group_needs_the_league_in_its_name_and_teams_in_the_names(self):
         teams = [{"name": n, "abbreviation": a} for n, a in (("San Francisco 49ers", "SF"), ("Dallas Cowboys", "DAL"),
                                                              ("Seattle Seahawks", "SEA"), ("New York Jets", "NYJ"))]

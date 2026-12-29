@@ -3231,7 +3231,7 @@ def suggest_group(provider_id, group, names, now=None, memo=None):
         if teams is None:
             # No list on disk yet (they are kept for tagged leagues): ESPN's is read once, only for a group whose
             # name names the league, and kept ESPN_DAYS like any other.
-            teams = memo[("teams", league)] = Espn()._load(league)
+            teams = memo[("teams", league)] = Espn(get_json=lambda url: _espn_json(url, timeout=5))._load(league)
         # the whole name, as _team reads it: a name it could not resolve once tagged does not count
         one = sum(1 for name in names if len(_hits(
             lambda level, name=name: {t["name"] for t in teams if t.get("name") and _women(t["name"]) == _women(name)
