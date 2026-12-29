@@ -317,6 +317,18 @@ class CatalogTests(unittest.TestCase):
                     for c in json.loads(fixture_bytes(p))["channels"]}
         self.assertEqual(streams["A&E"]["group"], channels["A&E"]["source_name"])
 
+    def test_sources_failure_keeps_the_group_a_stream_had(self):
+        good = self.catalog()
+        catalog.atomic_write_json(catalog.cache_path("p9"), good)
+        self.fake.set("/api/sources", (500, {}, b"boom"))
+        with self.assertLogs("coax.providers", "WARNING"):
+            again = self.catalog()
+        self.assertEqual([s["group"] for s in again["streams"]], [s["group"] for s in good["streams"]])
+        self.assertEqual(again["groups"], good["groups"])
+        short = {c["source_name"] for p in ("fc_channels_p1.json", "fc_channels_p2.json")
+                 for c in json.loads(fixture_bytes(p))["channels"]}
+        self.assertFalse(short & set(again["groups"]))      # the display names, not the sources' short ones
+
     def test_in_use_kept_with_state(self):
         fastchannels.save_state("p9", {"in_use": [self.id_named("Comics Unleashed")]})
         streams = self.streams()
