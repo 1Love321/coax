@@ -13,6 +13,7 @@ from app.providers import tuners
 
 log = logging.getLogger(__name__)
 
+SOURCE_LIMIT = 750   # Channels DVR loads the first 750 entries of each custom source.
 _numbering_failed = set()   # lineups whose numbering is failing, each logged once until it numbers again
 
 
@@ -146,17 +147,20 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         if lineup.get("number_lineup") and not renumbers and stations_used and stations_used[0]:
             note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
         missing_parts = [p for p in present if source[p] is None]
+        row_parts = [_part_of(cfg, lineup, ch) if len(parts) > 1 else parts[0] for ch, _, _ in numbered]
+        sizes = {part: row_parts.count(part) for part in parts}
+        over_limit = sum(max(0, size - SOURCE_LIMIT) for size in sizes.values())
         lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added,
+                        **({"over_limit": over_limit} if over_limit else {}),
                         **({"refused": True} if refused else {}),
                         **({"numbering_failed": True} if numbering_failed else {}),
                         **({"missing": missing_parts} if missing_parts else {})})
         ids = {part: set() for part in parts}
-        for ch, number, name in numbered:
+        for (ch, number, name), part in zip(numbered, row_parts):
             coax_id = output.tvg_id(ch)
             # The source this channel is in, as output.m3u divides a split lineup; every part otherwise.
-            part = (_part_of(cfg, lineup, ch) if len(parts) > 1 else parts[0])
             if renumbers:
-                number = str(dvr_start + places[part])
+                number = str(dvr_start + places[part] + (sizes["ts"] if part == "hls" else 0))
             places[part] += 1
             ids[part].add(coax_id)
             game = output.is_game(ch)
@@ -174,7 +178,8 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             if added and source[part] is not None and not numbering_failed:
                 their = theirs[part].get(coax_id)
                 if their is None:
-                    diff = ["missing"]
+                    if places[part] <= SOURCE_LIMIT:
+                        diff = ["missing"]
                 else:
                     if number and not renumbers and _same(str(their.get("GuideNumber") or "")) != _same(number):
                         diff.append("number")

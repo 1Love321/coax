@@ -409,9 +409,21 @@ class Dvr(Case):
         self.assertEqual(view["lineups"][0]["number_note"], "DVR numbers")
         self.assertEqual([r["number"] for r in view["rows"]], ["500", "501", "502"])
 
+    def test_source_limit_applies_per_part_in_playlist_order(self):
+        cfg = config([Split.hls(1, "A", "1", "111"), Split.ts(2, "B", "2", "222"),
+                      Split.hls(3, "C", "3", "333")],
+                     [{"id": "main", "channels": [1, 2, 3], "direct_hls": True}])
+        devices = [device("M3U-coaxmain"), device("M3U-coaxmainhls")]
+        with mock.patch.object(lineupview, "SOURCE_LIMIT", 2):
+            self.assertNotIn("over_limit", lineupview.build(cfg, {}, devices)["lineups"][0])
+        with mock.patch.object(lineupview, "SOURCE_LIMIT", 1):
+            view = lineupview.build(cfg, {}, devices)
+        self.assertEqual(view["lineups"][0]["over_limit"], 2)
+        self.assertEqual([r["channel"] for r in view["rows"] if r["diff"]], [1, 2])
+
     def test_ignore_numbering_counts_places_per_part(self):
-        # Round 22: under "ignore" on a split lineup, each part numbers from the shared start by
-        # its own place: HLS channels 700/701 in their order, the TS channel and the game (TS
+        # Round 22: under "ignore" on a split lineup, the TS part starts at the shared start and
+        # HLS follows it: HLS channels 702/703 in their order, the TS channel and the game (TS
         # part) 700/701 in theirs, never one counter across parts.
         cfg = config([Split.hls(1, "HLS Cats", "40", "111"), Split.ts(2, "TS Cats", "41", "222"),
                       Split.hls(3, "HLS Dogs", "42", "333")],
@@ -419,10 +431,10 @@ class Dvr(Case):
                        "dvr": {"numbering": "ignore", "start_number": "700"}}])
         view = lineupview.build(cfg, {}, [device("M3U-coaxmain", theirs("coax-2", "700", "TS Cats", "222"),
                                                   theirs("coax-game-6000", "701", "Raccoons at Cats")),
-                                          device("M3U-coaxmainhls", theirs("coax-1", "700", "HLS Cats", "111"),
-                                                  theirs("coax-3", "701", "HLS Dogs", "333"))])
+                                          device("M3U-coaxmainhls", theirs("coax-1", "702", "HLS Cats", "111"),
+                                                  theirs("coax-3", "703", "HLS Dogs", "333"))])
         self.assertEqual({r["key"]: r["number"] for r in view["rows"]},
-                         {"main:coax-1": "700", "main:coax-2": "700", "main:coax-3": "701",
+                         {"main:coax-1": "702", "main:coax-2": "700", "main:coax-3": "703",
                           "main:coax-game-6000": "701"})
         self.assertEqual([r["diff"] for r in view["rows"]], [[], [], [], []])
 
