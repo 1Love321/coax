@@ -974,8 +974,21 @@ class EndTests(RecorderCase):
         rec_id = self.start(seconds=4)
         self.poll(rec_id)
         self.source.on_fetch = mock.Mock(side_effect=RuntimeError("x"))
-        self.assertIsNone(self.poll(rec_id, 1))
+        self.assertEqual(self.poll(rec_id, 1), recorder.POLL)   # what the source lists meanwhile is waited for
+        self.assertEqual(self.state(rec_id), ("recording", ""))
+        self.assertIsNone(self.wait(rec_id, recorder.OPEN_FOR))
         self.assertEqual(self.state(rec_id), ("done", ""))
+
+    def test_a_playlist_that_fails_at_the_end_costs_no_segment(self):
+        rec_id = self.start(seconds=8)
+        self.poll(rec_id)
+        self.source.broken = {"v.m3u8", "a.m3u8"}
+        self.assertEqual(self.poll(rec_id, 2), recorder.POLL)
+        self.source.broken = set()
+        while self.poll(rec_id) == 0:
+            pass
+        self.assertEqual(self.state(rec_id), ("done", ""))
+        self.assertEqual(self.saved(rec_id)[3:], ["v-106.mp4", "v-107.mp4"])
 
     def test_disk_full_stops_and_keeps(self):
         rec_id = self.start()
@@ -1429,6 +1442,7 @@ class MemberTests(RecorderCase):
         one, two = self.pair(first=4)
         self.source.on_fetch = mock.Mock(side_effect=RuntimeError("x"))
         self.assertEqual(self.poll(two, 1), recorder.POLL)
+        self.assertEqual(self.wait(two, recorder.OPEN_FOR), recorder.POLL)
         self.assertEqual((self.state(one), self.state(two)), (("done", ""), ("recording", "")))
 
     def test_a_backlog_at_the_first_end_is_saved_for_the_first(self):

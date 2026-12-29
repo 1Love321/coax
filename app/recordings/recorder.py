@@ -28,6 +28,7 @@ WORKERS = 4                 # tracks saved at the same time: one request at a ti
 AHEAD = 10                  # seconds the recordings that end may take from the others for their last segments
 BATCH = 10                  # segments of one track per poll, so a long backlog cannot starve the other tracks
 HOLD = 300                  # seconds a segment that does not come holds up its track before it is skipped
+OPEN_FOR = 30               # seconds a recording stays open past its end while a playlist does not answer
 UNREADABLE_FOR = 300        # seconds a playlist cannot be read before the recording stops
 BEHIND_FOR = 20             # seconds of a lower numbering before it is a new one, not an old playlist from a cache
 IDLE = 60                   # seconds without a new segment before the addresses are asked for again
@@ -388,6 +389,7 @@ class _Reader:
             return 0
         now, backlog = self.owner.clock.time(), math.inf
         due = {member.id: member.end for member in self.members if now >= member.end}
+        self.unread = True   # until _poll has read every playlist
         try:
             backlog = self._poll()
         except Full:
@@ -400,7 +402,10 @@ class _Reader:
             return None
         if self.clean:
             self.troubles.clear()
-        ending = {member_id: end for member_id, end in due.items() if backlog >= end}
+        # A playlist that failed says nothing of what is left to save: what the source listed meanwhile is still there
+        # a poll later, so the end waits for it, OPEN_FOR at most.
+        ending = {member_id: end for member_id, end in due.items()
+                  if backlog >= end and not (self.unread and now < end + OPEN_FOR)}
         try:
             self._tail([member for member in self.members if member.id in ending])
         except Full:
@@ -536,6 +541,7 @@ class _Reader:
             track.pending = pending
         more = self._side_by_side(new)
         now = self.owner.clock.time()
+        self.unread = failed
         self.ask = failed or any(now - track.saved_at >= IDLE for track in self.tracks)
         if not self.ask:
             self.ask_at, self.ask_wait = 0.0, POLL
