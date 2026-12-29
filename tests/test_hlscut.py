@@ -111,6 +111,10 @@ class CutTests(unittest.TestCase):
                 c = cut(video(8), second)
                 self.assertEqual(sum(s.breaks for s in c.segments), 1)
                 self.assertTrue(all(0 < s.seconds < 5 for s in c.segments))
+                run = c.gone_breaks
+                for segment in c.segments:
+                    run += segment.breaks
+                    self.assertEqual(c.ads.windows[segment.seq], (run, segment.seconds))
 
     def test_the_clock_can_wrap(self):
         c = cut(video(20, offset=2 ** 33 // 90000 - 10))

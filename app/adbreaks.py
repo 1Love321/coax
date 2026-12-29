@@ -264,7 +264,9 @@ class Clear:
             runs[-1].append((first, marks, duration))
             last, previous = first, clock
         for run in reversed(runs):
-            if any(0 <= admarks.elapsed(origin, first) < duration + 0.05 for first, _, duration in run):
+            # The next picture timestamp is more precise than a rounded playlist duration.
+            end, _, duration = run[-1]
+            if 0 <= admarks.elapsed(origin, run[0][0]) < admarks.elapsed(end, run[0][0]) + duration + 0.05:
                 return [marks for _, marks, _ in run]
         return []
 

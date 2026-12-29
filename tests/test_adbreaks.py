@@ -230,6 +230,14 @@ class AdsTests(RelayCase):
         ads.window([[1, 6]])
         ads.sent(1, tables() + picture(100, more=adbreaks.admarks._sei("ad", 10)))
         self.assertTrue(ads.during(106.01, pts=True))
+        ads.window([[2, 6]])
+        ads.sent(2, tables() + picture(107))
+        self.assertTrue(ads.during(106.4, pts=True))
+
+    def test_old_playlist_metadata_is_bounded(self):
+        ads = adbreaks.Clear()
+        ads.window([[i, 6] for i in range(361)])
+        self.assertEqual(sorted(ads.windows), list(range(121, 361)))
 
     def test_by_time_stamps_only_the_segments_on_the_same_clock_count(self):
         clear, ad = adbreaks.Clear(), adbreaks.admarks._sei
