@@ -909,7 +909,7 @@ request when the kept copy (`cache/whofights-events.json`) is older than `WHOFIG
 it gives the full name, promotion and venue, no picture. Before it, `Sherdog` (`guide.sherdog`): the upcoming section of
 `sherdog.com/events` (regexes `_SHERDOG_ROW`, `_SHERDOG_BOUT`, `_SHERDOG_WEIGHT` over its schema.org markup), then
 the matched card's page for its bouts, `SHERDOG_PAGES` pages per rebuild, kept in `cache/sherdog-events.json`.
-`tests/__init__.py` replaces `events._web_text`, so no test reads a web page. `_Site` is the shared reader for a
+`tests/__init__.py` replaces `events._page`, so no test reads a web page. `_Site` is the shared reader for a
 streaming service's pages (a kept list, then the schema.org `SportsEvent` of each event page a name fits, `_ld_event`);
 `Trillertv` (`guide.trillertv`, `/schedule/` rows, the description after the last check mark) is the first. `Floracing` (`guide.floracing`, asked last) lists events from the
 site's sitemap (names from the address, no dates, daily) and takes the date, venue and picture from the event page. The scoreboard has no segment field: bouts of a segment share a start time, two times

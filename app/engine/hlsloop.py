@@ -1301,6 +1301,9 @@ XC = re.compile("/(live|hls)/([^/]+)/([^/]+)/")
 def same_line(a, b):
     """True when two stream addresses are one provider login: one connection there, so no request for the one
     while the other plays."""
+    # /play/source/123.m3u8 looks like a short Xtream login. Only the provider knows which.
+    if os.environ.get("COAX_FASTCHANNELS") == "1":
+        return False
     def login(path):
         short = re.fullmatch(r"/([^/]+)/([^/]+)/\d+(?:\.(?:ts|m3u8))?/?", path, re.I)
         if short:

@@ -1583,7 +1583,9 @@ class Espn:
             log.warning("ESPN scoreboards all refused for %s; streaming events use their names only", day)
             self._down = True
         self._days[day] = games
-        if not self._down:
+        if self._down and answered:
+            self.partial_days.add(day)
+        if answered:
             _keep_day(day, games, complete=day not in self.partial_days, partial=(began, covered))    # offline reads can use a partial copy
         return games
 

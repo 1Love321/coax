@@ -231,7 +231,7 @@ class XcOutputTests(unittest.TestCase):
     def test_bad_tuner_count_falls_back_to_catalog_then_default(self):
         from app import hdhr
         provider = {"id": "a", "type": "hdhomerun", "tuners": "four"}
-        with mock.patch.object(hdhr.catalog, "load", return_value={"tuners": 3}) as load:
+        with mock.patch("app.providers.catalog.load", return_value={"tuners": 3}) as load:
             self.assertEqual(hdhr.tuner_count({"providers": [provider]}), 3)
             load.return_value = {"tuners": "invalid"}
             self.assertEqual(hdhr.tuner_count({"providers": [provider]}), hdhr.UNLIMITED_TUNERS)
@@ -242,7 +242,7 @@ class XcOutputTests(unittest.TestCase):
             {"id": "direct", "type": "hdhomerun", "tuners": 4},
             {"id": "managed", "type": "dvrhdhr", "tuners": 4}]}
         catalogs = {"direct": {"device_id": "ABC"}, "managed": {"streams": [{"stream_id": "ABC/2.1"}]}}
-        with mock.patch.object(hdhr.catalog, "load", side_effect=catalogs.get):
+        with mock.patch("app.providers.catalog.load", side_effect=catalogs.get):
             self.assertEqual(hdhr.tuner_count(config), 4)
             config["channels_dvr"]["enabled"] = False
             self.assertEqual(hdhr.tuner_count(config), 4)

@@ -488,6 +488,7 @@ class Session:
         # switch to another provider re-decides; the engine reads it over the config file's preset.
         cfg_now = self.hub._config()
         prov_now = next((p for p in cfg_now.get("providers") or [] if str(p.get("id")) == str(self.provider_id)), None)
+        env["COAX_FASTCHANNELS"] = "1" if (prov_now or {}).get("type") == "fastchannels" else ""
         preset = _tc_preset(cfg_now, prov_now or {}, self.limit, self.as_sent)
         # A player that has had transcoded video keeps getting it: a format change mid-stream can freeze it.
         self.tc_preset = preset or (self.tc_preset if self.had_video else None)
@@ -1674,7 +1675,8 @@ class Hub:
                 + ["%s (%s)" % (row[1], row[0][0] if row[0][0] == "recording" else "coax app")
                    for row in self._outside_on(provider, name)]
 
-    def _provider_cap(self, provider):
+    @staticmethod
+    def _provider_cap(provider):
         """The provider-wide tune cap: max_streams, and for an HDHomeRun also its tuner count
         (the catalog's `tuners`, from discover.json, or from Channels DVR's devices for its tuners; a
         `tuners` on the provider wins over the cached catalog's), whichever is smaller. 0 = no cap."""

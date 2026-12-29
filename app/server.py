@@ -373,6 +373,7 @@ class App:
         self.number_indexes = {}
         self.number_index_failure = None   # (DVR and regions, retry time) after a failed build
         self.number_lock = threading.Lock()
+        self.home_host_warning = 0.0
         self.home_role_lock = threading.Lock()  # serialize role edits with home device creation and cap updates
         self.automatch_job = None   # {id, state, done, total, phase, started, finished, result, error}
         self.automatch_lock = threading.Lock()
@@ -1994,7 +1995,13 @@ class Handler(BaseHTTPRequestHandler):
             return True
         base = (cfg.get("server") or {}).get("base_url") or ""
         try:
-            return host == (urllib.parse.urlsplit(base).hostname or "").rstrip(".").lower()
+            if host == (urllib.parse.urlsplit(base).hostname or "").rstrip(".").lower():
+                return True
+            now = time.monotonic()
+            if now >= self.app.home_host_warning:
+                self.app.home_host_warning = now + 300
+                log.warning("Unrecognized home hostname. Sign in or use the address in Settings > Base URL.")
+            return False
         except ValueError:
             return False
 
