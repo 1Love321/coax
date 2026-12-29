@@ -193,6 +193,18 @@ class AdsTests(RelayCase):
         self.assertEqual(self.ads(stream="hls", at=111, date=None, pts=True), [{"start": 110, "end": 120, "by": "source"}])
         self.assertEqual(self.ads(stream="hls", at=111, date=None, pts=False), [])
 
+    def test_by_time_stamps_only_the_segments_on_the_same_clock_count(self):
+        clear, ad = adbreaks.Clear(), adbreaks.admarks._sei
+        # Another stream from the third on. The mark of the first falls on its clock too.
+        for seq, data in enumerate([picture(100, more=ad("old", 9)), picture(106), picture(96), picture(102, more=ad("new", 5)), picture(108)]):
+            clear.sent(seq, tables() + data)
+        self.assertEqual(clear.during(103, pts=True), [{"start": 102, "end": 107, "by": "source"}])
+        clear.sent(5, tables() + picture(400, more=ad("later", 5)))
+        self.assertEqual(clear.during(103, pts=True), [{"start": 102, "end": 107, "by": "source"}])
+        self.assertEqual(clear.during(401, pts=True), [{"start": 400, "end": 405, "by": "source"}])
+        self.assertEqual(clear.during(9000, pts=True), [])
+        self.assertEqual(self.ads(stream="hls", date=None, pts="yes"), 400)
+
     def test_only_the_device_timeline_is_used_when_two_sessions_play(self):
         h = self.app.hub
         for stream in ("ts", "hls"):

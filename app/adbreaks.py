@@ -240,6 +240,22 @@ class Clear:
             if len(self.segments) > 120:
                 del self.segments[min(self.segments)]
 
+    @staticmethod
+    def _near(segments, origin):
+        """The marks of the segments on the clock of `origin`: a failover or a Switch brings another, which can overlap it."""
+        runs, last = [], None
+        for _, marks, first in segments:
+            if first is None:
+                continue
+            if last is None or not 0 < admarks.elapsed(first, last) < 60:   # some are never asked for
+                runs.append([])
+            runs[-1].append((first, marks))
+            last = first
+        for run in reversed(runs):
+            if admarks.elapsed(run[0][0], origin) <= 1 and admarks.elapsed(origin, run[-1][0]) < NEAR:
+                return [marks for _, marks in run]
+        return []
+
     def during(self, at, date=None, pts=False):
         with self.lock:
             segments = [(self.dates.get(seq), *self.segments[seq]) for seq in sorted(self.segments)]
@@ -252,7 +268,7 @@ class Clear:
         else:
             origin = round(at * admarks.TICKS)
             events = [(at + admarks.elapsed(stamp, origin), mark)
-                      for marks in ([marks for _, marks, _ in segments] or [self.pictures.events]) for stamp, mark in marks]
+                      for marks in (self._near(segments, origin) if segments else [self.pictures.events]) for stamp, mark in marks]
         spans = []
         opened = None
         for when, mark in events:

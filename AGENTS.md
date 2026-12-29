@@ -448,7 +448,7 @@ coax's own master playlist over one variant, served from the engine's segment st
   differed. `store_breaks` numbers the segments as the source does. A source can count from 0 again in each session, so
   the track comes from the master playlist the engine plays (state `mst`: its lines, its address, what to add to its
   numbers; `server._tracks`), and `renditions.playlist` starts it at the video's `dseq`. It drops
-  `EXT-X-PROGRAM-DATE-TIME`, which Kodi also omits on the video by leaving out `ads=1`, and a `METHOD=NONE` key line where no segment has a key, and puts
+  `EXT-X-PROGRAM-DATE-TIME`, which the video beside an audio track never has (`Handler._hls_query`), and Kodi's never by leaving out `ads=1`, and a `METHOD=NONE` key line where no segment has a key, and puts
   the key before leading breaks (Kodi keeps one encryption state for all tracks and copies it from part to part). Not
   covered: the source's own addresses (an unsigned machine at home), a source that marks breaks without
   `EXT-X-DISCONTINUITY-SEQUENCE`, and a failover to another stream.
@@ -1350,7 +1350,8 @@ Stream ids, URLs and credentials never reach the browser.
 - `POST /client/v1/ads` (`app/adbreaks.py`, `server.h_client_ads`): the ads in what an app plays, on the player's clock, asked
   every `adbreaks.EVERY` seconds. Clear streams share a bounded timeline in `Share.ads`. MPEG-TS uses the outgoing
   picture timestamps. Direct and cut HLS use program dates only when requested with `ads=1`, signed or unsigned
-  to align each player's clock. Cut HLS keeps its timeline in `Cut.ads`.
+  to align each player's clock. A channel with audio tracks of its own gets `ads=marks` instead: no dates, the marks are still read.
+  A player that knows the video's timestamps on HLS asks for `ads=marks` itself and sends `pts` (`Clear._near`). Cut HLS keeps its timeline in `Cut.ads`.
   The video of a protected channel never passes through coax, but its playlist is plain text:
   `h_client_drm_manifest` tells `Ads.sent` which address the player got, and coax reads the same one (the master once, then its first
   version) at most every `EVERY - 1` seconds per viewer, none for a clear stream. `admarks.Marks` reads the tags, `of_hls` makes times of day of them, and the app's `date` puts them on its

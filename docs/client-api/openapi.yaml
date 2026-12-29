@@ -956,7 +956,7 @@ paths:
             schema:
               type: object
               required: [play, id, stream, state, track, at, lines]
-              description: As /client/v1/captions, and `date`.
+              description: As /client/v1/captions, and `date` and `pts`.
               properties:
                 date:
                   type: [number, "null"]

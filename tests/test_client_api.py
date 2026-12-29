@@ -1212,10 +1212,11 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
         self.session.share = share.Share(self.session)
         for kind, dated in (("AUDIO", False), ("SUBTITLES", True)):
             line = '#EXT-X-MEDIA:TYPE=%s,GROUP-ID="a",NAME="English",URI="https://cdn.example/a.m3u8"' % kind
-            with mock.patch.object(servermod.Handler, "_tracks", return_value=([line], 0)):
-                _, variant, urls = self.follow("/stream/u1.m3u8?ads=1")
-            self.assertEqual("#EXT-X-PROGRAM-DATE-TIME:" in variant, dated)
-            self.assertTrue(all(("ads=1" if dated else "ads=marks") in url for url in urls))
+            for away in (contextlib.nullcontext(), remote()):
+                with away, mock.patch.object(servermod.Handler, "_tracks", return_value=([line], 0)):
+                    _, variant, urls = self.follow("/stream/u1.m3u8?ads=1&t=" + self.mint())
+                self.assertEqual("#EXT-X-PROGRAM-DATE-TIME:" in variant, dated)
+                self.assertTrue(all(("ads=1" if dated else "ads=marks") in url for url in urls))
 
     def test_a_player_without_headers_plays(self):
         with remote():
