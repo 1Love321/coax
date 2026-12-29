@@ -379,17 +379,18 @@ def main(argv=None):
         importlib.import_module("app.snapshots").start(store)
     except Exception:  # noqa: BLE001 - backups are optional
         log.exception("config backup scheduler failed to start")
-    try:
-        importlib.import_module("app.cleanup").start(store, os.path.dirname(os.path.abspath(path)),
-                                                    recordings=app.recorders.store)
-    except Exception:  # noqa: BLE001 - cleanup is optional
-        log.exception("cleanup scheduler failed to start")
     threading.Thread(target=gpu.startup, args=(watchmod._ffmpeg(),), name="gpu-check", daemon=True).start()
     try:
         httpd = servermod.make_server(app, "", port)
     except OSError as exc:
         log.error("cannot listen on port %d: %s", port, exc)
         return 2
+    # Only the process that owns the port knows which recordings are playing.
+    try:
+        importlib.import_module("app.cleanup").start(store, os.path.dirname(os.path.abspath(path)),
+                                                    recordings=app.recorders.store)
+    except Exception:  # noqa: BLE001 - cleanup is optional
+        log.exception("cleanup scheduler failed to start")
     resume_recordings(app)   # not before the port is coax's: another coax may be running, recording the same
     try:   # Plex and other apps find each lineup as an HDHomeRun tuner on the LAN
         importlib.import_module("app.hdhr").start(store)

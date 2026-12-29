@@ -133,34 +133,50 @@ def source_copy(provider, entry, fetch, relay, clock=time, deadline=None):
     Apple devices; its address is None when FastChannels serves the manifest itself. "fairplay": Apple devices only, for
     a source known to have nothing else coax can read. Refused or RelayError when the source does not answer, ValueError
     when it cannot be read."""
-    def manifest(found):
-        if deadline is None:
-            return relay.manifest(provider, found)
-        if time.monotonic() >= deadline:
+    limit = deadline
+
+    def probe(url, source, binary):
+        if limit is None:
+            return fetch(url, source, binary)
+        if time.monotonic() >= limit:
             raise Refused(UNANSWERED)
-        result = relay.manifest(provider, found, deadline=deadline)
-        if time.monotonic() >= deadline:
+        result = fetch(url, source, binary, deadline=limit)
+        if time.monotonic() >= limit:
+            raise Refused(UNANSWERED)
+        return result
+
+    def manifest(found):
+        if limit is None:
+            return relay.manifest(provider, found)
+        if time.monotonic() >= limit:
+            raise Refused(UNANSWERED)
+        result = relay.manifest(provider, found, deadline=limit)
+        if time.monotonic() >= limit:
             raise Refused(UNANSWERED)
         return result
 
     if not _apart(provider, entry):
-        found = _hls_copy(provider, entry, fetch, manifest)
+        found = _hls_copy(provider, entry, probe, manifest)
         if found and found[1] == hls.FAIRPLAY and "widevine" not in entry:   # {}: it has none; missing: not known yet
             raise Refused(UNANSWERED)
         return found
+    # Leave the alternate DASH stream five seconds if the shared HLS probe stalls.
+    if deadline is not None:
+        limit = deadline - 5
     try:
-        found = _hls_copy(provider, entry, fetch, manifest, shared_only=True)
+        found = _hls_copy(provider, entry, probe, manifest, shared_only=True)
     except (Refused, drmrelay.RelayError, ValueError):
         found = None    # Widevine's stream may do better
+    limit = deadline
     if found:
         return found
     try:
-        found = _dash_copy(provider, entry, fetch, manifest, clock)
+        found = _dash_copy(provider, entry, probe, manifest, clock)
     except ValueError:
-        found = _hls_copy(provider, entry, fetch, manifest)
+        found = _hls_copy(provider, entry, probe, manifest)
         if found is None:
             raise
-    return found or _hls_copy(provider, entry, fetch, manifest)
+    return found or _hls_copy(provider, entry, probe, manifest)
 
 
 def _dash_copy(provider, entry, fetch, manifest, clock):
@@ -937,15 +953,7 @@ class Recorders:
                 # Share one deadline across the master, tracks and any alternate manifests.
                 deadline = time.monotonic() + DEADLINE
 
-                def probe(url, source, binary):
-                    if time.monotonic() >= deadline:
-                        raise Refused(UNANSWERED)
-                    result = self.fetch(url, source, binary, deadline)
-                    if time.monotonic() >= deadline:
-                        raise Refused(UNANSWERED)
-                    return result
-
-                found = source_copy(provider, entry, probe, self.relay, self.clock, deadline)
+                found = source_copy(provider, entry, self.fetch, self.relay, self.clock, deadline)
             except drmrelay.RelayError as error:
                 log.warning("cannot record %s: %s", channel["name"], error)   # its text never has an address
                 raise Refused(UNANSWERED) from None

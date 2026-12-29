@@ -232,6 +232,22 @@ class DashRecordingTests(RecorderCase):
                 out.append(handle.read().decode())
         return out
 
+    def test_slow_shared_probe_leaves_time_to_try_dash(self):
+        manifest = self.source.manifest
+        limits = []
+        with mock.patch.object(recorder.time, "monotonic", return_value=0) as now:
+            def slow(provider, found, deadline=None):
+                limits.append(deadline)
+                if len(limits) == 1:
+                    now.return_value = deadline
+                    raise drmrelay.RelayError("manifest timed out")
+                return manifest(provider, found, deadline)
+            self.source.manifest = slow
+            rec, _ = self.begin()
+        self.assertEqual(rec["copy"], "widevine")
+        self.assertLess(limits[0], limits[1])
+        self.assertEqual(limits[1], recorder.DEADLINE)
+
     def test_the_widevine_copy_is_recorded(self):
         for own in (False, True):
             for entry in (APART, ALONE):
