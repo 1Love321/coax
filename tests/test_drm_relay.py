@@ -67,7 +67,7 @@ MPD = (b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><BaseURL>https://8.8
 
 class ManifestDeadlineTests(unittest.TestCase):
     def test_manifest_passes_the_shorter_deadline_to_transport(self):
-        with mock.patch.object(drmrelay, "_at_fastchannels", return_value=True), \
+        with mock.patch.object(drmrelay, "at_fastchannels", return_value=True), \
                 mock.patch.object(time, "monotonic", return_value=100), mock.patch.object(net, "send") as send:
             send.return_value.is_redirect = True
             send.return_value.headers = {"Location": CDN}
@@ -1006,7 +1006,7 @@ class WarpTests(RelayCase):
             now[0] += 2
             return 3
 
-        with mock.patch.object(drmrelay, "time", mock.Mock(wraps=time, time=lambda: now[0])):
+        with mock.patch.object(drmrelay, "time", mock.Mock(wraps=time, monotonic=lambda: now[0], time=lambda: now[0])):
             body, _ = drmrelay.warp_mpd({}, b'<MPD><UTCTiming schemeIdUri="urn:mpeg:dash:utc:http-iso:2014" value="https://8.8.8.8/time"/></MPD>',
                                          DASH, None, ahead=ahead)
         self.assertEqual(drmrelay.clock_time(ET.fromstring(body)[0].get("value")), now[0] + 3)
@@ -1069,6 +1069,22 @@ class WarpTests(RelayCase):
         self.assertIsNone(rep.find("SegmentTemplate"))
         self.assertIn(".mp4", rep.findtext("BaseURL"))
 
+    def test_child_files_replace_only_their_own_inherited_addresses(self):
+        mpd = b"""<MPD><Period><AdaptationSet>
+        <SegmentList><Initialization sourceURL="old.mp4"/><SegmentURL media="old.m4s"/></SegmentList>
+        <Representation><BaseURL>child/</BaseURL><SegmentList>
+        <Initialization sourceURL="init.mp4"/><RepresentationIndex sourceURL="index.mp4"/>
+        <BitstreamSwitching sourceURL="switch.mp4"/><SegmentURL media="one.m4s"/>
+        </SegmentList></Representation></AdaptationSet></Period></MPD>"""
+        body, _ = self.manifest(self.dash(mpd))
+        files = ET.fromstring(body).find(".//Representation/SegmentList")
+        for item, filename in zip(files, ("init.mp4", "index.mp4", "switch.mp4", "one.m4s"), strict=True):
+            url = "https://8.8.8.8/live/ch/child/" + filename
+            self.source[url] = filename.encode()
+            self.assertEqual(self.get(item.get("sourceURL") or item.get("media"), "widevine"), (200, filename.encode()))
+        inherited = mpd.replace(b'<Initialization sourceURL="init.mp4"/>', b'')
+        self.assertEqual(self.get(self.dash(inherited), "widevine")[0], 424)
+
     def test_a_child_range_list_replaces_the_parent_files(self):
         mpd = b"""<MPD><Period><AdaptationSet><BaseURL>all.mp4</BaseURL>
         <SegmentList><SegmentURL media="part.mp4"/></SegmentList>
@@ -1115,11 +1131,31 @@ class WarpTests(RelayCase):
         with mock.patch.object(self.app, "limit_of", return_value=(480, 0)):
             self.assertEqual(self.get(location, "widevine")[0], 424)
 
+    def test_wall_clock_correction_does_not_move_the_source_clock(self):
+        clock = mock.Mock(wraps=time)
+        clock.monotonic.return_value = 10
+        clock.time.return_value = 1798452000
+        read = mock.Mock(return_value="2026-12-28T10:01:40Z")
+        with mock.patch.object(drmrelay, "time", clock):
+            self.assertEqual(self.app.drm.ahead("clock", read), 100)
+            clock.monotonic.return_value += 1
+            clock.time.return_value += 101
+            self.assertEqual(self.app.drm.ahead("clock", read), 0)
+            read.assert_called_once()
+
+    def test_clock_cache_evicts_the_least_recently_refreshed(self):
+        read = mock.Mock(return_value="2026-12-28T10:01:40Z")
+        for i in range(257):
+            self.app.drm.ahead(str(i), read)
+        self.assertEqual(len(self.app.drm._clocks), 256)
+        self.assertNotIn("0", self.app.drm._clocks)
+        self.assertIn("256", self.app.drm._clocks)
+
     def test_a_failed_clock_read_keeps_a_concurrent_success(self):
         def slow(address):
             self.app.drm.ahead(address, lambda _: "2026-12-28T10:01:40Z")
             raise drmrelay.RelayError("no answer")
-        with mock.patch.object(drmrelay, "time", mock.Mock(wraps=time, time=lambda: 1798452000.0)):
+        with mock.patch.object(drmrelay, "time", mock.Mock(wraps=time, monotonic=lambda: 0, time=lambda: 1798452000.0)):
             with self.assertLogs("coax.server", "INFO"):
                 self.assertEqual(self.app.drm.ahead("clock", slow), 100.0)
             self.assertEqual(self.app.drm.ahead("clock", lambda _: self.fail("unexpected retry")), 100.0)
@@ -1132,7 +1168,7 @@ class WarpTests(RelayCase):
             if address == "down":
                 raise drmrelay.RelayError("no answer")
             return answers[address]
-        with mock.patch.object(drmrelay, "time", mock.Mock(wraps=time, time=lambda: now[0])):
+        with mock.patch.object(drmrelay, "time", mock.Mock(wraps=time, monotonic=lambda: now[0], time=lambda: now[0])):
             ahead = lambda: [self.app.drm.ahead(address, read) for address in ("good", "none", "down")]  # noqa: E731
             with self.assertLogs("coax.server", "INFO"):
                 self.assertEqual(ahead(), [100.0, 0.0, 0.0])
@@ -1256,6 +1292,18 @@ class WarpTests(RelayCase):
         self.get(template.get("media").replace("$Number$", "7"), "widevine")
         self.get(template.get("initialization"), "widevine")
         self.assertEqual(self.sent[-2:], [{"token": "mine"}] * 2)
+        def another_channel(cfg):
+            ch = next(c for c in cfg["channels"] if c["id"] == 3)
+            cfg["channels"].append(dict(ch, id=4, uuid="other-channel", number="4"))
+            cfg["lineups"][0]["channels"].append(4)
+        self.mutate(another_channel)
+        status, _, other = self.drm("/4/widevine/warp/manifest")
+        self.assertEqual(status, 302)
+        init = self.manifest(other)[1][None]["SegmentTemplate", None].get("initialization")
+        self.assertEqual(self.get(urljoin(other, init), "widevine"), (200, b"INIT"))
+        self.assertEqual(self.sent[-1], {})
+        self.assertEqual(self.get(template.get("initialization"), "widevine"), (200, b"INIT"))
+        self.assertEqual(self.sent[-1], {"token": "mine"})
         self.fake.set("/play/src/9.mpd", (302, {"Location": DASH}, b""))
         self.source[DASH] = MPD
         self.manifest(location)

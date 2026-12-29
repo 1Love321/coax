@@ -70,7 +70,12 @@ class Names:
         self._key = base64.b64decode(key)   # keyed: a plain hash would let a guess at the login be checked
         self._lock = threading.Lock()
         self._urls = {}   # (channel uuid, name) -> [address, origin, last used, newest segment number given, added to its break numbers]
+        self._dash = {}   # play id -> names in its latest successful manifest, including the manifest
         self._swept = 0.0
+
+    def dash_files(self, play, names):
+        with self._lock:
+            self._dash[play] = names
 
     def name(self, uuid, url, origin, ending=None):
         """origin: (the provider's id, the channel's own stream address) with a third play id for DASH. It is read as that
@@ -88,8 +93,13 @@ class Names:
             if now - self._swept > 60:
                 # A player reads a master playlist once: the versions it does not play last as long as the one it does.
                 live = {(k[0], v[1]) for k, v in self._urls.items() if now - v[2] < KEEP}
+                # A static MPD may be read once. Keep its alternate tracks while any file
+                # is in use, but release files dropped on each live manifest refresh.
+                active = {origin[2] for _, origin in live if len(origin) == 3}
+                self._dash = {play: names for play, names in self._dash.items() if play in active}
                 self._urls = {k: v for k, v in self._urls.items()
-                              if now - v[2] < KEEP or k[1].endswith(".m3u8") and (
+                              if now - v[2] < KEEP or (len(v[1]) == 3 and k[1] in self._dash.get(v[1][2], ()))
+                              or k[1].endswith(".m3u8") and (
                                   (k[0], v[1]) in live or k[0].startswith("drm/") and now - v[2] < PLAY_KEEP)}
                 self._swept = now
             self._urls[(uuid, name)] = [url, origin, now, *(self._urls.get((uuid, name)) or [None] * 5)[3:]]

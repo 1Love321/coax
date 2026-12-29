@@ -245,10 +245,15 @@ def _default_ip():
 
 
 def serve(sock, get_config, multicast=(GROUP, PORT), server_id=""):
+    failed = False
     while True:
         try:
             data, address = sock.recvfrom(9000)
-        except OSError:
+            failed = False
+        except OSError as exc:
+            if not failed:
+                log.warning("mDNS receive failed (%s), retrying", type(exc).__name__)
+                failed = True
             time.sleep(1)       # a socket that fails for good must not spin a core
             continue
         try:

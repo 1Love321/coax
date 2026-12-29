@@ -244,6 +244,23 @@ class ReadTests(unittest.TestCase):
 
 
 class NamesTests(unittest.TestCase):
+    def test_only_latest_dash_files_stay_while_a_play_is_active(self):
+        names = renditions.Names(KEY)
+        origin = ("p1", "https://example.org/live", "play")
+        with mock.patch.object(renditions.time, "monotonic", return_value=1000) as now:
+            old, audio, video = [names.name("drm/3", url, origin) for url in ("old", "audio", "video")]
+            names.dash_files("play", {old, video})
+            names.dash_files("play", {audio, video})
+            now.return_value += renditions.KEEP - 1
+            names.url("drm/3", video)
+            now.return_value += 2
+            names.name("u1", "other", ORIGIN)
+            self.assertIsNone(names.url("drm/3", old))
+            self.assertIsNotNone(names.url("drm/3", audio))
+            now.return_value += renditions.KEEP + 1
+            names.name("u1", "other", ORIGIN)
+            self.assertIsNone(names.url("drm/3", audio))
+
     def test_a_name_unused_for_long_is_forgotten(self):
         names = renditions.Names(KEY)
         with mock.patch("app.renditions.time.monotonic", return_value=100.0) as now:

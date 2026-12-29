@@ -16,7 +16,7 @@ log = logging.getLogger("coax.recordings")
 _PRUNE = threading.Lock()   # only one retention scan at a time
 
 FLOOR = 5 << 30   # bytes free below which nothing new is written
-PLAYBACK_GRACE = 120  # seconds after a media request during which cleanup leaves the recording alone
+PLAYBACK_GRACE = 4 * 3600  # seconds after a media request during which cleanup leaves the recording alone
 ONE_PLAY = 120    # seconds in which a user's refused licenses are one play: it asks for a key per track, and again
 
 # Ids and names arrive from URLs: always fullmatch, "$" would let a trailing newline through.
@@ -194,7 +194,7 @@ class Store:
         return total
 
     def playing(self, rec_id):
-        """Each playlist or segment request protects the recording for another two minutes."""
+        """Each media or position request protects a paused player for four hours, as for a live DRM play."""
         with self._lock:
             self._playing[rec_id] = time.monotonic()
 

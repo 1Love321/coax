@@ -91,6 +91,7 @@ import aslots  # noqa: E402
 import gpu  # noqa: E402
 import quality  # noqa: E402
 import unusual  # noqa: E402
+import provider_error  # noqa: E402
 try:
     import requests
 except ImportError:
@@ -1951,12 +1952,7 @@ while not gone():
         if e0 is None:
             e0 = mono()
         # A request error may include the complete signed stream URL, even in a nested exception.
-        if isinstance(e, requests.RequestException) or "://" in str(e):
-            detail = type(e).__name__
-            if getattr(e, "response", None) is not None:
-                detail += " HTTP %s" % e.response.status_code
-        else:
-            detail = str(e)
+        detail = provider_error.detail(e)
         if "fresh burst" in detail:
             log("input: " + detail)
             e0 = None

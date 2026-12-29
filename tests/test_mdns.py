@@ -132,7 +132,9 @@ class MdnsTest(unittest.TestCase):
     def test_a_socket_that_fails_for_good_does_not_spin(self):
         sock = mock.Mock(recvfrom=mock.Mock(side_effect=OSError("gone")))
         with mock.patch.object(mdns.time, "sleep", side_effect=[None, None, StopIteration]) as sleep:
-            self.assertRaises(StopIteration, mdns.serve, sock, dict)
+            with self.assertLogs("coax.mdns", "WARNING") as messages:
+                self.assertRaises(StopIteration, mdns.serve, sock, dict)
+            self.assertEqual(len(messages.output), 1)
         self.assertEqual((sock.recvfrom.call_count, sleep.call_count), (3, 3))
 
 

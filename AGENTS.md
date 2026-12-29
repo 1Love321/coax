@@ -207,6 +207,8 @@ changed server-side only through `App.edit_held` (bumps `rev`, so an open page t
 
 A provider's `tv_only_groups` lists catalog group names independently of its selected `groups`. A restriction
 follows the channel's first enabled stream on an enabled provider in saved order (`events.main_ref`).
+Selecting a TV lineup waits up to five seconds for the region index after reading its numbers. If still building,
+the save returns 503 without changing the lineup. A retry joins the same build for that DVR and region list.
 Each lineup's `number_lineup` determines carriage by station, call sign or name (`output.tv_only_exclusions`).
 Without a TV lineup, restricted channels stay out. Event sources still reserve their numbers and supply games.
 If the catalog or stream disappears, use its last known group from `cache/tv-groups.json`. On startup,
@@ -1316,13 +1318,15 @@ Stream ids, URLs and credentials never reach the browser.
   (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Its playlists
   are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Key lines (`skd://`, Widevine's `data:`) stay as the source sent them; certificate
   and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`).
+  Each DASH play gets fresh names and a separate cookie jar. Names stay stable across refreshes of that play.
+  The latest manifest and its files stay available while the play is active. Older files expire after 15 minutes idle.
   A DASH manifest is coax's own copy (`drmrelay.warp_mpd`, served at a `.mpd` name): every address in it is coax's, resolved, beside the manifest's own like a playlist's
   (a device can reach coax at another address than the Base URL) and with the `t=`
   (a file beside another loses that one's query), and only a local timing or single-file `BaseURL` remains.
   A template (`$Number$`, `$Time$`) names files coax cannot list, so the source's address up to its first `$` is named once
   (`<name>.dir`) and the player's rest is read under it (`DRM_WARP_UNDER`, `drmrelay.under`: nothing with `..`, and
   `_checked` at each redirect as for any name). A template over a `BaseURL` is written out again below it; a
-  `SegmentList` or `SegmentBase` address over one, and `xlink:href`, are refused. `ContentProtection` is the source's to
+  still-inherited `SegmentList` or `SegmentBase` address over one, and `xlink:href`, are refused. `ContentProtection` is the source's to
   the letter, namespace prefixes included (players look for `cenc:pssh` by that name). An HTTP `UTCTiming` becomes a `direct` one (ExoPlayer takes a clock's address as it is, so one beside the manifest would not do) with the source's time: coax asks an `http-xsdate` or `http-iso` clock through WARP once in 10 minutes (`Relay.ahead`, `CLOCK_KEPT`) and sends its own time plus the difference, its own time for `http-head` or a missing address. A failed read keeps the last offset or zero and retries after a minute (`CLOCK_FAILED`); `Location` is taken out and followed by coax (`Names.move`: the player's `.mpd` name stands for it from then on); `PatchLocation`, `ContentSteering` and `Metrics` are dropped. A quality limit leaves out the
   pictures above it. A manifest FastChannels serves itself (`manifest_own`) is asked from FastChannels directly each
   time; it is served only when all it names is complete and at the source (`_stands_alone`), so its segments go through WARP.
@@ -1456,7 +1460,7 @@ Stream ids, URLs and credentials never reach the browser.
   Old settings and backups without `recorder.retention_version` start with both limits off.
   A discard removes the requested recording before pruning. A folder whose ID differs from its metadata is skipped.
   Daily cleanup uses the live Store and lock. Each playback request protects the recording from automatic
-  deletion for another two minutes. If a new recording is immediately pruned, its owners get a removal notice.
+  deletion for another four hours, also renewed when a player saves its position. If a new recording is immediately pruned, its owners get a removal notice.
   There is no `enabled` (the folder decides) and no pad before (a recording starts when asked for); an old config
   keeps those keys unread. Not in backups.
 - Playback: `GET <id>/play` names, per playable key system (FairPlay first), the master, certificate and license

@@ -92,6 +92,7 @@ import aslots  # noqa: E402
 import gpu  # noqa: E402
 import quality  # noqa: E402
 import unusual  # noqa: E402
+import provider_error  # noqa: E402
 try:
     import requests
 except ImportError:
@@ -2382,7 +2383,7 @@ while not gone():
                             raise  # first 410 goes straight to handoff
                         log("segment %d: HTTP 410 Gone" % n)
                         break  # no media since handoff: keep the normal missing-segment skip path
-                    log("segment %d: %s" % (n, e))
+                    log("segment %d: %s" % (n, provider_error.detail(e)))
                     if getattr(getattr(e, "response", None), "status_code", 0) in BUSY:
                         rb = mono() + 2
                         time.sleep(2)
@@ -2572,7 +2573,7 @@ while not gone():
             dl = 1
         if not stalled:
             dl = max(0.5, min(dl, max(cushlim(), DEADT) - (mono() - got)))
-        log("playlist error (%s); retry %d in %ds" % (e, err, dl))
+        log("playlist error (%s); retry %d in %ds" % (provider_error.detail(e), err, dl))
         inc("pe")
         rb = mono() + dl
         time.sleep(dl)

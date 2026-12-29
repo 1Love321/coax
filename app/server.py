@@ -113,6 +113,7 @@ AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/clie
                "/api/invite/look", "/api/invite/code", "/api/invite/accept")
 INVITE_ENDED = "This invite has ended or was already used."
 DEFAULT_PORTS = {"http": 80, "https": 443}
+NUMBER_INDEX_WAIT = 5  # seconds to wait for a cold station index before asking the user to retry
 # Local suffixes and Tailscale device names accepted by _home_host.
 HOME_SUFFIXES = (".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain", ".ts.net")
 
@@ -369,6 +370,8 @@ class App:
         self.dvr_art = collections.OrderedDict()   # image URL -> (expires, content type, bytes)
         self.dvr_art_lock = threading.Lock()
         self.health = None          # app.feedhealth.FeedHealth, set by main
+        self.number_indexes = {}
+        self.number_lock = threading.Lock()
         self.automatch_job = None   # {id, state, done, total, phase, started, finished, result, error}
         self.automatch_lock = threading.Lock()
         self.testing = set()        # provider ids with a Test already running (Test is synchronous)
@@ -3449,7 +3452,7 @@ class Handler(BaseHTTPRequestHandler):
         self._ads_in(uid, provider, url, self._warp())
         dash = isinstance(url, bytes) or lazy("app.pvr").relay_drm(provider, entry)[system][0] == "dash"
         if isinstance(url, bytes):   # FastChannels' own manifest has its address there, which only coax asks
-            url = drmrelay._at_fastchannels(provider, found["manifest"])
+            url = drmrelay.at_fastchannels(provider, found["manifest"])
         url = self._drm_playlist(uid, system, provider, url, "warp", "mpd" if dash else "m3u8")
         if "as" in self.query:
             return {"location": url}
@@ -3494,7 +3497,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.app.identity["key"], urllib.parse.unquote_plus(value), "drm/" + uid)
                 query = [pair for pair in query if not ours(pair)]
                 url = drmrelay.under(url, under, "&".join(query))
-            if is_mpd and drmrelay._at_fastchannels(provider, url):
+            if is_mpd and drmrelay.at_fastchannels(provider, url):
                 # FastChannels' own manifest, asked as ever. What it names is at the source, and none of it at home:
                 # its files have no source address (""), and its own after that, so each channel keeps its cookies.
                 url, origin = self.app.drm.manifest(provider, addresses), (origin[0], "", origin[-1])
@@ -3505,15 +3508,19 @@ class Handler(BaseHTTPRequestHandler):
                     provider, url, origin[1], drmrelay.MAX_MANIFEST if is_mpd else renditions.MAX_PLAYLIST if is_list
                     else renditions.MAX_SEGMENT, asked, proxies, jar())
             if is_mpd:
+                files = {name}
                 def own(address, ending, rest=""):
                     # Beside the manifest, as a playlist's: a device can reach coax at another address than the Base URL.
-                    at = self.app.renditions.name("drm/" + uid, address, origin, ending) + (rest and "/" + rest)
+                    at = self.app.renditions.name("drm/" + uid, address, origin, ending)
+                    files.add(at)
+                    at += rest and "/" + rest
                     # In every address: a file beside another one does not get the query of that one.
                     return at + ("&" if "?" in rest else "?") + "t=" + self.media_token if self.media_token else at
                 def clock(address):   # the source's own, through WARP like the rest; never one at home
                     return renditions.read(provider, address, "", 4096, None, proxies, jar(), seconds=2)[1].decode("ascii", "replace")
                 body, moved = drmrelay.warp_mpd(provider, body, at, own, self.app.limit_of(*self._viewer()),
                                                 lambda address: self.app.drm.ahead(address, clock))
+                self.app.renditions.dash_files(origin[2], files)
                 if moved and origin[1]:   # the player asks this address again; FastChannels' own is asked there each time
                     self.app.renditions.move("drm/" + uid, name, moved)
                 code, part = 200, None
@@ -3734,6 +3741,7 @@ class Handler(BaseHTTPRequestHandler):
         self._any_recording(rec_id)
         self._recordings_call("save the position in recording " + rec_id, self.app.recorders.store.set_position, rec_id,
                               self._recorder_user, position)
+        self.app.recorders.store.playing(rec_id)
         self._send_no_content()
 
     def _played_recording(self, rec_id):
@@ -8532,13 +8540,32 @@ class Handler(BaseHTTPRequestHandler):
                 gracenote.fetch_numbers(self._cdvr_url(), lid)
             except Exception as exc:  # noqa: BLE001 - GracenoteError and unreachable alike
                 raise bad_request(f"could not read the channel numbers of {lid}: {exc}")
-            try:
-                # The numbers by name and of an SD channel's HD twin need the region's station index, which only
-                # Auto-match and the station search made: without it the lineup went out with other numbers and
-                # renumbered itself in Channels DVR when the index appeared. Read from disk once it is there.
-                gracenote.lineup_index(self._cdvr_url(), gracenote.regions_of(self.app.store.get()))
-            except Exception as exc:  # noqa: BLE001 - the numbers by station still apply; never fails the save
-                log.warning("could not read the station index for the TV lineup numbers of %s: %s", lid, exc)
+            app = self.app
+            cdvr = self._cdvr_url()
+            regions = gracenote.regions_of(app.store.get())
+            key = (cdvr, tuple(regions))
+
+            def build():
+                try:
+                    # The numbers by name and of an SD channel's HD twin need the region's station index, which only
+                    # Auto-match and the station search made: without it the lineup went out with other numbers and
+                    # renumbered itself in Channels DVR when the index appeared. Read from disk once it is there.
+                    gracenote.lineup_index(cdvr, regions)
+                except Exception as exc:  # noqa: BLE001 - the numbers by station still apply; never fails the save
+                    log.warning("could not read the station index for the TV lineup numbers of %s: %s", lid, exc)
+                finally:
+                    with app.number_lock:
+                        app.number_indexes.pop(key, None)
+
+            with app.number_lock:
+                worker = app.number_indexes.get(key)
+                if worker is None:
+                    worker = threading.Thread(target=build, daemon=True, name="coax-number-index")
+                    worker.start()
+                    app.number_indexes[key] = worker
+            worker.join(NUMBER_INDEX_WAIT)
+            if worker.is_alive():
+                raise ApiError(503, "The TV station index is still building. Save the lineup again shortly.")
         return lid
 
     def h_gracenote_tv_lineups(self):

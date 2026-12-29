@@ -890,6 +890,23 @@ class GuideAndLineupRoutes(ApiTestCase):
         status, result, _ = self.request("POST", "/api/gracenote/bulk-suggest", {"ids": [1]})
         self.assertEqual(result["results"]["1"]["candidates"][0]["name"], "CNN")
 
+    def test_slow_station_index_does_not_block_or_partially_save_a_lineup(self):
+        gn = self.stubs["app.guide.gracenote"]
+        release = threading.Event()
+        gn.fetch_numbers = lambda *_: {}
+        gn.regions_of = lambda cfg: [("US", "90210")]
+        gn.lineup_index = unittest.mock.Mock(side_effect=lambda *_: release.wait(10))
+        self.request("PUT", "/api/config", {"channels_dvr": {"url": "http://dvr:8089/"}})
+        try:
+            with unittest.mock.patch.object(servermod, "NUMBER_INDEX_WAIT", 0.05):
+                for _ in range(2):
+                    status, err, _ = self.request("POST", "/api/lineups", {"name": "Cable", "number_lineup": "USA-X"})
+                    self.assertEqual(status, 503)
+                    self.assertIn("still building", err["error"])
+                gn.lineup_index.assert_called_once()
+        finally:
+            release.set()
+
     def test_lineup_real_numbers_fetched_once_outside_unchanged_edits(self):
         gn = self.stubs["app.guide.gracenote"]
         fetched = []

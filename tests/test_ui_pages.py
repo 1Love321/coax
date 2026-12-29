@@ -2205,6 +2205,8 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   out.open = dvrAdminOpenCid; out.confirmed = W(); out.messages = asked.map((a) => a.message);
   answers.dvrBackupRestore = { ok: false, state: "still-down", path: "/mnt/channels-dvr" };
   await act({ dvract: "backup-restore", name }); W(); out.down = toasts[toasts.length - 1];
+  answers.dvrBackupRestore = { ok: false, state: "unconfirmed" };
+  await act({ dvract: "backup-restore", name }); W(); out.unconfirmed = toasts[toasts.length - 1];
   confirmAnswer = false;
   for (const a of ["backup-delete", "backup-restore", "backup-upload"]) await act({ dvract: a, name });
   out.refused = W();
@@ -2220,6 +2222,8 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
         self.assertEqual(len(out["messages"]), 3)
         for message in out["messages"][1:]:                  # both restores say what a restore costs
             self.assertIn("Channels DVR restarts, and every recording in progress is cut.", message)
+        self.assertEqual(out["unconfirmed"][0], "The restore could not be confirmed")
+        self.assertIn("may not have been restored", out["unconfirmed"][1])
         self.assertEqual(out["down"][0], "Channels DVR has not come back yet")
         self.assertIn("/mnt/channels-dvr", out["down"][1])
         self.assertEqual(html.count('data-dvract="backup-restore"'), 2)

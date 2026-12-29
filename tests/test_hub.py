@@ -2465,11 +2465,15 @@ class LineChoiceAndMaskingTest(unittest.TestCase):
             xtream.BUSY_LINES[0] = saved
             s.close()
 
-    def test_engines_log_a_provider_error_whole(self):
+    def test_engine_provider_errors_omit_signed_urls_and_preserve_plain_details(self):
         """A cut can end inside the password of the address in a requests error, and then no mask finds it."""
-        for name in ("tsloop.py", "hlsloop.py"):
-            with open(os.path.join(os.path.dirname(hubmod.__file__), "engine", name)) as handle:
-                self.assertNotRegex(handle.read(), r"str\(e\)\[:\d", name)
+        import requests
+        from app.engine.provider_error import detail
+        address = "https://example.test/" + "x" * 200 + "/private"
+        self.assertEqual(detail(ValueError(address)), "ValueError")
+        self.assertEqual(detail(requests.HTTPError(address, response=mock.Mock(status_code=403))), "HTTPError HTTP 403")
+        message = "a" * 300 + " slower than real time"
+        self.assertEqual(detail(ValueError(message)), message)
 
     def test_short_xtream_urls_and_known_logins_are_masked(self):
         self.assertEqual(hubmod._redact("GET http://pp.example:8080/joe/sec/45446.ts failed"),
