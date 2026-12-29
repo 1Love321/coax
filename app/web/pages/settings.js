@@ -515,15 +515,16 @@ function redrawDvrEditor(draw) {
   const edits = new Map();
   const focus = before.contains(document.activeElement) ? key(document.activeElement) : null;
   for (const el of fields(before)) {
-    if (el.dataset.edited) edits.set(key(el), el.type === "checkbox" ? el.checked : el.value);
+    if (el.dataset.edited) edits.set(key(el), [el.dataset.edited, el.type === "checkbox" ? el.checked : el.value]);
   }
   draw();
   const after = editor();
   if (after?.dataset.dvrclienteditor !== before.dataset.dvrclienteditor) return;
   for (const el of fields(after)) {
     if (edits.has(key(el))) {
-      el[el.type === "checkbox" ? "checked" : "value"] = edits.get(key(el));
-      el.dataset.edited = "1";
+      const [edited, value] = edits.get(key(el));
+      el[el.type === "checkbox" ? "checked" : "value"] = value;
+      el.dataset.edited = edited;
     }
     if (focus === key(el)) el.focus({ preventScroll: true });
   }
@@ -589,6 +590,14 @@ async function dvrAdminAct(btn) {
   const dvr = cfg?.channels_dvr?.url;
   if (!dvr) return;
   const d = btn.dataset, act = d.dvract, cid = dvrAdminOpenCid;
+  // Keep drafts through failed writes and redraws. A later input marks the field again.
+  const selector = { sidebar: "[data-dvrside]", collections: '[data-dvrf="slugs"]', rename: '[data-dvrf="alias"]' }[act];
+  const edited = () => selector && cid === dvrAdminOpenCid && cfg?.channels_dvr?.url === dvr
+    ? Array.from($$(selector, root)).filter((el) => el.dataset?.edited) : [];
+  for (const el of edited()) el.dataset.edited = "saving";
+  const saved = () => {
+    for (const el of edited()) if (el.dataset.edited === "saving") delete el.dataset.edited;
+  };
   const field = (name) => $(`[data-dvrf="${name}"]`, root)?.value ?? "";
   const who = () => dvrAdminClientName(dvrAdminItems(dvrAdminClients, "clients", "items").find((c) => dvrAdminClientId(c) === cid) || cid);
   const RESTART = "Channels DVR restarts, and every recording in progress is cut. Its library and settings go back to what the backup holds. This can take a few minutes.";
@@ -634,6 +643,7 @@ async function dvrAdminAct(btn) {
       return;
     } else if (act === "rename") {
       await api.dvrRenameClient(cid, field("alias").trim(), dvr);
+      saved();
       toast("Client renamed", "", "ok");
       loadDvrAdminClients();
     } else if (act === "remove") {
@@ -660,6 +670,7 @@ async function dvrAdminAct(btn) {
         const failed = (r?.failures || []).map((f) => f.key);
         toast(`${plural(((copy ? r?.applied : r?.reset) || []).length, "setting")} ${copy ? "copied" : "reset"}`, failed.length ? `Not changed: ${failed.join(", ")}` : "", failed.length ? "warn" : "ok");
       } else return;
+      saved();
       if (act !== "copy" && act !== "reset") toast("Saved in Channels DVR", "", "ok");
       if (dvrAdminOpenCid === cid) openDvrAdminClient(cid, true);
     }
@@ -1722,10 +1733,6 @@ function wire() {
     }
     const dact = e.target.closest("[data-dvract]");
     if (dact) {
-      // A later input event marks this field again, even if it restores the original value.
-      const submitted = { sidebar: "[data-dvrside]", collections: '[data-dvrf="slugs"]', rename: '[data-dvrf="alias"]' };
-      const selector = submitted[dact.dataset.dvract];
-      if (selector) for (const field of $$(selector, root)) delete field.dataset.edited;
       busy(dact, () => dvrAdminAct(dact));
       return;
     }

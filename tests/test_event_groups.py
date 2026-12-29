@@ -843,6 +843,8 @@ class ClocksAndDatesTest(unittest.TestCase):
         now = datetime.datetime(2027, 1, 30, 12, tzinfo=datetime.timezone.utc)
         london, east = zoneinfo.ZoneInfo("Europe/London"), zoneinfo.ZoneInfo("America/New_York")
         for name, zone, start in (("SKY 03: Arsenal v Spurs 01/02 17:30", london, "2027-02-01T17:30:00+00:00"),
+                                  ("SKY 03: Arsenal v Spurs 01/02 17:30 GMT", london, "2027-02-01T17:30:00+00:00"),
+                                  ("SKY 03: Arsenal v Spurs 01/02 17:30 UTC", london, "2027-02-01T17:30:00+00:00"),
                                   ("SKY 03: Arsenal v Spurs 13/02 17:30", london, "2027-02-13T17:30:00+00:00"),
                                   ("NFL 01: Ravens at Bills 02/01 1:00 PM", east, "2027-02-01T13:00:00-05:00"),
                                   ("NFL 01: Ravens at Bills 02/01 1:00 PM ET", london, "2027-02-01T13:00:00-05:00")):

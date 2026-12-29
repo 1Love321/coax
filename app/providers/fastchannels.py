@@ -798,7 +798,7 @@ def fetch_catalog(provider, save=True, pending=None):
     except ProviderError as exc:
         # Display names only: the channels are what matters, so each keeps the group it had (selected groups, event
         # tags and limits go by that name), and a new one is grouped by its own source name meanwhile.
-        log.warning("FastChannels sources of provider %s failed (%s); grouping by source name", provider.get("id"), exc)
+        log.warning("FastChannels sources of provider %s failed (%s); keeping known groups and using source names for new channels", provider.get("id"), exc)
         names, source_errors = None, {}
     feed_down = False
     try:

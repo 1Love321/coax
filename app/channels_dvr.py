@@ -623,9 +623,7 @@ def add_or_update(store, lineup_id, opts):
 # ---------------------------------------------------------------- automatic sync
 
 def _snapshot(cfg, lineup_id, m3u_func):
-    """What the DVR cares about for one lineup: playlist text, visible member channels (listed and not hidden as
-    an idle event slot, with no slot or team channel: output.source_only, and no TV-lineup only group channel
-    its TV lineup does not carry), all listed members and guide fields."""
+    """What the DVR cares about for one lineup: playlist text, listed channels and guide fields."""
     from app.guide import output
     lineup = _find_lineup(cfg, lineup_id)
     output.prepare_tv_numbers(cfg, lineup_id)

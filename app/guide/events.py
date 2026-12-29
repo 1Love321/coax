@@ -24,7 +24,7 @@ Credits list them all):
     own. What "nothing on" looks like (NO EVENT, TBD, an empty slot, a 2060-2099 sentinel date), and a "No event
     scheduled" block for it: an empty guide cell looks broken rather than empty.
   * "EST" all year means New York (providers never write "EDT"); a numeric date that works both ways follows the
-    group zone (month first in the Americas, Hawaii, UTC and GMT). The year is the one nearest today.
+    named zone, or the group zone for UTC, GMT and unzoned times. The year is the one nearest today.
   * The episode-num value starts with "episode/". Channels DVR uses such a value as the airing's identity
     whatever its system attribute says; any other episode-num is ignored and the sub-title decides. The id is
     the same on every channel carrying the event, so Channels DVR records it once.
@@ -277,8 +277,9 @@ def _when(m, now, group_zone=None):
             month, day, year = int(g["m3"]), int(g["d3"]), g["y3"]
         else:
             month, day = int(g["m4"]), int(g["d4"])
-            # UTC and GMT say nothing about date order. Keep month first there unless impossible.
-            month_first = tz.key in ("UTC", "GMT") or tz.key.startswith(("America/", "US/", "Canada/", "Pacific/Honolulu"))
+            # UTC and GMT set the clock but leave date order to the group.
+            order = group_zone if group_zone is not None and tz.key in ("UTC", "GMT") else tz
+            month_first = order.key in ("UTC", "GMT") or order.key.startswith(("America/", "US/", "Canada/", "Pacific/Honolulu"))
             if day <= 12 and (month > 12 or not month_first):
                 month, day = day, month
             year = g["y4"] or g["y"]

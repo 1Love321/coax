@@ -2074,6 +2074,23 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   console.log(JSON.stringify({ out, html, asked, toasts }));
 })();""")
 
+    def test_failed_sidebar_write_keeps_draft_until_success(self):
+        got = self._dvr_admin_writes("""
+  const item = { checked: true, value: "channels:Guide", dataset: { edited: "1" } };
+  els["[data-dvrside]"] = [item];
+  const send = api.dvrSetSidebar;
+  api.dvrSetSidebar = async () => { throw new Error("offline"); };
+  await act({dvract: "sidebar"});
+  out.failed = !!item.dataset.edited;
+  api.dvrSetSidebar = async () => { item.dataset.edited = "1"; };
+  await act({dvract: "sidebar"});
+  out.changed = !!item.dataset.edited;
+  api.dvrSetSidebar = send;
+  await act({dvract: "sidebar"});
+  out.saved = !!item.dataset.edited;
+""")
+        self.assertEqual(got["out"], {"failed": True, "changed": True, "saved": False})
+
     def test_dvr_admin_maintenance_buttons(self):
         got = self._dvr_admin_writes("""
   out.plain = [];
