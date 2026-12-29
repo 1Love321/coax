@@ -212,12 +212,21 @@ def start_scheduler(store, on_refresh=None):
         log.exception("provider scheduler failed to start")
 
 
+RESUME_WAIT = 30
+
+
 def resume_recordings(app):
     """Go on with the recordings a restart cut. In a thread: a network share that hangs must not hold up live TV."""
     def resume():
         try:
-            if app.recorders.store.usable():
-                app.recorders.resume_all()
+            root = app.recorders.store.root
+            # A share that comes up after coax: wait for it, or what a restart cut stays "recording" for good.
+            # Not for a root that is no folder (the default mount, /dev/null): recording is off.
+            while not app.recorders.store.usable():
+                if os.path.exists(root) and not os.path.isdir(root):
+                    return
+                time.sleep(RESUME_WAIT)
+            app.recorders.resume_all()
         except Exception:  # noqa: BLE001 - live TV works without recordings
             log.exception("could not go on with the recordings")
     threading.Thread(target=resume, name="resume-recordings", daemon=True).start()

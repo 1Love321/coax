@@ -3482,6 +3482,9 @@ class Handler(BaseHTTPRequestHandler):
     def _recordings_call(self, what, fn, *args):
         """A 503 when the disk does not do it or the folder is gone, never a 404 or an empty list: the app would forget
         its recordings."""
+        root = self.app.recorders.store.root
+        if os.path.exists(root) and not os.path.isdir(root):   # the default mount, /dev/null: off, and no news for the log
+            raise ApiError(503, "recordings are off on this server")
         try:
             answer = fn(*args)
             if not self.app.recorders.store.usable():   # asked last: the store calls a missing folder an empty one

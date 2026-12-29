@@ -968,6 +968,25 @@ class StartUpTests(RecordingsCase):
             answers.set()
             self.assertTrue(resumed.wait(5))
 
+    def test_a_folder_that_comes_up_late_is_waited_for(self):
+        resumed, usable = threading.Event(), iter([False, False, True])
+        with mock.patch.object(self.app.recorders.store, "usable", lambda: next(usable)), \
+                mock.patch.object(self.app.recorders, "resume_all", resumed.set), mock.patch.object(main, "RESUME_WAIT", 0.01):
+            main.resume_recordings(self.app)
+            self.assertTrue(resumed.wait(5))
+
+    def test_recording_off_is_not_waited_for_and_says_so(self):
+        self.app.recorders.store.root = os.devnull
+        with mock.patch.object(self.app.recorders, "resume_all") as resume_all, \
+                mock.patch.object(main, "RESUME_WAIT", 0.01), mock.patch.object(main.os.path, "isdir") as isdir:
+            isdir.return_value = False
+            self.resume()
+        resume_all.assert_not_called()
+        self.assertEqual(isdir.call_count, 2)   # usable's own, then the one that ends the wait
+        with self.assertNoLogs("coax", "WARNING"):
+            status, body = self.ask("GET", "/recordings", self.viewer)[:2]
+        self.assertEqual((status, body["error"]), (503, "recordings are off on this server"))
+
     def test_a_restart_goes_on(self):
         rec_id = self.started()
         self.app.recorders.close()
