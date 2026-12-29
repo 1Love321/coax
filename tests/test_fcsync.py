@@ -151,7 +151,7 @@ class ReconcileTests(FcCase):
         fcsync.reconcile(self.provider, cfg)
         self.assertEqual(fastchannels.load_state("p9")["resolved"], state["resolved"])
         self.serve_pages()
-        self.assertFalse(fcsync.reconcile(self.provider, cfg)["error"])
+        self.assertFalse(fcsync.reconcile(self.provider, self.cfg(), current=lambda: cfg)["error"])
         self.assertEqual(set(fastchannels.load_state("p9")["resolved"]), {"gone", AETV})
 
     def test_patches_and_records_owned(self):

@@ -374,8 +374,11 @@ class DrmKeyTest(unittest.TestCase):
     def test_no_failback_probe_on_the_line_the_backup_plays_on(self):
         import re
         import urllib.parse
-        same = extract("hlsloop", {"same_line"}, {"XC": re.compile("/(live|hls)/([^/]+)/([^/]+)/"),
-                                                  "up": urllib.parse})["same_line"]
+        same = extract("hlsloop", {"same_line", "XC"}, {"re": re, "up": urllib.parse})["same_line"]
+        self.assertTrue(same("http://p/joe/pw/1", "http://p/joe/pw/2.ts?x=1"))
+        self.assertTrue(same("http://p/joe/pw/1.m3u8", "http://p/live/joe/pw/2.m3u8"))
+        self.assertFalse(same("http://p/joe/pw/1", "http://p/joe/other/2"))
+        self.assertFalse(same("http://p/pub/news/a.m3u8", "http://p/pub/news/b.m3u8"))
         self.assertTrue(same("http://p.example:8080/live/joe/pw/1.m3u8", "http://p.example:8080/live/joe/pw/2.m3u8"))
         self.assertTrue(same("http://p.example:8080/live/joe/pw/1.m3u8", "http://p.example:8080/hls/joe/pw/2/x.m3u8"))
         for other in ("http://p.example:8080/live/ann/pw/2.m3u8", "http://q.example:8080/live/joe/pw/2.m3u8",

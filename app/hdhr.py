@@ -17,7 +17,7 @@ from xml.sax.saxutils import escape
 
 from app.auth import is_local_ip
 from app.guide import output
-from app.providers import catalog, is_enabled, usable_lines
+from app.providers import catalog, is_enabled, tuners, usable_lines
 
 log = logging.getLogger("coax.hdhr")
 
@@ -43,9 +43,10 @@ def device_id(lineup_id):
 
 def tuner_count(config):
     """How many streams the providers switched on can play at once, UNLIMITED_TUNERS when there is no limit."""
+    through_dvr = tuners.via_dvr(config)
     total = 0
     for provider in config.get("providers") or []:
-        if not is_enabled(provider):
+        if not is_enabled(provider) or str(provider.get("id")) in through_dvr:
             continue
         limits = [int(line.get("max_streams") or 0) for line in usable_lines(provider)]
         # 0 is no limit: a line without one, a provider without lines (a plain M3U), FastChannels.
@@ -53,8 +54,8 @@ def tuner_count(config):
         cap = int(provider.get("max_streams") or 0)    # the provider's total stream limit, 0 for none
         if (provider.get("type") or "").lower() in ("hdhomerun", "dvrhdhr"):
             # An antenna plays as many channels as it has tuners (the catalog's count, as hub._provider_cap).
-            tuners = int(provider.get("tuners") or 0) or int((catalog.load(provider.get("id")) or {}).get("tuners") or 0)
-            cap = min(cap, tuners) if cap and tuners else cap or tuners
+            count = int(provider.get("tuners") or 0) or int((catalog.load(provider.get("id")) or {}).get("tuners") or 0)
+            cap = min(cap, count) if cap and count else cap or count
         n = min(lines, cap) if lines and cap else lines or cap
         if n == 0:
             return UNLIMITED_TUNERS

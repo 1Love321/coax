@@ -1950,14 +1950,21 @@ while not gone():
         ste = mono()
         if e0 is None:
             e0 = mono()
-        if "fresh burst" in str(e):
-            log("input: " + str(e))
+        # A request error may include the complete signed stream URL, even in a nested exception.
+        if isinstance(e, requests.RequestException) or "://" in str(e):
+            detail = type(e).__name__
+            if getattr(e, "response", None) is not None:
+                detail += " HTTP %s" % e.response.status_code
+        else:
+            detail = str(e)
+        if "fresh burst" in detail:
+            log("input: " + detail)
             e0 = None
             rb = mono()
             time.sleep(0.2)
             continue
         ng = mono() - got
-        if "slower than real time" in str(e):
+        if "slower than real time" in detail:
             if not sl0 or mono() - sl1 > 120:
                 sl0 = mono()
             sl1 = mono()
@@ -1967,11 +1974,11 @@ while not gone():
             short = 0
         if c == 410 or ng > FAILT or (ng > STALL and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
             if sl0 and mono() - sl0 > 300:
-                e = ValueError("feed has been slower than real time for 5 minutes")
+                detail = "feed has been slower than real time for 5 minutes"
                 gap = max(gap or 0.0, RES) if pend else gap
             sl0 = 0.0
             ph += 1
-            handoff("HTTP 410 Gone" if c == 410 else "no new video for %ds (%s)" % (mono() - got, e), code=c)
+            handoff("HTTP 410 Gone" if c == 410 else "no new video for %ds (%s)" % (mono() - got, detail), code=c)
             if not stalled:
                 err = 0
                 e0 = None
@@ -1987,7 +1994,7 @@ while not gone():
             dl_ = min(dl_, 2)
         if ph > 1:
             dl_ = max(dl_, min(ph - 1, 10))
-        log("stream error (%s); reconnect %d in %.1fs" % (e, err, dl_))
+        log("stream error (%s); reconnect %d in %.1fs" % (detail, err, dl_))
         rb = mono() + dl_
         time.sleep(dl_)
 bye()

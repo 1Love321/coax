@@ -1300,8 +1300,16 @@ XC = re.compile("/(live|hls)/([^/]+)/([^/]+)/")
 def same_line(a, b):
     """True when two stream addresses are one provider login: one connection there, so no request for the one
     while the other plays."""
-    ma, mb = XC.search(a), XC.search(b)
-    return bool(ma and mb and ma.group(2, 3) == mb.group(2, 3) and up.urlsplit(a).netloc == up.urlsplit(b).netloc)
+    def login(path):
+        short = re.fullmatch(r"/([^/]+)/([^/]+)/\d+(?:\.(?:ts|m3u8))?/?", path, re.I)
+        if short:
+            return short.groups()
+        match = XC.search(path)
+        return match.group(2, 3) if match else None
+
+    first, second = up.urlsplit(a), up.urlsplit(b)
+    pair = login(first.path)
+    return bool(pair and first.netloc == second.netloc and pair == login(second.path))
 
 ROUTES = {}   # backup stream URL -> the SOCKS address coax says it must leave by ("" is direct)
 RT = [os.environ.get("COAX_PROXY") or ""]   # the route this session leaves by now ("" is direct)

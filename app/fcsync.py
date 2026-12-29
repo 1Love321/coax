@@ -106,7 +106,7 @@ def _patch(provider, fc_id, on, name):
     return ""
 
 
-def reconcile(provider, cfg, gen=None):
+def reconcile(provider, cfg, gen=None, current=None):
     """Bring FC in step with the channels using this provider. Returns the sync record; never raises. gen is
     fastchannels.resets() from before cfg was read: if the provider is pointed at another FC server since, this sync
     of the old one writes nothing more."""
@@ -239,6 +239,7 @@ def reconcile(provider, cfg, gen=None):
     if errors:
         log.warning("FastChannels sync of provider %s: %s", pid, sync["error"])
     try:
+        in_use = used(current() if current else cfg, pid)   # a channel can be added during the network reads
         with fastchannels.state_lock(pid):
             if fastchannels.resets(pid) != gen:
                 log.info("FastChannels provider %s now points at another server; dropping a sync of the old one", pid)
@@ -246,7 +247,6 @@ def reconcile(provider, cfg, gen=None):
             state = fastchannels.load_state(pid)
             if new_owned is not None:
                 state["owned"] = sorted(new_owned)
-            in_use = used(cfg, pid)
             state["in_use"] = sorted(in_use)
             if not errors and by_id:
                 # Keep configured streams (even disabled ones) and any preview refreshed during this pass.
@@ -537,7 +537,7 @@ class FcSync:
         for provider in providers:
             if self._stop:
                 return
-            failed |= bool(reconcile(provider, cfg, gens.get(str(provider.get("id")), 0)).get("error"))
+            failed |= bool(reconcile(provider, cfg, gens.get(str(provider.get("id")), 0), self.store.get).get("error"))
             try:
                 fill_guides(self.store, provider.get("id"))
             except Exception:  # noqa: BLE001 - a guide fill must never stop the syncer

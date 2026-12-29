@@ -49,11 +49,12 @@ class ReportScrubTest(unittest.TestCase):
                      "sessionid=SECRET1", "client_secret=SECRET1", '"apikey": "SECRET1"', "q?headers=X-Api-Key%3A%20SECRET1",
                      "token%3DSECRET1", "Cookie%3A%20id%3DSECRET1", r'{\"access_token\": \"SECRET1\"}',
                      "auth=SECRET1", "sig=SECRET1&signature=SECRET1", "hdnts=exp=1~acl=/*~hmac=SECRET1", "kid=SECRET1 key=SECRET1",
+                     "drm_key=SECRET1", "access_key=SECRET1", "aes_key: SECRET1", "url_sig=SECRET1",
                      "jwt: SECRET1", "sent eyJSECRET1.eyJzdWIi.SECRET1-_x to the player"):
             self.assertNotIn("SECRET1", scrub(line + "\nnext line stays"), line)
             self.assertTrue(scrub(line + "\nnext line stays").endswith("\nnext line stays"), line)
         for line in ("The token was refused, asking again", "[News] wrong password, HTTP 401", "session 3 ended", "KeyError: 'x'",
-                     "no key for this channel", "authority: none"):
+                     "no key for this channel", "authority: none", "monkey: none"):
             self.assertEqual(scrub(line), line)
         self.assertEqual(scrub("Quick Connect token: HTTP 500 from the server"), "Quick Connect token: ******** 500 from the server")
         self.assertEqual(scrub("password=******** HTTP 401"), "password=******** HTTP 401")

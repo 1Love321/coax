@@ -106,7 +106,7 @@ def _terms(cfg, accounts):
 # A header, a cookie list or "Bearer x" has no one end, so the rest of the line goes.
 _HEADER = re.compile(r"((?:authorization|cookie)[\"']?[ \t]*(?:[:=]|%3a|%3d)|\bbearer(?:[ \t]|%20)).*", re.I)
 # Only the value of a key goes, so the error after it stays. A word alone ("wrong password") is no key.
-_KEYED = re.compile(r"((?:api[-_]?key|license_key|token|secret|passw(?:or)?d|session(?:_?id)?|\b(?:auth|sig|signature|hmac|hdnts|kid|key|jwt))"
+_KEYED = re.compile(r"((?:api[-_]?key|license_key|token|secret|passw(?:or)?d|session(?:_?id)?|(?<![a-z0-9])(?:auth|sig|signature|hmac|hdnts|kid|key|jwt))"
                     r"\\*[\"']?[ \t]*(?:[:=]|%3a|%3d)"
                     r"[ \t]*(?:\\+[\"'])?)(\"[^\"\n]*\"|'[^'\n]*'|[^\s&,;|\"'<>\\]+)", re.I)
 
