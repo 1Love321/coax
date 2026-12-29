@@ -1004,6 +1004,18 @@ class WarpTests(RelayCase):
         self.assertEqual(self.get(media.replace("$RepresentationID$", "v1").replace("$Number$", "7"), "widevine"), (200, b"ENCRYPTED"))
         self.assertEqual(self.get(location.replace("/warp/", "/live/"), "widevine")[0], 404)   # /live/ is FairPlay's
 
+    def test_only_a_dash_element_that_names_a_file_has_its_address_changed(self):
+        event = b'<EventStream schemeIdUri="urn:x"><Event index="3" media="urn:x:y" sourceURL="z"/></EventStream>'
+        files = (b'<AdaptationSet mimeType="text/vtt"><Representation id="t" bandwidth="1"><SegmentList>'
+                 b'<Initialization sourceURL="i.vtt"/><SegmentURL media="1.vtt" index="1.idx"/></SegmentList></Representation></AdaptationSet>')
+        location = self.dash(DASH_MPD.replace(b'<Period id="p2">', b'<Period id="p2">' + event + files))
+        body, periods = self.manifest(location)
+        self.assertEqual(periods["p2"]["Event", None].attrib, {"index": "3", "media": "urn:x:y", "sourceURL": "z"})   # as sent
+        here = r"^[0-9a-f]{32}\.%s\?t="
+        self.assertRegex(periods["p2"]["Initialization", None].get("sourceURL"), here % "vtt")
+        self.assertRegex(periods["p2"]["SegmentURL", None].get("media"), here % "vtt")
+        self.assertRegex(periods["p2"]["SegmentURL", None].get("index"), here % "bin")
+
     def test_a_dash_manifest_that_names_an_address_coax_does_not_read_is_refused(self):
         inside = lambda text: DASH_MPD.replace(b"<BaseURL>https://8.8.4.4/a/</BaseURL>", text)   # noqa: E731
         for mpd, why in ((inside(b"<BaseURL>http://192.168.1.5/a/</BaseURL>"), "manifest: the source names an address coax does not read"),

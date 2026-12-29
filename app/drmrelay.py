@@ -296,6 +296,7 @@ def _xml(element, spaces, top=True):
                                  "" if top else escape(element.tail or ""))
 
 
+FILES = ("SegmentURL", "Initialization", "RepresentationIndex", "BitstreamSwitching")   # a DASH element that names a file
 CLOCK_KEPT = 600   # seconds before a source's clock is asked again
 CLOCK_FAILED = 60  # the same after one that did not answer or said no time
 
@@ -406,7 +407,7 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
         for key, value in list(element.attrib.items()):
             if key.rpartition("}")[2] == "href":
                 raise RelayError("manifest: parts of it are kept at another address")
-            if key in ("media", "index", "sourceURL") and kind != "SegmentTemplate":
+            if key in ("media", "index", "sourceURL") and kind in FILES:   # elsewhere it is not an address (an event's)
                 element.set(key, own(join(base, value)))
         # A clock the player asks over HTTP: ExoPlayer takes its address as it is, so one beside the manifest would
         # not do. It gets the time itself ("direct"): the source's, as far as ahead() knows it, else coax's.
