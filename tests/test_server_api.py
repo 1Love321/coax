@@ -899,6 +899,12 @@ class GuideAndLineupRoutes(ApiTestCase):
             if gn.down:
                 raise OSError("DVR down")
         gn.fetch_numbers, gn.down = fetch_numbers, False
+        indexed = []
+
+        def lineup_index(cdvr, regions):   # the station index the numbers by name need: read with the numbers
+            indexed.append(regions)
+            raise OSError("never fails the save")
+        gn.lineup_index, gn.regions_of = lineup_index, lambda cfg: [("US", "90210")]
         self.request("PUT", "/api/config", {"channels_dvr": {"url": "http://dvr:8089/"}})
         status, err, _ = self.request("POST", "/api/lineups", {"name": "Cable", "number_lineup": "bad id!"})
         self.assertEqual(status, 400, err)
@@ -907,6 +913,7 @@ class GuideAndLineupRoutes(ApiTestCase):
         gn.down = True   # an unchanged pick is not fetched again: a rename works with the DVR down
         status, lineup, _ = self.request("PUT", "/api/lineups/cable", {"name": "Xfinity", "number_lineup": "USA-CA04487-X"})
         self.assertEqual((status, lineup["name"], len(fetched)), (200, "Xfinity", 1))
+        self.assertEqual(indexed, [[("US", "90210")]])
         status, err, _ = self.request("PUT", "/api/lineups/cable", {"number_lineup": "USA-DITV807-X"})
         self.assertEqual(status, 400, err)    # a new pick the DVR cannot answer fails the save
         self.assertIn("could not read the channel numbers", err["error"])

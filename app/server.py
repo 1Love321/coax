@@ -8329,10 +8329,18 @@ class Handler(BaseHTTPRequestHandler):
         if lid and lid != current:
             if not re.match(r"^[A-Za-z0-9-]{1,64}$", lid):
                 raise bad_request("number_lineup must be a Gracenote lineup id")
+            gracenote = lazy("app.guide.gracenote")
             try:
-                lazy("app.guide.gracenote").fetch_numbers(self._cdvr_url(), lid)
+                gracenote.fetch_numbers(self._cdvr_url(), lid)
             except Exception as exc:  # noqa: BLE001 - GracenoteError and unreachable alike
                 raise bad_request(f"could not read the channel numbers of {lid}: {exc}")
+            try:
+                # The numbers by name and of an SD channel's HD twin need the region's station index, which only
+                # Auto-match and the station search made: without it the lineup went out with other numbers and
+                # renumbered itself in Channels DVR when the index appeared. Read from disk once it is there.
+                gracenote.lineup_index(self._cdvr_url(), gracenote.regions_of(self.app.store.get()))
+            except Exception as exc:  # noqa: BLE001 - the numbers by station still apply; never fails the save
+                log.warning("could not read the station index for the TV lineup numbers of %s: %s", lid, exc)
         return lid
 
     def h_gracenote_tv_lineups(self):
