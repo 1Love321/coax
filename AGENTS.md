@@ -260,7 +260,9 @@ their last-seen time on the next start).
    `_open`, `_playing_for`, `_failover_plan`, `_others`, `_any_backup`, `switch`, `feed_disabled` and `open_watch`; two failovers at the same moment can pass a
    limit by one. `Hub.home_full` keeps an engine from adding the stream it was tuned on back by itself (`only` in
    `/internal/channels/<id>/streams`). `fcsources.in_order` lets Sling, DirecTV and Fubo trade places before the stable sorts, never on a game
-   channel, and `fcsources.refused` drops Sling's one-device channels. What plays without a session counts through
+   channel, and `fcsources.refused` drops Sling's one-device channels. A stream's source is its group in the cached
+   catalog (in no backup), so until the first refresh after a restore or a cleared cache there is no limit and no
+   Sling refusal. What plays without a session counts through
    `Hub.outside`, set by `server.App`: `Relay.held()` (an app's protected play, from its manifest request until the
    device plays something else or `HELD_FOR`, 4 h: players ask for a key once, so there is no later sign of life; lost on
    a restart) and `Recorders.active()`. A protected play starts on the first stream whose source is not full and whose
