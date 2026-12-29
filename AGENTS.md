@@ -1303,12 +1303,22 @@ Stream ids, URLs and credentials never reach the browser.
   change its route. The served video is behind the source by the reserve (`store_behind`, "behind" in the engine's state),
   and a track's playlist is held back as far (`Names._hold_back`): at the source's newest the sound started 36 s ahead of
   the picture. A track is read beside the engine's own connection and not counted on the line, as when players read it themselves, and has no reserve of its own: when the source stops, the picture goes on and the sound does not. Channels DVR reads the source's own track, not held back. The tracks are the main stream's, also after a failover.
-- With a usable WARP endpoint (`egress.warp_socks`) a FairPlay channel has a second FairPlay entry, at home too (Tailscale
+- With a usable WARP endpoint (`egress.warp_socks`) a DRM entry, FairPlay or Widevine, HLS or DASH, has a twin, at home too (Tailscale
   counts as home, and an app keeps the list it read there), after the direct one, or before it for a viewer known to be in another country
-  than the endpoint (`_abroad`: `CF-IPCountry` on the tunnel, else `viewers.describe`, which knows an address only after its first list), `/fairplay/warp/manifest`: `drmrelay.warp_playlist` renames every web address in the source's playlists
+  than the endpoint (`_abroad`: `CF-IPCountry` on the tunnel, else `viewers.describe`, which knows an address only after its first list), `/<system>/warp/manifest`: `drmrelay.warp_playlist` renames every web address in the source's playlists
   (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Its playlists
-  are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Keys (`skd://`), certificate
-  and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`). HLS only: no DASH.
+  are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Key lines (`skd://`, Widevine's `data:`) stay as the source sent them; certificate
+  and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`).
+  A DASH manifest is coax's own copy (`drmrelay.warp_mpd`, served at a `.mpd` name): every address in it is coax's, resolved, beside the manifest's own like a playlist's
+  (a device can reach coax at another address than the Base URL) and with the `t=`
+  (a file beside another loses that one's query), and only a local timing or single-file `BaseURL` remains.
+  A template (`$Number$`, `$Time$`) names files coax cannot list, so the source's address up to its first `$` is named once
+  (`<name>.dir`) and the player's rest is read under it (`DRM_WARP_UNDER`, `drmrelay.under`: nothing with `..`, and
+  `_checked` at each redirect as for any name). A template over a `BaseURL` is written out again below it; a
+  `SegmentList` or `SegmentBase` address over one, and `xlink:href`, are refused. `ContentProtection` is the source's to
+  the letter, namespace prefixes included (players look for `cenc:pssh` by that name). An HTTP `UTCTiming` becomes a `direct` one (ExoPlayer takes a clock's address as it is, so one beside the manifest would not do) with the source's time: coax asks an `http-xsdate` or `http-iso` clock through WARP once in 10 minutes (`Relay.ahead`, `CLOCK_KEPT`) and sends its own time plus the difference, its own time for `http-head` or a missing address. A failed read keeps the last offset or zero and retries after a minute (`CLOCK_FAILED`); `Location` is taken out and followed by coax (`Names.move`: the player's `.mpd` name stands for it from then on); `PatchLocation`, `ContentSteering` and `Metrics` are dropped. A quality limit leaves out the
+  pictures above it. A manifest FastChannels serves itself (`manifest_own`) is asked from FastChannels directly each
+  time; it is served only when all it names is complete and at the source (`_stands_alone`), so its segments go through WARP.
 - A live stream whose playlist says to start in the past (`EXT-X-START` with a positive offset; Sling's RedZone and NFL
   Network, up to 155 minutes back, Dec 27, 2026) is not redirected to: AVPlayer obeys and the viewer is not live. The
   direct manifest is then coax's `/fairplay/live/<name>` (`drmrelay.starts_early`): playlists only, read the provider's

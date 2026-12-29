@@ -1077,15 +1077,17 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
         "424": {$ref: "#/components/responses/DrmStep"}
-  /client/v1/drm/{uid}/fairplay/warp/manifest:
+  /client/v1/drm/{uid}/{system}/warp/manifest:
     get:
-      summary: Where the FairPlay stream's playlist is on coax, its video read through the server's WARP endpoint.
+      summary: Where the stream's playlist or DASH manifest is on coax, its video read through the server's WARP endpoint.
       description: |
-        For a source that refuses the place the player is in. With a WARP endpoint, a FairPlay channel
-        has another FairPlay entry in `streams` with this `manifest_url`; its certificate and license addresses are the
-        direct one's. It is after the direct one, or before it for a viewer in another country than the endpoint. The video stays encrypted.
+        For a source that refuses the place the player is in. With a WARP endpoint, a FairPlay entry and a Widevine
+        entry, `hls` or `dash`, have a twin in `streams` with this `manifest_url`; its `kind`, certificate and
+        license addresses are the direct one's. It is after the direct one, or before it for a viewer in another country
+        than the endpoint. The video stays encrypted.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
+        - {$ref: "#/components/parameters/System"}
         - {name: as, in: query, schema: {type: string, enum: [json]}, description: As at `manifest`.}
       responses:
         "200":
@@ -1110,22 +1112,60 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "424": {$ref: "#/components/responses/DrmStep"}
-  /client/v1/drm/{uid}/fairplay/{way}/{name}:
+  /client/v1/drm/{uid}/{system}/{way}/{name}:
     get:
-      summary: A playlist, segment or init file of the channel's FairPlay stream, from coax.
+      summary: A playlist, DASH manifest, segment or init file of the channel's encrypted stream, from coax.
       description: >-
         Only ever reached from a redirect; `t=` stands for the device's token. `warp` (from `warp/manifest`): all of
-        it is read through WARP. `live` (from `fairplay/manifest`, when the source's playlist says to start in the
+        it is read through WARP, and a playlist's key lines and a DASH manifest's `ContentProtection` are the
+        source's. A DASH manifest (`application/dash+xml`) has coax's address, beside the manifest's own and with
+        its `t=`, in place of every address, no upstream `BaseURL` (a local one can retain timing or name a single file), and no
+        `Location`: the player reads the same address again. A clock asked over HTTP (`UTCTiming`) is the time itself: the source's clock, which coax asks through WARP, or the last known offset if it fails, defaulting to coax's own time; what is above a quality limit is left out. `live` (FairPlay only, from `fairplay/manifest`, when the source's playlist says to start in the
         past): playlists only, without that tag, their segments at the source.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
+        - {$ref: "#/components/parameters/System"}
         - {name: way, in: path, required: true, schema: {type: string, enum: [warp, live]}}
         - {name: name, in: path, required: true, schema: {type: string}}
         - {name: t, in: query, required: false, schema: {type: string}}
       responses:
         "200":
-          description: The file. Under `warp` every web address in a playlist is coax's, under `live` only the playlists'.
+          description: The file. Under `warp` every web address in a playlist or manifest is coax's, under `live` only the playlists'.
           content:
+            application/dash+xml: {schema: {type: string}}
+            application/vnd.apple.mpegurl: {schema: {type: string}}
+            video/mp4: {schema: {type: string, format: binary}}
+            audio/mp4: {schema: {type: string, format: binary}}
+            video/mp2t: {schema: {type: string, format: binary}}
+            text/vtt: {schema: {type: string}}
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "206": {description: The part a `Range` asked for.}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/NoDrm"}
+        "424": {$ref: "#/components/responses/DrmStep"}
+  /client/v1/drm/{uid}/{system}/{way}/{name}/{file}:
+    get:
+      summary: A segment or init file that a DASH manifest's template names, from coax.
+      description: >-
+        Only ever reached from a manifest coax served. A template (`$Number$`, `$Time$`, `$RepresentationID$`,
+        `$Bandwidth$`) names files coax cannot list, so the source's address up to the first `$` has one name, and
+        `file` is the rest as the player filled it in, with its own query before the `t=`. It is read through WARP.
+        Nothing outside the named address is read: a `file` with `..` in it answers 424.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+        - {name: system, in: path, required: true, schema: {type: string, enum: [widevine]}}
+        - {name: way, in: path, required: true, schema: {type: string, enum: [warp]}}
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: file, in: path, required: true, schema: {type: string}, description: Can hold `/`.}
+        - {name: t, in: query, required: false, schema: {type: string}}
+      responses:
+        "200":
+          description: The file.
+          content:
+            video/mp4: {schema: {type: string, format: binary}}
+            audio/mp4: {schema: {type: string, format: binary}}
+            video/mp2t: {schema: {type: string, format: binary}}
+            text/vtt: {schema: {type: string}}
             application/octet-stream: {schema: {type: string, format: binary}}
         "206": {description: The part a `Range` asked for.}
         "401": {$ref: "#/components/responses/Error"}

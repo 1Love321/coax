@@ -36,7 +36,7 @@ TYPES = {"m3u8": "application/vnd.apple.mpegurl", "ts": "video/mp2t", "aac": "au
          "m4v": "video/mp4", "cmfa": "audio/mp4", "cmfv": "video/mp4", "cmft": "application/mp4", "mov": "video/quicktime",
          "mpegts": "video/mp2t", "mpg": "video/mpeg", "mpeg": "video/mpeg", "mp2": "audio/mpeg", "eac3": "audio/eac3",
          "wav": "audio/wav", "flac": "audio/flac", "ogg": "audio/ogg", "vtt": "text/vtt", "webvtt": "text/vtt",
-         "bin": "application/octet-stream"}
+         "mpd": "application/dash+xml", "bin": "application/octet-stream"}
 # The tags passed on. Any other can name an address (a preload hint, a date range), and none is needed to play.
 # Not EXT-X-PROGRAM-DATE-TIME: the video has no dates unless an app asks for ad timing, and Kodi, timing the one by dates and the other from 0, waited
 # at the first break for good (Pluto, Dec 23, 2026).
@@ -62,8 +62,8 @@ class RenditionError(Exception):
 
 
 class Names:
-    """The names coax gives the source's addresses, in memory. The same address always has the same name, also after a
-    restart: to a player a segment whose address changes is a new one."""
+    """The names coax gives the source's addresses, in memory. The same address has the same name within a DASH play,
+    and for other streams even across restarts: to a player a segment whose address changes is a new one."""
 
     def __init__(self, key):
         self._key = base64.b64decode(key)   # keyed: a plain hash would let a guess at the login be checked
@@ -72,12 +72,16 @@ class Names:
         self._swept = 0.0
 
     def name(self, uuid, url, origin, ending=None):
-        """origin: (the provider's id, the channel's own stream address) the address came from. It is read as that
+        """origin: (the provider's id, the channel's own stream address) with a third play id for DASH. It is read as that
         provider's however the channel's streams are reordered since: its route, and what it may name, are its own."""
         if ending is None:
             ending = urlsplit(url).path.rpartition(".")[2].lower()
             ending = ending if ending in TYPES else "bin"
-        digest = hmac.new(self._key, ("%s|%s|%s" % (uuid, origin[0], url)).encode("utf-8", "surrogatepass"), hashlib.sha256)
+        # DASH names stay stable across one play's refreshes, independent of other viewers.
+        scope = "%s|%s|%s" % (uuid, origin[0], url)
+        if len(origin) == 3:
+            scope += "|" + origin[2]
+        digest = hmac.new(self._key, scope.encode("utf-8", "surrogatepass"), hashlib.sha256)
         name, now = "%s.%s" % (digest.hexdigest()[:32], ending), time.monotonic()
         with self._lock:
             if now - self._swept > 60:
@@ -88,6 +92,12 @@ class Names:
                 self._swept = now
             self._urls[(uuid, name)] = [url, origin, now, *(self._urls.get((uuid, name)) or [None] * 5)[3:]]
         return name
+
+    def move(self, uuid, name, url):
+        """The name stands for url from now on: a DASH manifest that says where it is read next."""
+        with self._lock:
+            if (uuid, name) in self._urls:
+                self._urls[(uuid, name)][0] = url
 
     def url(self, uuid, name):
         """(the address a name of this channel stands for, its origin), or None."""
@@ -258,7 +268,7 @@ def _on_internet(host, resolve):
 def read(provider, url, source, limit, byte_range=None, proxies=None, cookies=None, seconds=DEADLINE):
     """(status, body, the address that answered, its Content-Range) of one of the source's addresses.
 
-    source: the channel's own stream address. A provider on the internet must not have coax read addresses at home for
+    source: the channel's own stream address, "" for one that is never at home. A provider on the internet must not have coax read addresses at home for
     it, where coax itself is open without a sign-in; one at home (FastChannels' bridge) may name others there. Checked
     at each redirect. shortcut: a name can answer another address when it is asked again, and over a proxy it is not
     looked up at all; pin the checked address if a provider is ever that hostile.
@@ -268,7 +278,7 @@ def read(provider, url, source, limit, byte_range=None, proxies=None, cookies=No
     provider = provider or {}
     # Over a proxy the names are the proxy's to look up: asking here would show them outside the VPN.
     resolve = not net.proxies_for(provider.get("id"), kind=provider.get("type"))
-    trusted = _addresses(urlsplit(source).hostname, resolve)
+    trusted = _addresses(urlsplit(source).hostname, resolve) if source else []   # "": what FastChannels' own manifest names
     at_home = bool(trusted) and all(trusted)   # one address on the internet is enough not to trust it
     end = time.monotonic() + seconds
     headers = {"Accept-Encoding": "identity"}

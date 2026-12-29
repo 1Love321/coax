@@ -8,6 +8,7 @@ import tempfile
 import time
 import types
 import unittest
+import xml.etree.ElementTree as ET
 from unittest import mock
 from urllib.parse import urljoin
 
@@ -37,6 +38,28 @@ WIDEVINE = {"license_type": "widevine", "xmltv_id": "src.9", "preview_url": "/pl
             "license_url": "/play/src/license/9", "license_headers": {"X-Source-Secret": "s"}}
 
 
+DASH = "https://8.8.8.8/live/ch/manifest.mpd?token=abc"
+DASH_MPD = b"""<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013" type="dynamic">
+<Location>https://8.8.8.8/live/ch/manifest.mpd?token=next</Location>
+<PatchLocation>https://8.8.8.8/live/ch/patch</PatchLocation>
+<BaseURL>https://8.8.4.4/a/</BaseURL>
+<Period id="p1"><BaseURL>p1/</BaseURL>
+<AdaptationSet mimeType="video/mp4">
+<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed" cenc:default_KID="k"><cenc:pssh>AAAA</cenc:pssh></ContentProtection>
+<SegmentTemplate timescale="90000" initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/$Number$.m4s?x=1" startNumber="1" duration="180000"/>
+<Representation id="v1" bandwidth="1000000" height="720"/>
+<Representation id="v2" bandwidth="5000000" height="1080"><BaseURL>hd/</BaseURL></Representation>
+</AdaptationSet>
+<AdaptationSet mimeType="audio/mp4"><Representation id="a" bandwidth="96000"><BaseURL>audio.mp4</BaseURL><SegmentBase indexRange="0-99"/></Representation></AdaptationSet>
+</Period>
+<Period id="p2">
+<AdaptationSet mimeType="video/mp4"><Representation id="v1" bandwidth="1000000" height="720">
+<SegmentTemplate timescale="1000" media="../t/$Time$.m4s" initialization="/i/init.mp4"><SegmentTimeline><S t="0" d="2000" r="2"/></SegmentTimeline></SegmentTemplate>
+</Representation></AdaptationSet>
+</Period>
+<UTCTiming schemeIdUri="urn:mpeg:dash:utc:http-xsdate:2014" value="https://8.8.8.8/time"/>
+</MPD>"""
 MPD = (b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><BaseURL>https://8.8.8.8/live/</BaseURL><AdaptationSet>'
        b'<SegmentTemplate initialization="https://8.8.8.8/i.mp4" media="https://8.8.8.8/$Number$.m4s"/>'
        b'<Representation id="v"/></AdaptationSet></Period></MPD>')
@@ -559,6 +582,8 @@ seg7.m4s
 """
 
 
+WIDEVINE_KEY = (b'METHOD=SAMPLE-AES-CTR,URI="data:text/plain;base64,AAAAOHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7Q==",'
+                b'KEYID=0x00112233445566778899aabbccddeeff,KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"')
 START = b"#EXT-X-START:TIME-OFFSET=2.036,PRECISE=YES"
 
 
@@ -628,7 +653,7 @@ class KeptTests(unittest.TestCase):
 
 
 class WarpTests(RelayCase):
-    """The WARP entry of a FairPlay channel: the encrypted stream read through the WARP endpoint."""
+    """The WARP entry of a stream, HLS or DASH: the encrypted stream read through the WARP endpoint."""
     PROXIES = {"http": "socks5h://coax-warp:1080", "https": "socks5h://coax-warp:1080"}
 
     def setUp(self):
@@ -636,6 +661,7 @@ class WarpTests(RelayCase):
         self.probe.stop()
         self.warp(True)
         self.cookie = True
+        self.ranges = []
         self.sent, self.asked, self.source = [], [], {CDN: MASTER, "https://8.8.8.8/hi.m3u8?q=1": VARIANT, "https://8.8.8.8/init.mp4": b"INIT",
                                        "https://8.8.8.8/seg7.m4s": b"ENCRYPTED"}
         real = net.send
@@ -645,6 +671,7 @@ class WarpTests(RelayCase):
                 self.assertIsNone(kw.get("proxies"))
                 return real(method, url, provider, **kw)
             self.asked.append((url, kw["proxies"]))
+            self.ranges.append(kw["headers"].get("Range"))
             body, answer = self.source.get(url), mock.MagicMock(headers={}, is_redirect=False)
             if isinstance(body, str):
                 answer.is_redirect, answer.headers = True, {"Location": body}
@@ -661,11 +688,12 @@ class WarpTests(RelayCase):
         self.mutate(lambda cfg: cfg["egress"].update(enabled=on, endpoints=[
             dict({"id": "w", "kind": "warp", "name": "WARP", "socks": "coax-warp:1080", "enabled": True}, **more)]))
 
-    def get(self, address):
+    def get(self, address, system="fairplay", **headers):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         self.addCleanup(conn.close)
         # With its t= only, as AVPlayer asks; what a playlist names is beside it.
-        conn.request("GET", urljoin("http://coax:7780/client/v1/drm/3/fairplay/warp/", address)[len("http://coax:7780"):])
+        conn.request("GET", urljoin("http://coax:7780/client/v1/drm/3/%s/warp/" % system, address)[len("http://coax:7780"):],
+                     headers=headers)
         response = conn.getresponse()
         return response.status, response.read()
 
@@ -806,6 +834,425 @@ class WarpTests(RelayCase):
         self.assertEqual(self.sent, [{}] + [{"hdnts": "abc"}] * 3)   # Fubo's CDN refuses the rest without it
         self.assertEqual([p["system"] for p in self.app.drm.plays()], ["fairplay"])
 
+    def widevine(self, **more):
+        """The channel's stream is Widevine: HLS, unless more says otherwise."""
+        self.resolve(dict(WIDEVINE, preview_url="/play/src/9.m3u8", manifest_kind="hls"), **more)
+        for path in ("/play/src/9.m3u8", "/play/src/9.mpd"):
+            self.fake.set(path, (302, {"Location": CDN}, b""))
+        self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
+        for url in (CDN, "https://8.8.8.8/hi.m3u8?q=1"):
+            self.source[url] = self.source[url].replace(b'METHOD=SAMPLE-AES,URI="skd://key/1",KEYFORMAT="com.apple.streamingkeydelivery"', WIDEVINE_KEY)
+
+    def test_a_widevine_hls_stream_goes_through_warp_too(self):
+        self.widevine()
+        self.assertEqual(self.streams(), ["3/widevine/manifest", "3/widevine/warp/manifest"])
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        direct, twin = row["streams"]
+        self.assertEqual(twin, dict(direct, drm=dict(direct["drm"], manifest_url=twin["drm"]["manifest_url"])))   # kind and license
+        status, _, location = self.drm("/3/widevine/warp/manifest")
+        self.assertEqual(status, 302)
+        self.assertRegex(location, r"^http://coax:7780/client/v1/drm/3/widevine/warp/[^/]+\.m3u8\?t=")
+        status, body = self.ask("GET", "/drm/3/widevine/warp/manifest?as=json", self.token)[:2]
+        self.assertEqual((status, body["location"].partition("?t=")[0]), (200, location.partition("?t=")[0]))
+        status, master = self.get(location, "widevine")
+        lines = master.decode().splitlines()
+        self.assertEqual(status, 200)
+        self.assertEqual(lines[1], "#EXT-X-SESSION-KEY:" + WIDEVINE_KEY.decode())   # as the source sent it
+        self.assertNotIn("8.8.", master.decode())
+        status, variant = self.get(lines[4], "widevine")
+        self.assertEqual(status, 200)
+        self.assertNotIn("8.8.", variant.decode())
+        self.assertIn("#EXT-X-KEY:" + WIDEVINE_KEY.decode(), variant.decode().splitlines())
+        named = [variant.decode().splitlines()[-1], variant.decode().partition('MAP:URI="')[2].partition('"')[0], lines[4]]
+        self.assertTrue(all("?t=" in name and "/" not in name for name in named), named)   # beside the playlist, on coax
+        self.assertEqual([self.get(name, "widevine") for name in named[:2]], [(200, b"ENCRYPTED"), (200, b"INIT")])
+        self.assertEqual([p for _, p in self.asked], [self.PROXIES] * 4)
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
+        self.assertEqual([p["system"] for p in self.app.drm.plays()], ["widevine"])
+        # /live/ is FairPlay's, and without WARP nothing is read another way.
+        self.assertEqual(self.get(location.replace("/warp/", "/live/"), "widevine")[0], 404)
+        self.warp(False)
+        self.assertEqual((self.get(location, "widevine")[0], self.drm("/3/widevine/warp/manifest")[0]), (404, 404))
+        self.assertEqual(self.streams(), ["3/widevine/manifest"])
+
+    def dash(self, mpd, **more):
+        """The channel's stream is Widevine DASH, its manifest at the source; where a player is sent for it."""
+        self.widevine(preview_url="/play/src/9.mpd", manifest_kind="dash", **more)
+        self.fake.set("/play/src/9.mpd", (302, {"Location": DASH}, b""))
+        self.source[DASH] = mpd
+        status, _, location = self.drm("/3/widevine/warp/manifest")
+        self.assertEqual(status, 302)
+        self.assertRegex(location, r"^http://coax:7780/client/v1/drm/3/widevine/warp/[0-9a-f]{32}\.mpd\?t=")
+        del self.asked[:]
+        return location
+
+    def manifest(self, location):
+        """The manifest a player gets, and {a period's id: its elements by name, the first of each}."""
+        status, body = self.get(location, "widevine")
+        self.assertEqual(status, 200, body)
+        self.assertNotIn(b"8.8.", body)   # no address of the source's
+        root = ET.fromstring(body)
+        found = {}
+        for period in [root] + [item for item in root if item.tag.endswith("}Period")]:
+            for item in period.iter():
+                found.setdefault(period.get("id"), {}).setdefault((item.tag.rpartition("}")[2], item.get("id")), item)
+        return body, found
+
+    def test_a_widevine_dash_stream_goes_through_warp_too(self):
+        location = self.dash(DASH_MPD)
+        self.assertEqual(self.streams(), ["3/widevine/manifest", "3/widevine/warp/manifest"])
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        direct, twin = row["streams"]
+        self.assertEqual(direct["kind"], "dash")
+        self.assertEqual(twin, dict(direct, drm=dict(direct["drm"], manifest_url=twin["drm"]["manifest_url"])))   # kind and license
+        status, answer = self.ask("GET", "/drm/3/widevine/warp/manifest?as=json", self.token)[:2]
+        self.assertEqual(status, 200)
+        self.assertNotEqual(answer["location"].partition("?t=")[0], location.partition("?t=")[0])
+        body, periods = self.manifest(location)
+        here = r"^[0-9a-f]{32}\.%s[?&]t=[\w-]+$"   # beside the manifest: a device can reach coax at another address
+        # The key system's part is the source's, to the letter.
+        self.assertIn(b'<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed" cenc:default_KID="k">'
+                      b"<cenc:pssh>AAAA</cenc:pssh></ContentProtection>", body)
+        self.assertNotIn(b"PatchLocation", body)
+        one, two = periods["p1"], periods["p2"]
+        # $Number$: what is before the first $ has one name, and the rest is the player's to fill in.
+        template = one["SegmentTemplate", None]
+        self.assertRegex(template.get("media"), here % r"dir/\$RepresentationID\$/\$Number\$\.m4s\?x=1")
+        self.assertRegex(template.get("initialization"), here % r"dir/\$RepresentationID\$/init\.mp4")
+        self.assertEqual((template.get("timescale"), template.get("startNumber")), ("90000", "1"))
+        fill = lambda address, number="": address.replace("$RepresentationID$", "v1").replace("$Number$", number).replace("$Time$", number)  # noqa: E731
+        for url in ("https://8.8.4.4/a/p1/v1/7.m4s?x=1", "https://8.8.4.4/a/p1/v1/init.mp4"):
+            self.source[url] = b"ENCRYPTED"
+        self.assertEqual(self.get(fill(template.get("media"), "7"), "widevine"), (200, b"ENCRYPTED"))
+        self.assertEqual(self.get(fill(template.get("initialization")), "widevine"), (200, b"ENCRYPTED"))
+        # A BaseURL at each level, and one under the template: that Representation's files are elsewhere.
+        deeper = [item for item in one["Representation", "v2"] if item.tag.endswith("}SegmentTemplate")]
+        self.assertEqual(len(deeper), 1)
+        self.assertNotEqual(deeper[0].get("media"), template.get("media"))
+        self.source["https://8.8.4.4/a/p1/hd/v1/7.m4s?x=1"] = b"HD"
+        self.assertEqual(self.get(fill(deeper[0].get("media"), "7"), "widevine"), (200, b"HD"))
+        # One file with byte ranges: the only BaseURL left.
+        files = [item.text for item in ET.fromstring(body).iter() if item.tag.endswith("}BaseURL")]
+        self.assertEqual(len(files), 1)
+        self.assertRegex(files[0], here % "mp4")
+        self.source["https://8.8.4.4/a/p1/audio.mp4"] = b"PART"
+        self.assertEqual(self.get(files[0], "widevine", Range="bytes=0-99"), (200, b"PART"))
+        self.assertEqual(self.ranges[-1], "bytes=0-99")
+        # The second period: $Time$ with a timeline, and addresses that go up from the BaseURL.
+        template = two["SegmentTemplate", None]
+        self.assertRegex(template.get("media"), here % r"dir/\$Time\$\.m4s")
+        self.assertRegex(template.get("initialization"), here % "mp4")
+        self.assertEqual([item.attrib for item in template.iter() if item.tag.endswith("}S")], [{"t": "0", "d": "2000", "r": "2"}])
+        self.source.update({"https://8.8.4.4/t/4000.m4s": b"TIMED", "https://8.8.4.4/i/init.mp4": b"INIT2"})
+        self.assertEqual(self.get(fill(template.get("media"), "4000"), "widevine"), (200, b"TIMED"))
+        self.assertEqual(self.get(template.get("initialization"), "widevine"), (200, b"INIT2"))
+        clock = periods[None]["UTCTiming", None]   # the time itself: a player takes a clock's address as it is
+        self.assertEqual(clock.get("schemeIdUri"), "urn:mpeg:dash:utc:direct:2014")
+        self.assertRegex(clock.get("value"), r"^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+        self.assertEqual([p for _, p in self.asked], [self.PROXIES] * len(self.asked))
+        self.assertEqual([url for url, _ in self.asked], [
+            DASH, "https://8.8.8.8/time", "https://8.8.4.4/a/p1/v1/7.m4s?x=1", "https://8.8.4.4/a/p1/v1/init.mp4", "https://8.8.4.4/a/p1/hd/v1/7.m4s?x=1",
+            "https://8.8.4.4/a/p1/audio.mp4", "https://8.8.4.4/t/4000.m4s", "https://8.8.4.4/i/init.mp4"])
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
+        self.assertEqual([p["system"] for p in self.app.drm.plays()], ["widevine"])
+
+    def test_a_dash_manifest_that_is_read_again_keeps_its_names(self):
+        location = self.dash(DASH_MPD)
+        first = self.manifest(location)[0]
+        self.assertNotIn(b"Location", first)   # where the source says to read it next is coax's to follow
+        self.source[DASH.replace("abc", "next")] = DASH_MPD.replace(b'r="2"', b'r="3"')
+        second = self.manifest(location)[0]
+        clock = lambda body: body.partition(b"<UTCTiming")[0]   # noqa: E731 - after it is coax's time
+        self.assertEqual(clock(second), clock(first).replace(b'r="2"', b'r="3"'))   # a segment's address never changes
+        self.assertIn(b'r="3"', second)
+        # The clock was asked once, through WARP too; it did not answer, so the time sent is coax's.
+        self.assertEqual(self.asked, [(DASH, self.PROXIES), ("https://8.8.8.8/time", self.PROXIES),
+                                      (DASH.replace("abc", "next"), self.PROXIES)])
+
+    def test_a_dash_manifests_clock_is_the_sources_time(self):
+        told = lambda body: drmrelay.clock_time(body.partition(b'utc:direct:2014" value="')[2].partition(b'"')[0].decode())  # noqa: E731
+        self.source["https://8.8.8.8/time"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 100)).encode()
+        self.source[DASH.replace("abc", "next")] = DASH_MPD   # where the source says to read it next
+        location = self.dash(DASH_MPD)
+        for _ in range(2):   # asked of the source once, then kept
+            self.assertAlmostEqual(told(self.manifest(location)[0]) - time.time(), 100, delta=3)
+        self.assertEqual([url for url, _ in self.asked].count("https://8.8.8.8/time"), 1)
+        for text, seconds in (("2026-12-28T10:00:00Z", 1798452000), ("2026-12-28T10:00:00.250+00:00", 1798452000.25),
+                              ("2026-12-28T12:00:00+02:00", 1798452000), ("2026-12-28T10:00:00", 1798452000), ("soon", None)):
+            self.assertEqual(drmrelay.clock_time(text), seconds, text)
+
+    def test_a_dash_manifests_clock_without_an_address_is_coaxs_time(self):
+        told = lambda body: drmrelay.clock_time(body.partition(b'utc:direct:2014" value="')[2].partition(b'"')[0].decode())  # noqa: E731
+        for value in (b' value=""', b' value=" "', b""):
+            location = self.dash(DASH_MPD.replace(b' value="https://8.8.8.8/time"', value))
+            self.assertAlmostEqual(told(self.manifest(location)[0]), time.time(), delta=3, msg=value)
+            self.assertEqual(self.asked, [(DASH, self.PROXIES)])
+
+    def test_the_direct_time_includes_the_wait_for_the_clock(self):
+        now = [1798452000.0]
+
+        def ahead(address):
+            now[0] += 2
+            return 3
+
+        with mock.patch.object(drmrelay, "time", mock.Mock(wraps=time, time=lambda: now[0])):
+            body, _ = drmrelay.warp_mpd({}, b'<MPD><UTCTiming schemeIdUri="urn:mpeg:dash:utc:http-iso:2014" value="https://8.8.8.8/time"/></MPD>',
+                                         DASH, None, ahead=ahead)
+        self.assertEqual(drmrelay.clock_time(ET.fromstring(body)[0].get("value")), now[0] + 3)
+
+    def test_a_local_broken_or_head_clock_uses_coax_time(self):
+        for address in (b"http://[bad", b"http://127.0.0.1/time", self.fake.url.encode(), b"head"):
+            mpd = DASH_MPD.replace(b"http-xsdate", b"http-head") if address == b"head" else DASH_MPD.replace(b"https://8.8.8.8/time", address)
+            body = self.manifest(self.dash(mpd))[0]
+            self.assertIn(b"utc:direct:2014", body)
+            self.assertEqual(self.asked, [(DASH, self.PROXIES)])
+
+    def test_a_second_dash_play_does_not_reset_the_first_location(self):
+        first = self.dash(DASH_MPD)
+        self.manifest(first)
+        self.source[DASH.replace("abc", "next")] = DASH_MPD.replace(b'r="2"', b'r="4"')
+        second = self.dash(DASH_MPD)
+        self.assertNotIn(b'r="4"', self.manifest(second)[0])
+        self.assertIn(b'r="4"', self.manifest(first)[0])
+
+    def test_dash_base_timing_and_template_precede_the_representations(self):
+        mpd = b"""<MPD><Period><SegmentTemplate media="v/$Number$.m4s"/>
+            <AdaptationSet><BaseURL availabilityTimeOffset="2" availabilityTimeComplete="false">pic/</BaseURL>
+            <Representation id="first"/></AdaptationSet></Period></MPD>"""
+        body = self.manifest(self.dash(mpd))[0]
+        group = ET.fromstring(body).find("Period/AdaptationSet")
+        self.assertEqual([c.tag for c in group], ["BaseURL", "SegmentTemplate", "Representation"])
+        self.assertEqual(group[0].text, "./")
+        self.assertEqual(group[0].attrib, {"availabilityTimeOffset": "2", "availabilityTimeComplete": "false"})
+        self.source["https://8.8.8.8/live/ch/pic/v/5.m4s"] = b"VIDEO"
+        self.assertEqual(self.get(group[1].get("media").replace("$Number$", "5"), "widevine"), (200, b"VIDEO"))
+
+    def test_dash_event_payload_namespaces_and_links_survive(self):
+        payload = b'<EventStream><Event><Meta xmlns="" href="info"><cenc:Tag xmlns:cenc="urn:test"/></Meta></Event></EventStream>'
+        body = self.manifest(self.dash(DASH_MPD.replace(b'<Period id="p2">', b'<Period id="p2">' + payload)))[0]
+        meta = ET.fromstring(body).find(".//Meta")
+        self.assertEqual(meta.get("href"), "info")
+        self.assertEqual(meta[0].tag, "{urn:test}Tag")
+
+    def test_dash_refuses_an_unsafe_move_and_files_over_a_nested_base(self):
+        bad = DASH_MPD.replace(b"https://8.8.8.8/live/ch/manifest.mpd?token=next", b"http://127.0.0.1/private")
+        location = self.dash(bad)
+        self.assertEqual(self.get(location, "widevine")[0], 424)
+        self.source[DASH] = DASH_MPD
+        self.manifest(location)
+        self.assertEqual(self.asked[1][0], DASH)
+        for files in (b'<SegmentList><SegmentURL media="one"/></SegmentList>',
+                      b'<SegmentBase><Initialization sourceURL="i.mp4"/></SegmentBase>'):
+            mpd = b'<MPD><Period><AdaptationSet>' + files + b'<Representation><BaseURL>sub/</BaseURL></Representation></AdaptationSet></Period></MPD>'
+            self.assertEqual(self.get(self.dash(mpd), "widevine")[0], 424)
+
+    def test_a_dash_file_can_replace_a_group_template(self):
+        mpd = b"""<MPD><ContentSteering>https://8.8.8.8/steer</ContentSteering><Metrics/>
+        <Period><AdaptationSet><SegmentTemplate media="$Number$.m4s"/>
+        <Representation><BaseURL>one.mp4</BaseURL><SegmentBase indexRange="0-99"/></Representation>
+        </AdaptationSet></Period></MPD>"""
+        body, _ = self.manifest(self.dash(mpd))
+        self.assertNotIn(b"Metrics", body)
+        self.assertNotIn(b"ContentSteering", body)
+        rep = ET.fromstring(body).find(".//Representation")
+        self.assertIsNone(rep.find("SegmentTemplate"))
+        self.assertIn(".mp4", rep.findtext("BaseURL"))
+
+    def test_a_child_range_list_replaces_the_parent_files(self):
+        mpd = b"""<MPD><Period><AdaptationSet><BaseURL>all.mp4</BaseURL>
+        <SegmentList><SegmentURL media="part.mp4"/></SegmentList>
+        <Representation><SegmentList><SegmentURL mediaRange="0-99"/></SegmentList></Representation>
+        </AdaptationSet></Period></MPD>"""
+        body, _ = self.manifest(self.dash(mpd))
+        for child in (b"", b"<BaseURL>child.mp4</BaseURL>"):
+            if child:
+                body, _ = self.manifest(self.dash(mpd.replace(b"<Representation>", b"<Representation>" + child)))
+            at = ET.fromstring(body).findtext(".//Representation/BaseURL")
+            url = "https://8.8.8.8/live/ch/" + ("child.mp4" if child else "all.mp4")
+            self.source[url] = b"ENCRYPTED"
+            self.assertEqual(self.get(at, "widevine"), (200, b"ENCRYPTED"))
+            self.assertEqual(self.asked[-1], (url, self.PROXIES))
+
+    def test_audio_and_text_codecs_without_height_survive_a_picture_limit(self):
+        mpd = b"""<MPD><Period><AdaptationSet><Representation id="v" height="720"/>
+        <Representation id="a" codecs="mp4a.40.2"/><Representation id="s" mimeType="application/mp4" codecs="stpp"/>
+        </AdaptationSet></Period></MPD>"""
+        with mock.patch.object(self.app, "limit_of", return_value=(720, 0)):
+            body, _ = self.manifest(self.dash(mpd))
+        self.assertEqual([item.get("id") for item in ET.fromstring(body).iter("Representation")], ["v", "a", "s"])
+
+    def test_a_payload_can_reuse_a_prefix_and_set_a_default_namespace(self):
+        mpd = b"""<MPD xmlns:x="urn:one"><Period><EventStream><Event>
+        <x:a/><x:b xmlns:x="urn:two"/><c xmlns="urn:three"/></Event></EventStream></Period></MPD>"""
+        body, _ = self.manifest(self.dash(mpd))
+        root = ET.fromstring(body)
+        self.assertEqual(root.tag, "MPD")
+        self.assertEqual([item.tag for item in root.find(".//Event")], ["{urn:one}a", "{urn:two}b", "{urn:three}c"])
+
+    def test_each_period_needs_regular_video_under_the_limit(self):
+        mpd = b"""<MPD><Period><AdaptationSet contentType="video"><Representation height="720"/></AdaptationSet></Period>
+        <Period><AdaptationSet><Representation codecs="avc1.42" bandwidth="5000000"/></AdaptationSet>
+        <AdaptationSet contentType="video"><EssentialProperty schemeIdUri="http://dashif.org/guidelines/trickmode"/>
+        <Representation height="120"/></AdaptationSet></Period></MPD>"""
+        with mock.patch.object(self.app, "limit_of", return_value=(720, 0)):
+            status, body = self.get(self.dash(mpd), "widevine")
+        self.assertEqual((status, json.loads(body)), (424, {"error": "manifest: every version is above the quality limit"}))
+
+    def test_thumbnail_tiles_do_not_count_as_video(self):
+        tiles = b'<AdaptationSet mimeType="image/jpeg"><Representation height="120" bandwidth="80"/></AdaptationSet>'
+        location = self.dash(DASH_MPD.replace(b"</Period>", tiles + b"</Period>"))
+        with mock.patch.object(self.app, "limit_of", return_value=(480, 0)):
+            self.assertEqual(self.get(location, "widevine")[0], 424)
+
+    def test_a_failed_clock_read_keeps_a_concurrent_success(self):
+        def slow(address):
+            self.app.drm.ahead(address, lambda _: "2026-12-28T10:01:40Z")
+            raise drmrelay.RelayError("no answer")
+        with mock.patch.object(drmrelay, "time", mock.Mock(wraps=time, time=lambda: 1798452000.0)):
+            with self.assertLogs("coax.server", "INFO"):
+                self.assertEqual(self.app.drm.ahead("clock", slow), 100.0)
+            self.assertEqual(self.app.drm.ahead("clock", lambda _: self.fail("unexpected retry")), 100.0)
+
+    def test_a_clock_that_fails_is_asked_again_sooner_than_one_that_answers(self):
+        now, asked, answers = [1798452000.0], [], {"good": "2026-12-28T10:01:40Z", "none": "soon"}
+
+        def read(address):
+            asked.append(address)
+            if address == "down":
+                raise drmrelay.RelayError("no answer")
+            return answers[address]
+        with mock.patch.object(drmrelay, "time", mock.Mock(wraps=time, time=lambda: now[0])):
+            ahead = lambda: [self.app.drm.ahead(address, read) for address in ("good", "none", "down")]  # noqa: E731
+            with self.assertLogs("coax.server", "INFO"):
+                self.assertEqual(ahead(), [100.0, 0.0, 0.0])
+            now[0] += drmrelay.CLOCK_FAILED - 1
+            self.assertEqual((ahead(), len(asked)), ([100.0, 0.0, 0.0], 3))
+            now[0] += 1   # the failed ones again, and what one said before stays
+            answers["none"] = "2026-12-28T10:01:50Z"
+            with self.assertLogs("coax.server", "INFO"):
+                self.assertEqual((ahead(), asked[3:]), ([100.0, 50.0, 0.0], ["none", "down"]))
+            now[0] += drmrelay.CLOCK_KEPT - drmrelay.CLOCK_FAILED   # the good ones after their 10 minutes
+            self.app.drm.ahead("other", lambda _: "2026-12-28T10:10:00Z")
+            answers["good"] = "invalid"
+            with self.assertLogs("coax.server", "INFO"):
+                self.assertEqual((ahead(), asked[5:]), ([100.0, 50.0, 0.0], ["good", "down"]))
+            now[0] += drmrelay.CLOCK_FAILED
+            answers["good"] = "2026-12-28T10:13:00Z"
+            answers["none"] = "2026-12-28T10:11:50Z"
+            with self.assertLogs("coax.server", "INFO"):
+                self.assertEqual((ahead(), asked[7:]), ([120.0, 50.0, 0.0], ["good", "none", "down"]))
+
+    def test_nothing_outside_a_dash_templates_address_is_read(self):
+        location = self.dash(DASH_MPD)
+        media = self.manifest(location)[1]["p1"]["SegmentTemplate", None].get("media")
+        self.assertRegex(media, r"^[0-9a-f]{32}\.dir/")
+        base, token = urljoin(location, media.partition("$")[0]), media.rpartition("&")[2]
+        del self.asked[:]
+        with self.assertLogs("coax.server", "WARNING") as logs:
+            for rest in ("../v1/7.m4s", "v1/../../7.m4s", "%2e%2e/7.m4s", "v1/..%2f..%2f7.m4s", "v1\\..\\..\\7.m4s", "./7.m4s"):
+                self.assertEqual(self.get(base + rest + "?" + token, "widevine")[0], 424, rest)
+        self.assertIn("the player asked for an address outside the one coax named", logs.output[0])
+        # The address that was named is no file, and no other name has files under it.
+        self.assertEqual(self.get(base.rstrip("/") + "?" + token, "widevine")[0], 404)
+        self.assertEqual(self.get(location.replace(".mpd?", ".mpd/v1/7.m4s?"), "widevine")[0], 401)   # no such address
+        self.assertEqual(self.get(base.replace("/widevine/", "/fairplay/") + "v1/7.m4s?" + token)[0], 401)
+        self.assertEqual(self.asked, [])
+        # A source's own t= stays, coax's is not the source's to see.
+        self.source["https://8.8.4.4/a/p1/v1/7.m4s?t=theirs"] = b"OK"
+        self.assertEqual(self.get(base + "v1/7.m4s?t=theirs&" + token, "widevine"), (200, b"OK"))
+
+        self.source["https://8.8.4.4/a/p1/v1/7.m4s?t=theirs&extra=a%2Fb"] = b"OK"
+        for pair in (token, "%74=" + token[2:], token + "&" + token):
+            self.assertEqual(self.get(base + "v1/7.m4s?t=theirs&" + pair + "&extra=a%2Fb", "widevine"), (200, b"OK"))
+
+    def test_the_way_is_the_one_in_the_address_whatever_the_rest_holds(self):
+        # A playlist asked through WARP with /fairplay/live/ in its query is still read through WARP.
+        location = self.open()
+        del self.asked[:]
+        self.assertEqual(self.get(location + "&x=/fairplay/live/")[0], 200)
+        self.assertEqual(self.asked, [(CDN, self.PROXIES)])
+        # A DASH template's file whose own path holds /widevine/live/ is a file like any other.
+        location = self.dash(DASH_MPD.replace(b"$RepresentationID$/$Number$.m4s", b"$RepresentationID$/widevine/live/$Number$.m4s"))
+        media = self.manifest(location)[1]["p1"]["SegmentTemplate", None].get("media")
+        self.source["https://8.8.4.4/a/p1/v1/widevine/live/7.m4s?x=1"] = b"ENCRYPTED"
+        self.assertEqual(self.get(media.replace("$RepresentationID$", "v1").replace("$Number$", "7"), "widevine"), (200, b"ENCRYPTED"))
+        self.assertEqual(self.get(location.replace("/warp/", "/live/"), "widevine")[0], 404)   # /live/ is FairPlay's
+
+    def test_only_a_dash_element_that_names_a_file_has_its_address_changed(self):
+        event = b'<EventStream schemeIdUri="urn:x"><Event index="3" media="urn:x:y" sourceURL="z"/></EventStream>'
+        files = (b'<AdaptationSet mimeType="text/vtt"><Representation id="t" bandwidth="1"><SegmentList>'
+                 b'<Initialization sourceURL="i.vtt"/><SegmentURL media="1.vtt" index="1.idx"/></SegmentList></Representation></AdaptationSet>')
+        location = self.dash(DASH_MPD.replace(b'<Period id="p2">', b'<Period id="p2">' + event + files))
+        body, periods = self.manifest(location)
+        self.assertEqual(periods["p2"]["Event", None].attrib, {"index": "3", "media": "urn:x:y", "sourceURL": "z"})   # as sent
+        here = r"^[0-9a-f]{32}\.%s\?t="
+        self.assertRegex(periods["p2"]["Initialization", None].get("sourceURL"), here % "vtt")
+        self.assertRegex(periods["p2"]["SegmentURL", None].get("media"), here % "vtt")
+        self.assertRegex(periods["p2"]["SegmentURL", None].get("index"), here % "bin")
+
+    def test_a_dash_manifest_that_names_an_address_coax_does_not_read_is_refused(self):
+        inside = lambda text: DASH_MPD.replace(b"<BaseURL>https://8.8.4.4/a/</BaseURL>", text)   # noqa: E731
+        for mpd, why in ((inside(b"<BaseURL>http://192.168.1.5/a/</BaseURL>"), "manifest: the source names an address coax does not read"),
+                         (inside(b"<BaseURL>%s/a/</BaseURL>" % self.fake.url.encode()), "manifest: the source names an address coax does not read"),
+                         (inside(b"<BaseURL>file:///etc/</BaseURL>"), "manifest: the source names an address coax does not read"),
+                         (inside(b'<Period xmlns:x="http://www.w3.org/1999/xlink" x:href="https://8.8.4.4/p.xml"/>'),
+                          "manifest: parts of it are kept at another address"),
+                         (b"#EXTM3U\n", "manifest: the source sent no DASH manifest"),
+                         (b"<MPD", "manifest: the source sent no DASH manifest")):
+            status, body = self.get(self.dash(mpd), "widevine")
+            self.assertEqual((status, json.loads(body)), (424, {"error": why}))
+            self.assertEqual(self.asked, [(DASH, self.PROXIES)])
+
+    def test_a_dash_stream_is_read_through_warp_or_not_at_all(self):
+        location = self.dash(DASH_MPD)
+        media = self.manifest(location)[1]["p1"]["SegmentTemplate", None].get("media").replace("$RepresentationID$", "v1")
+        del self.asked[:]
+        self.warp(False)
+        self.assertEqual([self.get(address, "widevine")[0] for address in (location, media.replace("$Number$", "7"))], [404, 404])
+        self.assertEqual(self.drm("/3/widevine/warp/manifest")[0], 404)
+        self.assertEqual(self.streams(), ["3/widevine/manifest"])
+        self.assertEqual(self.asked, [])
+
+    def test_a_quality_limit_leaves_the_pictures_above_it_out_of_a_dash_manifest(self):
+        location = self.dash(DASH_MPD)
+        self.source[DASH.replace("abc", "next")] = DASH_MPD   # where the first says to read it next
+        with mock.patch.object(self.app, "limit_of", return_value=(720, 0)):
+            one = self.manifest(location)[1]["p1"]
+        self.assertEqual([key for key in one if key[0] == "Representation"], [("Representation", "v1"), ("Representation", "a")])
+        with mock.patch.object(self.app, "limit_of", return_value=(0, 2000)):
+            self.assertNotIn(("Representation", "v2"), self.manifest(location)[1]["p1"])
+        with mock.patch.object(self.app, "limit_of", return_value=(480, 0)):
+            status, body = self.get(location, "widevine")
+        self.assertEqual((status, json.loads(body)), (424, {"error": "manifest: every version is above the quality limit"}))
+
+    def test_a_dash_manifest_fastchannels_serves_itself_has_its_segments_through_warp(self):
+        self.widevine(preview_url="/play/src/9.mpd", manifest_kind="dash", manifest_own=True)
+        self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, MPD))
+        self.assertEqual(self.streams(), ["3/widevine/manifest", "3/widevine/warp/manifest"])
+        status, _, location = self.drm("/3/widevine/warp/manifest")
+        self.assertEqual(status, 302)
+        template = self.manifest(location)[1][None]["SegmentTemplate", None]
+        self.assertEqual(self.asked, [])   # the manifest is FastChannels', asked as ever (setUp: never through WARP)
+        self.source.update({"https://8.8.8.8/7.m4s": b"ENCRYPTED", "https://8.8.8.8/i.mp4": b"INIT"})
+        self.assertEqual(self.get(template.get("media").replace("$Number$", "7"), "widevine"), (200, b"ENCRYPTED"))
+        self.assertEqual(self.get(template.get("initialization"), "widevine"), (200, b"INIT"))
+        self.assertEqual(self.asked, [("https://8.8.8.8/7.m4s", self.PROXIES), ("https://8.8.8.8/i.mp4", self.PROXIES)])
+        # Its cookies are this manifest's, not those of every such channel of the provider.
+        mine = self.app.renditions.url("drm/3", location.rpartition("/")[2].partition("?")[0])[1]
+        self.assertEqual(mine[:2], ("fc1", self.fake.url + "/play/src/9.mpd"))
+        self.app.drm.cookies((mine[0], mine[-1])).set("token", "mine")
+        self.app.drm.cookies(("fc1", "")).set("token", "another channel's")
+        self.get(template.get("media").replace("$Number$", "7"), "widevine")
+        self.get(template.get("initialization"), "widevine")
+        self.assertEqual(self.sent[-2:], [{"token": "mine"}] * 2)
+        self.fake.set("/play/src/9.mpd", (302, {"Location": DASH}, b""))
+        self.source[DASH] = MPD
+        self.manifest(location)
+        self.assertEqual(self.asked[-1], (DASH, self.PROXIES))
+        # What it names at home, FastChannels itself included, is not read for it.
+        self.fake.set("/play/src/9.mpd", (200, {}, MPD.replace(b"https://8.8.8.8/live/", b"/proxy/")))
+        self.assertEqual(self.get(location, "widevine")[0], 424)
+
     def test_a_source_with_a_cookie_is_left_alone(self):
         self.source["https://8.8.8.8/hi.m3u8?q=1"] = VARIANT.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
         self.assertEqual(self.drm("/3/fairplay/manifest")[2], CDN)
@@ -883,6 +1330,9 @@ class WarpTests(RelayCase):
         self.assertEqual((encoding, gzip.decompress(body)), ("gzip", self.get(base)[1]))
         segment = urljoin(base, self.get(base)[1].decode().splitlines()[-1])
         self.assertEqual(ask(segment, "gzip"), (None, b"ENCRYPTED"))   # video does not get smaller
+        encoding, body = ask(self.dash(DASH_MPD), "gzip")
+        self.assertEqual(encoding, "gzip")
+        self.assertTrue(ET.fromstring(gzip.decompress(body)).tag.endswith("}MPD"))
 
     def test_who_gets_a_file(self):
         address = self.open()

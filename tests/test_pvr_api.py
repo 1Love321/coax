@@ -1025,6 +1025,22 @@ class PvrStreamsTests(PvrChannelsCase):
                      for d in streams if d.get("drm", {}).get("type") != "widevine"]
             self.assertEqual(names, want)
 
+    def test_a_widevine_entry_has_a_warp_twin_hls_or_dash(self):
+        self.resolve_fc()
+        self.add_fc_channel_ref()
+        for entry, kind, first, want in (({}, "hls", False, ["manifest", "warp/manifest"]), ({}, "hls", True, ["warp/manifest", "manifest"]),
+                                         ({"manifest_kind": "dash"}, "dash", False, ["manifest", "warp/manifest"]),
+                                         ({"manifest_kind": "dash"}, "dash", True, ["warp/manifest", "manifest"])):
+            self.resolve_fc(**entry)
+            cfg = self.store.get()
+            args = (cfg, cfg["lineups"][0]["id"], cfg["channels"][-1], "http://coax:7780")
+            streams = [s for s in pvr.stream_descs(*args, warp=True, warp_first=first) if "drm" in s]
+            uid = pvr.channel_uid(cfg["channels"][-1])
+            self.assertEqual([s["drm"]["manifest_url"] for s in streams], ["http://coax:7780/client/v1/drm/%d/widevine/%s" % (uid, w) for w in want])
+            self.assertEqual({(s["kind"], s["drm"]["type"], s["drm"]["license_url"]) for s in streams},
+                             {(kind, "widevine", "http://coax:7780/client/v1/drm/%d/widevine/license" % uid)})
+            self.assertEqual(len([s for s in pvr.stream_descs(*args) if "drm" in s]), 1)   # none without WARP
+
     def test_the_order_follows_the_channels_streams(self):
         self.resolve_fc()
         self.add_fc_channel_ref()

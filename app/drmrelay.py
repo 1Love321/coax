@@ -1,22 +1,26 @@
 """The DRM relay (/client/v1/drm): a FastChannels channel's manifest address, certificate and keys, so an app plays the
 source's own encrypted stream without reaching FastChannels, at home or away.
 
-Addresses come only from the provider's server and what fastchannels.resolve stored for the channel, never from the
-request, and no redirect is followed. The video goes from the source to the player: no engine and no line slot.
+The provider and fastchannels.resolve supply the starting addresses. For DASH templates a player supplies a path
+and query under a named directory. The direct stream goes from the source to the player without an engine or line slot.
 
 A source can tell the player to start a live stream in the past (EXT-X-START, Sling). AVPlayer obeys, so coax hands out
 such a stream's playlists itself (/fairplay/live/), without that tag; the video still goes from the source to the player.
 
-With a WARP endpoint a FairPlay channel has a second entry (/fairplay/warp/): the same encrypted stream, its playlists and
-segments read by coax through the WARP endpoint, for a source that refuses the place the player is in.
+With a WARP endpoint a stream, HLS or DASH, has a second entry (/<system>/warp/): the same encrypted stream, its
+playlists or manifest and its segments read by coax through the WARP endpoint, for a source that refuses the place the
+player is in.
 """
 import base64
+import datetime
+import io
 import logging
 import re
 import threading
 import time
 import xml.etree.ElementTree as ET
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
+from xml.sax.saxutils import escape, quoteattr
 
 import requests
 
@@ -46,6 +50,11 @@ HELD_FOR = 4 * 3600
 TAGS = (renditions.TAGS - {"EXT-X-START"}) | {"EXTINF", "EXT-X-STREAM-INF", "EXT-X-MEDIA", "EXT-X-I-FRAME-STREAM-INF", "EXT-X-I-FRAMES-ONLY",
                           "EXT-X-SESSION-KEY", "EXT-X-PROGRAM-DATE-TIME"}
 LISTS = ("EXT-X-STREAM-INF", "EXT-X-MEDIA", "EXT-X-I-FRAME-STREAM-INF")   # what they name is a playlist
+# The same for a DASH manifest (warp_mpd). A SegmentTemplate's addresses, which can hold $Number$ and the like:
+ADDRESSED = ("media", "initialization", "index", "bitstreamSwitching")
+# ... and what names an address the player would ask itself, and is not needed to play. Without its patches a player
+# reads the whole manifest again.
+DROPPED = ("PatchLocation", "ContentSteering", "Metrics")
 
 
 class RelayError(Exception):
@@ -225,9 +234,15 @@ def starts_early(provider, url, kept=None):
     return True
 
 
+def _over_limit(limit, height, rate):
+    """Unknown height or bandwidth cannot satisfy a limit on that value."""
+    return any(most and (not value.isdigit() or int(value) > most)
+               for most, value in ((limit[0], height), (limit[1] * 1000, rate)))
+
+
 def warp_playlist(text, url, name, limit=None):
     """(text, whether it is a master playlist) of an HLS playlist read from url, with name(address, ending) in place of
-    each web address. A key's own (skd://) stays: the player asks for it at coax's license address. limit: (max height,
+    each web address. A key's own (FairPlay's skd://, Widevine's data:) stays: the player asks coax's license address. limit: (max height,
     max kbps), 0 for none; versions above it are left out of a master playlist."""
     text = text.lstrip("\ufeff")
     if not text.startswith("#EXTM3U"):
@@ -245,8 +260,7 @@ def warp_playlist(text, url, name, limit=None):
     def over(attrs):
         height = attrs.get("RESOLUTION", ("",))[0].lower().partition("x")[2]
         rate = attrs.get("BANDWIDTH", ("",))[0]
-        return any(most and (not value.isdigit() or int(value) > most)
-                   for most, value in ((limit[0], height), (limit[1] * 1000, rate)))
+        return _over_limit(limit, height, rate)
 
     out, version, left, master = [], None, 0, False   # version: whether the next address is a version to keep
     for line in map(str.strip, text.splitlines()):
@@ -273,11 +287,223 @@ def warp_playlist(text, url, name, limit=None):
     return "\n".join(out) + "\n", master
 
 
+def _local(element):
+    return element.tag.rpartition("}")[2]
+
+
+def _xml(element, spaces, top=True, default=""):
+    """The element as text. spaces: {namespace: its prefix}, all declared on the first element."""
+    def named(name):
+        space, _, local = name[1:].rpartition("}") if name.startswith("{") else ("", "", name)
+        return "%s:%s" % (spaces[space], local) if spaces.get(space) else local
+
+    tag = named(element.tag)
+    declared = [" xmlns%s=%s" % (":" + prefix if prefix else "", quoteattr(space))
+                for space, prefix in spaces.items() if top and prefix != "xml"]
+    # Event payloads may leave the MPD namespace with xmlns="" and re-enter it later.
+    namespace = element.tag[1:].partition("}")[0] if element.tag.startswith("{") else ""
+    if ":" not in tag and namespace != default:
+        default = namespace
+        if not top:
+            declared.append(" xmlns=" + quoteattr(default))
+    attrs = [" %s=%s" % (named(key), quoteattr(value)) for key, value in element.attrib.items()]
+    return "<%s%s>%s%s</%s>%s" % (tag, "".join(declared + attrs), escape(element.text or ""),
+                                 "".join(_xml(child, spaces, False, default) for child in element), tag,
+                                 "" if top else escape(element.tail or ""))
+
+
+FILES = ("SegmentURL", "Initialization", "RepresentationIndex", "BitstreamSwitching")   # a DASH element that names a file
+CLOCK_KEPT = 600   # seconds before a source's clock is asked again
+CLOCK_FAILED = 60  # the same after one that did not answer or said no time
+
+
+def clock_time(text):
+    """Unix seconds of what a clock answered (an xs:dateTime, as http-xsdate and http-iso send it), or None."""
+    text = text.strip()
+    try:
+        when = datetime.datetime.fromisoformat(text[:-1] + "+00:00" if text[-1:] in "Zz" else text)
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+
+def warp_mpd(provider, body, url, name, limit=None, ahead=None):
+    """(a DASH manifest (bytes) read from url, where the source says to read it next or None). In place of every address
+    in it is coax's, as name() gives it, resolved (a clock's is the time itself: coax's, plus ahead(its address) seconds): it has only local timing and single-file BaseURLs, and no
+    Location, which is coax's to follow. name(address, ending) is coax's address of one file, and
+    name(address, "dir", rest) that of rest under an address ending in "/": a template ($Number$, $Time$) names files
+    coax cannot list, so what it has before its first $ is named once. ContentProtection stays as the source sent it.
+    limit: (max height, max kbps), 0 for none; the pictures above it are left out."""
+    spaces, root = {"http://www.w3.org/XML/1998/namespace": "xml"}, None
+    try:
+        for event, item in ET.iterparse(io.BytesIO(body), ("start-ns", "start")):
+            if event == "start":
+                root = item if root is None else root
+            elif item[1] and item[1] not in spaces:   # the prefix as the source wrote it: players look for cenc:pssh by that name
+                prefix = item[0]
+                index = len(spaces)
+                while prefix in spaces.values():
+                    prefix = "n%d" % index
+                    index += 1
+                spaces[item[1]] = prefix
+    except (ET.ParseError, ValueError, LookupError):
+        root = None
+    if root is None or _local(root) != "MPD":
+        raise RelayError("manifest: the source sent no DASH manifest")
+    # A nested default namespace must not change the namespace of an unqualified root.
+    if not root.tag.startswith("{"):
+        for uri, prefix in spaces.items():
+            if not prefix:
+                spaces[uri] = next("n%d" % i for i in range(len(spaces) + 1) if "n%d" % i not in spaces.values())
+    hosts, moved = {}, []
+
+    def own(address, ending=None, name=name):
+        try:
+            host = urlsplit(address)[:2]
+        except ValueError:
+            raise RelayError("manifest: the source names a broken address") from None
+        if host not in hosts:   # looked up once: a manifest names the same one hundreds of times
+            hosts[host] = public(address) and not _at_fastchannels(provider, address)
+        if not (hosts[host] and address.isascii()):
+            raise RelayError("manifest: the source names an address coax does not read")
+        head = address.partition("$")[0]
+        if head == address:
+            return name(address, ending)
+        cut = head.partition("?")[0].rfind("/") + 1
+        if not urlsplit(address[:cut]).netloc:
+            raise RelayError("manifest: the source names a broken address")
+        return name(address[:cut], "dir", address[cut:])
+
+    def join(base, address):
+        try:
+            return urljoin(base, address.strip())
+        except ValueError:   # its text can hold the address
+            raise RelayError("manifest: the source names a broken address") from None
+
+    def over(representation, group):
+        height, rate = representation.get("height") or group.get("height") or "", representation.get("bandwidth") or ""
+        return _over_limit(limit, height, rate)
+
+    # Every period needs playable video within the limit, including ad breaks.
+    for period in [item for item in root.iter() if _local(item) == "Period"] if limit else ():
+        pictures = left = 0
+        for group in [item for item in period if _local(item) == "AdaptationSet"]:
+            versions = [item for item in group if _local(item) == "Representation"]
+            trick = any(_local(item) in ("EssentialProperty", "SupplementalProperty")
+                        and item.get("schemeIdUri") == "http://dashif.org/guidelines/trickmode" for item in group)
+            for version in versions:
+                kind = group.get("contentType") or version.get("mimeType") or group.get("mimeType") or ""
+                # With no declared type, require evidence of audio or captions before exempting it.
+                codec = (version.get("codecs") or group.get("codecs") or "").lower()
+                other = codec.startswith(("mp4a", "ac-3", "ec-3", "opus", "flac", "stpp", "wvtt"))
+                if kind.startswith("video") or (kind in ("", "application/mp4") and not other):
+                    pictures += int(not trick)
+                    if over(version, group):
+                        group.remove(version)
+                    else:
+                        left += int(not trick)
+            if versions and not any(_local(item) == "Representation" for item in group):
+                period.remove(group)
+        if pictures and not left:
+            raise RelayError("manifest: every version is above the quality limit")
+
+    def walk(element, base, above, listed, fixed):
+        """above: the SegmentTemplate addresses the levels over this one give it, as the source wrote them. listed: a
+        level over it names every file. fixed: kinds of inherited files already given an address at a higher level."""
+        kind, space = _local(element), element.tag[:element.tag.rfind("}") + 1]
+        if kind in ("ContentProtection", "Event"):
+            return
+        bases = [child for child in element if _local(child) == "BaseURL"]
+        for child in [child for child in element if _local(child) == "Location"]:
+            moved.append(join(url, child.text or ""))
+            own(moved[-1], name=lambda *_: None)   # only whether coax reads it
+            element.remove(child)
+        for child in bases + [child for child in element if _local(child) in DROPPED]:
+            element.remove(child)
+        segments = next((child for child in element if _local(child) == "SegmentList"), None)
+        if segments is not None and any(_local(child) == "SegmentURL" for child in segments):
+            fixed = fixed - {"SegmentURL"}   # an inherited Initialization, if any, still needs the original base
+            listed = _listed(segments)   # the child list replaces the parent's files, even with byte ranges
+        if bases:   # the first: the others are the same files elsewhere
+            if fixed:
+                raise RelayError("manifest: it names its files above the address they are under")
+            base = join(base, bases[0].text or "")
+        template = next((child for child in element if _local(child) == "SegmentTemplate"), None)
+        if any(_local(child) in ("SegmentBase", "SegmentList") for child in element):
+            above = {}   # This level replaces the inherited template with another addressing mode.
+        if template is not None or any(_local(child) == "SegmentBase" for child in element):
+            listed = False
+        if template is None and bases and above:   # the template over it means other files under this address
+            template = ET.Element(space + "SegmentTemplate")
+            # Sequential readers need the inherited template before the first representation.
+            element.insert(next((i for i, child in enumerate(element) if _local(child) == "Representation"), len(element)), template)
+        if template is not None:
+            mine = {key: template.get(key) for key in ADDRESSED if template.get(key) is not None}
+            above = dict(above, **mine)
+            for key in above if bases else mine:
+                template.set(key, own(join(base, above[key])))
+        timing = {k: v for k, v in bases[0].attrib.items() if k in ("availabilityTimeOffset", "availabilityTimeComplete")} if bases else {}
+        single = kind == "Representation" and "media" not in above and not listed
+        if single or timing:
+            # Keep additive timing at its original level without exposing the upstream base.
+            local = ET.Element(space + "BaseURL", timing)
+            local.text = own(base) if single else "./"
+            element.insert(0, local)
+        for key, value in list(element.attrib.items()):
+            if key == "{http://www.w3.org/1999/xlink}href":
+                raise RelayError("manifest: parts of it are kept at another address")
+            if key in ("media", "index", "sourceURL") and kind in FILES:   # elsewhere it is not an address (an event's)
+                element.set(key, own(join(base, value)))
+        # A clock the player asks over HTTP: ExoPlayer takes its address as it is, so one beside the manifest would
+        # not do. It gets the time itself ("direct"): the source's, as far as ahead() knows it, else coax's.
+        scheme = (element.get("schemeIdUri") or "") if kind == "UTCTiming" else ""
+        if scheme.startswith("urn:mpeg:dash:utc:http-"):
+            told = scheme.startswith(("urn:mpeg:dash:utc:http-xsdate:", "urn:mpeg:dash:utc:http-iso:"))   # the body is the time
+            named = (element.get("value") or "").split()   # none: coax's own time
+            offset = 0.0
+            if ahead and told and named:
+                try:
+                    address = join(base, named[0])
+                    if public(address) and not _at_fastchannels(provider, address):
+                        offset = ahead(address)
+                except (ValueError, RelayError):
+                    log.info("ignoring an invalid DASH clock address")
+            now = time.time() + offset
+            element.attrib.update(schemeIdUri="urn:mpeg:dash:utc:direct:2014", value=time.strftime(
+                "%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % (now % 1 * 1000))
+        fixed = fixed | {_local(item) for child in element
+                         if _local(child) in ("SegmentList", "SegmentBase", "SegmentTemplate")
+                         for item in child.iter() if item is not child
+                         and any(key in item.attrib for key in ("media", "index", "sourceURL"))}
+        for child in list(element):
+            if kind != "Representation" or _local(child) != "BaseURL":   # not the one just made
+                walk(child, base, above, listed, fixed)
+
+    try:
+        walk(root, url, {}, False, set())
+        return ('<?xml version="1.0" encoding="UTF-8"?>\n' + _xml(root, spaces)).encode(), moved[0] if moved else None
+    except RecursionError:
+        raise RelayError("manifest: the source sent no DASH manifest") from None
+
+
+def under(base, rest, query=""):
+    """The address of rest, a template as a player filled it in, under an address warp_mpd named. Never one outside it."""
+    url = base + rest + ("?" + query if query else "")
+    try:
+        sent, top = (requests.Request("GET", address).prepare().url for address in (url, base))
+    except (requests.RequestException, ValueError):
+        sent = top = ""
+    if not top or not sent.startswith(top) or any(part in (".", "..") for part in re.split(r"[/\\]", unquote(rest))):
+        raise RelayError("stream: the player asked for an address outside the one coax named")
+    return url
+
+
 class Relay:
     def __init__(self):
         self._lock = threading.Lock()
         self._certificates = {}   # (provider id, server, source) -> (until, bytes)
         self._cookies = {}        # where a WARP play's stream is from -> [last used, its cookie jar]
+        self._clocks = {}         # a source's clock address -> (when asked, seconds it is ahead of coax's, seconds it is kept)
         self._plays = {}          # viewer() -> the play
         self._left = {}           # viewer() -> when it last went on to something else (monotonic)
         self._sources = {}        # (user, device id or address, channel, system) -> (until, the stream it started with)
@@ -339,6 +565,36 @@ class Relay:
 
     def license(self, provider, found, key_request):
         return _ask("license", "POST", provider, found["license"], key_request, found["headers"])
+
+    def ahead(self, address, read):
+        """Seconds the clock at address is ahead of coax's own. read(address) is its answer, asked once in CLOCK_KEPT.
+        One that does not answer or says no time keeps what it last said, 0.0 before that, and is asked again after
+        CLOCK_FAILED: the play goes on."""
+        now = time.time()
+        with self._lock:
+            kept = self._clocks.get(address)
+        if kept is None or not 0 <= now - kept[0] < kept[2]:
+            try:
+                told = clock_time(read(address))
+                if told is None:
+                    log.info("a DASH clock returned no valid time, using the last known offset")
+            except (renditions.RenditionError, RelayError) as exc:
+                told = None
+                log.info("the clock a DASH manifest names did not answer (%s); the last one known is sent", exc)
+            after = time.time()
+            previous = kept
+            kept = (after, told - (now + after) / 2, CLOCK_KEPT) if told is not None else \
+                (after, kept[1] if kept else 0.0, CLOCK_FAILED)
+            with self._lock:
+                current = self._clocks.get(address)
+                if told is None and current is not None and current is not previous:
+                    return current[1]   # a concurrent refresh finished while this one failed
+                # A clock due for refresh still needs its offset if the next request fails.
+                self._clocks.pop(address, None)
+                if len(self._clocks) >= 256:
+                    del self._clocks[next(iter(self._clocks))]   # least recently refreshed
+                self._clocks[address] = kept
+        return kept[1]
 
     def cookies(self, origin):
         """The cookies of one stream read through WARP, as a player keeps them: Fubo's CDN names its access token in one
