@@ -113,6 +113,9 @@ AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/clie
                "/api/invite/look", "/api/invite/code", "/api/invite/accept")
 INVITE_ENDED = "This invite has ended or was already used."
 DEFAULT_PORTS = {"http": 80, "https": 443}
+NUMBER_INDEX_WAIT = 5  # seconds to wait for a cold station index before asking the user to retry
+# Local suffixes and Tailscale device names accepted by _home_host.
+HOME_SUFFIXES = (".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain", ".ts.net")
 
 MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -367,6 +370,11 @@ class App:
         self.dvr_art = collections.OrderedDict()   # image URL -> (expires, content type, bytes)
         self.dvr_art_lock = threading.Lock()
         self.health = None          # app.feedhealth.FeedHealth, set by main
+        self.number_indexes = {}
+        self.number_index_failure = None   # (DVR and regions, retry time) after a failed build
+        self.number_lock = threading.Lock()
+        self.home_host_warning = 0.0
+        self.home_role_lock = threading.Lock()  # serialize role edits with home device creation and cap updates
         self.automatch_job = None   # {id, state, done, total, phase, started, finished, result, error}
         self.automatch_lock = threading.Lock()
         self.testing = set()        # provider ids with a Test already running (Test is synchronous)
@@ -601,7 +609,9 @@ class App:
         what = "%s on %s" % (title, channel["name"]) if title else channel["name"]
         planned, saved = rec["end"] - rec["start"], rec.get("duration")
         kind, popup = "recording_stopped", True
-        if rec["state"] != "done":
+        if rec.get("removed_by_limit"):
+            text = "%s was deleted to stay within the recording limits in Settings." % what
+        elif rec["state"] != "done":
             text = "%s stopped early: %s." % (what, rec["reason"])
         elif saved is not None and saved < 0.9 * planned:   # a source that died ends as done too
             minutes = math.ceil(round(planned, 3) / 60)   # up: "5 of 5" would read as whole; 600.0000002 is 10
@@ -1762,14 +1772,14 @@ class Handler(BaseHTTPRequestHandler):
         super().send_response(code, message)
 
     def _identify(self):
-        """Who is asking: a device by its token, local (LAN, Tailscale, loopback on the main port; no header is
-        read) or a signed-in account. Sets self.user (the user's name, None when not signed in), self.account (its
+        """Who is asking: a device by its token, local (LAN, Tailscale or loopback on the main port with a home Host
+        and no X-Forwarded-For or X-Real-IP) or a signed-in account. Sets self.user (the user's name, None when not signed in), self.account (its
         Users.get record, None without one), self.profile (the open one), self.role (auth.ROLES), self.device
         (None without a token), self.via, self.trusted (at home, let in without a sign-in) and self.media_token (a
         valid t= of this address, or "")."""
         if self.server.tunnel:
             self.via = "tunnel"
-        elif authmod.is_local_ip(self.client_address[0]) \
+        elif authmod.is_local_ip(self.client_address[0]) and self._home_host() \
                 and not (self.headers.get("X-Forwarded-For") or self.headers.get("X-Real-IP")):
             # A proxy in front of 7780 would make every visitor look like the proxy's LAN address:
             # forwarded-for/real-ip headers mean the peer is not the visitor, so fail closed to a
@@ -1965,6 +1975,36 @@ class Handler(BaseHTTPRequestHandler):
         self.media_token = token
         return device, account
 
+    def _home_host(self):
+        """False when the Host is a name a page on another site can point at this address (DNS rebinding): its
+        browser is then at home and the page would be the admin. Home names cannot be made to do that: an address,
+        a name without a dot or under a suffix that is never public, and the Base URL's own name."""
+        try:
+            host = (urllib.parse.urlsplit("//" + (self.headers.get("Host") or "")).hostname or "").rstrip(".").lower()
+        except ValueError:
+            return False
+        if "." not in host or host.endswith(HOME_SUFFIXES):   # no Host at all: not a browser
+            return True
+        try:
+            ipaddress.ip_address(host)
+            return True
+        except ValueError:
+            pass
+        cfg = self.app.store.get()
+        if self.server.tls and host == (cfg.get("home_https") or {}).get("hostname"):
+            return True
+        base = (cfg.get("server") or {}).get("base_url") or ""
+        try:
+            if host == (urllib.parse.urlsplit(base).hostname or "").rstrip(".").lower():
+                return True
+            now = time.monotonic()
+            if now >= self.app.home_host_warning:
+                self.app.home_host_warning = now + 300
+                log.warning("Unrecognized home hostname. Sign in or use the address in Settings > Base URL.")
+            return False
+        except ValueError:
+            return False
+
     def _home_signs_in(self):
         """True when this request needs a sign-in on the home network too (Settings > Access)."""
         # No accounts (users.json lost or not made yet): nobody could sign in to add one, so home stays open. A file
@@ -2047,8 +2087,10 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _session_cookie(self, token):
+        # Secure also behind the user's own HTTPS proxy. A made-up header only gives a cookie its sender's browser drops.
+        https = self.server.tunnel or self.server.tls or (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
         return "%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s" % (
-            authmod.COOKIE, token, authmod.SESSION_DAYS * 86400, "; Secure" if self.server.tunnel or self.server.tls else "")
+            authmod.COOKIE, token, authmod.SESSION_DAYS * 86400, "; Secure" if https else "")
 
     def _audit(self, event, **fields):
         audit.record(self.app.store.data_dir, event, self.user or "-", self.client_address[0], self.via, **fields)
@@ -2114,7 +2156,8 @@ class Handler(BaseHTTPRequestHandler):
                 path_matched = True
                 if route_method != lookup:
                     continue
-                if path.startswith("/internal/") and (self.server.tunnel or
+                # Not trusted: a signed-in visitor through a proxy on coax's own host. The engines send no sign-in.
+                if path.startswith("/internal/") and (not self.trusted or self.server.tunnel or
                                                       self.client_address[0] not in LOCAL_ADDRESSES):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \
@@ -2514,7 +2557,9 @@ class Handler(BaseHTTPRequestHandler):
         name = str(body.get("name") or "").strip()
         if name and not self.app.users.find_name(name):   # what is left of an earlier account of this name (users.json removed)
             self._sign_out(name)
-        self._users_call(self.app.users.add, body.get("name"), body.get("password"), body.get("role", "admin"))
+        # No role sent: the least, but for the first account, which must be an admin.
+        role = body.get("role", "admin" if self.app.users.none_made() else "viewer")
+        self._users_call(self.app.users.add, body.get("name"), body.get("password"), role)
         return {"users": self.app.users.list()}
 
     def _sign_out(self, key, session=None, device=None):
@@ -2540,9 +2585,10 @@ class Handler(BaseHTTPRequestHandler):
         fields = {k: body[k] for k in ("name", "role", "grants", "blocked", "password") if k in body}
         if "grants" in fields:
             fields["grants"] = self._known_lineups(fields["grants"])
-        self._users_call(lambda: self.app.users.update(uid, **fields))
-        # Home devices are the default user's: a new role already holds on their next request, and signing them out
-        # would leave every one at home to be set up again. Nothing else here can be done to the default user.
+        with self.app.home_role_lock:
+            self._users_call(lambda: self.app.users.update(uid, **fields))
+            if "role" in fields and account["default"]:
+                self.app.devices.set_home_role(uid, self.app.users.role(uid))
         if ("role" in fields or "password" in fields or fields.get("blocked")) and not account["default"]:
             self._sign_out(uid)
         if (fields.get("role", "admin") != "admin" or fields.get("blocked")) and not account["default"]:
@@ -2571,9 +2617,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_users_role(self, name):
         name = urllib.parse.unquote(name)
-        stored = self._users_call(self.app.users.set_role, name, self._body_object().get("role"))
-        account = self.app.users.get(stored)
-        if not account["default"]:   # as in h_users_update
+        role = self._body_object().get("role")
+        with self.app.home_role_lock:
+            stored = self._users_call(self.app.users.set_role, name, role)
+            account = self.app.users.get(stored)
+            if account["default"]:   # as in h_users_update
+                self.app.devices.set_home_role(account["id"], account["role"])
+        if not account["default"]:
             self._sign_out(stored)
             if account["role"] != "admin":
                 self.app.invites.drop_maker(account["id"])
@@ -2773,13 +2823,14 @@ class Handler(BaseHTTPRequestHandler):
         body = {"user": self.user, "role": self.role, "device": device, "home": self.via == "local"}
         if self.profile:
             body.update(user_id=self.account["id"], profile=self.profile["name"], profile_id=self.profile["id"])
-        if not self.trusted and self._full_account():   # its presence tells an app it may show the profile
+        # Its presence tells an app it may show the profile. Not for the default user: no password to change.
+        if not self.trusted and not self.account["default"] and self._full_account():
             body["email"] = self.app.users.email(self.account["id"])
         return body
 
     def _need_profile(self):
         """A signed-in account that may change itself. 403, not 401: an app takes 401 as signed out."""
-        if self.trusted:   # at home without a sign-in there is no account to change
+        if self.trusted or self.account["default"]:   # at home without a sign-in, or on a home device: no account to change
             self.close_connection = True   # the body is left unread
             raise ApiError(403, "sign in to change your account")
         self._need_full_account()
@@ -2891,6 +2942,9 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("add and remove are lists of channel uids")
         # Only config channels: their ids are never used again, a game channel's number is.
         channels = {str(c.get("id")) for c in self.app.store.get().get("channels") or []}
+        allowed = self._allowed()
+        if allowed is not None:   # one not shared with the caller is skipped like one that does not exist
+            channels &= allowed
         new = self._users_call(self.app.users.change_favorites, *self._me(),
                                [str(i) for i in add if str(i) in channels], [str(i) for i in remove])
         return {"favorites": [int(i) for i in new]}
@@ -2954,8 +3008,9 @@ class Handler(BaseHTTPRequestHandler):
             devices.set_profile(device["id"], opened["id"], pin)
             device_id, cap = device["id"], device["cap"]
         else:
-            cap = self._home_cap()
-            device_id, out["token"] = devices.create(uid, device_name, kind, cap, pin=pin, profile=opened["id"])
+            with self.app.home_role_lock:
+                cap = self._home_cap()
+                device_id, out["token"] = devices.create(uid, device_name, kind, cap, pin=pin, profile=opened["id"], home=True)
             self._audit("device_added", name=device_name, kind=kind, profile=opened["name"])
         current = users.get(uid)
         # Deleted or another role meanwhile, which ended its devices before this one was here.
@@ -3410,7 +3465,7 @@ class Handler(BaseHTTPRequestHandler):
         self._ads_in(uid, provider, url, self._warp())
         dash = isinstance(url, bytes) or lazy("app.pvr").relay_drm(provider, entry)[system][0] == "dash"
         if isinstance(url, bytes):   # FastChannels' own manifest has its address there, which only coax asks
-            url = drmrelay._at_fastchannels(provider, found["manifest"])
+            url = drmrelay.at_fastchannels(provider, found["manifest"])
         url = self._drm_playlist(uid, system, provider, url, "warp", "mpd" if dash else "m3u8")
         if "as" in self.query:
             return {"location": url}
@@ -3455,7 +3510,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.app.identity["key"], urllib.parse.unquote_plus(value), "drm/" + uid)
                 query = [pair for pair in query if not ours(pair)]
                 url = drmrelay.under(url, under, "&".join(query))
-            if is_mpd and drmrelay._at_fastchannels(provider, url):
+            if is_mpd and drmrelay.at_fastchannels(provider, url):
                 # FastChannels' own manifest, asked as ever. What it names is at the source, and none of it at home:
                 # its files have no source address (""), and its own after that, so each channel keeps its cookies.
                 url, origin = self.app.drm.manifest(provider, addresses), (origin[0], "", origin[-1])
@@ -3466,15 +3521,19 @@ class Handler(BaseHTTPRequestHandler):
                     provider, url, origin[1], drmrelay.MAX_MANIFEST if is_mpd else renditions.MAX_PLAYLIST if is_list
                     else renditions.MAX_SEGMENT, asked, proxies, jar())
             if is_mpd:
+                files = {name}
                 def own(address, ending, rest=""):
                     # Beside the manifest, as a playlist's: a device can reach coax at another address than the Base URL.
-                    at = self.app.renditions.name("drm/" + uid, address, origin, ending) + (rest and "/" + rest)
+                    at = self.app.renditions.name("drm/" + uid, address, origin, ending)
+                    files.add(at)
+                    at += rest and "/" + rest
                     # In every address: a file beside another one does not get the query of that one.
                     return at + ("&" if "?" in rest else "?") + "t=" + self.media_token if self.media_token else at
                 def clock(address):   # the source's own, through WARP like the rest; never one at home
                     return renditions.read(provider, address, "", 4096, None, proxies, jar(), seconds=2)[1].decode("ascii", "replace")
                 body, moved = drmrelay.warp_mpd(provider, body, at, own, self.app.limit_of(*self._viewer()),
                                                 lambda address: self.app.drm.ahead(address, clock))
+                self.app.renditions.dash_files(origin[2], files)
                 if moved and origin[1]:   # the player asks this address again; FastChannels' own is asked there each time
                     self.app.renditions.move("drm/" + uid, name, moved)
                 code, part = 200, None
@@ -3544,6 +3603,9 @@ class Handler(BaseHTTPRequestHandler):
     def _recordings_call(self, what, fn, *args):
         """A 503 when the disk does not do it or the folder is gone, never a 404 or an empty list: the app would forget
         its recordings."""
+        root = self.app.recorders.store.root
+        if os.path.exists(root) and not os.path.isdir(root):   # the default mount, /dev/null: off, and no news for the log
+            raise ApiError(503, "recordings are off on this server")
         try:
             answer = fn(*args)
             if not self.app.recorders.store.usable():   # asked last: the store calls a missing folder an empty one
@@ -3673,13 +3735,16 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_recordings_stop(self, rec_id):
         self._raw_body()   # ignored, but left unread it could cost the client the answer
         self._own_recording(rec_id)
-        self._recordings_call("stop recording " + rec_id, self.app.recorders.stop, rec_id, "done")
-        return self._recording(self._any_recording(rec_id))
+        # Retention can remove the finished recording immediately. Return the successful stop
+        # even then, with playability determined by what is still on disk.
+        stopped = self._recordings_call("stop recording " + rec_id, self.app.recorders.stop, rec_id, "done")
+        return self._recording(stopped or self._any_recording(rec_id))
 
     def h_client_recordings_delete(self, rec_id):
         self._own_recording(rec_id)
         self._recordings_call("stop recording " + rec_id, self.app.recorders.stop, rec_id)
         self._recordings_call("delete recording " + rec_id, self.app.recorders.store.delete, rec_id)
+        self.app.recorders.prune()
         self._send_no_content()
 
     def h_client_recordings_position(self, rec_id):
@@ -3689,6 +3754,7 @@ class Handler(BaseHTTPRequestHandler):
         self._any_recording(rec_id)
         self._recordings_call("save the position in recording " + rec_id, self.app.recorders.store.set_position, rec_id,
                               self._recorder_user, position)
+        self.app.recorders.store.playing(rec_id)
         self._send_no_content()
 
     def _played_recording(self, rec_id):
@@ -3698,7 +3764,9 @@ class Handler(BaseHTTPRequestHandler):
             # The address outlives a ceiling set since it was made (self.role is "viewer" for any media address).
             if not authmod.role_at_least(self.profile["role"] or self.account["role"], "viewer"):
                 raise ApiError(403, "your account cannot do this")
-        return self._any_recording(rec_id)
+        rec = self._any_recording(rec_id)
+        self.app.recorders.store.playing(rec_id)
+        return rec
 
     def _needs_system(self, rec, system):
         if not self._recordings_call("read recording " + rec["id"], clientapi.playable, rec, self.app.recorders.store)[system]:
@@ -3810,7 +3878,7 @@ class Handler(BaseHTTPRequestHandler):
         provider, entry = self._recording_entry(rec)
         if not entry:
             self._drm_failed(name, system, step, "its channel is gone from FastChannels, or the provider is off")
-            raise ApiError(410, "this channel is gone from FastChannels, so its recordings cannot get a key")
+            raise ApiError(410, "this channel is gone from FastChannels or its provider is switched off, so its recordings cannot get a key")
         return name, provider, entry
 
     def h_client_recordings_certificate(self, rec_id):
@@ -4859,6 +4927,7 @@ class Handler(BaseHTTPRequestHandler):
         body.pop("access", None)
         body.pop("egress", None)   # provider requests, logins included, go through its endpoints
         body.pop("dvr_collections", None)   # not shown to it (_config_view)
+        body.pop("recorder", None)   # where recordings are and when they are deleted
         for key, fields in ADMIN_SETTINGS.items():
             if isinstance(body.get(key), dict):
                 for field in fields:
@@ -4967,7 +5036,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
             for key, value in body.items():
-                if key in ("server", "channels_dvr", "jellyfin", "emby", "gracenote", "access", "quality") \
+                if key in ("server", "channels_dvr", "jellyfin", "emby", "gracenote", "access", "quality", "recorder") \
                         and isinstance(value, dict):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}
@@ -6702,7 +6771,12 @@ class Handler(BaseHTTPRequestHandler):
         if fn is None:
             raise ApiError(503, "%s is not available" % method)
         try:
-            return fn(self.app.store.get(), *args, **kw)
+            cfg = self.app.store.get()
+            expected = self.query.get("dvr")
+            if expected is not None and expected.strip().rstrip("/") != str(
+                    (cfg.get("channels_dvr") or {}).get("url") or "").strip().rstrip("/"):
+                raise ApiError(409, "The Channels DVR address changed. Reload Settings before trying again.")
+            return fn(cfg, *args, **kw)
         except lazy("app.channels_dvr").DvrError as exc:
             raise ApiError(exc.status, exc.message)
 
@@ -6737,10 +6811,9 @@ class Handler(BaseHTTPRequestHandler):
     def h_dvradm_frames(self):
         return self._dvradm_rows("frames_status")
 
-    # DVR admin writes (maintenance + client settings). MANUAL GATE: these routes existing is
-    # fine (API-only), but no UI button may ship for an action until the maintainer has clicked
-    # that action once against the real DVR and seen it behave as captured (plan Task 5
-    # enables buttons individually). DELETE /dvr/guide is excluded by design: the maintenance
+    # DVR admin writes (maintenance + client settings). Before release, the maintainer
+    # checks each action in Settings > Outputs (admins only) on a test DVR. None was run against
+    # a real DVR when they were built. DELETE /dvr/guide is excluded by design: the maintenance
     # route rejects any action outside dvradmin.MAINTENANCE before dispatching.
     def h_dvradm_maintenance(self, action):
         if action not in lazy("app.dvradmin").MAINTENANCE:
@@ -8475,10 +8548,45 @@ class Handler(BaseHTTPRequestHandler):
         if lid and lid != current:
             if not re.match(r"^[A-Za-z0-9-]{1,64}$", lid):
                 raise bad_request("number_lineup must be a Gracenote lineup id")
+            gracenote = lazy("app.guide.gracenote")
             try:
-                lazy("app.guide.gracenote").fetch_numbers(self._cdvr_url(), lid)
+                gracenote.fetch_numbers(self._cdvr_url(), lid)
             except Exception as exc:  # noqa: BLE001 - GracenoteError and unreachable alike
                 raise bad_request(f"could not read the channel numbers of {lid}: {exc}")
+            app = self.app
+            cdvr = self._cdvr_url()
+            regions = gracenote.regions_of(app.store.get())
+            key = (cdvr, tuple(regions))
+
+            def build():
+                failed = False
+                try:
+                    # The numbers by name and of an SD channel's HD twin need the region's station index, which only
+                    # Auto-match and the station search made: without it the lineup went out with other numbers and
+                    # renumbered itself in Channels DVR when the index appeared. Read from disk once it is there.
+                    gracenote.lineup_index(cdvr, regions)
+                except Exception as exc:  # noqa: BLE001 - the numbers by station still apply; never fails the save
+                    failed = True
+                    log.warning("could not read the station index for the TV lineup numbers of %s: %s", lid, exc)
+                finally:
+                    with app.number_lock:
+                        app.number_indexes.pop(key, None)
+                        if failed:
+                            app.number_index_failure = (key, time.monotonic() + 300)
+
+            with app.number_lock:
+                # A retry after a slow failure gets the same station-only fallback as a fast failure.
+                failure = app.number_index_failure
+                if failure and failure[0] == key and time.monotonic() < failure[1]:
+                    return lid
+                worker = app.number_indexes.get(key)
+                if worker is None:
+                    worker = threading.Thread(target=build, daemon=True, name="coax-number-index")
+                    worker.start()
+                    app.number_indexes[key] = worker
+            worker.join(NUMBER_INDEX_WAIT)
+            if worker.is_alive():
+                raise ApiError(503, "The TV station index is still building. Save the lineup again shortly.")
         return lid
 
     def h_gracenote_tv_lineups(self):

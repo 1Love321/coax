@@ -96,6 +96,7 @@ try:
 except ImportError:
     print("[tsloop stream] python requests module not found", file=sys.stderr)
     sys.exit(1)
+import provider_error  # noqa: E402
 src, ua = (sys.argv[1], sys.argv[2])
 chid = sys.argv[3] if len(sys.argv) > 3 else ""
 cdvr = CHANNELS_DVR.strip().rstrip("/")
@@ -1950,14 +1951,16 @@ while not gone():
         ste = mono()
         if e0 is None:
             e0 = mono()
-        if "fresh burst" in str(e):
-            log("input: " + str(e))
+        # A request error may include the complete signed stream URL, even in a nested exception.
+        detail = provider_error.detail(e)
+        if "fresh burst" in detail:
+            log("input: " + detail)
             e0 = None
             rb = mono()
             time.sleep(0.2)
             continue
         ng = mono() - got
-        if "slower than real time" in str(e):
+        if "slower than real time" in detail:
             if not sl0 or mono() - sl1 > 120:
                 sl0 = mono()
             sl1 = mono()
@@ -1967,11 +1970,11 @@ while not gone():
             short = 0
         if c == 410 or ng > FAILT or (ng > STALL and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
             if sl0 and mono() - sl0 > 300:
-                e = ValueError("feed has been slower than real time for 5 minutes")
+                detail = "feed has been slower than real time for 5 minutes"
                 gap = max(gap or 0.0, RES) if pend else gap
             sl0 = 0.0
             ph += 1
-            handoff("HTTP 410 Gone" if c == 410 else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]), code=c)
+            handoff("HTTP 410 Gone" if c == 410 else "no new video for %ds (%s)" % (mono() - got, detail), code=c)
             if not stalled:
                 err = 0
                 e0 = None
@@ -1980,14 +1983,14 @@ while not gone():
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
         dl_ = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else 0.2 if err == 1 else min(err - 1, 5)
         if stalled and Qs[0] <= RLOW and (mono() - lv > FAILT):
-            dl_ = max(dl_, 1.0 if "slower than real time" in str(e) else 5.0)
+            dl_ = max(dl_, 1.0 if "slower than real time" in detail else 5.0)
         if not stalled or Qs[0] > RLOW:
             dl_ = max(0.2, min(dl_, max(FAILT - ng, 0.2), max(STALL - ng, Qs[0] - RLOW)))
         if not stalled and mono() - wput > QUIET:
             dl_ = min(dl_, 2)
         if ph > 1:
             dl_ = max(dl_, min(ph - 1, 10))
-        log("stream error (%s); reconnect %d in %.1fs" % (str(e)[:120], err, dl_))
+        log("stream error (%s); reconnect %d in %.1fs" % (detail, err, dl_))
         rb = mono() + dl_
         time.sleep(dl_)
 bye()

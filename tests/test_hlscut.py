@@ -127,6 +127,29 @@ class CutTests(unittest.TestCase):
         self.assertLessEqual(sum(s.seconds for s in c.segments), 16)
         self.assertIn("#EXT-X-DISCONTINUITY-SEQUENCE:1\n", c.playlist())
 
+    def test_a_quick_retune_retires_the_old_cleanup_reader(self):
+        c = hlscut.Cut("test")
+        c.touch("viewer")
+        readers = []
+        for _ in range(2):
+            v = mock.Mock(channel_id=1)
+            v.iter_bytes.return_value = iter(())
+            with mock.patch.object(threading, "Thread") as thread:
+                c.run(v)
+                call = thread.call_args.kwargs
+            reader = threading.Thread(target=call["target"], args=call["args"], daemon=True)
+            readers.append(reader)
+            reader.start()
+            self.assertTrue(wait_for(lambda: v.close.called))
+        try:
+            readers[0].join(2)
+            self.assertFalse(readers[0].is_alive())
+            self.assertTrue(readers[1].is_alive())
+        finally:
+            c.seen.clear()
+            for reader in readers:
+                reader.join(2)
+
     def test_mpeg2_is_refused(self):
         c = cut(video(4, codec=("mpeg2video",)))
         self.assertTrue(c.refused)
@@ -192,6 +215,19 @@ class HubTests(SharedCase):
         again, _ = self.cut(h, 1)
         self.assertEqual(self.used(h), 1)
         self.assertIsNotNone(again.viewer)
+
+    def test_a_picture_that_is_not_h264_gives_its_line_back(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
+        def feed(c, data):      # as _tables does for a program table without H.264
+            c.refused, c._refused_at = True, time.time()
+        with mock.patch.object(hlscut.Cut, "feed", feed):
+            c, _ = h.cut("uuid-1", "ip", "Safari", "phone")
+            self.assertTrue(wait_for(lambda: c.refused and c.viewer is None and self.used(h) == 0))
+            self.assertEqual((h.cut("uuid-1", "ip", "Safari", "phone"), self.eng.count()), ((c, False), 1))   # no new tune
+            self.assertIsNone(c.playlist())
+            c._refused_at -= hlscut.IDLE + 1
+            self.assertIsNotNone(h.cut("uuid-1", "ip", "Safari", "phone")[0])
+            self.assertEqual(self.eng.count(), 2)
 
     def test_the_same_player_at_another_channel_gets_its_line(self):
         chans = [channel(1, [("p1", "a")]), channel(2, [("p1", "b")])]

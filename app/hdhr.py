@@ -15,9 +15,10 @@ import zlib
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
+from app import channels_dvr
 from app.auth import is_local_ip
 from app.guide import output
-from app.providers import is_enabled, usable_lines
+from app.providers import is_enabled, tuners, usable_lines
 
 log = logging.getLogger("coax.hdhr")
 
@@ -43,14 +44,18 @@ def device_id(lineup_id):
 
 def tuner_count(config):
     """How many streams the providers switched on can play at once, UNLIMITED_TUNERS when there is no limit."""
+    from app.hub import Hub
+    through_dvr = tuners.via_dvr(config)
     total = 0
     for provider in config.get("providers") or []:
-        if not is_enabled(provider):
+        if not is_enabled(provider) or str(provider.get("id")) in through_dvr:
+            continue
+        if provider.get("type") == "dvrhdhr" and not channels_dvr.is_on(config):
             continue
         limits = [int(line.get("max_streams") or 0) for line in usable_lines(provider)]
         # 0 is no limit: a line without one, a provider without lines (a plain M3U), FastChannels.
         lines = 0 if provider.get("type") == "fastchannels" or not limits or 0 in limits else sum(limits)
-        cap = int(provider.get("max_streams") or 0)    # the provider's total stream limit, 0 for none
+        cap = Hub._provider_cap(provider)
         n = min(lines, cap) if lines and cap else lines or cap
         if n == 0:
             return UNLIMITED_TUNERS

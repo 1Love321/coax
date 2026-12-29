@@ -1613,7 +1613,9 @@ saved in `data/config.json`.
 | General | Base URL | Required. The address written into the M3U stream links. Must be reachable from the DVR. |
 | Outputs | Channels DVR | The Channels DVR switch in the Outputs board (on by default). Off is a pause: coax stops syncing lineups (and refuses *Add to Channels DVR*), stops extending recordings; the lineup playlists are still served, and what is already in Channels DVR stays. Switched back on, it pushes what changed meanwhile. |
 | Outputs | DVR server URL | In the Channels DVR card. Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, Channels DVR's channels on the Guide page and Add to Channels DVR. |
+| Outputs | Channels DVR backups, maintenance, clients and Trash | Four cards that read your Channels DVR and, for an admin, change it. Each has its own Refresh, and nothing here is part of Save. **Backups** lists the backups Channels DVR keeps: *Back up now* makes one, and each can be downloaded, deleted or restored; *Restore from file* restores a backup you pick from this device. A restore restarts Channels DVR and cuts every recording in progress, so coax asks first and then says whether the DVR came back. **Maintenance** has a button for each upkeep job of Channels DVR (scan personal media, prune removed media, reindex search, update movie info, update audio fingerprints, fetch guide updates, download the whole guide again, refresh virtual channels, refresh station logos, reprocess commercials, clear the streaming cache). A button only starts the job; Channels DVR does the work. Downloading the whole guide again and clearing the cache ask first. *Move missing content to Trash* moves the listed items whose file is gone, and leaves alone a file that is back on disk. **Clients** lists every device Channels DVR knows. Click one to see its settings beside the global ones, rename it, remove it, set one setting or put it back to its default, pick its sidebar (15 items at most), type its channel collections, copy every setting from another client or from the global settings, or reset its settings (the sidebar and channel collections are kept). **Trash** is a list only: empty it or bring files back in Channels DVR. A manager sees the lists without the buttons. |
 | Outputs | Kodi | The address and each lineup's ID to type in the `pvr.coax` add-on. There is nothing to switch on. See [Live TV in Kodi](#live-tv-in-kodi). |
+| General | Recordings | Limit saved recordings by age in days or total size in GB. Zero disables that limit. Cleanup runs daily and after a recording ends. |
 | General | Time zone | For the backup schedule, log times and the Guide page. Empty means the `TZ` variable, else UTC. |
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
@@ -1986,7 +1988,7 @@ coax can read an HDHomeRun antenna tuner on your network, so your local channels
 
 **Add it.** On Providers, press *Add provider*, choose *HDHomeRun* and enter the tuner's address, for example `http://192.168.1.50`. coax reads its channel list (`/lineup.json`); copy-protected (DRM) channels are left out. Every channel lands in one group, *HDHomeRun*, already selected. Move the provider to the top with the arrows on its card, so Auto-match puts its streams first.
 
-**Channels DVR as the tuner source.** If Channels DVR has the HDHomeRun, leave it there. With Channels DVR set in Settings, coax keeps one managed provider, *Channels DVR tuners*, with the channels of its tuners (hidden and disabled ones skipped), usable as sports sources and backups like any tuner. It follows the DVR URL; delete it to stop (it is not created again while its fixed id is gone or taken by another provider). If you also added the tuner directly, coax uses the path through Channels DVR for every channel both have, and the direct provider's card reads *Used through Channels DVR* (coax learns which tuner it is when it reads the direct provider, at the next start if it has not yet). Turn Channels DVR off and the direct path is used again. Auto-match treats the two as one stream.
+**Channels DVR as the tuner source.** If Channels DVR has the HDHomeRun, leave it there. With Channels DVR set in Settings, coax keeps one managed provider, *Channels DVR tuners*, with the channels of its tuners (hidden and disabled ones skipped), usable as sports sources and backups like any tuner. It follows the DVR URL. Switch it off if you might want it again. Deleting it stops automatic creation. You can still add the tuner directly by its own address. If you also added the tuner directly, coax uses the path through Channels DVR for every channel both have, and the direct provider's card reads *Used through Channels DVR* (coax learns which tuner it is when it reads the direct provider, at the next start if it has not yet). Turn Channels DVR off and the direct path is used again. Auto-match treats the two as one stream.
 
 **Who plays the antenna.**
 
@@ -1999,7 +2001,7 @@ A failover between the tuner and an HLS backup changes coax's stream engine, so 
 
 **Signal errors** move a viewer who is watching through coax to another stream of the channel. coax first checks that the backup is sending video (on a free connection); if none is, the viewer stays and coax waits a minute before acting again. Low strength or quality alone never switches, and a stream you picked with *Switch* is left alone. To [Smart Standby](#smart-standby) it counts as a stream that stopped working, so the third time in 6 hours blocks the antenna for that channel.
 
-**Its tuners.** An HDHomeRun has two to four tuners. For a directly added tuner, coax reads the count on every refresh (`/discover.json`) and never holds more tunes on the provider than the device has tuners, so a fifth tune falls back to the next stream.
+**Its tuners.** An HDHomeRun has two to four tuners. On refresh, coax reads the tuner count from `/discover.json` for a directly added tuner. For tuners managed by Channels DVR, it adds the counts from `/devices` when every tuner reports one. Once coax uses all the known tuners on a provider, the next tune falls back to another stream if available.
 
 **Its guide.** The tuner gives channel names and numbers only, no guide ids. Auto-match finds the Gracenote station by call sign (WABC-DT, for example), which works well for local stations.
 
@@ -2097,6 +2099,9 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
   Docker created for it. A folder that already holds something must be owned by user 1000 (coax) or be writable by
   its group, which cannot be root. It is outside the data folder, so it is not in backups. When less than 5 GB is free on it, a recording stops and
   keeps what it saved.
+- **How long they are kept:** for good, unless you set a limit in Settings > General > Recordings: *Delete after
+  (days)* and *Keep at most (GB)*, 0 for none. coax then deletes the oldest finished recordings to stay within them,
+  after each recording and once a day, whoever made them. Limits from versions that ignored these fields stay off on upgrade or restore. Set them in Settings to turn them on. A recording still being made is never deleted. If the oldest finished recording is playing, size cleanup waits for a later pass before deleting newer ones. A file that cannot be deleted still counts toward the size limit, so cleanup tries the next oldest.
 - **Which channels, and where they play:** coax saves one copy, and which one depends on the source.
   - One stream for both FairPlay (Apple) and Widevine (Android, Chrome): the recording plays on every device. When
     a channel has several FastChannels streams, coax tries those that may be like this first.
@@ -2441,7 +2446,9 @@ many game channels there are for today. Channels DVR lists only the first 750 ch
 sync each change, so hundreds of channels would make the guide slow and unusable. A switch that would take a day in
 the known schedule past the limit is refused, and the page says why next to the switch, naming the local day and
 its count (for example "Saturday 00:00 to Sunday 00:00 would have 63 game channels"). A game that would go past the
-limit reads *Over the 100 a day limit* (with your limit's number).
+limit reads *Over the 100 a day limit* (with your limit's number). Game channels use numbers 6000 through 6599
+from 24 hours before kickoff through the end of the game. When games on adjacent days need all 600 numbers at
+once, the Sports page and the bell explain why a game has no number even if each day fits its limit.
 
 The schedules come from ESPN's public scoreboards and JustWatch Sports, which also says which channels and services
 carry a game. With a TheSportsDB key in **Settings > Sports schedules**, TheSportsDB adds the leagues the other two do
@@ -2549,7 +2556,7 @@ Some providers put all their event slots in one group (`NFL Game Pass`, `ESPN+ P
 give only a time: `NFL Game Pass 01: 10:30am Ravens at Bills`, or `19:30 Arsenal vs Chelsea`, with no day and no
 time zone. In **Providers > Groups**, each selected group has an event type: **Off**, **Slots** or **Teams**
 (below). Choose **Slots** for a group of slots and set the time zone the provider's names are written in
-(Eastern by default; Central, Mountain, Pacific, UK, Central Europe and UTC are the other choices).
+(Eastern, Central, Mountain, Pacific, UK, Central Europe or UTC). You must choose a time zone before saving.
 
 **The channels of an event group are sources only.** They are not sent to Channels DVR or to any other player:
 they are in no playlist, guide file, HDHomeRun or Xtream Codes list and no channel collection, whatever is on
@@ -2621,7 +2628,8 @@ not save the group without one.
   [Sherdog](https://www.sherdog.com)'s public pages: its list of upcoming cards a few times a day, then the page
   of each card a slot names (a few per guide rebuild), with no key and no event name sent. Sherdog is a website,
   not a data service, so when its pages change coax keeps the cards it already read and new ones stay as their
-  names until coax is updated. Sherdog is asked before WhoFights. A show on [TrillerTV](https://www.trillertv.com)
+  names until coax is updated. coax reads a website's `robots.txt` once a day and leaves alone the pages it asks
+  not to be read. Sherdog is asked before WhoFights. A show on [TrillerTV](https://www.trillertv.com)
   (wrestling, bare knuckle and other pay-per-views) takes the promotion's own description, poster and venue from
   TrillerTV's schedule and the show's page, read the same way; it is asked after Sherdog and before WhoFights. A
   race night on [FloRacing](https://www.floracing.com) (USAC, dirt and drag racing) takes its full name, venue and
@@ -2788,8 +2796,10 @@ recording of a channel they may not watch. The recordings they made themselves s
 **The default user** stands for people at home who do not sign in: an app that picks a profile without signing in, a
 TV linked at home without a sign-in, and an IPTV app at home with a login that is not an app password. You can rename
 it and set its role, lineups and profiles, but it has no password and cannot be blocked or deleted. On a fresh setup
-it is an Admin. Lower it to Viewer if devices at home should only watch. Changing its role keeps its devices
-signed in: a lower role holds from their next request.
+it is an Admin. All unsigned home devices share its 50-device limit. Adding another device signs out the least recently used one. Lower it to Viewer if devices at home should only watch. Changing its role keeps its devices
+signed in. A lower role holds from their next request. Raising the role also raises the limit for apps
+that picked a profile directly at home with this version. Linked TVs keep their chosen limits. Older apps
+may need to sign out and pick a profile again because their saved tokens do not distinguish the two cases.
 Browsers at home without a sign-in, Channels DVR and player addresses do not go by the default user: they stay open.
 A home device already on an account belongs to the account it first picked: one that had since switched to another
 account is on the first one, with the lower of the two accounts' rights. Check each user's devices.
@@ -2815,7 +2825,8 @@ from, and every device that wants that profile.
 
 **Devices.** Open a user to see their devices, with the profile open on each and when it was last used. *Rename* it
 or *Sign out*; something it is playing may go on until it is stopped. Changing a user's password or role, or deleting
-the user, signs out all of their devices and browsers. A device not used for 180 days has to sign in again.
+the user, signs out all of their devices and browsers. A device not used for 180 days has to sign in again, and so does
+a user's device used longest ago once that user has more than 50.
 
 **Block.** The *Blocked* switch signs a user out everywhere and stops them signing in, and their app password stops
 working away from home. (At home, IPTV apps accept any login, so theirs is treated as the default user's.) Nothing is
@@ -3158,6 +3169,12 @@ private ranges 10.x, 172.16-31.x, 192.168.x, link-local and IPv6 local addresses
 (100.64.0.0/10) do not sign in and can do everything, unless you turn on *Require sign-in at home* (below).
 Everything else signs in with a user name and password. No header a client sends can make a request count as local.
 Another web page cannot show coax inside a frame, so a dashboard can link to coax but not embed it.
+A request also has to ask for coax by a home name to count as local: its IP address, a name without a dot
+(`http://tower:7780`), a name ending in `.local`, `.lan`, `.home`, `.internal`, `.home.arpa`, `.localdomain` or
+`.ts.net`, or the name in the Base URL. Under any other name coax asks for a sign-in, at home too. Without this, a web
+page on another site could point a name of its own at coax's address and act as you through your browser.
+If your usual custom name starts asking for a login after an upgrade, open coax by its LAN IP address.
+Set the Base URL in Settings to your usual name if every player and the DVR can reach it there.
 
 **Accounts.** On the [Users](#users) page, add an account, or send an invite, for each person who will use coax from
 outside or in one of its [client apps](#client-apps). The first account is an admin, and an admin stays as long as there are other
@@ -3241,6 +3258,11 @@ and keeps the previous file as `audit.jsonl.1`.
 **Do not port-forward 7780 or 7782.** Docker usually keeps a visitor's public address, which coax would make sign in, but
 some setups show Docker's own private address instead, and then the whole internet would look like your home
 network. Use the tunnel or Tailscale.
+
+**Do not put a reverse proxy in front of 7780** (nginx, Caddy, Traefik, Nginx Proxy Manager) unless you turn on
+*Require sign-in at home* first. coax sees the proxy's address, which is on your home network, so everyone the proxy
+lets through counts as at home and can do everything. A proxy that sends `X-Forwarded-For` or `X-Real-IP` is treated
+as outside and has to sign in; many send neither unless told to. The tunnel needs no proxy.
 
 ### https at home
 
@@ -3365,13 +3387,14 @@ coax starts and then every 24 hours. It only ever touches the files listed here,
 | Lineup guides (`xmltv-<lineup>.xml`) | `cache/` | the lineup was deleted, and the file is older than 24 hours |
 | Channel health history (`history/<channel>.jsonl`) | `cache/history/` | the channel was deleted (after 24 hours), or the file was not written for 30 days |
 | Gracenote region index (`gracenote-index-*.json`) | `cache/` | not updated for 30 days; it is rebuilt the next time it is needed |
+| Recordings of protected channels | the recordings folder | only with a limit set in Settings > General > Recordings: older than *Delete after (days)*, or the oldest finished ones while all of them together are over *Keep at most (GB)*. Also checked after each recording. |
 | Channel logos coax keeps a copy of (`logos/`) | `cache/` | nobody asked for it in 30 days. A logo that is asked for is fetched again every week, and kept as it is when that fails. |
 | Stored segments of a channel in a lineup that hands Channels DVR HLS (`hlsseg/<channel>/`) | `hlsseg/` | the channel was not played for 24 hours. A playing channel adds a segment every few seconds, so a live stream is never affected. |
 
 It never deletes `config.json`, `config.json.bak`, backups (those follow the backup *keep* setting),
 or anything that belongs to a provider, lineup or channel you still have. Everything it removes is a cache coax
-can rebuild. When it deletes something, the log says `cleanup: removed N old files`. There is no setting for
-it.
+can rebuild, except recordings, which go only by the limits you set. When it deletes something, the log says
+`cleanup: removed N old files`, and names each recording. There is no other setting for it.
 
 ## Troubleshooting
 
@@ -3496,7 +3519,8 @@ Actions by commit SHA.
     zone, then trailing notes, each piece classified on its own;
   - what "nothing on" looks like: `NO EVENT`, `TBD`, an empty slot, and a far-future sentinel date
     (`2098 12 31`);
-  - `EST` meaning New York all year (providers never write `EDT`), a day-first date when the month is over 12,
+  - `EST` meaning New York all year (providers never write `EDT`), month-first dates in the Americas and Hawaii,
+    day-first dates elsewhere when both orders work (UTC and GMT use the group’s date order, or month-first without a regional group),
     and the year that puts the date nearest today;
   - a time with no day is not today (providers keep a finished game's name on the slot);
   - a `start: ... stop: ...` window is not a time: it names no zone, and its stop is the provider's block

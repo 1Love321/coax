@@ -16,6 +16,7 @@ import re
 import socket
 import struct
 import threading
+import time
 import zlib
 from urllib.parse import urlsplit
 
@@ -113,6 +114,11 @@ def _instance():
     return "Coax " + _label(socket.gethostname())
 
 
+def shown():
+    """The server's name as people read it. A container's host name is its id, new at every update: left out."""
+    return "Coax" if re.fullmatch("[0-9a-f]{12}", socket.gethostname()) else _instance()
+
+
 def _port(config):
     server = (config or {}).get("server") or {}
     base = (server.get("base_url") or "").strip()
@@ -170,7 +176,7 @@ def reply(config, packet, ip, cache_flush=True, server_id=""):
         label = _instance()
         instance = "%s.%s" % (label, SERVICE)
         host = "coax-%08x.local" % (zlib.crc32(instance.encode("utf-8")) & 0xFFFFFFFF)
-        txt = _txt({"url": url, "client": "/client/v1", "id": server_id, "name": label,
+        txt = _txt({"url": url, "client": "/client/v1", "id": server_id, "name": shown(),
                     "version": "1"})
         srv = struct.pack(">HHH", 0, 0, port) + _name(host)
         rclass = CACHE_FLUSH if cache_flush else CLASS_IN
@@ -239,9 +245,18 @@ def _default_ip():
 
 
 def serve(sock, get_config, multicast=(GROUP, PORT), server_id=""):
+    failed = False
     while True:
         try:
             data, address = sock.recvfrom(9000)
+            failed = False
+        except OSError as exc:
+            if not failed:
+                log.warning("mDNS receive failed (%s), retrying", type(exc).__name__)
+                failed = True
+            time.sleep(1)       # a socket that fails for good must not spin a core
+            continue
+        try:
             cfg = get_config() or {}
             answer = reply(cfg, data, _local_ip(address), cache_flush=address[1] == PORT,
                            server_id=server_id)

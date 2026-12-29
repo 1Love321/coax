@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import re
+import time
 import urllib.parse
 from unittest import mock
 
@@ -14,7 +15,7 @@ from tests.test_drm_relay import FAIRPLAY, FP, KEY_REQUEST
 from tests.test_recordings_api import BESIDE, UNKNOWN, RecordingsCase
 from tests.test_recordings_recorder import FAIRPLAY_KEY, MUXED, TOKEN, VARIANT
 
-GONE = {"error": "this channel is gone from FastChannels, so its recordings cannot get a key"}
+GONE = {"error": "this channel is gone from FastChannels or its provider is switched off, so its recordings cannot get a key"}
 
 
 class PlaybackCase(RecordingsCase):
@@ -243,6 +244,14 @@ class FileTests(PlaybackCase):
             with open(os.path.join(folder, name), "wb") as handle:
                 handle.write(b"x")
             self.assertEqual(self.call("files/" + name, self.pat)[2].getheader("Content-Type"), kind)
+
+    def test_segment_protects_a_paused_recording_from_retention(self):
+        store = self.app.recorders.store
+        self.app.recorders.stop(self.rec)
+        self.assertEqual(self.call("files/" + self.file(), self.pat)[0], 200)
+        with mock.patch.object(time, "monotonic", return_value=time.monotonic() + 1800):
+            self.assertEqual(store.prune(1, 0, time.time() + 10**10), [])
+            self.assertIsNotNone(store.get(self.rec))
 
     def test_head(self):
         for path in ("files/" + self.file(), "widevine/v0.m3u8", "widevine/master.m3u8"):

@@ -1528,6 +1528,12 @@ class SignalSwitchTest(unittest.TestCase):
         self.assertIsNone(self.check(h, cfg, s, "p5", "12.1"))
         self.assertEqual(self.used(h), [("p5", 2)])
 
+    def test_tuners_through_channels_dvr_have_the_cap_too(self):
+        h, cfg = self.lineup([])
+        for kind in ("hdhomerun", "dvrhdhr"):
+            self.assertEqual(h._provider_cap({"id": "p5", "type": kind, "tuners": 4}), 4)
+        self.assertEqual(h._provider_cap({"id": "p5", "type": "xtream", "tuners": 4}), 0)
+
     def test_a_signal_switch_to_another_antenna_channel_holds_one_tuner(self):
         h, cfg = self.lineup([])
         cfg["channels"][0] = channel(1, [("p5", "11.1"), ("p5", "12.1")])
@@ -1831,6 +1837,13 @@ class SignalSwitchTest(unittest.TestCase):
         health.switched.assert_not_called()
         self.assertFalse(self.judged(h, s))     # judged on a stream it no longer plays
 
+    def test_an_app_playing_the_antenna_as_sent_is_not_judged(self):
+        h, eng, health = self.make()
+        s = self.play(h)
+        s.as_sent, s.tc_preset = True, None     # no failover there: a backup would only be probed and marked bad
+        self.assertFalse(self.judged(h, s))
+        self.untouched(h, eng, health, s)
+
     def test_a_tuner_without_video_yet_is_not_judged(self):
         h, eng, health = self.make()
         s = self.play(h)
@@ -2055,6 +2068,24 @@ class ClientGoneTest(unittest.TestCase):
         used = {(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()}
         self.assertEqual(used[("p2", "l1")], 0)
         s.close()
+
+
+class HighDescriptorTest(unittest.TestCase):
+    def test_an_engine_pipe_on_a_high_descriptor_is_read(self):
+        import fcntl
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft < 1200:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1200, hard))
+            self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        r, w = os.pipe()
+        self.addCleanup(os.close, w)
+        high = fcntl.fcntl(r, fcntl.F_DUPFD, 1100)
+        os.close(r)
+        self.addCleanup(os.close, high)
+        self.assertEqual(hubmod._readable([high], 0), [])
+        os.write(w, b"G")
+        self.assertEqual(hubmod._readable([high], 1.0), [high])
 
 
 class FrozenFeedBlockedEndToEnd(unittest.TestCase):
@@ -2433,6 +2464,16 @@ class LineChoiceAndMaskingTest(unittest.TestCase):
         finally:
             xtream.BUSY_LINES[0] = saved
             s.close()
+
+    def test_engine_provider_errors_omit_signed_urls_and_preserve_plain_details(self):
+        """A cut can end inside the password of the address in a requests error, and then no mask finds it."""
+        import requests
+        from app.engine.provider_error import detail
+        address = "https://example.test/" + "x" * 200 + "/private"
+        self.assertEqual(detail(ValueError(address)), "ValueError")
+        self.assertEqual(detail(requests.HTTPError(address, response=mock.Mock(status_code=403))), "HTTPError HTTP 403")
+        message = "a" * 300 + " slower than real time"
+        self.assertEqual(detail(ValueError(message)), message)
 
     def test_short_xtream_urls_and_known_logins_are_masked(self):
         self.assertEqual(hubmod._redact("GET http://pp.example:8080/joe/sec/45446.ts failed"),

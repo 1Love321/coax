@@ -2,6 +2,7 @@
 // Responses are normalized loosely (the UI accepts a bare array or an object wrapper).
 
 const enc = encodeURIComponent;
+const dvrPath = (path, dvr) => dvr ? `${path}?dvr=${enc(dvr)}` : path;
 
 function qs(params) {
   const parts = [];
@@ -254,34 +255,34 @@ export const api = {
   dvrJob: (op, id) => post(`/api/dvr/jobs/${op}`, { id }),
   dvrHistory: (p) => get(`/api/dvr/history?${new URLSearchParams(p)}`),
   // Channels DVR admin reads (app.dvradmin via the h_dvradm_* routes): on-demand per click, no caching.
-  dvrBackups: () => get("/api/dvr/backups", { timeout: 15000 }),
-  dvrClients: () => get("/api/dvr/clients", { timeout: 15000 }),
-  dvrClientSettings: (cid) => get(`/api/dvr/clients/${enc(cid)}/settings`, { timeout: 15000 }),
-  dvrTrash: () => get("/api/dvr/trash", { timeout: 15000 }),
-  dvrMissing: () => get("/api/dvr/missing", { timeout: 15000 }),
-  dvrFrames: () => get("/api/dvr/frames", { timeout: 15000 }),
-  // DVR admin writes (API-only until each action is maintainer-verified against the real DVR).
+  dvrBackups: (dvr) => get(dvrPath("/api/dvr/backups", dvr), { timeout: 15000 }),
+  dvrClients: (dvr) => get(dvrPath("/api/dvr/clients", dvr), { timeout: 15000 }),
+  dvrClientSettings: (cid, dvr) => get(dvrPath(`/api/dvr/clients/${enc(cid)}/settings`, dvr), { timeout: 15000 }),
+  dvrTrash: (dvr) => get(dvrPath("/api/dvr/trash", dvr), { timeout: 15000 }),
+  dvrMissing: (dvr) => get(dvrPath("/api/dvr/missing", dvr), { timeout: 15000 }),
+  dvrFrames: (dvr) => get(dvrPath("/api/dvr/frames", dvr), { timeout: 15000 }),
+  // DVR admin writes: the buttons in Settings > Outputs (settings.js dvrAdminAct), admins only.
   // guide-force runs with the server's 30 s refresh timeout; other actions can take longer still, so the
   // browser budget (75 s) must outlast the server's or a started action reads as failed.
-  dvrMaintenance: (action, body = {}) => post(`/api/dvr/maintenance/${action}`, body, { timeout: 75000 }),
-  dvrRenameClient: (cid, alias) => post("/api/dvr/clients/rename", { cid, alias }, { timeout: 15000 }),
-  dvrRemoveClient: (cid) => post("/api/dvr/clients/remove", { cid, confirm: true }, { timeout: 15000 }),
+  dvrMaintenance: (action, body = {}, dvr) => post(dvrPath(`/api/dvr/maintenance/${action}`, dvr), body, { timeout: 75000 }),
+  dvrRenameClient: (cid, alias, dvr) => post(dvrPath("/api/dvr/clients/rename", dvr), { cid, alias }, { timeout: 15000 }),
+  dvrRemoveClient: (cid, dvr) => post(dvrPath("/api/dvr/clients/remove", dvr), { cid, confirm: true }, { timeout: 15000 }),
   // value null = restore default/inherit (DELETE upstream); "" = set empty (bare PUT). JSON.stringify keeps both.
-  dvrSetClientSetting: (cid, key, value) => post("/api/dvr/clients/setting", { cid, key, value }, { timeout: 15000 }),
+  dvrSetClientSetting: (cid, key, value, dvr) => post(dvrPath("/api/dvr/clients/setting", dvr), { cid, key, value }, { timeout: 15000 }),
   // Copy/reset write once per currently-set key (up to the 134-key catalog), so their budget has to cover
   // N sequential DVR writes, not one.
-  dvrCopyClientSettings: (src, dst) => post("/api/dvr/clients/copy", { src, dst }, { timeout: 300000 }),
-  dvrResetClientSettings: (cid) => post("/api/dvr/clients/reset", { cid }, { timeout: 300000 }),
-  dvrSetSidebar: (cid, items) => post("/api/dvr/clients/sidebar", { cid, items }, { timeout: 15000 }),
-  dvrSetChannelCollections: (cid, slugs) => post("/api/dvr/clients/channelcollections", { cid, slugs }, { timeout: 15000 }),
+  dvrCopyClientSettings: (src, dst, dvr) => post(dvrPath("/api/dvr/clients/copy", dvr), { src, dst }, { timeout: 300000 }),
+  dvrResetClientSettings: (cid, dvr) => post(dvrPath("/api/dvr/clients/reset", dvr), { cid }, { timeout: 300000 }),
+  dvrSetSidebar: (cid, items, dvr) => post(dvrPath("/api/dvr/clients/sidebar", dvr), { cid, items }, { timeout: 15000 }),
+  dvrSetChannelCollections: (cid, slugs, dvr) => post(dvrPath("/api/dvr/clients/channelcollections", dvr), { cid, slugs }, { timeout: 15000 }),
   // Backup writes. Create can zip the whole database (core timeout 120 s); a restore bounces
   // the DVR and polls until it answers (core up to 300 s), hence the long timeouts. Download
   // is a plain href for an <a download>, not a fetch.
-  dvrBackupCreate: () => post("/api/dvr/backups/create", {}, { timeout: 150000 }),
+  dvrBackupCreate: (dvr) => post(dvrPath("/api/dvr/backups/create", dvr), {}, { timeout: 150000 }),
   dvrBackupDownloadURL: (name, dvr) => `/api/dvr/backups/download?name=${enc(name)}${dvr ? `&dvr=${enc(dvr)}` : ""}`,
-  dvrBackupDelete: (name) => post("/api/dvr/backups/delete", { name, confirm: true }, { timeout: 15000 }),
-  dvrBackupRestore: (name) => post("/api/dvr/backups/restore", { name, confirm: true }, { timeout: 330000 }),
-  dvrBackupUpload: (formData) => postFormData("/api/dvr/backups/restore/upload", formData),
+  dvrBackupDelete: (name, dvr) => post(dvrPath("/api/dvr/backups/delete", dvr), { name, confirm: true }, { timeout: 15000 }),
+  dvrBackupRestore: (name, dvr) => post(dvrPath("/api/dvr/backups/restore", dvr), { name, confirm: true }, { timeout: 330000 }),
+  dvrBackupUpload: (formData, dvr) => postFormData(dvrPath("/api/dvr/backups/restore/upload", dvr), formData),
   deleteChannel: (id) => del(routes.channel(id)),
   setChannelStreams: (id, streams, mode = "replace") => post(routes.channelStreams(id), { streams, mode }),
   bulkAdd: (body) => post(routes.channelsBulkAdd(), body),
@@ -368,8 +369,9 @@ export const api = {
 
   listLineups: async () => list(await get(routes.lineups()), "lineups"),
   tvLineups: async () => list(await get(routes.tvLineups(), { timeout: 30000 }), "lineups"),
-  createLineup: (l) => post(routes.lineups(), l),
-  updateLineup: (id, l) => put(routes.lineup(id), l),
+  // A new TV lineup can need the region station index before its first sync.
+  createLineup: (l) => post(routes.lineups(), l, { timeout: l.number_lineup ? 35000 : undefined }),
+  updateLineup: (id, l) => put(routes.lineup(id), l, { timeout: l.number_lineup ? 35000 : undefined }),
   // Deleting a lineup also removes its live objects from Jellyfin/Emby (two upstream deletes in
   // sequence under their locks), so the browser budget has to cover that server-side work.
   deleteLineup: (id) => del(routes.lineup(id), { timeout: 300000 }),

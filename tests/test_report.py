@@ -15,6 +15,16 @@ CFG = {"providers": [
 
 
 class ReportScrubTest(unittest.TestCase):
+    def test_repeated_token_prefixes_do_not_hide_a_signed_token(self):
+        text = "eyJ-" * 20000
+        self.assertEqual(report._JWT.sub("********", text), text)
+        self.assertEqual(report.scrubber({})("sent prefix-eyJabc.payload.signature"), "sent prefix-********")
+
+    def test_full_secret_is_scrubbed_before_its_token_suffix(self):
+        password = "sample-prefix-eyJabc.payload.signature"
+        scrub = report.scrubber({"providers": [{"lines": [{"password": password}]}]})
+        self.assertEqual(scrub("login " + password), "login ********")
+
     def test_nothing_names_the_service(self):
         scrub = report.scrubber(CFG, ["keith"])
         text = "\n".join(scrub(line) for line in [
@@ -47,13 +57,24 @@ class ReportScrubTest(unittest.TestCase):
                      "password: SECRET1", "header Bearer SECRET1", "playing https://c.example/x.m3u8|Authorization=Bearer SECRET1",
                      "url https://c.example/x?token=a|Cookie=a=b; sid=SECRET1", '{"session_id": "SECRET1"}', "session: SECRET1",
                      "sessionid=SECRET1", "client_secret=SECRET1", '"apikey": "SECRET1"', "q?headers=X-Api-Key%3A%20SECRET1",
-                     "token%3DSECRET1", "Cookie%3A%20id%3DSECRET1", r'{\"access_token\": \"SECRET1\"}'):
+                     "token%3DSECRET1", "Cookie%3A%20id%3DSECRET1", r'{\"access_token\": \"SECRET1\"}',
+                     "auth=SECRET1", "sig=SECRET1&signature=SECRET1", "hdnts=exp=1~acl=/*~hmac=SECRET1", "kid=SECRET1 key=SECRET1",
+                     "drm_key=SECRET1", "access_key=SECRET1", "aes_key: SECRET1", "url_sig=SECRET1",
+                     "jwt: SECRET1", "sent eyJSECRET1.eyJzdWIi.SECRET1-_x to the player"):
             self.assertNotIn("SECRET1", scrub(line + "\nnext line stays"), line)
             self.assertTrue(scrub(line + "\nnext line stays").endswith("\nnext line stays"), line)
-        for line in ("The token was refused, asking again", "[News] wrong password, HTTP 401", "session 3 ended"):
+        for line in ("The token was refused, asking again", "[News] wrong password, HTTP 401", "session 3 ended", "KeyError: 'x'",
+                     "no key for this channel", "authority: none", "monkey: none"):
             self.assertEqual(scrub(line), line)
         self.assertEqual(scrub("Quick Connect token: HTTP 500 from the server"), "Quick Connect token: ******** 500 from the server")
         self.assertEqual(scrub("password=******** HTTP 401"), "password=******** HTTP 401")
+
+    def test_device_name_is_removed_from_every_viewer_line(self):
+        scrub = report.scrubber({})
+        for line in ("[Bravo] widevine license ready for 10.0.0.5 (Grandma Jo's Fire Stick, app)",
+                     "[Bravo] fairplay license failed for 10.0.0.5 (Grandma Jo's Fire Stick, tv): HTTP 403",
+                     "[Bravo] the player gave up for 10.0.0.5 (Grandma Jo's Fire Stick, app): err"):
+            self.assertNotIn("Grandma", scrub(line), line)
 
     def test_a_long_line_is_cleaned_soon(self):
         started = time.monotonic()

@@ -33,12 +33,12 @@ def _careful(read):
     return wrapped
 
 
-def _name(element):
+def local_name(element):
     return element.tag.rpartition("}")[2]
 
 
 def _all(element, name):
-    return [child for child in element if _name(child) == name]
+    return [child for child in element if local_name(child) == name]
 
 
 def _seconds(text):
@@ -52,9 +52,10 @@ def _seconds(text):
     return days * 86400 + hours * 3600 + minutes * 60 + seconds
 
 
-def _when(text):
+def timestamp(text):
     """An xs:dateTime as a unix time. Without a zone it is UTC."""
-    at = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    text = text.strip()
+    at = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
     return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp()
 
 
@@ -63,7 +64,7 @@ def _root(text):
         root = ET.fromstring(text)
     except (ET.ParseError, LookupError):
         raise ValueError("not a manifest") from None
-    if _name(root) != "MPD":
+    if local_name(root) != "MPD":
         raise ValueError("not a manifest")
     return root
 
@@ -274,7 +275,7 @@ def playlist(text, base, wanted, now):
     root = _root(text)
     if root.get("type") != "dynamic" or not root.get("availabilityStartTime"):
         raise ValueError("not a live manifest")
-    began, out, depth = _when(root.get("availabilityStartTime")), [], _seconds(root.get("timeShiftBufferDepth"))
+    began, out, depth = timestamp(root.get("availabilityStartTime")), [], _seconds(root.get("timeShiftBufferDepth"))
     for period in _periods(root):
         rep = _same(_reps(period, _base(root, base)), wanted)
         if rep is None:

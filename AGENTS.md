@@ -94,8 +94,8 @@ app/
                      watch). POST/DELETE /api/users/<name>/app-password
   hdhr.py            HDHomeRun emulation per lineup: /hdhr/<lineup>/discover.json, lineup.json, lineup_status.json,
                      device.xml (the first lineup switched on also at the root); TunerCount from the provider line
-                     limits (10 when any is unlimited). Answers SiliconDust's UDP discovery on 65001 (one reply
-                     per lineup switched on, LAN only, valid HDHomeRun device ids) and SSDP M-SEARCH on 1900
+                     limits and an antenna's tuners (10 when any is unlimited). Answers SiliconDust's UDP discovery
+                     on 65001 (one reply per lineup switched on, LAN only, valid HDHomeRun device ids) and SSDP M-SEARCH on 1900
                      (upnp:rootdevice, MediaServer:1 or the lineup's uuid; never unprompted NOTIFY). Never
                      answers the Channels DVR set in Settings (`dvr_addresses`, resolved at most every 5 minutes):
                      it has coax by M3U, so a tuner source would list every channel twice. On the DVR's own machine
@@ -113,6 +113,7 @@ app/
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
+    provider_error.py  both engines omit source addresses from request errors while keeping the HTTP status
     admarks.py       ads a channel announces (HLS cue tags, EXT-X-DATERANGE, the SCTE 35 track of MPEG-TS) as an SEI message on
                      each keyframe of the ad, `{"ad": id, "left": seconds to the break's end}`, for coax's players. The DRM bridge writes the
                      same message (the UUID and the two keys are a contract; a marked picture is not marked again). A keyframe
@@ -195,8 +196,9 @@ as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `li
 suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), `sports.game_limit` (100: the game channels one local day of
 coax's time zone may hold, `guide.limit`; the Sports page's box calls `POST /api/sports/limit`), per provider `event_groups` (group name -> `{kind: slots, zone}` or
-`{kind: teams, league}`, cleaned by `config.normalize_event_groups` on every load and save; only `slots` has a UI so far,
-zones in `config.SLOT_ZONES`, default Eastern; a tag is keyed by the catalog group's name, so a provider that renames
+`{kind: teams, league}`, cleaned by `config.normalize_event_groups` on every load and save. The Groups dialog
+requires a zone from `config.SLOT_ZONES` for new slot groups. Older configs default to Eastern.
+A tag is keyed by the catalog group's name, so a provider that renames
 a group makes its channels ordinary again), `cache/event-names.json` (`<provider>/<stream_id>` -> `{name, day, at}`: the
 day and moment a slot's exact name first appeared, written by `events.seen` and after each refresh by
 `events.record_names`; a bare time already over at `at` whose next start is within `ROLL_HOURS` is the next day's),
@@ -206,6 +208,9 @@ changed server-side only through `App.edit_held` (bumps `rev`, so an open page t
 
 A provider's `tv_only_groups` lists catalog group names independently of its selected `groups`. A restriction
 follows the channel's first enabled stream on an enabled provider in saved order (`events.main_ref`).
+Selecting a TV lineup waits up to five seconds for the region index after reading its numbers. If still building,
+the save returns 503 without changing the lineup. A retry joins the same build for that DVR and region list.
+If the build fails, saves can use station numbers alone for five minutes before trying the index again.
 Each lineup's `number_lineup` determines carriage by station, call sign or name (`output.tv_only_exclusions`).
 Without a TV lineup, restricted channels stay out. Event sources still reserve their numbers and supply games.
 If the catalog or stream disappears, use its last known group from `cache/tv-groups.json`. On startup,
@@ -262,7 +267,9 @@ their last-seen time on the next start).
    `_open`, `_playing_for`, `_failover_plan`, `_others`, `_any_backup`, `switch`, `feed_disabled` and `open_watch`; two failovers at the same moment can pass a
    limit by one. `Hub.home_full` keeps an engine from adding the stream it was tuned on back by itself (`only` in
    `/internal/channels/<id>/streams`). `fcsources.in_order` lets Sling, DirecTV and Fubo trade places before the stable sorts, never on a game
-   channel, and `fcsources.refused` drops Sling's one-device channels. What plays without a session counts through
+   channel, and `fcsources.refused` drops Sling's one-device channels. A stream's source is its group in the cached
+   catalog (in no backup), so until the first refresh after a restore or a cleared cache there is no limit and no
+   Sling refusal. What plays without a session counts through
    `Hub.outside`, set by `server.App`: `Relay.held()` (an app's protected play, from its manifest request until the
    device plays something else or `HELD_FOR`, 4 h: players ask for a key once, so there is no later sign of life; lost on
    a restart) and `Recorders.active()`. A protected play starts on the first stream whose source is not full and whose
@@ -716,7 +723,8 @@ channel a new event does the full `xmltv.refresh` (once per pass, whatever the n
 guide, except on a tick whose only difference is such an entry (a dated name aging out): that waits for the next
 config change. The syncer ticks every 300 s (`TICK_SECONDS`) with no change, so game channels that start or end
 move in and out of the M3U. A change of the game channels alone (`games`) rewrites just their part of the XMLTV
-(`xmltv.refresh_events`, once per pass, no provider download) and then downloads the guide. The snapshot keeps both sets: `listed`, every listed channel outside an event group, and `channels`, the visible subset (`events.visible`, so a slot or team channel becoming visible or hidden is a change the syncer sees).
+(`xmltv.refresh_events`, once per pass, no provider download) and then downloads the guide. The snapshot takes
+`listed` from `output.listed_channels`. This excludes event sources and applies TV lineup restrictions.
 
 Channel collections (app/dvr_collections.py): `lineup["collections"]` lists the groups a lineup switches on;
 `cfg["dvr_collections"]` maps each group name to `{"mode": "mine"|"shared", "slug", "separate"?, "name"}` (`name`: the DVR collection's name when coax linked it). After every
@@ -901,7 +909,7 @@ request when the kept copy (`cache/whofights-events.json`) is older than `WHOFIG
 it gives the full name, promotion and venue, no picture. Before it, `Sherdog` (`guide.sherdog`): the upcoming section of
 `sherdog.com/events` (regexes `_SHERDOG_ROW`, `_SHERDOG_BOUT`, `_SHERDOG_WEIGHT` over its schema.org markup), then
 the matched card's page for its bouts, `SHERDOG_PAGES` pages per rebuild, kept in `cache/sherdog-events.json`.
-`tests/__init__.py` replaces `events._web_text`, so no test reads a web page. `_Site` is the shared reader for a
+`tests/__init__.py` replaces `events._page`, so no test reads a web page. `_Site` is the shared reader for a
 streaming service's pages (a kept list, then the schema.org `SportsEvent` of each event page a name fits, `_ld_event`);
 `Trillertv` (`guide.trillertv`, `/schedule/` rows, the description after the last check mark) is the first. `Floracing` (`guide.floracing`, asked last) lists events from the
 site's sitemap (names from the address, no dates, daily) and takes the date, venue and picture from the event page. The scoreboard has no segment field: bouts of a segment share a start time, two times
@@ -1113,7 +1121,8 @@ Stream ids, URLs and credentials never reach the browser.
   Playlists for players (`/output`, `/livetv`, `/hdhr`, Xtream Codes) carry the real names whoever asks. `egress` is the
   admin's too, its three POST routes included: a provider request, login and all, goes through its endpoints.
 - On 7781, `Handler.parse_request` replaces `client_address` with `CF-Connecting-IP` when it is a valid address,
-  so Status viewers, Watch and the audit all see the visitor. `/internal/` is refused on 7781.
+  so Status viewers, Watch and the audit all see the visitor. `/internal/` is refused on 7781, and to a
+  request that is not home's without a sign-in (a signed-in visitor through a proxy on coax's own host).
 - Sessions survive a restart (`sessions.json`), last 30 days from last use, and end on logout, password change, role
   change, block or account delete; the last four also end its devices and the links it approved (`Handler._sign_out`; `Links.approve` asks again, under its lock, whether the approver is signed in) (`Users.login` makes the session under the users lock only if the hash is still the one checked).
   `GET /api/auth/me` re-sends the cookie, so it too lasts 30 days from the last visit. `FailLimit`: 10 failed
@@ -1242,7 +1251,8 @@ Stream ids, URLs and credentials never reach the browser.
   the DRM routes answer a redirect or raw bytes.
 - A device token comes from `login` (cap: the account's role, on the main profile), a link (cap: the role picked at the approval, up to the
   approver's own) or, at home without a sign-in, `profiles/select` (cap: the default
-  user's role, `_home_cap`; a link approved at home without a sign-in too). devices.json and sessions.json hold user ids,
+  user's role, `_home_cap`). New direct home tokens carry `home` and follow explicit admin role edits.
+  Linked TVs and older unmarked devices keep their stored ceilings. devices.json and sessions.json hold user ids,
   and a device the id of its open profile (None: the owner one; a device whose profile was deleted is 401). A blocked user's token is 401, its cookie
   signed out. Blocking or deleting a user removes its devices, so its `t=` then counts as none (at home the stream
   plays as for any machine); `_media_device`'s 403 is only the fallback for a device that survived. Its rights are the lowest of the
@@ -1253,7 +1263,8 @@ Stream ids, URLs and credentials never reach the browser.
   whatever the body names). A TV linked by a device a PIN lifted gets that device's
   cap and PIN mark, and the picked role as its `top` while the PIN holds. It ends with a logout, a revoke or `_sign_out` of its account or of the
   one that signed it in (`linked_by`, which a TV takes from the device that approved it; none on devices stored before
-  it was kept); one unused for 180 days is refused (`Devices.lookup`) and dropped at the next start.
+  it was kept); one unused for 180 days is refused (`Devices.lookup`) and dropped at the next start. A user has at most `DEVICE_MAX` (50): the next one
+  ends the one used longest ago (`Devices.create`).
 - A PIN is 4 to 8 digits, at least `auth.LONG_PIN` for a manager or an admin: checked when it is set and when the role is raised
   (`pin_digits` in users.json; one of unknown length counts as short).
 - Profiles in `/client/v1` belong to the signed-in user: `GET /client/v1/profiles` lists its own (`id`, `name`, `role`,
@@ -1296,7 +1307,7 @@ Stream ids, URLs and credentials never reach the browser.
   them only for a machine at home without a sign-in (Channels DVR). Everyone else, an admin too, gets
   `/stream/<uuid>/media/<name>` (`renditions.py`): coax reads the track's playlist, segments and keys over the provider's
   route when the player asks, with every address in them renamed. A name is keyed with server.json's key, the same after
-  a restart, good for its channel only, and forgotten 15 minutes after its last use (a playlist's, after the last use of its stream). Only the tags in `TAGS` are passed on,
+  a restart, good for its channel only, and forgotten 15 minutes after its last use (a playlist's, after the last use of its stream; a protected play's playlists after 4 hours, so a paused play resumes). Only the tags in `TAGS` are passed on,
   the content type goes by the name's ending, never by the source's, and a provider on the internet cannot name an address
   at home (`_checked`, at each redirect, on the address as requests asks for it): coax is open there. A source is at home only when all its addresses are. Over a proxy a name is
   not looked up, so only an address in numbers is caught. A name keeps the provider it came from, so a reorder does not
@@ -1309,13 +1320,15 @@ Stream ids, URLs and credentials never reach the browser.
   (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Its playlists
   are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Key lines (`skd://`, Widevine's `data:`) stay as the source sent them; certificate
   and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`).
+  Each DASH play gets fresh names and a separate cookie jar. Names stay stable across refreshes of that play.
+  The latest manifest and its files stay available while the play is active. Older files expire after 15 minutes idle.
   A DASH manifest is coax's own copy (`drmrelay.warp_mpd`, served at a `.mpd` name): every address in it is coax's, resolved, beside the manifest's own like a playlist's
   (a device can reach coax at another address than the Base URL) and with the `t=`
   (a file beside another loses that one's query), and only a local timing or single-file `BaseURL` remains.
   A template (`$Number$`, `$Time$`) names files coax cannot list, so the source's address up to its first `$` is named once
   (`<name>.dir`) and the player's rest is read under it (`DRM_WARP_UNDER`, `drmrelay.under`: nothing with `..`, and
   `_checked` at each redirect as for any name). A template over a `BaseURL` is written out again below it; a
-  `SegmentList` or `SegmentBase` address over one, and `xlink:href`, are refused. `ContentProtection` is the source's to
+  still-inherited `SegmentList` or `SegmentBase` address over one, and `xlink:href`, are refused. `ContentProtection` is the source's to
   the letter, namespace prefixes included (players look for `cenc:pssh` by that name). An HTTP `UTCTiming` becomes a `direct` one (ExoPlayer takes a clock's address as it is, so one beside the manifest would not do) with the source's time: coax asks an `http-xsdate` or `http-iso` clock through WARP once in 10 minutes (`Relay.ahead`, `CLOCK_KEPT`) and sends its own time plus the difference, its own time for `http-head` or a missing address. A failed read keeps the last offset or zero and retries after a minute (`CLOCK_FAILED`); `Location` is taken out and followed by coax (`Names.move`: the player's `.mpd` name stands for it from then on); `PatchLocation`, `ContentSteering` and `Metrics` are dropped. A quality limit leaves out the
   pictures above it. A manifest FastChannels serves itself (`manifest_own`) is asked from FastChannels directly each
   time; it is served only when all it names is complete and at the source (`_stands_alone`), so its segments go through WARP.
@@ -1443,8 +1456,16 @@ Stream ids, URLs and credentials never reach the browser.
   `SegmentBase`, open-ended timelines, encryption other than `cenc` and `cbcs`.
 - The folder is `recorder.root` (default `/recordings`, the compose mount `RECORDINGS_FOLDER`; no UI sets it). Not a
   writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.
-  Of `recorder.pad` only `post` is read;
-  `recorder.enabled`, `max_gb`, `keep_days` and `pad.pre` are not. Not in backups.
+  `recorder.pad.post` is the pad after a program. `recorder.keep_days` and `max_gb` (Settings > General >
+  Recordings, admin only, 0 for no limit) delete the oldest finished recordings (`Store.prune`: by age, then by size,
+  a file two recordings share counted once), after each recording (a background `Recorders.prune` worker) and in the daily cleanup.
+  Old settings and backups without `recorder.retention_version` start with both limits off.
+  A discard removes the requested recording before pruning. A folder whose ID differs from its metadata is skipped.
+  Daily cleanup uses the same recording worker as a completed recording. A .played marker renewed at most once
+  per minute preserves playback protection across restarts. Each playback request protects the recording from automatic
+  deletion for another four hours, also renewed when a player saves its position. If a new recording is immediately pruned, its owners get a removal notice.
+  There is no `enabled` (the folder decides) and no pad before (a recording starts when asked for); an old config
+  keeps those keys unread. Not in backups.
 - Playback: `GET <id>/play` names, per playable key system (FairPlay first), the master, certificate and license
   addresses with the position and length; then `<system>/master.m3u8`, track playlists and files. `hls.media` lists only that system's key lines and
   has `#EXT-X-ENDLIST` once the recording is over. With a device token the addresses carry a `t=` of the recording's

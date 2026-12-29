@@ -37,10 +37,28 @@ class DvrHdhrTests(unittest.TestCase):
     def test_catalog_reads_only_real_tuners_and_their_enabled_channels(self):
         got = dvrhdhr.fetch_catalog(self.provider)
         self.assertEqual(got["groups"], ["HDHomeRun"])
+        self.assertEqual(got["tuners"], 4)      # the real tuner's, not the M3U source's 6
         self.assertEqual([(s["stream_id"], s["name"], s["format"]) for s in got["streams"]],
                          [("107AD491/2.1", "KTVU-HD", "ts")])
         self.assertEqual(got["streams"][0]["url"],
                          self.fake.url + "/devices/107AD491/channels/2.1/stream.mpg")
+
+    def test_a_partial_count_is_not_a_cap_for_the_whole_provider(self):
+        other = dict(DEVICES[0], DeviceID="107AD492")
+        del other["TunerCount"]
+        self.fake.set("/devices", (200, {"Content-Type": "application/json"}, json.dumps(DEVICES + [other]).encode()))
+        got = dvrhdhr.fetch_catalog(self.provider)
+        self.assertEqual(len(got["streams"]), 2)
+        self.assertEqual(got["tuners"], 0)
+        import tempfile
+        from unittest import mock
+        from app.providers import catalog
+        with tempfile.TemporaryDirectory() as data, mock.patch.object(catalog, "DATA_DIR", data):
+            self.fake.set("/devices", (200, {"Content-Type": "application/json"}, json.dumps(DEVICES).encode()))
+            self.assertEqual(catalog.refresh(self.provider)["tuners"], 4)
+            self.fake.set("/devices", (200, {"Content-Type": "application/json"}, json.dumps(DEVICES + [other]).encode()))
+            catalog.refresh(self.provider)
+            self.assertNotIn("tuners", catalog.load("d1"))
 
     def test_catalog_fetch_dispatches_dvrhdhr(self):
         # Round 47: catalog.fetch must route dvrhdhr like every other type (the scheduler and

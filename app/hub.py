@@ -87,6 +87,14 @@ class NoAddress(ValueError):
     """Switch could not build the target stream's address (FastChannels with no play address, say)."""
 
 
+def _readable(fds, timeout):
+    """The descriptors of fds with something to read, or closed, within timeout seconds."""
+    poll = select.poll()     # select() refuses a descriptor above 1023, which would read as an engine that ended
+    for fd in fds:
+        poll.register(fd, select.POLLIN)
+    return [fd for fd, _ in poll.poll(timeout * 1000)]
+
+
 def _has_video(chunk, pos):
     """True if the chunk holds any packet that is not a null packet. pos = bytes already sent mod 188."""
     i = (188 - pos) % 188
@@ -480,6 +488,7 @@ class Session:
         # switch to another provider re-decides; the engine reads it over the config file's preset.
         cfg_now = self.hub._config()
         prov_now = next((p for p in cfg_now.get("providers") or [] if str(p.get("id")) == str(self.provider_id)), None)
+        env["COAX_FASTCHANNELS"] = "1" if (prov_now or {}).get("type") == "fastchannels" else ""
         preset = _tc_preset(cfg_now, prov_now or {}, self.limit, self.as_sent)
         # A player that has had transcoded video keeps getting it: a format change mid-stream can freeze it.
         self.tc_preset = preset or (self.tc_preset if self.had_video else None)
@@ -867,7 +876,7 @@ class Session:
                 while True:
                     shown = self.screen
                     try:
-                        ready, _, _ = select.select([fd] + ([shown.fd] if shown else []), [], [], 1.0)
+                        ready = _readable([fd] + ([shown.fd] if shown else []), 1.0)
                     except (OSError, ValueError):
                         break
                     now = time.monotonic()
@@ -1027,7 +1036,7 @@ class Session:
                     break
                 shown = self.screen
                 if shown is not None:
-                    select.select([shown.fd], [], [], min(1.0, left))
+                    _readable([shown.fd], min(1.0, left))
                     data = self._screen_read()
                     if data:
                         yield data
@@ -1193,7 +1202,7 @@ class WatchSession(Session):
                 fd = proc.stdout.fileno()
                 while True:
                     try:
-                        ready, _, _ = select.select([fd], [], [], min(1.0, WATCH_NO_VIDEO / 4))
+                        ready = _readable([fd], min(1.0, WATCH_NO_VIDEO / 4))
                     except (OSError, ValueError):
                         why = "engine_ended"
                         break
@@ -1666,12 +1675,13 @@ class Hub:
                 + ["%s (%s)" % (row[1], row[0][0] if row[0][0] == "recording" else "coax app")
                    for row in self._outside_on(provider, name)]
 
-    def _provider_cap(self, provider):
+    @staticmethod
+    def _provider_cap(provider):
         """The provider-wide tune cap: max_streams, and for an HDHomeRun also its tuner count
-        (the catalog's `tuners`, from discover.json; a `tuners` on the provider wins over the
-        cached catalog's), whichever is smaller. 0 = no cap."""
+        (the catalog's `tuners`, from discover.json, or from Channels DVR's devices for its tuners; a
+        `tuners` on the provider wins over the cached catalog's), whichever is smaller. 0 = no cap."""
         caps = [_int(provider.get("max_streams"))]
-        if (provider.get("type") or "").lower() == "hdhomerun":
+        if (provider.get("type") or "").lower() in ("hdhomerun", "dvrhdhr"):
             tuners = _int(provider.get("tuners"))
             if tuners <= 0:
                 from app.providers import catalog
@@ -1912,7 +1922,8 @@ class Hub:
         # can fail for a whole tune.
         if proc is None or session.video_proc is not proc or session.fresh or session.locking \
                 or (str(session.cur_key[0]), str(session.cur_key[1])) != key \
-                or session.hand_picked or time.monotonic() < session.signal_wait:
+                or session.hand_picked or time.monotonic() < session.signal_wait \
+                or (session.as_sent and not session.tc_preset):   # MPEG-2 as sent: no backup it could switch to
             return False
         return self._engine_stuck(session, True, bad_key=key)
 
@@ -2462,7 +2473,7 @@ class Hub:
                 found = self._cuts[uuid] = hlscut.Cut(ch.get("name") or uuid)
             found.touch(who)
         with found.starting:
-            if found.viewer is None:
+            if found.viewer is None and not found.stands():
                 viewer, full = self.view(uuid, client_ip, user_agent, who=who)
                 if viewer is None:
                     return None, full

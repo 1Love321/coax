@@ -7,7 +7,8 @@ info:
     One token per device. POST /client/v1/login or a link returns it once; every later request sends it as
     `Authorization: Bearer <token>`. It has no expiry. It ends on a logout, when the device is revoked or its profile deleted, when the
     account's password or role changes or the account is deleted (its profile's or that of the account it was
-    signed in with, which a linked TV shares with the device that approved it), and after 180 days without use.
+    signed in with, which a linked TV shares with the device that approved it), and after 180 days without use, or sooner
+    as the one used longest ago of more than 50 of one user.
 
     A request with a token that is not valid gets a 401 on every route, the open ones included, so send no
     Authorization header to `/client/v1/server`, `/client/v1/login`, `/client/v1/link/start` and
@@ -173,7 +174,7 @@ paths:
     put:
       summary: Change the account's email address.
       description: >-
-        Contact information only: nobody signs in with it. 403 without a sign-in, and for a
+        Contact information only: nobody signs in with it. 403 without a sign-in, on the default user, and for a
         device that is below its account's role, on another profile than the main one, or signed in by another account
         without the PIN.
       requestBody:
@@ -352,8 +353,8 @@ paths:
       summary: Add and remove favorites.
       description: |
         Use only when `capabilities` has `favorites`. Send only the changes, never the whole list, so two devices
-        never undo each other. An added `uid` that is not a configured channel (deleted since, or a game channel) is
-        skipped without an error. A profile holds at most 5000. An `add` that would pass that limit is refused with
+        never undo each other. An added `uid` that is not a configured channel (deleted since, or a game channel), or
+        that is not shared with the caller, is skipped without an error. A profile holds at most 5000. An `add` that would pass that limit is refused with
         400. Nothing of a refused request is applied.
 
         Show a tap at once. The answer replaces the stored copy. Undo the star on screen if the request fails, and

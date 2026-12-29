@@ -16,6 +16,14 @@ const PRESETS = [
   ["720p25", "720p25", "50 Hz countries"],
 ];
 
+// The Channels DVR upkeep jobs an admin can start (app.dvradmin MAINTENANCE; prune-deleted has its own button).
+const DVR_MAINT = [
+  ["scan", "Scan personal media"], ["prune-imports", "Prune removed media"], ["reindex", "Reindex search"],
+  ["movieinfo", "Update movie info"], ["fingerprint", "Update audio fingerprints"], ["guide-fetch", "Fetch guide updates"],
+  ["guide-force", "Download the whole guide again"], ["virtual", "Refresh virtual channels"], ["logos", "Refresh station logos"],
+  ["frames", "Reprocess commercials"], ["clear-cache", "Clear streaming cache"],
+];
+
 // Settings tabs. Every card stays in the page (one form, one save bar); a tab only shows its own cards.
 const TABS = [
   ["general", "General", "Addresses, region, sports schedules, backups"],
@@ -37,15 +45,17 @@ let zapFound = null;                           // the lineups the last search fo
 let zapPlace = { country: "USA", postal: "" };
 let zapTurn = 0;
 // Channels DVR admin reads (Outputs tab): each section loads and fails on its own, and none of this state
-// is part of the Settings draft or save(). Read-only.
+// is part of the Settings draft or save(). An admin also gets the buttons that change the DVR (dvrAdminAct).
 let dvrAdminStarted = false;
 let dvrAdminFor = "";   // the saved DVR destination (url|enabled) the admin reads belong to
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
-let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "";
+let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
+const dvrClientWrites = new Set();
+let dvrSubmission = 0;
 let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
 
 // The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
@@ -65,9 +75,10 @@ export async function mount(el) {
   guideStatus = null; guideFailed = false; guideTurn++; zapTurn++;
   dvrAdminStarted = false; dvrAdminFor = ""; dvrAdminBackups = null; dvrAdminBackupsError = "";
   dvrAdminFrames = null; dvrAdminFramesError = ""; dvrAdminMissing = null; dvrAdminMissingError = "";
-  dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = "";
+  dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = ""; dvrAdminDraft = null;
   dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
   dvrAdminTrash = null; dvrAdminTrashError = "";
+  dvrAdminTurns = { ...dvrAdminTurns };  // a new owner for writes still in flight
   for (const k in dvrAdminTurns) dvrAdminTurns[k]++;   // never zero: a pre-remount read must not alias the new load's turn
   const asked = askedTab();
   if (asked) setTab(asked);
@@ -84,6 +95,7 @@ export async function mount(el) {
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
     quality: qualityOf(cfg),
+    recorder: { keep_days: Number(cfg.recorder?.keep_days) || 0, max_gb: Number(cfg.recorder?.max_gb) || 0 },
     plex_guide: cfg.plex_guide?.enabled === true,
     zap2it: JSON.parse(JSON.stringify(cfg.zap2it?.lineups || [])),
     audio_language: cfg.audio_language || "",
@@ -180,7 +192,7 @@ async function loadGuide() {
   if (root === mine) drawGuide();
 }
 // Channels DVR admin reads, in the Outputs tab under the Channels DVR card: backups, maintenance status,
-// clients and their settings, and Trash. Read-only (apart from downloading a backup): every read is a GET
+// clients and their settings, and Trash. Admin actions write directly to the DVR. Every read is a GET
 // through the dvr* helpers in api.js, each section loads and fails on its own (a per-section callout, never
 // the config form), Refresh refetches only its section, and nothing here touches the draft or save().
 // The admin reads belong to the saved DVR destination: keying them by it means saving a
@@ -193,9 +205,10 @@ function resetDvrAdmin() {
   dvrAdminStarted = false; dvrAdminFor = "";
   dvrAdminBackups = null; dvrAdminBackupsError = "";
   dvrAdminFrames = null; dvrAdminFramesError = ""; dvrAdminMissing = null; dvrAdminMissingError = "";
-  dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = "";
+  dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = ""; dvrAdminDraft = null;
   dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
   dvrAdminTrash = null; dvrAdminTrashError = "";
+  dvrAdminTurns = { ...dvrAdminTurns };  // a new owner for writes still in flight
   for (const k in dvrAdminTurns) dvrAdminTurns[k]++;   // an in-flight read for the old server is dropped
   drawDvrAdminBackups(); drawDvrAdminMaintenance(); drawDvrAdminClients(); drawDvrAdminTrash();
 }
@@ -237,7 +250,8 @@ function dvrAdminHead(title, desc, what) {
   return `<div class="card-head"><div><h2>${esc(title)}</h2><p class="faint small">${desc}</p></div><button type="button" class="btn btn-sm" data-dvradmin-refresh="${esc(what)}">${icon("refresh")}Refresh</button></div>`;
 }
 function dvrAdminBackupsHtml(data, error) {
-  const head = dvrAdminHead("Channels DVR backups", "The backups Channels DVR keeps of its library and settings, as the DVR lists them. You can download a backup from here. Creating, deleting and restoring a backup are not available here yet — manage those in Channels DVR.", "backups");
+  const head = dvrAdminHead("Channels DVR backups", "The backups Channels DVR keeps of its library and settings, as the DVR lists them. An admin can make one, download, delete or restore one, or restore from a file. A restore restarts Channels DVR.", "backups");
+  const admin = can("admin");
   let body = "";
   if (error) body = dvrAdminErrorHtml("Backups", error);
   else if (!data) body = `<p class="faint small" style="margin:0">Reading backups…</p>`;
@@ -246,10 +260,12 @@ function dvrAdminBackupsHtml(data, error) {
     const rows = dvrAdminItems(data, "backups", "items").map((b) => {
       const name = dvrAdminField(b, "name", "Name");
       const download = name ? `<a data-need="admin" href="${esc(api.dvrBackupDownloadURL(name, cfg?.channels_dvr?.url || ""))}" download>Download</a>` : "—";
-      return `<tr><td>${esc(name || "—")}</td><td>${esc(dvrAdminField(b, "time", "Time") || "—")}</td><td>${download}</td></tr>`;
+      const writes = name && admin ? `<button type="button" class="btn btn-sm" data-dvract="backup-restore" data-name="${esc(name)}">Restore</button> <button type="button" class="btn btn-sm btn-ghost btn-danger" data-dvract="backup-delete" data-name="${esc(name)}" aria-label="Delete ${esc(name)}">${icon("trash")}</button>` : "";
+      return `<tr><td style="min-width:5em;overflow-wrap:anywhere">${esc(name || "—")}</td><td style="min-width:5em;overflow-wrap:anywhere">${esc(dvrAdminField(b, "time", "Time") || "—")}</td><td><div class="row row-wrap" style="gap:6px 10px">${download}${writes}</div></td></tr>`;
     }).join("");
     body = `<p class="small" style="margin:0">Last backup: <strong>${last ? esc(last) : "not reported"}</strong></p>`
-      + (rows ? `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Time</th><th>Download</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="faint small" style="margin:0">No backups listed.</p>`);
+      + (rows ? `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Time</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="faint small" style="margin:0">No backups listed.</p>`)
+      + (admin ? `<div class="row row-wrap" style="gap:8px"><button type="button" class="btn btn-sm btn-primary" data-dvract="backup-create">Back up now</button><input type="file" class="input" data-dvrf="file" accept=".zip" aria-label="Backup file to restore" style="flex:1 1 180px;min-width:0;max-width:100%"><button type="button" class="btn btn-sm" data-dvract="backup-upload">Restore from file</button></div>` : "");
   }
   return `${head}<div class="card-body stack" style="gap:10px">${body}</div>`;
 }
@@ -266,7 +282,8 @@ function dvrAdminFramesLine(frames) {
   return "status read from Channels DVR";
 }
 function dvrAdminMaintenanceHtml(frames, framesError, missing, missingError) {
-  const head = dvrAdminHead("Channels DVR maintenance", "What the DVR reports about its upkeep. This is a status list only — there are no maintenance actions to run here yet.", "maintenance");
+  const head = dvrAdminHead("Channels DVR maintenance", "What the DVR reports about its upkeep. An admin can start its upkeep jobs here: a button only starts the job, and Channels DVR does the work.", "maintenance");
+  const admin = can("admin");
   const framesPart = framesError ? dvrAdminErrorHtml("Frames status", framesError)
     : frames == null ? `<p class="faint small" style="margin:0">Reading frames status…</p>`
     : `<p class="small" style="margin:0">Frames: ${esc(dvrAdminFramesLine(frames))}</p>`;
@@ -277,12 +294,17 @@ function dvrAdminMaintenanceHtml(frames, framesError, missing, missingError) {
     const items = dvrAdminItems(missing, "missing", "items", "deleted", "files");
     const rows = items.map((m) => `<div class="small" style="overflow-wrap:anywhere">${esc(dvrAdminField(m, "path", "Path", "name", "Name", "title", "Title", "filename", "FileName", "file", "id", "ID") || "—")}</div>`).join("");
     missingPart = `<p class="small" style="margin:0"><strong>Missing content (${items.length})</strong></p>`
-      + (rows || `<p class="faint small" style="margin:0">Nothing is missing.</p>`);
+      + (rows || `<p class="faint small" style="margin:0">Nothing is missing.</p>`)
+      + (admin && dvrAdminMissingIds(missing).length ? `<div><button type="button" class="btn btn-sm" data-dvract="maint" data-action="prune-deleted">Move missing content to Trash</button></div>` : "");
   }
-  return `${head}<div class="card-body stack" style="gap:10px">${framesPart}${missingPart}</div>`;
+  const actions = admin ? `<div class="row row-wrap" style="gap:8px">${DVR_MAINT.map(([a, label]) => `<button type="button" class="btn btn-sm" data-dvract="maint" data-action="${a}">${esc(label)}</button>`).join("")}</div>` : "";
+  return `${head}<div class="card-body stack" style="gap:10px">${actions}${framesPart}${missingPart}</div>`;
+}
+function dvrAdminMissingIds(missing) {
+  return dvrAdminItems(missing, "missing", "items", "deleted", "files").map((m) => dvrAdminField(m && typeof m === "object" ? m : {}, "id", "ID")).filter(Boolean);
 }
 function dvrAdminTrashHtml(data, error) {
-  const head = dvrAdminHead("Channels DVR Trash", "Files in the DVR's Trash, most recently deleted first. Emptying Trash and bringing files back are not available here yet — manage Trash in Channels DVR.", "trash");
+  const head = dvrAdminHead("Channels DVR Trash", "Files in the DVR's Trash, most recently deleted first. Emptying Trash and bringing files back are done in Channels DVR.", "trash");
   let body = "";
   if (error) body = dvrAdminErrorHtml("Trash", error);
   else if (!data) body = `<p class="faint small" style="margin:0">Reading Trash…</p>`;
@@ -355,7 +377,7 @@ function dvrAdminSettingRow(entry, mine, glob) {
   const mineText = hasMine ? dvrAdminValueText(mine[key]) : "inherits";
   const globText = hasGlob ? `global: ${dvrAdminValueText(glob[key])}`
     : Object.prototype.hasOwnProperty.call(entry, "defaultValue") ? `default: ${dvrAdminValueText(entry.defaultValue)}` : "no global value";
-  return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div style="min-width:0"><span>${esc(entry.name || key)}</span> <span class="faint small mono">${esc(key)}</span></div><div class="small" style="text-align:right;min-width:0;overflow-wrap:anywhere">This client: <strong>${esc(mineText)}</strong> · ${esc(globText)}</div></div>`;
+  return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div style="min-width:0;overflow-wrap:anywhere"><span>${esc(entry.name || key)}</span> <span class="faint small mono">${esc(key)}</span></div><div class="small" style="text-align:right;min-width:0;overflow-wrap:anywhere">This client: <strong>${esc(mineText)}</strong> · ${esc(globText)}</div></div>`;
 }
 function dvrAdminListText(value, labels) {
   const ids = String(value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -391,6 +413,30 @@ function dvrAdminSettingsHtml(mine, glob) {
   }
   return html;
 }
+// The controls that change one client, above its settings list. Every field carries data-dvrf; dvrAdminAct reads them.
+function dvrAdminClientWritesHtml(c, mine, glob) {
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const current = (k) => String((own(mine, k) ? mine[k] : glob[k]) ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const known = new Set(SETTINGS.map((e) => e.key));
+  const extra = Object.keys(mine).filter((k) => !known.has(k) && k !== NAVIGATION_ITEMS_KEY && k !== CHANNEL_COLLECTIONS_KEY).sort();
+  const groups = new Map();
+  for (const e of SETTINGS) { const g = (e.path || []).join(" › ") || "General"; groups.set(g, (groups.get(g) || "") + `<option value="${esc(e.key)}">${esc(e.name || e.key)}</option>`); }
+  if (extra.length) groups.set("Other settings", extra.map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join(""));
+  const keys = [...groups].map(([g, options]) => `<optgroup label="${esc(g)}">${options}</optgroup>`).join("");
+  const side = current(NAVIGATION_ITEMS_KEY);
+  const labels = new Map(SIDEBAR.map((x) => [x.value, x.label]));
+  const sideBoxes = [...new Set([...side, ...SIDEBAR.map((x) => x.value)])].map((v) => `<label class="small" style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-dvrside value="${esc(v)}"${side.includes(v) ? " checked" : ""}>${esc(labels.get(v) || v)}</label>`).join("");
+  const me = dvrAdminClientId(c);
+  const others = dvrAdminItems(dvrAdminClients, "clients", "items").filter((o) => dvrAdminClientId(o) && dvrAdminClientId(o) !== me)
+    .map((o) => `<option value="${esc(dvrAdminClientId(o))}">${esc(dvrAdminClientName(o))}</option>`).join("");
+  const row = "gap:8px;align-items:center", grow = "flex:1 1 160px;min-width:0;max-width:100%";
+  return `<div class="stack" style="gap:8px">
+    <div class="row row-wrap" style="${row}"><select class="input" data-dvrf="key" aria-label="Setting" style="${grow}">${keys}</select><input class="input" data-dvrf="value" placeholder="Value" aria-label="Value" autocomplete="off" style="${grow}"><button type="button" class="btn btn-sm" data-dvract="setting">Set</button><button type="button" class="btn btn-sm btn-ghost" data-dvract="setting-clear">Back to default</button></div>
+    <div><p class="small" style="margin:0 0 4px"><strong>Sidebar</strong> <span class="faint">(15 at most)</span></p><div class="row row-wrap" style="gap:4px 12px">${sideBoxes}</div><button type="button" class="btn btn-sm" data-dvract="sidebar" style="margin-top:6px">Save sidebar</button></div>
+    <div class="row row-wrap" style="${row}"><strong class="small">Channel collections</strong><input class="input" data-dvrf="slugs" value="${esc(current(CHANNEL_COLLECTIONS_KEY).join(", "))}" placeholder="Channel collections, comma separated" aria-label="Channel collections, comma separated" autocomplete="off" style="${grow}"><button type="button" class="btn btn-sm" data-dvract="collections">Save collections</button></div>
+    <div class="row row-wrap" style="${row}"><select class="input" data-dvrf="src" aria-label="Copy settings from" style="${grow}"><option value="global">Global settings</option>${others}</select><button type="button" class="btn btn-sm" data-dvract="copy">Copy settings from</button><button type="button" class="btn btn-sm btn-ghost btn-danger" data-dvract="reset">Reset settings</button></div>
+  </div>`;
+}
 function dvrAdminClientEditorHtml(c, mine, glob, error, globalError, loading, forCid) {
   const name = dvrAdminClientName(c);
   const alias = dvrAdminField(c, "alias", "Alias");
@@ -405,11 +451,12 @@ function dvrAdminClientEditorHtml(c, mine, glob, error, globalError, loading, fo
   let body = "";
   if (loading) body = `<p class="faint small" style="margin:0">Reading this client's settings…</p>`;
   else if (error) body = dvrAdminErrorHtml("Client settings", error);
-  else body = (globalError ? `<p class="small" style="margin:0;color:var(--warn)">Global settings could not be read: ${esc(globalError)}</p>` : "") + dvrAdminSettingsHtml(mine || {}, glob || {});
-  return `<div class="stack" style="gap:8px;margin:8px 0 4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px" data-dvrclienteditor="${esc(forCid || dvrAdminClientId(c))}"><p class="small" style="margin:0"><strong>${esc(name)}</strong></p><div class="row row-wrap" style="gap:6px 14px">${fields}</div>${body}</div>`;
+  else body = (globalError ? `<p class="small" style="margin:0;color:var(--warn)">Global settings could not be read: ${esc(globalError)}</p>` : "") + (can("admin") && !globalError ? dvrAdminClientWritesHtml(c, mine || {}, glob || {}) : "") + dvrAdminSettingsHtml(mine || {}, glob || {});
+  const top = can("admin") ? `<div class="row row-wrap" style="gap:8px"><input class="input" data-dvrf="alias" value="${esc(alias)}" placeholder="Name for this client" aria-label="Name for this client" autocomplete="off" style="flex:1 1 160px;min-width:0"><button type="button" class="btn btn-sm" data-dvract="rename">Rename</button><button type="button" class="btn btn-sm btn-ghost btn-danger" data-dvract="remove">${icon("trash")}Remove client</button></div>` : "";
+  return `<div class="stack" style="gap:8px;margin:8px 0 4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px" data-dvrclienteditor="${esc(forCid || dvrAdminClientId(c))}"><p class="small" style="margin:0"><strong>${esc(name)}</strong></p><div class="row row-wrap" style="gap:6px 14px">${fields}</div>${top}${body}</div>`;
 }
 function dvrAdminClientsHtml(data, error, q, openCid, editorFor) {
-  const head = dvrAdminHead("Channels DVR clients", "Every client in the DVR registry — connected and most recently seen first, the rest folded away. Click a client to read its settings. Changing its settings, renaming it and removing it are not available here yet — manage clients in Channels DVR.", "clients");
+  const head = dvrAdminHead("Channels DVR clients", "Every client in the DVR registry — connected and most recently seen first, the rest folded away. Click a client to read its settings. An admin can rename or remove it and change its settings there.", "clients");
   let body = "";
   if (error) body = dvrAdminErrorHtml("Clients", error);
   else body = `<div class="field"><label for="dvrAdminClientSearch">Search clients</label><input class="input" id="dvrAdminClientSearch" data-dvrclientq type="search" value="${esc(q || "")}" placeholder="Name, device or platform" autocomplete="off"></div><div id="dvrAdminClientList">${dvrAdminClientsListHtml(data, q, openCid, editorFor)}</div>`;
@@ -422,7 +469,10 @@ function dvrAdminEditorCurrent(c) {
 }
 function drawDvrAdminBackups() {
   const el = $("#dvrAdminBackups", root);
-  if (el) el.innerHTML = dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError);
+  if (!el) return;
+  const selected = el.querySelector?.('[data-dvrf="file"]');
+  el.innerHTML = dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError);
+  if (selected?.files?.length) el.querySelector('[data-dvrf="file"]')?.replaceWith(selected);
 }
 function drawDvrAdminMaintenance() {
   const el = $("#dvrAdminMaintenance", root);
@@ -444,7 +494,7 @@ async function loadDvrAdminBackups() {
   const mine = root, turn = ++dvrAdminTurns.backups;
   dvrAdminBackupsError = ""; drawDvrAdminBackups();
   let got;
-  try { got = await api.dvrBackups(); }
+  try { got = await api.dvrBackups(cfg?.channels_dvr?.url); }
   catch (e) { if (turn === dvrAdminTurns.backups) dvrAdminBackupsError = e?.message || String(e); }
   if (turn !== dvrAdminTurns.backups) return;   // stale answers never land in the cache variables
   if (got !== undefined) dvrAdminBackups = got;
@@ -454,55 +504,207 @@ async function loadDvrAdminMaintenance() {
   const mine = root, turn = ++dvrAdminTurns.maintenance;
   dvrAdminFramesError = ""; dvrAdminMissingError = ""; drawDvrAdminMaintenance();
   const [f, m] = await Promise.all([
-    api.dvrFrames().then((v) => ({ v })).catch((e) => ({ e })),
-    api.dvrMissing().then((v) => ({ v })).catch((e) => ({ e })),
+    api.dvrFrames(cfg?.channels_dvr?.url).then((v) => ({ v })).catch((e) => ({ e })),
+    api.dvrMissing(cfg?.channels_dvr?.url).then((v) => ({ v })).catch((e) => ({ e })),
   ]);
   if (turn !== dvrAdminTurns.maintenance) return;
   if ("e" in f) dvrAdminFramesError = f.e?.message || String(f.e); else dvrAdminFrames = f.v;
   if ("e" in m) dvrAdminMissingError = m.e?.message || String(m.e); else dvrAdminMissing = m.v;
   if (root === mine) drawDvrAdminMaintenance();
 }
+// A write refreshes one section. Restore edits and focus only in the same client's editor.
+function redrawDvrEditor(draw) {
+  const editor = () => root?.querySelector?.("[data-dvrclienteditor]");
+  const before = editor();
+  // Search and failed list reads can hide the editor for several redraws.
+  if (!before && !dvrAdminDraft) return draw();
+  const fields = (el) => el.querySelectorAll("[data-dvrf], [data-dvrside], [data-dvract]");
+  const key = (el) => el.dataset.dvrf || el.dataset.dvract || "side:" + el.value;
+  const cid = before?.dataset.dvrclienteditor ?? dvrAdminDraft.cid;
+  const edits = dvrAdminDraft?.cid === cid ? dvrAdminDraft.edits : new Map();
+  const focus = before?.contains(document.activeElement) ? key(document.activeElement) : null;
+  for (const el of before ? fields(before) : []) {
+    if (el.dataset.edited) edits.set(key(el), [el.dataset.edited, el.type === "checkbox" ? el.checked : el.value]);
+  }
+  draw();
+  const after = editor();
+  dvrAdminDraft = cid === dvrAdminOpenCid && edits.size ? { cid, edits } : null;
+  if (after?.dataset.dvrclienteditor !== cid) return;
+  for (const el of fields(after)) {
+    if (edits.has(key(el))) {
+      const [edited, value] = edits.get(key(el));
+      el[el.type === "checkbox" ? "checked" : "value"] = value;
+      edits.delete(key(el));  // fields still hidden by a failed read stay in the draft
+      el.dataset.edited = edited;
+    }
+    if (focus === key(el)) el.focus({ preventScroll: true });
+  }
+}
 async function loadDvrAdminClients() {
   const mine = root, turn = ++dvrAdminTurns.clients;
-  dvrAdminClientsError = ""; drawDvrAdminClients();
+  dvrAdminClientsError = ""; redrawDvrEditor(drawDvrAdminClients);
   let got;
-  try { got = await api.dvrClients(); }
+  try { got = await api.dvrClients(cfg?.channels_dvr?.url); }
   catch (e) { if (turn === dvrAdminTurns.clients) dvrAdminClientsError = e?.message || String(e); }
   if (turn !== dvrAdminTurns.clients) return;
   if (got !== undefined) dvrAdminClients = got;
-  if (root === mine) drawDvrAdminClients();
+  if (root === mine) redrawDvrEditor(drawDvrAdminClients);
 }
 async function loadDvrAdminTrash() {
   const mine = root, turn = ++dvrAdminTurns.trash;
   dvrAdminTrashError = ""; drawDvrAdminTrash();
   let got;
-  try { got = await api.dvrTrash(); }
+  try { got = await api.dvrTrash(cfg?.channels_dvr?.url); }
   catch (e) { if (turn === dvrAdminTurns.trash) dvrAdminTrashError = e?.message || String(e); }
   if (turn !== dvrAdminTurns.trash) return;
   if (got !== undefined) dvrAdminTrash = got;
   if (root === mine) drawDvrAdminTrash();
 }
-async function openDvrAdminClient(cid) {
+async function openDvrAdminClient(cid, again) {   // again: read the open client's settings once more, in place
   if (!cid) return;
-  if (dvrAdminOpenCid === cid) {
+  if (!again) dvrAdminDraft = null;
+  if (dvrAdminOpenCid === cid && !again) {
     dvrAdminOpenCid = ""; dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null;
     dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
     drawDvrAdminClientList();
     return;
   }
   const mine = root, turn = ++dvrAdminTurns.settings;
-  dvrAdminOpenCid = cid; dvrAdminSettingsFor = cid; dvrAdminSettings = null; dvrAdminGlobal = null;
-  dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = true;
-  drawDvrAdminClientList();
+  if (!again) {
+    dvrAdminOpenCid = cid; dvrAdminSettingsFor = cid; dvrAdminSettings = null; dvrAdminGlobal = null;
+    dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = true;
+    drawDvrAdminClientList();
+  }
   const [got, glob] = await Promise.all([
-    api.dvrClientSettings(cid).then((v) => ({ v })).catch((e) => ({ e })),
-    api.dvrClientSettings("global").then((v) => ({ v })).catch((e) => ({ e })),
+    api.dvrClientSettings(cid, cfg?.channels_dvr?.url).then((v) => ({ v })).catch((e) => ({ e })),
+    api.dvrClientSettings("global", cfg?.channels_dvr?.url).then((v) => ({ v })).catch((e) => ({ e })),
   ]);
   if (turn !== dvrAdminTurns.settings || dvrAdminOpenCid !== cid) return;
-  dvrAdminSettingsLoading = false;
+  dvrAdminSettingsLoading = false; dvrAdminSettingsError = ""; dvrAdminGlobalError = "";
   if ("e" in got) dvrAdminSettingsError = got.e?.message || String(got.e); else dvrAdminSettings = got.v || {};
   if ("e" in glob) dvrAdminGlobalError = glob.e?.message || String(glob.e); else dvrAdminGlobal = glob.v || {};
-  if (root === mine) drawDvrAdminClientList();
+  if (root !== mine) return;
+  if (again) redrawDvrEditor(drawDvrAdminClientList);
+  else drawDvrAdminClientList();
+}
+// What a restore answers ({ok, state, path}): Channels DVR is back, or it is not known to be.
+function dvrAdminRestored(r) {
+  // A restore can replace all clients and settings, even if the restart could not be confirmed.
+  resetDvrAdmin();
+  loadDvrAdmin();
+  if (r?.ok) toast("Backup restored", "Channels DVR is running again.", "ok");
+  else if (r?.state === "still-down") toast("Channels DVR has not come back yet", `Open Channels DVR, Settings, General and turn the server back on${r.path ? ` (its folder was ${r.path})` : ""}.`, "warn", 20000);
+  else toast("The restore could not be confirmed", "Channels DVR never went down, so the backup may not have been restored. Check it in Channels DVR.", "warn", 20000);
+}
+// Every button that changes Channels DVR (data-dvract). Each asks first where it destroys something, makes one
+// call, says what the DVR answered and reads its own section again. A maintenance button only starts a job.
+async function dvrAdminAct(btn) {
+  const owner = dvrAdminTurns;
+  const dvr = cfg?.channels_dvr?.url;
+  if (!dvr) return;
+  const d = btn.dataset, act = d.dvract, cid = dvrAdminOpenCid;
+  const clientWrite = act !== "maint" && !act.startsWith("backup-");
+  const target = JSON.stringify([dvr, cid]);
+  if (clientWrite && dvrClientWrites.has(target)) {
+    toast("Still saving this client", "Wait for the previous change to finish, then try again.", "warn");
+    return;
+  }
+  // Keep drafts through failed writes and redraws. A later input marks the field again.
+  const selector = { sidebar: "[data-dvrside]", collections: '[data-dvrf="slugs"]', rename: '[data-dvrf="alias"]' }[act];
+  const edited = () => selector && cid === dvrAdminOpenCid && cfg?.channels_dvr?.url === dvr
+    ? Array.from($$(selector, root)).filter((el) => el.dataset?.edited) : [];
+  const marker = "saving-" + ++dvrSubmission;
+  for (const el of edited()) el.dataset.edited = marker;
+  const saved = () => {
+    for (const el of edited()) if (el.dataset.edited === marker) delete el.dataset.edited;
+    // Search or a failed refresh may have moved this submission out of the DOM.
+    if (dvrAdminDraft?.cid === cid && cfg?.channels_dvr?.url === dvr) {
+      for (const [key, [revision]] of dvrAdminDraft.edits) {
+        if (revision === marker) dvrAdminDraft.edits.delete(key);
+      }
+    }
+  };
+  const field = (name) => $(`[data-dvrf="${name}"]`, root)?.value ?? "";
+  const who = () => dvrAdminClientName(dvrAdminItems(dvrAdminClients, "clients", "items").find((c) => dvrAdminClientId(c) === cid) || cid);
+  const RESTART = "Channels DVR restarts, and every recording in progress is cut. Its library and settings go back to what the backup holds. This can take a few minutes.";
+  if (clientWrite) dvrClientWrites.add(target);
+  try {
+    if (act === "maint") {
+      const action = d.action;
+      if (action === "prune-deleted") {
+        const ids = dvrAdminMissingIds(dvrAdminMissing);
+        if (!ids.length || !await confirmDialog({ title: "Move missing content to Trash?", message: `${plural(ids.length, "item")} whose file is gone will move to the Channels DVR Trash. A file that is back on disk is left alone.`, confirm: "Move to Trash", danger: true })) return;
+        const r = await api.dvrMaintenance(action, { ids }, dvr);
+        const back = (r?.not_pruned || []).length;
+        toast(`${plural((r?.pruned || []).length, "item")} moved to Trash`, back ? `${plural(back, "file")} back on disk, left alone.` : "", "ok");
+        loadDvrAdminMaintenance(); loadDvrAdminTrash();
+        return;
+      }
+      const label = (DVR_MAINT.find(([a]) => a === action) || [])[1] || action;
+      const ask = { "guide-force": "Channels DVR throws away the guide it has and downloads all of it again. The guide can be empty until that is done.",
+        "clear-cache": "Channels DVR deletes its streaming cache. A stream that is playing from it can stop." }[action];
+      if (ask && !await confirmDialog({ title: `${label}?`, message: ask, confirm: label, danger: true })) return;
+      await api.dvrMaintenance(action, ask ? { confirm: true } : {}, dvr);
+      toast(`${label}: started`, "Channels DVR does the work. Its own activity shows the progress.", "ok");
+      loadDvrAdminMaintenance();
+    } else if (act === "backup-create") {
+      await api.dvrBackupCreate(dvr);
+      toast("Backup made", "", "ok");
+      loadDvrAdminBackups();
+    } else if (act === "backup-delete") {
+      if (!await confirmDialog({ title: "Delete this backup?", message: `${d.name} is deleted from Channels DVR. This cannot be undone.`, confirm: "Delete", danger: true })) return;
+      await api.dvrBackupDelete(d.name, dvr);
+      toast("Backup deleted", d.name, "ok");
+      loadDvrAdminBackups();
+    } else if (act === "backup-restore") {
+      if (!await confirmDialog({ title: "Restore this backup?", message: `${d.name}: ${RESTART}`, confirm: "Restore", danger: true })) return;
+      const result = await api.dvrBackupRestore(d.name, dvr);
+      if (owner === dvrAdminTurns && dvr === cfg?.channels_dvr?.url) dvrAdminRestored(result);
+    } else if (act === "backup-upload") {
+      const file = $(`[data-dvrf="file"]`, root)?.files?.[0];
+      if (!file) { toast("Pick a backup file first", "", "warn"); return; }
+      if (!await confirmDialog({ title: "Restore from this file?", message: `${file.name}: ${RESTART}`, confirm: "Restore", danger: true })) return;
+      const fd = new FormData();
+      fd.append("confirm", "true"); fd.append("file", file, file.name);
+      const result = await api.dvrBackupUpload(fd, dvr);
+      if (owner === dvrAdminTurns && dvr === cfg?.channels_dvr?.url) dvrAdminRestored(result);
+    } else if (!cid) {
+      return;
+    } else if (act === "rename") {
+      await api.dvrRenameClient(cid, field("alias").trim(), dvr);
+      saved();
+      toast("Client renamed", "", "ok");
+      loadDvrAdminClients();
+    } else if (act === "remove") {
+      if (!await confirmDialog({ title: "Remove this client?", message: `${who()} is removed from the Channels DVR registry, with its settings. A device that connects again is listed as new.`, confirm: "Remove", danger: true })) return;
+      await api.dvrRemoveClient(cid, dvr);
+      toast("Client removed", "", "ok");
+      if (dvrAdminOpenCid === cid) dvrAdminOpenCid = "";
+      loadDvrAdminClients();
+    } else {
+      if (act === "setting") await api.dvrSetClientSetting(cid, field("key"), field("value"), dvr);
+      else if (act === "setting-clear") await api.dvrSetClientSetting(cid, field("key"), null, dvr);
+      else if (act === "sidebar") {
+        const items = $$("[data-dvrside]", root).filter((b) => b.checked).map((b) => b.value);
+        if (items.length > 15) { toast("The sidebar takes 15 items at most", `${items.length} are ticked.`, "warn"); return; }
+        await api.dvrSetSidebar(cid, items, dvr);
+      } else if (act === "collections") await api.dvrSetChannelCollections(cid, field("slugs").split(",").map((s) => s.trim()).filter(Boolean), dvr);
+      else if (act === "copy" || act === "reset") {
+        const src = field("src");
+        const copy = act === "copy";
+        if (!await confirmDialog(copy
+          ? { title: "Copy settings to this client?", message: `Every setting that ${src === "global" ? "the global settings have" : "the other client has"} is written over the same setting of ${who()}.`, confirm: "Copy" }
+          : { title: "Reset this client's settings?", message: `Reset the settings in the catalog for ${who()} to their defaults. Other settings, the sidebar and channel collections stay as they are.`, confirm: "Reset", danger: true })) return;
+        const r = copy ? await api.dvrCopyClientSettings(src, cid, dvr) : await api.dvrResetClientSettings(cid, dvr);
+        const failed = (r?.failures || []).map((f) => f.key);
+        toast(`${plural(((copy ? r?.applied : r?.reset) || []).length, "setting")} ${copy ? "copied" : "reset"}`, failed.length ? `Not changed: ${failed.join(", ")}` : "", failed.length ? "warn" : "ok");
+      } else return;
+      saved();
+      if (act !== "copy" && act !== "reset") toast("Saved in Channels DVR", "", "ok");
+      if (dvrAdminOpenCid === cid) openDvrAdminClient(cid, true);
+    }
+  } catch (e) { toastError("Channels DVR", e); }
+  finally { if (clientWrite) dvrClientWrites.delete(target); }
 }
 // The free listings card: the chosen lineups with what each has stored, and the search that adds one.
 const zapKey = (l) => [l.country, l.postal, l.headend, l.lineup, l.device].join("|");
@@ -812,7 +1014,12 @@ function render() {
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
 
-    <section class="card" data-tab="access"><div class="card-head"><div><h2>Sign-in</h2><p class="faint small">Your home network and Tailscale do not sign in unless you say so below. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with an account from the <a href="#/users">Users page</a>.</p></div></div>
+    <section class="card" data-tab="general" data-need="admin"><div class="card-head"><div><h2>Recordings</h2><p class="faint small">Recordings of protected channels, made in coax's own apps and kept in the recordings folder (<code>RECORDINGS_FOLDER</code>). coax deletes the oldest finished ones to stay within these limits, after each recording and once a day. 0 is no limit: nothing is deleted, and recording stops when less than 5 GB is free.</p></div></div>
+      <div class="card-body"><div class="row row-wrap" style="gap:16px;align-items:end">
+        <div class="field"><label for="recDays">Delete after (days)</label><input id="recDays" class="input input-sm mono" type="number" min="0" max="3650" data-rec="keep_days" value="${esc(d.recorder?.keep_days ?? 0)}"></div>
+        <div class="field"><label for="recSize">Keep at most (GB)</label><input id="recSize" class="input input-sm mono" type="number" min="0" max="100000" data-rec="max_gb" value="${esc(d.recorder?.max_gb ?? 0)}"></div></div></div></section>
+
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Sign-in</h2><p class="faint small">At home or on Tailscale, use the IP address, a home network name or the Base URL to skip sign-in unless required below. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with an account from the <a href="#/users">Users page</a>.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" data-signinhome ${d.signin_home ? "checked" : ""}><span class="track"></span><span>Require sign-in at home</span></label>
           <p class="faint small">Browsers, coax's own apps and the Kodi addon then sign in on your home network and Tailscale too, this browser included, so be sure you know an admin's password. Channels DVR, Plex, IPTV apps at home and every playlist, guide and stream address keep working without an account; Open in VLC does not, since VLC cannot sign in. While this is off, anyone on your home network can do everything here and use any profile without a PIN.</p></div>
@@ -1472,7 +1679,8 @@ function wire() {
     const t = e.target;
     if (t.closest("#tnBody, #hsBody, #mlBody")) return;   // the Tunnel, Secure address and Mail server cards save themselves
     if (t.closest("[data-dvradmin]")) {   // the DVR admin reads: a search, never a setting, and never dirty
-      if (t.matches("[data-dvrclientq]")) { dvrAdminClientQ = t.value; drawDvrAdminClientList(); }
+      if (t.matches("[data-dvrf], [data-dvrside]")) t.dataset.edited = "1";
+      if (t.matches("[data-dvrclientq]")) { dvrAdminClientQ = t.value; redrawDvrEditor(drawDvrAdminClientList); }
       return;
     }
     if (t.closest("#gZapFind")) {       // a search, not a setting
@@ -1540,6 +1748,7 @@ function wire() {
   form.addEventListener("keydown", (e) => {
     const dcl = e.target.closest ? e.target.closest("[data-dvrclient]") : null;
     if (dcl && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openDvrAdminClient(dcl.dataset.dvrclient); return; }
+    if (e.key === "Enter" && e.target.matches("[data-dvradmin] input")) { e.preventDefault(); return; }   // never the form's first button
     if (e.key === "Enter" && e.target.matches("[data-zappostal]")) { e.preventDefault(); $("[data-zapfind]", root).click(); }
   });
   form.addEventListener("click", (e) => {
@@ -1550,6 +1759,11 @@ function wire() {
       else if (what === "maintenance") loadDvrAdminMaintenance();
       else if (what === "clients") loadDvrAdminClients();
       else if (what === "trash") loadDvrAdminTrash();
+      return;
+    }
+    const dact = e.target.closest("[data-dvract]");
+    if (dact) {
+      busy(dact, () => dvrAdminAct(dact));
       return;
     }
     const dcl = e.target.closest("[data-dvrclient]");
@@ -1672,10 +1886,14 @@ async function save() {
   // Only what was changed here: a page left open from before must not switch it back.
   const quality = {}, limits = qualityOf(cfg);
   for (const place in limits) if (JSON.stringify(d.quality[place]) !== JSON.stringify(limits[place])) quality[place] = d.quality[place];
+  const recorder = {};
+  for (const k of ["keep_days", "max_gb"]) {
+    if (d.recorder?.[k] != null && d.recorder[k] !== (Number(cfg.recorder?.[k]) || 0)) recorder[k] = d.recorder[k];
+  }
   const access = {}, was = accessOf(cfg);
   if (d.signin_home !== was.signin_home) access.require_signin_at_home = d.signin_home;
   if (d.captions !== was.captions) access.collect_captions = d.captions;
-  const choices = $$("[data-quality]", root);
+  const choices = [...$$("[data-quality]", root), ...$$("[data-rec]", root)];
   for (const c of choices) c.disabled = true;   // they show the saved limits after this: one picked meanwhile would be lost
   try {
     cfg = await api.putConfig({
@@ -1692,6 +1910,7 @@ async function save() {
       timezone: (d.timezone || "").trim(),
       gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()), guide: d.gracenote_guide || "" },
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
+      ...(Object.keys(recorder).length ? { recorder } : {}),
       jellyfin,
       emby,
       egress: {
@@ -1717,6 +1936,8 @@ async function save() {
     invalidate("config");
     reloadDvrAdminIfDestChanged();   // a DVR URL/enabled change drops the old server's admin reads
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
+    d.recorder = { keep_days: Number(cfg.recorder?.keep_days) || 0, max_gb: Number(cfg.recorder?.max_gb) || 0 };
+    for (const input of $$("[data-rec]", root)) input.value = d.recorder[input.dataset.rec];
     d.quality = qualityOf(cfg);
     for (const place in d.quality) {
       const choice = $(`[data-quality="${place}"]`, root);
@@ -1799,6 +2020,8 @@ function wireExtra() {
       draft.regions[Number(t.dataset.rp)].postal = t.value.trim();
     } else if (t.dataset.bk) {
       draft.backups[t.dataset.bk] = t.type === "checkbox" ? t.checked : t.type === "number" ? Number(t.value) : t.value;
+    } else if (t.dataset.rec) {
+      (draft.recorder ||= {})[t.dataset.rec] = Math.max(0, Number(t.value) || 0);
     }
   });
   form.addEventListener("click", async (e) => {

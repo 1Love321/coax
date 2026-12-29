@@ -175,7 +175,9 @@ def default_home_https():
 
 def default_recorder():
     """The recorder block (see default_config): defaults only, unknown keys survive."""
-    return {"enabled": False, "root": "/recordings", "max_gb": 0, "keep_days": 0, "pad": {"pre": 60, "post": 120}}
+    # keep_days, max_gb: recordings older or beyond that are deleted, 0 for no limit (Store.prune). No "enabled": the
+    # folder decides (not writable is off). No pad before: a recording starts when it is asked for.
+    return {"root": "/recordings", "retention_version": 1, "max_gb": 0, "keep_days": 0, "pad": {"post": 120}}
 
 
 def default_provider():
@@ -360,6 +362,12 @@ def _anchor_number_stream(channel):
 
 def fill_defaults(cfg):
     """Fill every missing key in place, including inside providers, lines and channels."""
+    # Older files and backups had inert limit fields. Never activate deletion on upgrade.
+    recorder = cfg.get("recorder")
+    if isinstance(recorder, dict) and "retention_version" not in recorder:
+        if recorder.get("keep_days") or recorder.get("max_gb"):
+            log.warning("old recording limits ignored, set limits in Settings > General to enable cleanup")
+        recorder.update(keep_days=0, max_gb=0)
     _fill(cfg, default_config())
     for provider in cfg.get("providers") or []:
         if isinstance(provider, dict):
@@ -701,6 +709,9 @@ def validate(cfg):
     if recorder is None:   # a config that never mentioned the recorder gets its defaults
         cfg["recorder"] = recorder = default_recorder()
     _require(isinstance(recorder, dict), "recorder must be an object")
+    for key in ("keep_days", "max_gb"):
+        value = recorder.get(key, 0)
+        _require(type(value) in (int, float) and 0 <= value <= 100000, "recorder.%s must be a number, 0 or more" % key)
 
     providers = cfg.get("providers")
     _require(isinstance(providers, list), "providers must be a list")

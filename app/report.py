@@ -27,7 +27,7 @@ _MODULES = {f.stem for f in pathlib.Path(__file__).parent.rglob("*") if f.suffix
 _COMMON_TLD = {"com", "net", "org", "tv", "io", "live", "me", "cc", "to", "xyz", "uk", "de", "nl", "co", "pro", "info",
                "app", "cloud", "site", "online", "us", "ca", "fr", "so", "md", "biz", "eu"}
 # The app in a protected play's line (server._log_viewer): people name a device after themselves. Its kind stays. Bounded, as _EMAIL.
-_DEVICE = re.compile(r"(\b(?:ready|failed) for \S+) \(.{1,120}, (%s)\)" % "|".join(DEVICE_KINDS))
+_DEVICE = re.compile(r"(\b(?:ready|failed|gave up) for \S+) \(.{1,120}, (%s)\)" % "|".join(DEVICE_KINDS))
 _POSTAL = re.compile(r"\b(USA |CAN )(?:\d{5}|[A-Z]\d[A-Z] ?\d[A-Z]\d)\b")
 # A path after a hidden host still carries its tokens ("cdn.tv:8080/token/1.ts").
 _HOST_PATH = re.compile(r"(<(?:host|ip|private)>\]?(?::\d{1,5})?)/[^\s'\")<]+")
@@ -106,8 +106,12 @@ def _terms(cfg, accounts):
 # A header, a cookie list or "Bearer x" has no one end, so the rest of the line goes.
 _HEADER = re.compile(r"((?:authorization|cookie)[\"']?[ \t]*(?:[:=]|%3a|%3d)|\bbearer(?:[ \t]|%20)).*", re.I)
 # Only the value of a key goes, so the error after it stays. A word alone ("wrong password") is no key.
-_KEYED = re.compile(r"((?:api[-_]?key|license_key|token|secret|passw(?:or)?d|session(?:_?id)?)\\*[\"']?[ \t]*(?:[:=]|%3a|%3d)"
+_KEYED = re.compile(r"((?:api[-_]?key|license_key|token|secret|passw(?:or)?d|session(?:_?id)?|(?<![a-z0-9])(?:auth|sig|signature|hmac|hdnts|kid|key|jwt))"
+                    r"\\*[\"']?[ \t]*(?:[:=]|%3a|%3d)"
                     r"[ \t]*(?:\\+[\"'])?)(\"[^\"\n]*\"|'[^'\n]*'|[^\s&,;|\"'<>\\]+)", re.I)
+
+# Start once per run and commit to its first possible header, even in "eyJ-eyJ-..." without dots.
+_JWT = re.compile(r"(?<![\w-])(?>([\w-]*?)\beyJ)[\w-]+\.[\w-]+\.[\w-]+")     # a signed token alone, with no key in front
 
 
 def scrubber(cfg, accounts=()):
@@ -118,7 +122,7 @@ def scrubber(cfg, accounts=()):
 
     def scrub(text):
         text = _KEYED.sub(r"\1********", _HEADER.sub(r"\1 <removed>", str(text)))
-        text = _redact(_DEVICE.sub(r"\1 (\2)", text))
+        text = _JWT.sub(r"\1********", _redact(_DEVICE.sub(r"\1 (\2)", text)))
         text = _URL.sub(r"\1://<address>", text)
         text = _PATH.sub("<path>", text)
         if words:

@@ -65,7 +65,7 @@ class Source:
         self.requests = []
         self.on_fetch = None
 
-    def manifest(self, provider, found):
+    def manifest(self, provider, found, deadline=None):
         self.asked += 1
         if self.down:
             raise drmrelay.RelayError("manifest: FastChannels did not answer")
@@ -270,13 +270,34 @@ class StartTests(RecorderCase):
         self.assertEqual(str(caught.exception), text)
 
     def test_a_manifest_served_as_bytes_is_no_copy(self):
-        self.source.manifest = lambda provider, found: b"<MPD/>"
+        self.source.manifest = lambda provider, found, deadline=None: b"<MPD/>"
         self.assertIsNone(recorder.source_copy(PROVIDER, ENTRY, self.source, self.source))
 
     def test_an_end_that_passes_while_the_stream_is_read_is_refused(self):
         self.source.on_fetch = lambda url: setattr(self.clock, "now", self.clock.now + 10)
         self.refused("the end time passed while the stream was read, try again", seconds=5)
         self.assertEqual(self.store.all(), [])
+
+    def test_the_initial_manifest_shares_the_source_deadline(self):
+        with mock.patch("app.recordings.recorder.time.monotonic", return_value=0.0) as now:
+            def slow(provider, found, deadline=None):
+                self.assertEqual(deadline, recorder.DEADLINE)
+                now.return_value = deadline + 1
+                return "https://example.org/master.m3u8"
+            self.source.manifest = slow
+            self.refused("this channel's stream did not answer, try again")
+
+    def test_a_slow_source_is_refused_before_every_track_is_waited_for(self):
+        asked = len(self.source.requests)
+        with mock.patch("app.recordings.recorder.time.monotonic", return_value=0.0) as now:
+            self.source.on_fetch = lambda url: setattr(now, "return_value", now.return_value + 15)
+            self.refused("this channel's stream did not answer, try again")
+        self.assertEqual(len(self.source.requests) - asked, 2)   # the master and one track of two
+
+    def test_a_last_track_that_returns_after_the_start_deadline_is_refused(self):
+        with mock.patch("app.recordings.recorder.time.monotonic", return_value=0.0) as now:
+            self.source.on_fetch = lambda url: setattr(now, "return_value", now.return_value + 8)
+            self.refused("this channel's stream did not answer, try again")
 
     def test_the_end_is_checked_and_the_start_stored_from_one_reading_of_the_clock(self):
         times = iter([1000.0, 1006.0])
@@ -974,8 +995,33 @@ class EndTests(RecorderCase):
         rec_id = self.start(seconds=4)
         self.poll(rec_id)
         self.source.on_fetch = mock.Mock(side_effect=RuntimeError("x"))
+        self.assertEqual(self.poll(rec_id, 1), recorder.POLL)   # what the source lists meanwhile is waited for
+        self.assertEqual(self.state(rec_id), ("recording", ""))
+        self.assertIsNone(self.wait(rec_id, recorder.OPEN_FOR))
+        self.assertEqual(self.state(rec_id), ("done", ""))
+
+    def test_a_slow_failed_poll_uses_up_the_grace_period(self):
+        rec_id = self.start(seconds=4)
+        self.poll(rec_id)
+
+        def slow(*args):
+            self.clock.now += recorder.OPEN_FOR
+            raise RuntimeError("slow")
+
+        self.source.on_fetch = slow
         self.assertIsNone(self.poll(rec_id, 1))
         self.assertEqual(self.state(rec_id), ("done", ""))
+
+    def test_a_playlist_that_fails_at_the_end_costs_no_segment(self):
+        rec_id = self.start(seconds=8)
+        self.poll(rec_id)
+        self.source.broken = {"v.m3u8", "a.m3u8"}
+        self.assertEqual(self.poll(rec_id, 2), recorder.POLL)
+        self.source.broken = set()
+        while self.poll(rec_id) == 0:
+            pass
+        self.assertEqual(self.state(rec_id), ("done", ""))
+        self.assertEqual(self.saved(rec_id)[3:], ["v-106.mp4", "v-107.mp4"])
 
     def test_disk_full_stops_and_keeps(self):
         rec_id = self.start()
@@ -1049,6 +1095,76 @@ class EndTests(RecorderCase):
             heard.append((rec["id"], rec["state"], rec["reason"], "duration" in rec))
         self.recorders.ended = ended
         return heard
+
+    def test_notice_queued_during_scan_keeps_the_deletion_reason(self):
+        rec = {"id": "a" * 32, "channel": {"name": "News"}}
+        self.recorders.config_get = lambda: {"recorder": {"keep_days": 1}}
+        self.recorders.ended = mock.Mock()
+        self.recorders._pending = [(None, False)]
+
+        scans = iter(([rec], []))
+
+        def scan(*args):
+            removed = next(scans)
+            if removed:
+                self.recorders._pending.append((rec, False))
+            return removed
+
+        with mock.patch.object(self.store, "prune", scan):
+            self.recorders._prune()
+        self.recorders.ended.assert_called_once_with(dict(rec, removed_by_limit=True))
+
+    def test_finish_prunes_off_the_reader_and_reports_a_removed_recording(self):
+        heard, rec_id = self.heard(), self.start(seconds=6)
+        self.poll(rec_id)
+        self.recorders.config_get = lambda: {"providers": [PROVIDER], "recorder": {"max_gb": 1}}
+        with open(os.path.join(self.root, rec_id, "big.ts"), "wb") as handle:
+            handle.truncate(2 << 30)
+        release = threading.Event()
+        prune = self.store.prune
+
+        def delayed(*args):
+            release.wait(3)
+            return prune(*args)
+
+        with mock.patch.object(self.store, "prune", delayed):
+            self.poll(rec_id, 2)
+            worker = self.recorders._pruner
+            release.set()
+            self.assertIsNotNone(worker)
+            worker.join(3)
+        self.assertIsNone(self.store.get(rec_id))
+        self.assertEqual(heard, [(rec_id, "done", "", True)])
+
+    def test_manual_stop_notifies_only_if_the_limit_removes_it(self):
+        self.recorders.ended = mock.Mock()
+        self.recorders.config_get = lambda: {"providers": [PROVIDER], "recorder": {"max_gb": 1}}
+        for number in (1, 2):
+            rec_id = self.start(program=number)
+            if number == 2:
+                with open(os.path.join(self.root, rec_id, "large.ts"), "wb") as handle:
+                    handle.truncate(2 << 30)
+            self.recorders.stop(rec_id, "done")
+            worker = self.recorders._pruner
+            if worker:
+                worker.join(3)
+            if number == 1:
+                self.recorders.ended.assert_not_called()
+        self.recorders.ended.assert_called_once()
+        notice = self.recorders.ended.call_args.args[0]
+        self.assertEqual((notice["id"], notice["removed_by_limit"]), (rec_id, True))
+
+    def test_stop_applies_age_limit_with_the_recorders_clock(self):
+        old = self.start(program=1)
+        self.recorders.stop(old, "done")
+        self.clock.now += 2 * 86400
+        new = self.start(program=2)
+        self.recorders.config_get = lambda: {"recorder": {"keep_days": 1}}
+        self.recorders.stop(new, "done")
+        worker = self.recorders._pruner
+        if worker:
+            worker.join(3)
+        self.assertEqual([rec["id"] for rec in self.store.all()], [new])
 
     def test_ended_is_told_once_at_the_end(self):
         heard, rec_id = self.heard(), self.start(seconds=6)
@@ -1429,6 +1545,7 @@ class MemberTests(RecorderCase):
         one, two = self.pair(first=4)
         self.source.on_fetch = mock.Mock(side_effect=RuntimeError("x"))
         self.assertEqual(self.poll(two, 1), recorder.POLL)
+        self.assertEqual(self.wait(two, recorder.OPEN_FOR), recorder.POLL)
         self.assertEqual((self.state(one), self.state(two)), (("done", ""), ("recording", "")))
 
     def test_a_backlog_at_the_first_end_is_saved_for_the_first(self):
@@ -1869,6 +1986,12 @@ class FetchTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.root = "http://127.0.0.1:%d" % self.server.server_port
+
+    def test_real_fetch_passes_the_remaining_deadline_to_transport(self):
+        from app.providers import net
+        with mock.patch.object(net, "send", side_effect=OSError("offline")) as send:
+            recorder.fetch_source(self.root, PROVIDER, False, deadline=123.5)
+        self.assertEqual(send.call_args.kwargs["deadline"], 123.5)
 
     def test_a_redirect_into_this_network_is_not_followed(self):
         import urllib3

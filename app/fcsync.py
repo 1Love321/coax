@@ -50,10 +50,9 @@ def used(cfg, provider_id):
 
 def plan(desired, fc_enabled, owned, drm=frozenset()):
     """What to send to FC. fc_enabled maps each FC id FC lists to its is_enabled; an id FC does not list is never
-    sent, and an owned id it does not list stays owned. An id in drm (DRM, with or without an FC bridge, that coax does
-    not play through the provider's DRM bridge line: FC's plain route never goes through a bridge) is never turned
-    on: it would play nothing. Returns {"enable", "disable", "owned"} (owned: what coax owns once the changes
-    are made)."""
+    sent, and an owned id it does not list stays owned. The drm set includes refused channels and DRM streams coax does not
+    play through the provider's DRM bridge line. Never turn those ids on. FC's plain route never goes through a bridge.
+    Returns {"enable", "disable", "owned"} (owned: what coax owns once the changes are made)."""
     enable = {i for i in desired if fc_enabled.get(i) is False and i not in drm}
     disable = {i for i in owned - desired if fc_enabled.get(i) is True}
     new_owned = (owned & desired) | enable
@@ -106,7 +105,7 @@ def _patch(provider, fc_id, on, name):
     return ""
 
 
-def reconcile(provider, cfg, gen=None):
+def reconcile(provider, cfg, gen=None, current=None):
     """Bring FC in step with the channels using this provider. Returns the sync record; never raises. gen is
     fastchannels.resets() from before cfg was read: if the provider is pointed at another FC server since, this sync
     of the old one writes nothing more."""
@@ -136,7 +135,13 @@ def reconcile(provider, cfg, gen=None):
                and not (has_bridge and c.get("is_active")
                         and (not c.get("fc_reason") if c.get("disable_reason") == fastchannels.SEEN_DRM
                              else fastchannels.drm(c) == "bridge" and not c.get("disable_reason")))}
-        steps = plan(wanted, fc_enabled, owned, drm)
+        # What FastChannels itself rejected, found a duplicate, serves as DASH or found dead is its user's or its
+        # own decision: turning it on would undo that (an explicit enable approves a channel), every pass.
+        refused = {i for i, c in by_id.items() if i not in drm and not fastchannels.drm(c) and fastchannels.channel_state(c)}
+        if wanted & refused:
+            log.info("FastChannels refused %d configured channel(s), leaving them off: %s", len(wanted & refused),
+                     ", ".join("%s (%s)" % (by_id[i].get("name") or i, i) for i in sorted(wanted & refused)))
+        steps = plan(wanted, fc_enabled, owned, drm | refused)
         new_owned = set(steps["owned"])
         drm_used = sorted(wanted & drm)
         seen = [i for i in drm_used if by_id[i].get("disable_reason") == fastchannels.SEEN_DRM]
@@ -236,6 +241,7 @@ def reconcile(provider, cfg, gen=None):
     if errors:
         log.warning("FastChannels sync of provider %s: %s", pid, sync["error"])
     try:
+        in_use = used(current() if current else cfg, pid)   # a channel can be added during the network reads
         with fastchannels.state_lock(pid):
             if fastchannels.resets(pid) != gen:
                 log.info("FastChannels provider %s now points at another server; dropping a sync of the old one", pid)
@@ -243,7 +249,12 @@ def reconcile(provider, cfg, gen=None):
             state = fastchannels.load_state(pid)
             if new_owned is not None:
                 state["owned"] = sorted(new_owned)
-            state["in_use"] = sorted(used(cfg, pid))
+            state["in_use"] = sorted(in_use)
+            if not errors and by_id:
+                # Keep configured streams (even disabled ones) and any preview refreshed during this pass.
+                for sid in resolved_before.keys() - by_id.keys() - in_use:
+                    if state["resolved"].get(sid) == resolved_before[sid]:
+                        state["resolved"].pop(sid, None)
             state["provider"] = str(pid)
             if fastchannels.base(provider):
                 state["server"] = fastchannels.base(provider)   # keep last-known: a cleared address must not erase it
@@ -528,7 +539,7 @@ class FcSync:
         for provider in providers:
             if self._stop:
                 return
-            failed |= bool(reconcile(provider, cfg, gens.get(str(provider.get("id")), 0)).get("error"))
+            failed |= bool(reconcile(provider, cfg, gens.get(str(provider.get("id")), 0), self.store.get).get("error"))
             try:
                 fill_guides(self.store, provider.get("id"))
             except Exception:  # noqa: BLE001 - a guide fill must never stop the syncer

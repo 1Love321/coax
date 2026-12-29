@@ -185,13 +185,15 @@ class AccountTests(ClientApiCase):
 
 class ClientApiTests(ClientApiCase):
     def test_server_is_open(self):
-        with remote():
+        with remote(), mock.patch("socket.gethostname", return_value="living-room"):
             status, answer = self.ask("GET", "/server")
         self.assertEqual(status, 200)
         self.assertAnswer(answer, "server")
         self.assertEqual(answer, {"id": clientapi.identity(self.store.data_dir)["id"], "name": answer["name"], "version": VERSION,
                                   "api": 1, "accounts": True, "signin_at_home": False, "link": True, "remote_url": ""})
-        self.assertTrue(answer["name"].startswith("Coax "))
+        self.assertEqual(answer["name"], "Coax living-room")
+        with remote(), mock.patch("socket.gethostname", return_value="a0123456789b"):
+            self.assertEqual(self.ask("GET", "/server")[1]["name"], "Coax")
 
     def test_server_says_what_is_set_up(self):
         self.store.update(lambda cfg: cfg.update(access={"require_signin_at_home": True}))
@@ -357,6 +359,11 @@ class BellTests(ClientApiCase):
         with mock.patch.object(self.app.health, "undo", return_value={"id": sent}):
             self.assertEqual(call("POST", "/%s/undo" % sent, {})[0], 200)
         self.assertEqual(call("DELETE", "/" + sent)[0], 200)
+        # The handler audits changes in finally, after the response reaches the client.
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not any(
+                r.get("path") == "/api/notifications/" + sent for r in self.events()):
+            time.sleep(0.01)
         self.assertEqual([r["path"] for r in self.events() if r["event"] == "change"],
                          ["/api/notifications", "/api/notifications/%s/undo" % sent, "/api/notifications/" + sent])
 

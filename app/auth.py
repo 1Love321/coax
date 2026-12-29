@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -18,11 +19,14 @@ import time
 
 from app.config import atomic_write
 
+log = logging.getLogger("coax.auth")
+
 LOCAL_NETS = [ipaddress.ip_network(n) for n in (
     "127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
     "fc00::/7", "fe80::/10", "100.64.0.0/10")]
 SESSION_DAYS = 30
 DEVICE_DAYS = 180   # a device unused this long is refused, and dropped at the next start
+DEVICE_MAX = 50   # of one user: a sign-in past it ends the user's device that was used longest ago
 DEVICE_KINDS = ("app", "tv", "home")
 TOUCH_EVERY = 60.0
 # A TV's link: how long, how often it asks, how many wait in all and from one address, the code's length.
@@ -837,7 +841,10 @@ class Sessions:
                 return None
             if now - item.get("used", 0) > TOUCH_EVERY:
                 item["used"] = now
-                self._save()
+                try:   # the token is good either way: a full disk must not fail the request
+                    self._save()
+                except OSError as exc:
+                    log.warning("cannot save when a session was last used: %s", type(exc).__name__)
             return item["user"]
 
     def end(self, token):
@@ -883,7 +890,7 @@ class Devices:
     def _find(self, device_id):
         return next((k for k, v in self.items.items() if v["id"] == device_id), None)
 
-    def create(self, user, name, kind, cap, linked_by=None, pin=None, top=None, profile=None):
+    def create(self, user, name, kind, cap, linked_by=None, pin=None, top=None, profile=None, *, home=False):
         """(device id, token). The token is returned this once. linked_by: the account it ends with too, user's own by
         default. profile: the id of the profile open on it. pin: as for set_profile; top: the most it can do while that PIN
         lifts it, None for its account's role."""
@@ -891,12 +898,22 @@ class Devices:
         Users._check_role(cap)
         token, device_id, now = secrets.token_urlsafe(32), secrets.token_hex(8), time.time()
         with self.lock:
+            # An app that signs in again instead of keeping its token would otherwise add a device each time.
+            own = sorted((k for k, v in self.items.items() if v["user"].casefold() == user.casefold()),
+                         key=lambda k: self.items[k]["used"])
+            kept = self.items.copy()
+            for key in own[:max(0, len(own) - DEVICE_MAX + 1)]:
+                del kept[key]
             # linked_by: the account it was signed in with (for a TV linked by a device, that device's). "user" is the
             # profile it is on now.
-            self.items[Sessions._key(token)] = {"id": device_id, "user": user, "linked_by": linked_by or user, "name": name,
+            kept[Sessions._key(token)] = {"id": device_id, "user": user, "linked_by": linked_by or user, "name": name,
                                                 "kind": kind, "cap": cap, "pin": pin, "top": top, "profile": profile,
                                                 "created": now, "used": now}
-            _save(self.path, self.items)
+            if home:
+                kept[Sessions._key(token)]["home"] = True
+            self._keep(kept)
+            if len(own) >= DEVICE_MAX:
+                log.info("device limit reached, signed out %d least recently used device(s)", len(own) - DEVICE_MAX + 1)
         return device_id, token
 
     def lookup(self, token):
@@ -909,7 +926,10 @@ class Devices:
                 return None
             if now - item["used"] > TOUCH_EVERY:
                 item["used"] = now
-                _save(self.path, self.items)
+                try:   # as in Sessions.user_for
+                    _save(self.path, self.items)
+                except OSError as exc:
+                    log.warning("cannot save when a device was last used: %s", type(exc).__name__)
             return dict({k: item[k] for k in ("id", "user", "name", "kind", "cap")},
                         linked_by=item.get("linked_by") or item["user"], pin=item.get("pin"), top=item.get("top"),
                         profile=item.get("profile"))
@@ -917,7 +937,7 @@ class Devices:
     def list(self, user=None):
         """Every device, or one account's. Never a token or its hash."""
         with self.lock:
-            return [dict({k: v[k] for k in v if k not in ("linked_by", "pin", "top")}, profile=v.get("profile"))
+            return [dict({k: v[k] for k in v if k not in ("linked_by", "pin", "top", "home")}, profile=v.get("profile"))
                     for v in self.items.values()
                     if user is None or v["user"].casefold() == user.casefold()]
 
@@ -937,6 +957,16 @@ class Devices:
 
     def rename(self, device_id, name):
         return self._set(device_id, name=self._name(name))
+
+    def set_home_role(self, user, role):
+        """Only direct home tokens follow an explicit admin edit. A linked TV keeps its chosen ceiling."""
+        with self.lock:
+            kept = self.items.copy()
+            for key, item in self.items.items():
+                if item["user"] == user and item.get("home") and item["cap"] != role:
+                    kept[key] = dict(item, cap=role)
+            if kept != self.items:
+                self._keep(kept)
 
     def _keep(self, kept):
         """Drop every other device: saved first, so one that could not be dropped on disk can be dropped again."""

@@ -228,6 +228,28 @@ class XcOutputTests(unittest.TestCase):
         self.assertEqual(far("GET", "/get.php?username=Keith&password=%s" % app)[0], 429)   # guesses are limited
         self.assertFalse(self.app.fails.blocked("203.0.113.9"))   # an app's retries never lock the web sign-in
 
+    def test_bad_tuner_count_falls_back_to_catalog_then_default(self):
+        from app import hdhr
+        provider = {"id": "a", "type": "hdhomerun", "tuners": "four"}
+        with mock.patch("app.providers.catalog.load", return_value={"tuners": 3}) as load:
+            self.assertEqual(hdhr.tuner_count({"providers": [provider]}), 3)
+            load.return_value = {"tuners": "invalid"}
+            self.assertEqual(hdhr.tuner_count({"providers": [provider]}), hdhr.UNLIMITED_TUNERS)
+
+    def test_tuner_count_includes_an_antenna_only_once_through_dvr(self):
+        from app import hdhr
+        config = {"channels_dvr": {"url": "http://dvr"}, "providers": [
+            {"id": "direct", "type": "hdhomerun", "tuners": 4},
+            {"id": "managed", "type": "dvrhdhr", "tuners": 4}]}
+        catalogs = {"direct": {"device_id": "ABC"}, "managed": {"streams": [{"stream_id": "ABC/2.1"}]}}
+        with mock.patch("app.providers.catalog.load", side_effect=catalogs.get):
+            self.assertEqual(hdhr.tuner_count(config), 4)
+            config["channels_dvr"]["enabled"] = False
+            self.assertEqual(hdhr.tuner_count(config), 4)
+            config["channels_dvr"]["enabled"] = True
+            catalogs["direct"]["device_id"] = "DEF"
+            self.assertEqual(hdhr.tuner_count(config), 8)
+
     def test_hdhr(self):
         def lines(*limits, cap=0, kind="xtream"):
             return {"id": "p%d" % len(limits), "type": kind, "max_streams": cap,
@@ -253,6 +275,9 @@ class XcOutputTests(unittest.TestCase):
         self.assertEqual(hdhr.tuner_count({"providers": [lines(2), lines(0, cap=4)]}), 6)
         self.assertEqual(hdhr.tuner_count({"providers": [lines(2), lines(0)]}), hdhr.UNLIMITED_TUNERS)
         self.assertEqual(hdhr.tuner_count({"providers": [dict(lines(0), enabled=False), lines(1)]}), 1)
+        for kind in ("hdhomerun", "dvrhdhr"):   # an antenna counts its tuners, not "no limit"
+            self.assertEqual(hdhr.tuner_count({"channels_dvr": {"url": "http://dvr"},
+                                               "providers": [lines(1), dict(lines(0), type=kind, tuners=4)]}), 5)
         _, root = self.get("/discover.json")                 # typed without a path: the first lineup switched on
         self.assertEqual((root["BaseURL"], root["LineupURL"]), ("http://coax:7780", "http://coax:7780/lineup.json"))
         self.assertEqual(root["DeviceID"], self.get("/hdhr/main/discover.json")[1]["DeviceID"])

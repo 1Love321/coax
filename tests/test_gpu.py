@@ -11,6 +11,15 @@ from app.engine import gpu
 from tests.test_engine_adapt import ENGINES, extract
 
 
+class RateControlTest(unittest.TestCase):
+    def test_cqp_only_driver_is_not_selected(self):
+        def encode(args, **kwargs):
+            unsupported = "h264_nvenc" in args or all(flag in args for flag in ("-b:v", "-maxrate", "-bufsize"))
+            return mock.Mock(returncode=int(unsupported))
+        with mock.patch.object(gpu.os.path, "exists", return_value=True), mock.patch.object(gpu.subprocess, "run", encode):
+            self.assertEqual(gpu._test("ffmpeg"), "cpu")
+
+
 class GpuTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

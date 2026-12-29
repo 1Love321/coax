@@ -28,11 +28,12 @@ WORKERS = 4                 # tracks saved at the same time: one request at a ti
 AHEAD = 10                  # seconds the recordings that end may take from the others for their last segments
 BATCH = 10                  # segments of one track per poll, so a long backlog cannot starve the other tracks
 HOLD = 300                  # seconds a segment that does not come holds up its track before it is skipped
+OPEN_FOR = 30               # seconds a recording stays open past its end while a playlist does not answer
 UNREADABLE_FOR = 300        # seconds a playlist cannot be read before the recording stops
 BEHIND_FOR = 20             # seconds of a lower numbering before it is a new one, not an old playlist from a cache
 IDLE = 60                   # seconds without a new segment before the addresses are asked for again
 ASK_MOST = 60               # seconds between two such requests, at most
-DEADLINE = 20               # seconds for one request
+DEADLINE = 20               # seconds across startup reads, or for one later request
 STOP_WAIT = 5               # seconds stop() and close() wait for threads
 MAX_PLAYLIST = 16 << 20     # hours of segments with several key systems
 MAX_SEGMENT = 64 << 20
@@ -61,7 +62,7 @@ class _Unreadable(Exception):
     """A playlist in a form hls.segments refuses."""
 
 
-def fetch_source(url, provider, binary):
+def fetch_source(url, provider, binary, deadline=None):
     """(status, body, final address) of one GET, the body as text for a playlist. Status 0 is no whole answer.
     The caller has checked url; redirects are followed by hand to check each of them too. Each connection goes to
     the address its own check resolved (netguard's _PublicAdapter), so a name that answers differently the second
@@ -70,7 +71,8 @@ def fetch_source(url, provider, binary):
     import urllib3
     from app.netguard import _PublicAdapter
     from app.providers import net
-    end, nothing = time.monotonic() + DEADLINE, b"" if binary else ""
+    end = time.monotonic() + DEADLINE if deadline is None else deadline
+    nothing = b"" if binary else ""
     resp, session = None, requests.Session()
     session.trust_env = False   # a proxy from the environment would look the name up itself, past the check
     session.mount("http://", _PublicAdapter())
@@ -125,34 +127,60 @@ def reach(row):
     return 0 if drmrelay.addresses(row[3], row[4], hls.WIDEVINE) else 2
 
 
-def source_copy(provider, entry, fetch, relay, clock=time):
+def source_copy(provider, entry, fetch, relay, clock=time, deadline=None):
     """(the source's address, what it is a copy for), or None when there is nothing coax can record. "shared": one HLS
     stream with both keys, for every device. "widevine": the DASH stream of a source that has the two apart, not for
     Apple devices; its address is None when FastChannels serves the manifest itself. "fairplay": Apple devices only, for
     a source known to have nothing else coax can read. Refused or RelayError when the source does not answer, ValueError
     when it cannot be read."""
+    limit = deadline
+
+    def probe(url, source, binary):
+        if limit is None:
+            return fetch(url, source, binary)
+        if time.monotonic() >= limit:
+            raise Refused(UNANSWERED)
+        result = fetch(url, source, binary, deadline=limit)
+        if time.monotonic() >= limit:
+            raise Refused(UNANSWERED)
+        return result
+
+    def manifest(found):
+        if limit is None:
+            return relay.manifest(provider, found)
+        if time.monotonic() >= limit:
+            raise Refused(UNANSWERED)
+        result = relay.manifest(provider, found, deadline=limit)
+        if time.monotonic() >= limit:
+            raise Refused(UNANSWERED)
+        return result
+
     if not _apart(provider, entry):
-        found = _hls_copy(provider, entry, fetch, relay)
+        found = _hls_copy(provider, entry, probe, manifest)
         if found and found[1] == hls.FAIRPLAY and "widevine" not in entry:   # {}: it has none; missing: not known yet
             raise Refused(UNANSWERED)
         return found
+    # Leave the alternate DASH stream five seconds if the shared HLS probe stalls.
+    if deadline is not None:
+        limit = deadline - 5
     try:
-        found = _hls_copy(provider, entry, fetch, relay, shared_only=True)
+        found = _hls_copy(provider, entry, probe, manifest, shared_only=True)
     except (Refused, drmrelay.RelayError, ValueError):
         found = None    # Widevine's stream may do better
+    limit = deadline
     if found:
         return found
     try:
-        found = _dash_copy(provider, entry, fetch, relay, clock)
+        found = _dash_copy(provider, entry, probe, manifest, clock)
     except ValueError:
-        found = _hls_copy(provider, entry, fetch, relay)
+        found = _hls_copy(provider, entry, probe, manifest)
         if found is None:
             raise
-    return found or _hls_copy(provider, entry, fetch, relay)
+    return found or _hls_copy(provider, entry, probe, manifest)
 
 
-def _dash_copy(provider, entry, fetch, relay, clock):
-    url = relay.manifest(provider, drmrelay.addresses(provider, entry, hls.WIDEVINE))
+def _dash_copy(provider, entry, fetch, manifest, clock):
+    url = manifest(drmrelay.addresses(provider, entry, hls.WIDEVINE))
     if isinstance(url, bytes):
         text, base, url = url.decode("utf-8", "replace"), "", None
     else:
@@ -181,13 +209,13 @@ def _dash_copy(provider, entry, fetch, relay, clock):
     return (url, hls.WIDEVINE) if any(track["kind"] == "video" for track in listed) else None
 
 
-def _hls_copy(provider, entry, fetch, relay, shared_only=False):
+def _hls_copy(provider, entry, fetch, manifest, shared_only=False):
     """source_copy() of the stream FairPlay plays. shared_only: None as soon as a track is seen to lack Widevine."""
     found = drmrelay.addresses(provider, entry, hls.FAIRPLAY)
     if not found:
         return None
     shared = bool(drmrelay.addresses(provider, entry, hls.WIDEVINE))
-    url = relay.manifest(provider, found)
+    url = manifest(found)
     if isinstance(url, bytes):   # a manifest FastChannels serves itself is DASH: no copy to save
         return None
     master = _playlist(fetch, url, provider)
@@ -388,6 +416,7 @@ class _Reader:
             return 0
         now, backlog = self.owner.clock.time(), math.inf
         due = {member.id: member.end for member in self.members if now >= member.end}
+        self.unread = True   # until _poll has read every playlist
         try:
             backlog = self._poll()
         except Full:
@@ -400,7 +429,11 @@ class _Reader:
             return None
         if self.clean:
             self.troubles.clear()
-        ending = {member_id: end for member_id, end in due.items() if backlog >= end}
+        # A playlist that failed says nothing of what is left to save: what the source listed meanwhile is still there
+        # a poll later, so the end waits for it, OPEN_FOR at most.
+        now = self.owner.clock.time()   # a slow poll may have used up the grace period
+        ending = {member_id: end for member_id, end in due.items()
+                  if backlog >= end and not (self.unread and now < end + OPEN_FOR)}
         try:
             self._tail([member for member in self.members if member.id in ending])
         except Full:
@@ -536,6 +569,7 @@ class _Reader:
             track.pending = pending
         more = self._side_by_side(new)
         now = self.owner.clock.time()
+        self.unread = failed
         self.ask = failed or any(now - track.saved_at >= IDLE for track in self.tracks)
         if not self.ask:
             self.ask_at, self.ask_wait = 0.0, POLL
@@ -833,12 +867,67 @@ class Recorders:
         self._running = {}       # (provider id, stream id) -> _Reader
         self._starting = set()   # (channel uid, provider id, stream id) being looked at by start()
         self._closed = False
-        self.ended = None        # ended(rec): told how a recording ended, unless it was stopped by hand
+        self._pruner = None
+        self._pending = []
+        self.ended = None        # ended(rec): told how a recording ended, including a manual stop only if retention removed it
 
-    def fetch(self, url, provider, binary):
+    def prune(self):
+        """Coalesce finishes while a scan runs. A slow recordings share must not stall the reader."""
+        with self._lock:
+            self._queue_locked(None, False)
+
+    def _queue_locked(self, notice, only_if_removed):
+        """The worker must see a completion before it can retire and forget what it removed."""
+        try:
+            limits = self.config_get().get("recorder") or {}
+            if limits.get("keep_days") or limits.get("max_gb"):
+                if not self._pruner:
+                    worker = threading.Thread(target=self._prune, name="recording-cleanup", daemon=True)
+                    worker.start()
+                    self._pruner = worker
+                self._pending.append((notice, only_if_removed))
+                return True
+        except Exception as error:  # noqa: BLE001 - live TV goes on without cleanup
+            log.warning("cannot schedule recording cleanup: %s", type(error).__name__)
+        return False
+
+    def _prune(self):
+        # A scan can delete a recording whose notice arrived after we took this batch.
+        removed = set()
+        while True:
+            with self._lock:
+                if not self._pending:
+                    self._pruner = None
+                    return
+                pending, self._pending = self._pending, []
+            try:
+                limits = self.config_get().get("recorder") or {}
+                for rec in self.store.prune(limits.get("keep_days") or 0, limits.get("max_gb") or 0, self.clock.time()):
+                    removed.add(rec["id"])
+                    log.info("recording %s (%s) deleted to keep within the limits in Settings", rec["id"], rec["channel"]["name"])
+            except Exception as error:  # noqa: BLE001 - a recording ends and live TV goes on without it
+                log.warning("cannot delete old recordings: %s", type(error).__name__)
+            for rec, only_if_removed in pending:
+                if rec:
+                    if rec["id"] in removed:
+                        removed.discard(rec["id"])
+                        self._notify(dict(rec, removed_by_limit=True))
+                    elif not only_if_removed:
+                        self._notify(rec, check=True)
+
+    def _notify(self, rec, check=False):
+        try:
+            if not check or self.store.get(rec["id"]):
+                self.ended(rec)
+        except Exception as error:  # noqa: BLE001 - telling must never break a recording
+            log.warning("cannot tell how recording %s ended: %s", rec["id"], type(error).__name__)
+
+    def fetch(self, url, provider, binary, deadline=None):
         """Every read of the source: a playlist must not make coax read its own network and serve that to a user."""
         if not drmrelay.public(url):
             return PRIVATE, b"" if binary else "", url
+        if deadline is not None and self._fetch is fetch_source:
+            return fetch_source(url, provider, binary, deadline)
         return self._fetch(url, provider, binary)
 
     def start(self, owner, channel, provider, entry, stream_id, end, program=None, claim=lambda take: take() is None,
@@ -864,7 +953,10 @@ class Recorders:
                 raise Refused(SOURCE_FULL)
         try:
             try:
-                found = source_copy(provider, entry, self.fetch, self.relay, self.clock)
+                # Share one deadline across the master, tracks and any alternate manifests.
+                deadline = time.monotonic() + DEADLINE
+
+                found = source_copy(provider, entry, self.fetch, self.relay, self.clock, deadline)
             except drmrelay.RelayError as error:
                 log.warning("cannot record %s: %s", channel["name"], error)   # its text never has an address
                 raise Refused(UNANSWERED) from None
@@ -944,9 +1036,10 @@ class Recorders:
         """Ends a recording before its end, keeping what is saved. Nothing to do for one that is over or unknown. "done"
         is a user's stop: its end becomes now."""
         # One whose state cannot be written goes on, and can be stopped again.
-        reader = self._finish(rec_id, state, cut=state == "done")
+        reader, rec = self._finish(rec_id, state, cut=state == "done")
         if reader and reader.thread:
             reader.thread.join(STOP_WAIT)
+        return rec
 
     def resume_all(self):
         """After a restart: goes on with every recording whose end is ahead, and marks the others done."""
@@ -1020,11 +1113,11 @@ class Recorders:
 
     def _finish(self, rec_id, state, reason="", end=None, cut=False):
         """The one way a recording ends: whoever comes second changes nothing. With an end only if that is still its end.
-        cut moves an end that is still ahead to now. The reader when this was its last recording."""
+        cut moves an end that is still ahead to now. Returns the reader if retired, and a snapshot for Stop."""
         with self._lock:
             rec = self.store.get(rec_id)
             if rec is None or rec["state"] != "recording" or (end is not None and rec["end"] > end):
-                return None
+                return None, None
             reader = self._running.get((rec["provider"], rec["stream"]))
             with reader.lock if reader else nullcontext():   # no row comes between the length and the end
                 rec = self.store.get(rec_id) or rec   # the reader can have added its tracks while this waited
@@ -1038,17 +1131,20 @@ class Recorders:
                 try:
                     rec = self.store.update(rec_id, state=state, reason=reason, **saved)
                 except KeyError:   # deleted meanwhile
-                    return None
+                    return None, None
                 if reader:
                     reader.leave(rec_id)
             if reader and not reader.members:
                 self._remove(reader)
             else:
                 reader = None
+            # A plain stop precedes DELETE. Count the library only after the caller removes that folder.
+            notify = False
+            if state != "stopped" or reason:
+                # A manual Stop needs no completion alert, but the owner should know if nothing was kept.
+                queued = self._queue_locked(rec if self.ended else None, cut)
+                notify = self.ended and not cut and not queued
         log.info("recording %s (%s) %s%s", rec_id, rec["channel"]["name"], state, reason and ": " + reason)
-        if self.ended and not cut and (state != "stopped" or reason):
-            try:
-                self.ended(rec)
-            except Exception as error:  # noqa: BLE001 - telling must never break a recording
-                log.warning("cannot tell how recording %s ended: %s", rec_id, type(error).__name__)
-        return reader
+        if notify:
+            self._notify(rec)
+        return reader, rec

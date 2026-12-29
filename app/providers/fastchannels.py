@@ -796,9 +796,10 @@ def fetch_catalog(provider, save=True, pending=None):
     try:
         names, source_errors = source_names(provider)
     except ProviderError as exc:
-        # Display names only: the channels are what matters, so their own source names group them meanwhile.
-        log.warning("FastChannels sources of provider %s failed (%s); grouping by source name", provider.get("id"), exc)
-        names, source_errors = {}, {}
+        # Display names only: the channels are what matters, so each keeps the group it had (selected groups, event
+        # tags and limits go by that name), and a new one is grouped by its own source name meanwhile.
+        log.warning("FastChannels sources of provider %s failed (%s); keeping known groups and using source names for new channels", provider.get("id"), exc)
+        names, source_errors = None, {}
     feed_down = False
     try:
         feed = feed_ids(provider, save=save, pending=pending)
@@ -833,7 +834,10 @@ def fetch_catalog(provider, save=True, pending=None):
         if reason and sid not in in_use:
             continue
         source = channel.get("source_name") or ""
-        group = names.get(source) or source or "FastChannels"
+        if names is None:
+            group = (catalog.find_stream(provider.get("id"), sid) or {}).get("group") or source or "FastChannels"
+        else:
+            group = names.get(source) or source or "FastChannels"
         if group not in groups:
             groups.append(group)
         resolved = state["resolved"].get(sid) or {}
@@ -1273,8 +1277,10 @@ def stream_url(provider, stream_id, line=None):
                            gen=resets(pid))["play_url"]
         except NoPlayUrl:
             raise
-        except ProviderError:
-            _down[pid] = time.monotonic() + DOWN_FOR
+        except ProviderError as exc:
+            # Missing or invalid channels are local failures. Back off for auth errors, throttling and outages.
+            if _paired_status(exc) not in (400, 404, 410, 422):
+                _down[pid] = time.monotonic() + DOWN_FOR
             raise
     return _abs_url(base(provider), play)
 

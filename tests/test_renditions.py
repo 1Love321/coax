@@ -244,6 +244,39 @@ class ReadTests(unittest.TestCase):
 
 
 class NamesTests(unittest.TestCase):
+    def test_only_latest_dash_files_stay_while_a_play_is_active(self):
+        names = renditions.Names(KEY)
+        origin = ("p1", "https://example.org/live", "play")
+        with mock.patch.object(renditions.time, "monotonic", return_value=1000) as now:
+            old, audio, video = [names.name("drm/3", url, origin) for url in ("old", "audio", "video")]
+            names.dash_files("play", {old, video})
+            names.dash_files("play", {audio, video})
+            now.return_value += renditions.KEEP - 1
+            names.url("drm/3", video)
+            now.return_value += 2
+            names.name("u1", "other", ORIGIN)
+            self.assertIsNone(names.url("drm/3", old))
+            self.assertIsNotNone(names.url("drm/3", audio))
+            now.return_value += renditions.KEEP + 1
+            names.name("u1", "other", ORIGIN)
+            self.assertIsNone(names.url("drm/3", audio))
+
+    def test_a_paused_dash_play_keeps_its_latest_files(self):
+        names = renditions.Names(KEY)
+        origin = ("p1", "https://example.org/live", "play")
+        with mock.patch.object(renditions.time, "monotonic", return_value=1000) as now:
+            manifest, audio, old = [names.name("drm/3", url, origin) for url in ("v.mpd", "audio", "old")]
+            names.dash_files("play", {manifest, audio})
+            now.return_value += renditions.KEEP + 1
+            names.name("u1", "other", ORIGIN)
+            self.assertIsNone(names.url("drm/3", old))
+            self.assertIsNotNone(names.url("drm/3", audio))
+            self.assertIsNotNone(names.url("drm/3", manifest))
+            now.return_value += renditions.PLAY_KEEP + 1
+            names.name("u1", "other", ORIGIN)
+            self.assertIsNone(names.url("drm/3", manifest))
+            self.assertIsNone(names.url("drm/3", audio))
+
     def test_a_name_unused_for_long_is_forgotten(self):
         names = renditions.Names(KEY)
         with mock.patch("app.renditions.time.monotonic", return_value=100.0) as now:
@@ -252,6 +285,19 @@ class NamesTests(unittest.TestCase):
             new = names.name("u1", "http://a/2.ts", ORIGIN)
         self.assertIsNone(names.url("u1", old))
         self.assertEqual(names.url("u1", new), ("http://a/2.ts", ORIGIN))
+
+    def test_a_paused_protected_play_keeps_its_playlists(self):
+        names = renditions.Names(KEY)
+        with mock.patch("app.renditions.time.monotonic", return_value=100.0) as now:
+            kept = names.name("drm/u1", "http://a/v.m3u8", ORIGIN, "m3u8")
+            segment, clear = names.name("drm/u1", "http://a/1.ts", ORIGIN), names.name("u1", "http://a/v.m3u8", ORIGIN, "m3u8")
+            now.return_value += renditions.KEEP + 1
+            names.name("u2", "http://b/1.ts", ORIGIN)
+            self.assertEqual(names.url("drm/u1", kept), ("http://a/v.m3u8", ORIGIN))
+            self.assertEqual((names.url("drm/u1", segment), names.url("u1", clear)), (None, None))
+            now.return_value += renditions.PLAY_KEEP + 1
+            names.name("u2", "http://b/2.ts", ORIGIN)
+            self.assertIsNone(names.url("drm/u1", kept))
 
     def listed(self, names, name, first, count, behind, end=""):
         text = "#EXTM3U\n" + ("#EXT-X-MEDIA-SEQUENCE:%d\n" % first if first else "") + "".join("#EXTINF:6.0,\n%d.ts\n" % n for n in

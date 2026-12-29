@@ -448,6 +448,12 @@ class PlaylistTests(unittest.TestCase):
         self.assertEqual(self.read(text % 'END-DATE="2026-12-27T19:12:10Z"')[1], {0: [10.0], 1: [4.0], 2: []})
         self.assertEqual(self.read(text % "DURATION=86400")[1], {0: [], 1: [], 2: []})
 
+    def test_date_ranges_without_a_date_on_any_segment_are_not_kept(self):
+        m = None
+        for k in range(3):
+            m, _ = self.read('#EXT-X-DATERANGE:ID="%d",START-DATE="2026-12-27T19:12:00Z",DURATION=10,SCTE35-OUT=0xFC30\na\nb' % k, m, k)
+        self.assertEqual(m.ranges, {})
+
     def test_apples_interstitials_that_take_the_place_of_the_program(self):
         # The shape ABC's channels send: the end is a tag of its own, without the start.
         head = "#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n"

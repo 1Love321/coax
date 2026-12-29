@@ -8,26 +8,10 @@ gets its own module instead of tangling either lifecycle. Every function calls r
 and takes an injectable call with the full channels_dvr._call signature (timeout=/missing_ok= included),
 the dvr_collections injection pattern. No caching: admin reads are on-demand per click.
 
-Maintenance shipped core+routes with Tasks 1-4 (this core, routes in app.server); no UI
-buttons yet. MANUAL GATE: no maintenance button may
-ship until the maintainer clicks that action once against the real DVR and it behaves as
-captured (Task 5 enables buttons individually). DELETE /dvr/guide is deliberately excluded from the
-allowlist (highest risk on the DVR page) and pinned unreachable by test.
-
-Client writes likewise shipped core+routes (Tasks 1-4); no UI yet. MANUAL GATE: no client-write button may
-ship until the maintainer clicks each one once against the real DVR — rename, set a setting,
-bare-PUT it empty (confirm it shows empty, not inherited), DELETE it back to inherit, copy
-global→client, reset (confirm the sidebar survives), sidebar ≤15 round-trip — with
-remove-client verified LAST, on a sacrificial stale client only.
-
-Backup writes likewise shipped core+routes, download-streaming handler included (it streams
-from the URL backup_download_request builds). Download is verified: the maintainer clicked it
-through against the real DVR on 2026-12-14 (the zip opens), so its Settings link is live.
-MANUAL GATE (still gated): a restore bounces the real Channels DVR server, so no other backup
-button (create, delete, restore, restore-from-file) ships until the maintainer clicks each one
-through once against the real DVR — Back Up Now, delete a scratch backup, restore the test backup and
-watch the bounce + re-enable (or the still-down copy path), then a restore-from-file round-trip
-of the downloaded zip. Those four remain core+routes only, no UI yet.
+Settings > Outputs exposes the writes to admins. Before release, the maintainer needs to
+check each action against a test DVR (CLAUDE.md, Open items). Only the backup download
+has been verified on a real DVR. Restores restart the DVR and interrupt recordings.
+DELETE /dvr/guide remains excluded from the allowlist and pinned unreachable by test.
 """
 
 import logging
@@ -160,7 +144,7 @@ MAINTENANCE = {
     "virtual":       ("PUT", "/dvr/lineups/X-VIRTUAL", False),
     "logos":         ("PUT", "/dvr/guide/stations", False),
     "frames":        ("PUT", "/dvr/frames?scope=detected", False),
-    "clear-cache":   ("DELETE", "/dvr/cache", False),
+    "clear-cache":   ("DELETE", "/dvr/cache", True),
     "prune-deleted": ("PUT", "/dvr/pruner/deleted", False),    # special: needs ids, see prune_missing
 }
 
@@ -193,8 +177,8 @@ def prune_missing(cfg, ids, call=None):
 
 def maintenance(cfg, action, confirm=False, ids=None, call=None):
     """Run one allowlisted maintenance action. Unknown actions raise DvrError 400 with
-    no DVR call; guide-force additionally requires confirm=True (it discards the cached
-    guide) and runs with REFRESH_TIMEOUT, every other action uses _call's default timeout.
+    no DVR call. Both guide-force and clear-cache require confirm=True. Only guide-force
+    runs with REFRESH_TIMEOUT, every other action uses _call's default timeout.
     Body-less actions return {"ok": True, "action": action, "result": <raw DVR answer>}.
     prune-deleted is the exception: it routes to prune_missing (``ids`` required) and
     returns that reconcile dict directly."""

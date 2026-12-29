@@ -6,13 +6,17 @@ import os
 import re
 import shutil
 import threading
+import time
 import uuid
 
 from app.config import _fsync_dir, atomic_write
 
 log = logging.getLogger("coax.recordings")
 
+_PRUNE = threading.Lock()   # only one retention scan at a time
+
 FLOOR = 5 << 30   # bytes free below which nothing new is written
+PLAYBACK_GRACE = 4 * 3600  # seconds after a media request during which cleanup leaves the recording alone
 ONE_PLAY = 120    # seconds in which a user's refused licenses are one play: it asks for a key per track, and again
 
 # Ids and names arrive from URLs: always fullmatch, "$" would let a trailing newline through.
@@ -42,6 +46,8 @@ class Store:
     def __init__(self, root: str):
         self.root = root
         self._lock = threading.RLock()
+        self._playing = {}   # last media request, monotonic seconds
+        self._marked = {}   # monotonic time of the last playback marker write
         self._unreadable = set()   # ids all() has already warned about
 
     def usable(self) -> bool:
@@ -54,6 +60,8 @@ class Store:
         if not isinstance(rec_id, str) or not _ID.fullmatch(rec_id):
             return None
         folder = os.path.join(self.root, rec_id)
+        if os.path.islink(folder):
+            raise ValueError("a recording folder cannot be a symbolic link")
         try:
             os.stat(os.path.join(folder, "recording.json"))   # isfile() would call an unreadable folder missing
         except (FileNotFoundError, NotADirectoryError):
@@ -92,6 +100,12 @@ class Store:
         for name in names:
             try:
                 recording = self.get(name)
+                # Retention acts on this id. A copied or damaged record must never select another folder.
+                if recording is not None and (not isinstance(recording, dict) or recording.get("id") != name):
+                    raise ValueError("recording id does not match its folder")
+                if recording is not None and (recording.get("state") not in ("recording", "done", "stopped")
+                                              or not all(type(recording.get(k)) in (int, float) for k in ("start", "end"))):
+                    raise ValueError("invalid recording state or dates")
             except (OSError, ValueError) as error:
                 if name not in self._unreadable:
                     self._unreadable.add(name)
@@ -164,6 +178,106 @@ class Store:
                     os.remove(entry.path)
             os.remove(os.path.join(folder, "recording.json"))
             os.rmdir(folder)
+            self._playing.pop(rec_id, None)
+            self._marked.pop(rec_id, None)
+
+    def _size(self, rec_id: str, seen: set) -> int:
+        """Bytes of a recording's files not yet in seen: one file can be in two recordings (link)."""
+        total = 0
+        for folder, _dirs, files in os.walk(os.path.join(self.root, rec_id)):
+            for name in files:
+                try:
+                    info = os.stat(os.path.join(folder, name))
+                except OSError:   # deleted meanwhile
+                    continue
+                if (info.st_dev, info.st_ino) not in seen:
+                    seen.add((info.st_dev, info.st_ino))
+                    total += info.st_size
+        return total
+
+    def playing(self, rec_id):
+        """Each media or position request protects a paused player for four hours, as for a live DRM play."""
+        with self._lock:
+            now = self._playing[rec_id] = time.monotonic()
+            if rec_id not in self._marked or now - self._marked[rec_id] >= 60:
+                self._marked[rec_id] = now
+                try:
+                    folder = self._folder(rec_id)
+                    if folder:
+                        # Keep protection across a restart without writing on every segment.
+                        fd = os.open(os.path.join(folder, ".played"), os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+                        try:
+                            os.utime(fd)
+                        finally:
+                            os.close(fd)
+                except (OSError, ValueError) as exc:
+                    log.warning("could not save playback time for %s (%s)", rec_id, type(exc).__name__)
+
+    def prune(self, keep_days: float, max_gb: float, now: float) -> list:
+        """Deletes the recordings that ended more than keep_days ago, then the oldest ones until all of them
+        together are at most max_gb. 0 is no limit. Never one still recording. Returns what was deleted."""
+        if not (keep_days or max_gb):
+            return []
+        with _PRUNE:
+            return self._prune(keep_days, max_gb, now)
+
+    def _prune(self, keep_days, max_gb, now):
+        removed, kept = [], []
+        with self._lock:
+            cutoff = time.monotonic() - PLAYBACK_GRACE
+            self._playing = {k: v for k, v in self._playing.items() if v >= cutoff}
+        failed = set()
+
+        def remove(rec):
+            try:
+                with self._lock:
+                    if rec["id"] in self._playing:
+                        return False
+                    if rec["id"] not in self._marked:
+                        marker = os.path.join(self.root, rec["id"], ".played")
+                        try:
+                            age = time.time() - os.stat(marker, follow_symlinks=False).st_mtime
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            if age < PLAYBACK_GRACE + 60:
+                                return False
+                    self.delete(rec["id"])
+            except (OSError, ValueError) as error:
+                log.warning("cannot delete recording %s: %s", rec["id"], type(error).__name__)
+                failed.add(rec["id"])
+                return False
+            removed.append(rec)
+            return True
+
+        for rec in sorted(self.all(), key=lambda r: r["end"]):
+            if keep_days and rec["state"] != "recording" and rec["end"] < now - keep_days * 86400:
+                if remove(rec):
+                    continue
+            kept.append(rec)
+
+        # Count a shared file against the last copy we could delete. Recount only after a
+        # failed delete: it may have removed some files and left links to others.
+        while max_gb:
+            seen = set()
+            candidates = [r for r in kept if r["state"] != "recording" and r["id"] not in failed]
+            total = sum(self._size(r["id"], seen) for r in kept if r["state"] == "recording" or r["id"] in failed)
+            sizes = {r["id"]: self._size(r["id"], seen) for r in reversed(candidates)}
+            total += sum(sizes.values())
+            for rec in candidates:
+                if total <= max_gb * (1 << 30):
+                    return removed
+                if not remove(rec):
+                    # Playback is temporary. Wait for the next scan rather than erase newer recordings.
+                    if rec["id"] not in failed:
+                        return removed
+                    deleted = {r["id"] for r in removed}
+                    kept = [r for r in kept if r["id"] not in deleted]
+                    break
+                total -= sizes[rec["id"]]
+            else:
+                break
+        return removed
 
     def add_track(self, rec_id: str, track: dict):
         stored = {key: track[key] for key in ("id", "kind", "line")}

@@ -890,6 +890,30 @@ class GuideAndLineupRoutes(ApiTestCase):
         status, result, _ = self.request("POST", "/api/gracenote/bulk-suggest", {"ids": [1]})
         self.assertEqual(result["results"]["1"]["candidates"][0]["name"], "CNN")
 
+    def test_slow_station_index_does_not_block_or_partially_save_a_lineup(self):
+        gn = self.stubs["app.guide.gracenote"]
+        release = threading.Event()
+        gn.fetch_numbers = lambda *_: {}
+        gn.regions_of = lambda cfg: [("US", "90210")]
+        def unavailable(*_):
+            release.wait(10)
+            raise OSError("offline")
+        gn.lineup_index = unittest.mock.Mock(side_effect=unavailable)
+        self.request("PUT", "/api/config", {"channels_dvr": {"url": "http://dvr:8089/"}})
+        try:
+            with unittest.mock.patch.object(servermod, "NUMBER_INDEX_WAIT", 0.05):
+                for _ in range(2):
+                    status, err, _ = self.request("POST", "/api/lineups", {"name": "Cable", "number_lineup": "USA-X"})
+                    self.assertEqual(status, 503)
+                    self.assertIn("still building", err["error"])
+                worker = next(iter(self.app.number_indexes.values()))
+        finally:
+            release.set()
+        worker.join(2)
+        status, result, _ = self.request("POST", "/api/lineups", {"name": "Cable", "number_lineup": "USA-X"})
+        self.assertEqual((status, result.get("number_lineup")), (200, "USA-X"))
+        gn.lineup_index.assert_called_once()
+
     def test_lineup_real_numbers_fetched_once_outside_unchanged_edits(self):
         gn = self.stubs["app.guide.gracenote"]
         fetched = []
@@ -899,6 +923,12 @@ class GuideAndLineupRoutes(ApiTestCase):
             if gn.down:
                 raise OSError("DVR down")
         gn.fetch_numbers, gn.down = fetch_numbers, False
+        indexed = []
+
+        def lineup_index(cdvr, regions):   # the station index the numbers by name need: read with the numbers
+            indexed.append(regions)
+            raise OSError("never fails the save")
+        gn.lineup_index, gn.regions_of = lineup_index, lambda cfg: [("US", "90210")]
         self.request("PUT", "/api/config", {"channels_dvr": {"url": "http://dvr:8089/"}})
         status, err, _ = self.request("POST", "/api/lineups", {"name": "Cable", "number_lineup": "bad id!"})
         self.assertEqual(status, 400, err)
@@ -907,6 +937,7 @@ class GuideAndLineupRoutes(ApiTestCase):
         gn.down = True   # an unchanged pick is not fetched again: a rename works with the DVR down
         status, lineup, _ = self.request("PUT", "/api/lineups/cable", {"name": "Xfinity", "number_lineup": "USA-CA04487-X"})
         self.assertEqual((status, lineup["name"], len(fetched)), (200, "Xfinity", 1))
+        self.assertEqual(indexed, [[("US", "90210")]])
         status, err, _ = self.request("PUT", "/api/lineups/cable", {"number_lineup": "USA-DITV807-X"})
         self.assertEqual(status, 400, err)    # a new pick the DVR cannot answer fails the save
         self.assertIn("could not read the channel numbers", err["error"])
@@ -1661,6 +1692,16 @@ class DvrAdminBackupRoutes(ApiTestCase):
         resp.close.assert_called_once()
 
     # -- create / delete / restore ------------------------------------------
+
+    def test_stale_dvr_page_cannot_restore_or_upload_to_the_new_server(self):
+        self.store.update(lambda cfg: cfg["channels_dvr"].update(url="http://new.test:8089"))
+        path = "/api/dvr/backups/restore"
+        with self.patched("backup_restore") as restore, self.patched("backup_restore_upload") as upload:
+            self.assertEqual(self.request("POST", path + "?dvr=http://old.test:8089",
+                                          {"name": self.NAME, "confirm": True})[0], 409)
+            self.assertEqual(self.upload(self.multipart(), path + "/upload?dvr=http://old.test:8089")[0], 409)
+            restore.assert_not_called()
+            upload.assert_not_called()
 
     def test_backup_create(self):
         with self.patched("backup_create", return_value={"whatever": 1}) as fn:

@@ -106,10 +106,36 @@ class AuthServerTests(ApiTestCase):
             self.assertEqual(self.raw("GET", "/api/config", headers={"Cookie": cookie})[0], 401)
         self.assertEqual([r["event"] for r in self.entries() if r["event"] != "change"], ["logout", "login"])
 
+    def test_a_name_from_elsewhere_is_not_home(self):
+        """DNS rebinding: a page elsewhere points its own name at coax, and its browser asks from the home network."""
+        for host in ("evil.example:7780", "evil.example", "192.168.1.5.evil.example", "coax.local.evil.example"):
+            self.assertEqual(self.raw("GET", "/api/config", headers={"Host": host})[0], 401, host)
+            self.assertEqual(self.raw("POST", "/api/users", {"name": "Eve", "password": "s3cret-pass"},
+                                      headers={"Host": host, "Origin": "http://" + host})[0], 401, host)
+        self.assertTrue(self.app.users.empty())
+        for host in ("192.168.1.5:7780", "[::1]:7780", "localhost:7780", "tower:7780", "coax.local", "tower.lan:7780",
+                     "box.tail1234.ts.net:7780"):
+            self.assertEqual(self.raw("GET", "/api/config", headers={"Host": host})[0], 200, host)
+        self.app.store.update(lambda c: c.setdefault("server", {}).update(base_url="http://tv.example.com:7780"))
+        self.assertEqual(self.raw("GET", "/api/config", headers={"Host": "tv.example.com:7780"})[0], 200)
+        self.app.store.update(lambda c: c["server"].update(base_url="http://tv.example.com.:7780"))
+        self.assertEqual(self.raw("GET", "/api/config", headers={"Host": "tv.example.com:7780"})[0], 200)
+        self.assertEqual(self.raw("GET", "/api/config", headers={"Host": "other.example.com:7780"})[0], 401)
+
     def test_forwarding_headers_ignored_on_main_port(self):
         with remote():
             for header in ("X-Forwarded-For", "CF-Connecting-IP", "X-Real-IP"):
                 self.assertEqual(self.raw("GET", "/api/config", headers={header: "192.168.1.2"})[0], 401)
+
+    def test_internal_is_not_for_a_sign_in_through_a_proxy_on_this_host(self):
+        self.assertEqual(self.raw("GET", "/internal/channels/1")[0], 404)   # an engine: loopback, no sign-in; no channel 1
+        self.app.users.add("Keith", "s3cret-pass")
+        self.app.users.add("Sam", "s3cret-pass", "viewer")
+        for name in ("Keith", "Sam"):
+            headers = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(name))),
+                       "X-Forwarded-For": "203.0.113.9"}
+            self.assertEqual(self.raw("GET", "/internal/channels/1", headers=headers)[0], 403, name)
+        self.assertEqual(self.raw("GET", "/internal/channels/1")[0], 404)
 
     def test_tunnel_port_always_remote(self):
         port = self.start_tunnel()
@@ -132,6 +158,8 @@ class AuthServerTests(ApiTestCase):
         self.assertIn("HttpOnly", flags)
         self.assertIn("SameSite=Lax", flags)
         self.assertNotIn("Secure", flags)
+        with remote():   # the user's own HTTPS proxy in front of the main port
+            self.assertIn("Secure", self.login(headers={"X-Forwarded-Proto": "https"})[2].getheader("Set-Cookie"))
         res = self.login(port=self.start_tunnel())[2]
         self.assertIn("Secure", res.getheader("Set-Cookie"))
 
@@ -176,8 +204,10 @@ class AuthServerTests(ApiTestCase):
         self.assertEqual(status, 400)
         self.assertIn("turn the tunnel off", data["error"])
         self.assertEqual(self.app.users.list(), ["Keith"])   # still there
-        self.raw("POST", "/api/users", {"name": "Sam", "password": "other-pass"})
-        self.assertEqual(self.raw("DELETE", "/api/users/Keith")[0], 200)   # a second account: allowed
+        self.raw("POST", "/api/users", {"name": "Pat", "password": "other-pass"})
+        self.assertEqual(self.app.users.role("Pat"), "viewer")   # no role given: the least, after the first account
+        self.raw("POST", "/api/users", {"name": "Sam", "password": "other-pass", "role": "admin"})
+        self.assertEqual(self.raw("DELETE", "/api/users/Keith")[0], 200)   # a second admin: allowed
 
     def test_change_audited_without_body(self):
         status, _, _ = self.raw("PUT", "/api/config?x=1", {"timezone": "America/New_York"})

@@ -32,6 +32,16 @@ class InvitesTest(unittest.TestCase):
         self.assertNotIn(code, self.read())
         self.assertEqual(os.stat(os.path.join(self.dir, "invites.json")).st_mode & 0o777, 0o600)
 
+    def test_a_damaged_row_is_dropped_and_the_others_stay(self):
+        row, code = self.inv.make("u_1")
+        rows = json.loads(self.read())
+        rows.update(a=5, b={"id": "x"}, c=dict(row, expires="soon"))
+        with open(self.inv.path, "w") as handle:
+            json.dump(rows, handle)
+        self.assertEqual([r["id"] for r in self.inv.list()], [row["id"]])
+        self.assertEqual(len(json.loads(self.read())), 1)
+        self.assertEqual((self.inv.drop_maker("u_2"), self.inv.look(code)["id"]), (0, row["id"]))
+
     def test_a_file_that_is_not_a_dict_holds_no_invites(self):
         with open(self.inv.path, "w") as handle:
             handle.write('[{"id": "x"}]')

@@ -414,7 +414,11 @@ class FightCardTests(unittest.TestCase):
         self.assertEqual(retry.get_json.call_count, 0)
         # The list drops a card once it starts: it stays from the kept copy while it airs.
         started = {"id": 9, "title": "OKFC 97: Heron vs. Stoat", "startsAt": (NOW - datetime.timedelta(hours=1)).isoformat()}
-        answers = iter([[started], []])
+        zone = datetime.timezone(datetime.timedelta(hours=9))
+        started["startsAt"] = (NOW - datetime.timedelta(hours=1)).astimezone(zone).isoformat()
+        future = dict(started, id=10, startsAt=(NOW + datetime.timedelta(hours=6)).astimezone(
+            datetime.timezone(datetime.timedelta(hours=-7))).isoformat())
+        answers = iter([[started, future], []])
         os.remove(os.path.join(_TMP.name, "whofights-events.json"))
         first = events.Whofights(get_json=lambda url: next(answers))
         with mock.patch.object(events, "clock", lambda: NOW - datetime.timedelta(hours=2)):
@@ -428,6 +432,20 @@ class FightCardTests(unittest.TestCase):
             source = events.Whofights(offline=True)
             source._list = listed
             self.assertEqual((source.event(slot, NOW) or {}).get("desc"), said)
+
+    def test_sherdog_keeps_started_cards_by_instant_across_time_zones(self):
+        listing = ('<div id="upcoming_tab"><tr document.location=\'/events/next\'>'
+                   '<meta itemprop="startDate" content="2026-12-13T20:00:00Z">'
+                   '<meta itemprop="name" content="Next"><span itemprop="location">Here</span>'
+                   '</tr></div><div id="recentfights_tab">')
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            source = events.Sherdog()
+            source._kept = {"at": 0, "cards": {}, "events": [
+                {"url": "started", "start": "2026-12-13T01:00:00+08:00"},
+                {"url": "expired", "start": "2026-12-10T21:00:00+04:00"}]}
+            source._save()
+            kept = events.Sherdog(get_text=lambda url: listing)._load()
+            self.assertEqual([e["url"] for e in kept["events"]], ["/events/next", "started"])
 
     def test_an_mma_card_lists_its_bouts_from_sherdog(self):
         row = ("<tr onclick=\"document.location='/events/%s';\"><meta itemprop=\"startDate\" content=\"%s\">"

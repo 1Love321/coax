@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 from app import guide
@@ -808,6 +809,136 @@ class TeamTests(unittest.TestCase):
             for c in cfg["channels"]:
                 events.team_state(cfg, c, memo=memo)
         self.assertEqual(fake.call_count, 3)    # yesterday, today and tomorrow, once each
+
+
+class ClocksAndDatesTest(unittest.TestCase):
+    """Names as providers write them (Dec 28, 2026 review): both coasts' times, and day-first dates."""
+
+    def test_both_coasts_leave_the_name_and_the_first_clock(self):
+        import zoneinfo
+        now = datetime.datetime(2026, 12, 28, 12, tzinfo=datetime.timezone.utc)
+        for name, zone in (("PPV 05: 9pm ET / 6pm PT Fury vs Usyk", "America/New_York"),
+                           ("PPV 05: 9pm ET/6pm PT Fury vs Usyk", "Europe/London"),
+                           ("PPV 05: Fury vs Usyk 9pm ET / 6pm PT", "America/New_York")):
+            p = events.parse(name, None, now, zoneinfo.ZoneInfo(zone))
+            self.assertEqual((p["event"], p["sides"], p["start"].isoformat()),
+                             ("Fury vs Usyk", ["Fury", "Usyk"], "2026-12-28T21:00:00-05:00"), name)
+
+    def test_two_clocks_keep_the_explicit_date(self):
+        import zoneinfo
+        now = datetime.datetime(2027, 1, 2, 12, tzinfo=datetime.timezone.utc)
+        name = "PPV 05: Fury vs Usyk @ 3 Jan 9pm ET / 6pm PT"
+        p = events.parse(name, None, now, zoneinfo.ZoneInfo("America/New_York"))
+        self.assertEqual((p["event"], p["start"].isoformat()), ("Fury vs Usyk", "2027-01-03T21:00:00-05:00"))
+
+    def test_second_clock_without_zone_leaves_team_name_intact(self):
+        now = datetime.datetime(2026, 12, 28, 12, tzinfo=datetime.timezone.utc)
+        import zoneinfo
+        p = events.parse("PPV 05: 9pm ET / 6pm Estudiantes vs River Plate", None, now, zoneinfo.ZoneInfo("America/New_York"))
+        self.assertEqual(p["sides"], ["Estudiantes", "River Plate"])
+
+    def test_utc_aliases_use_the_same_date_order(self):
+        import zoneinfo
+        now = datetime.datetime(2026, 10, 10, 12, tzinfo=datetime.timezone.utc)
+        for zone in ("Etc/UTC", "Etc/GMT"):
+            item = events.parse("NFL 01: Ravens at Bills 10/11 8:00 PM", None, now, zoneinfo.ZoneInfo(zone))
+            self.assertEqual(item["start"].date(), datetime.date(2026, 10, 11))
+
+    def test_utc_keeps_month_first(self):
+        import zoneinfo
+        now = datetime.datetime(2026, 10, 10, 12, tzinfo=datetime.timezone.utc)
+        for suffix in ("", " UTC", " GMT"):
+            name = "NFL 01: Ravens at Bills 10/11 8:00 PM" + suffix
+            self.assertEqual(events.parse(name, None, now, zoneinfo.ZoneInfo("UTC"))["start"].date(),
+                             datetime.date(2026, 10, 11))
+
+    def test_a_numeric_date_is_day_first_off_american_clocks(self):
+        import zoneinfo
+        now = datetime.datetime(2027, 1, 30, 12, tzinfo=datetime.timezone.utc)
+        london, east = zoneinfo.ZoneInfo("Europe/London"), zoneinfo.ZoneInfo("America/New_York")
+        for name, zone, start in (("SKY 03: Arsenal v Spurs 01/02 17:30", london, "2027-02-01T17:30:00+00:00"),
+                                  ("SKY 03: Arsenal v Spurs 01/02 17:30 GMT", london, "2027-02-01T17:30:00+00:00"),
+                                  ("SKY 03: Arsenal v Spurs 01/02 17:30 UTC", london, "2027-02-01T17:30:00+00:00"),
+                                  ("SKY 03: Arsenal v Spurs 13/02 17:30", london, "2027-02-13T17:30:00+00:00"),
+                                  ("NFL 01: Ravens at Bills 02/01 1:00 PM", east, "2027-02-01T13:00:00-05:00"),
+                                  ("NFL 01: Ravens at Bills 02/01 1:00 PM ET", london, "2027-02-01T13:00:00-05:00")):
+            self.assertEqual(events.parse(name, None, now, zone)["start"].isoformat(), start, name)
+
+
+class RobotsTest(unittest.TestCase):
+    """coax reads a few sites for every install under one name, and stops where a site's robots.txt says no."""
+
+    def setUp(self):
+        events._ROBOTS.clear()
+        self.addCleanup(events._ROBOTS.clear)
+
+    def test_a_site_that_says_no_is_not_read(self):
+        asked = []
+
+        def page(url, timeout=10):
+            asked.append(url)
+            return "User-agent: coax\nDisallow: /events\n\nUser-agent: *\nDisallow: /account/\n"
+        with mock.patch.object(events, "_page", page):
+            self.assertFalse(events._may_read("https://fights.example/events/1"))
+            with self.assertRaises(PermissionError):
+                events._web_text("https://fights.example/events/1")
+            self.assertTrue(events._may_read("https://fights.example/fighter/2"))
+        self.assertEqual(asked, ["https://fights.example/robots.txt"])      # read once a day
+
+    def test_gone_file_is_absent_but_access_errors_and_throttling_are_not(self):
+        for code in (410, 401, 403, 429):
+            with mock.patch.object(events, "_page", side_effect=urllib.error.HTTPError("url", code, "", {}, None)):
+                self.assertEqual(events._may_read("https://site%d.example/a" % code), code == 410, code)
+
+    def test_a_first_robots_failure_does_not_delay_the_list_for_six_hours(self):
+        stamp = datetime.datetime(2026, 10, 10, 12, tzinfo=datetime.timezone.utc)
+        with mock.patch.object(events, "clock", return_value=stamp), mock.patch.object(
+                events, "_page", side_effect=TimeoutError) as read, mock.patch("time.time", return_value=1000) as now:
+            events.Sherdog()._load()
+            self.assertEqual(read.call_count, 1)
+            now.return_value += 301
+            with mock.patch.object(events, "clock", return_value=stamp + datetime.timedelta(seconds=301)):
+                events.Sherdog()._load()
+            self.assertEqual(read.call_count, 2)
+
+    def test_only_unavailable_rules_shorten_list_and_page_caches(self):
+        stamp = datetime.datetime(2026, 10, 10, 12, tzinfo=datetime.timezone.utc)
+        for factory in (events.Sherdog, events.Trillertv):
+            for unavailable in (True, False):
+                with self.subTest(site=factory.__name__, unavailable=unavailable), tempfile.TemporaryDirectory() as folder, \
+                        mock.patch.object(guide, "CACHE_DIR", folder), mock.patch.object(events, "clock", return_value=stamp), \
+                        mock.patch.object(events, "_page", return_value="User-agent: *\nDisallow: /") as read:
+                    events._ROBOTS.clear()
+                    if unavailable:
+                        read.side_effect = TimeoutError
+                    reader = factory()
+                    fresh = events.SHERDOG_FRESH if factory is events.Sherdog else reader.FRESH
+                    expected = stamp.timestamp() - fresh + 300 if unavailable else stamp.timestamp()
+                    data = reader._load()
+                    self.assertEqual(data["at"], expected)
+                    reader._down = False
+                    if factory is events.Sherdog:
+                        reader._card("/events/one")
+                        page = data["cards"]["/events/one"]
+                    else:
+                        page = reader._page("/events/one")
+                    self.assertEqual(page["at"], expected)
+                    self.assertEqual(read.call_count, 1)
+                    self.assertTrue(read.call_args.args[0].endswith("/robots.txt"))
+
+    def test_no_file_forbids_nothing(self):
+        with mock.patch.object(events, "_page", side_effect=urllib.error.HTTPError("url", 404, "missing", {}, None)):
+            self.assertTrue(events._may_read("https://fights.example/events/1"))
+
+    def test_failure_keeps_previous_rules_and_retries_soon(self):
+        url = "https://fights.example/events/1"
+        responses = [TimeoutError(), "User-agent: *\nDisallow: /events", urllib.error.HTTPError("url", 503, "down", {}, None), ""]
+        with mock.patch.object(events, "_page", side_effect=responses), mock.patch("time.time") as clock:
+            for when, allowed in ((0, False), (301, False), (87000, False), (87301, True)):
+                clock.return_value = when
+                self.assertEqual(events._may_read(url), allowed)
+                if when in (301, 87000):
+                    self.assertTrue(events._may_read("https://fights.example/other"))
 
 
 if __name__ == "__main__":

@@ -110,6 +110,23 @@ class UsersServerTests(ApiTestCase):
             status, me = self.ask("GET", "/me", token)
             self.assertEqual((status, me.get("role")), (200, role), path)
 
+    def test_a_raised_default_role_reaches_the_home_devices_made_below_it(self):
+        uid = self.users.default()["id"]
+        self.users.set_role(uid, "viewer")
+        token = self.ask("POST", "/profiles/select", body={"name": "default"})[1]["token"]
+        for path, body, role in (("/api/users/%s" % uid, {"role": "recorder"}, "recorder"),
+                                 ("/api/users/default/role", {"role": "admin"}, "admin")):
+            self.assertEqual(self.request("PUT", path, body)[0], 200)
+            self.assertEqual(self.ask("GET", "/me", token)[1].get("role"), role, path)
+
+    def test_a_home_device_is_offered_no_account_change(self):
+        token = self.ask("POST", "/profiles/select", body={"name": "default"})[1]["token"]
+        self.assertNotIn("email", self.ask("GET", "/me", token)[1])
+        refused = (403, {"error": "sign in to change your account"})
+        self.assertEqual(self.ask("PUT", "/me", token, {"email": "a@example.com"}), refused)
+        self.assertEqual(self.ask("PUT", "/me/password", token, {"current": "", "password": PASSWORD}), refused)
+        self.assertIn("email", self.ask("GET", "/me", self.login())[1])
+
     def test_a_report_names_nobody_in_the_household(self):
         self.users.add_profile("Sam", "Rosalind")
         self.users.update(self.users.default()["id"], name="Grandma")
@@ -375,6 +392,14 @@ class ProfileRouteTests(ApiTestCase):
         self.assertEqual((me["user"], me["user_id"], me["profile"], me["profile_id"]),
                          ("Dana", self.users.id_of("Dana"), "Kids", self.kids))
         self.assertFalse({"user_id", "profile", "profile_id"} & set(self.me()))   # at home, no token
+
+    def test_explicit_viewer_link_stays_limited_after_default_role_changes(self):
+        uid = self.users.default()["id"]
+        self.users.set_role(uid, "admin")
+        token = self.link(role="viewer")
+        for role in ("viewer", "admin"):
+            self.assertEqual(self.request("PUT", "/api/users/%s" % uid, {"role": role})[0], 200)
+            self.assertEqual(self.me(token)["role"], "viewer")
 
     def test_home_link_goes_to_the_default_user(self):
         self.users.update("Dana", blocked=True)
@@ -769,6 +794,10 @@ class EnforcementTests(RecordingsCase):
     def stream(self, path, token=None, method="GET"):
         headers = {"Authorization": "Bearer " + token} if token else {}
         return self.request(method, "/stream/" + path, headers=headers)[0]
+
+    def test_a_favorite_is_only_added_of_a_shared_channel(self):
+        status, answer = self.ask("POST", "/favorites", self.dana, {"add": [1, 2, 4, 999]})
+        self.assertEqual((status, answer), (200, {"favorites": [1]}))
 
     def test_lineups_and_channels_leave_out_what_is_not_shared(self):
         self.assertEqual(self.listed(), ["main"])

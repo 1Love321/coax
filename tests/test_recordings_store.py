@@ -25,6 +25,79 @@ class StoreTests(unittest.TestCase):
         channel = {"uid": "c1", "name": "Raccoon Network HD", "url": "https://8.8.8.8/a.m3u8?token=abc"}
         return self.store.create(owner, channel, "p1", "s1", start, start + 60, "shared")
 
+    def done(self, end, megabytes=0):
+        rec = self.store.create("pat", {"uid": "c1", "name": "Raccoon Network HD"}, "p1", "s1", end - 60, end, "shared")
+        if megabytes:
+            self.store.write(rec["id"], "seg-1.m4s", b"x" * (megabytes << 20))
+        return self.store.update(rec["id"], state="done")["id"]
+
+    def kept(self):
+        return {rec["id"] for rec in self.store.all()}
+
+    def test_prune_by_age_spares_what_is_recording(self):
+        day = 86400
+        old, new = self.done(10 * day), self.done(19 * day)
+        running = self.store.create("pat", {"uid": "c1", "name": "Cat Courtroom"}, "p1", "s2", 0, 5 * day, "shared")["id"]
+        self.assertEqual(self.store.prune(0, 0, 20 * day), [])     # no limit
+        self.assertEqual([rec["id"] for rec in self.store.prune(7, 0, 20 * day)], [old])
+        self.assertEqual(self.kept(), {new, running})
+
+    def test_prune_never_follows_a_different_recordings_id_or_folder(self):
+        live = self.new()["id"]
+        wrong = self.done(60)
+        self.store.update(wrong, id=live)
+        outside = self.done(120)
+        folder = os.path.join(self.root, outside)
+        moved = os.path.join(self.tmp, "moved")
+        os.rename(folder, moved)
+        os.symlink(moved, folder)
+        with self.assertLogs("coax.recordings", "WARNING"):
+            self.assertEqual(self.store.prune(1, 0, 3 * 86400), [])
+        self.assertEqual(self.store.get(live)["state"], "recording")
+        self.assertTrue(os.path.isfile(os.path.join(moved, "recording.json")))
+
+    def test_first_cleanup_after_restart_respects_recent_playback(self):
+        rec = self.done(120)
+        self.store.playing(rec)
+        restarted = store.Store(self.root)
+        self.assertEqual(restarted.prune(1, 0, 3 * 86400), [])
+        os.utime(os.path.join(self.root, rec, ".played"), (1, 1))
+        self.assertEqual([r["id"] for r in restarted.prune(1, 0, 3 * 86400)], [rec])
+
+    def test_size_limit_waits_for_playback_before_deleting_a_newer_recording(self):
+        with mock.patch.object(self.store, "full", return_value=False):
+            old, playing, new = (self.done(end, 1) for end in (100, 200, 300))
+        with mock.patch.object(store.time, "monotonic", return_value=10) as clock:
+            self.store.playing(playing)
+            self.assertEqual([r["id"] for r in self.store.prune(0, 1.5 / 1024, 400)], [old])
+            self.assertEqual(self.kept(), {playing, new})
+            clock.return_value += store.PLAYBACK_GRACE + 1
+            self.assertEqual([r["id"] for r in self.store.prune(0, 1.5 / 1024, 600)], [playing])
+            self.assertEqual(self.kept(), {new})
+
+    def test_prune_keeps_counting_a_folder_it_cannot_delete(self):
+        with mock.patch.object(self.store, "full", return_value=False):
+            first, second, third = (self.done(end, 1) for end in (100, 200, 300))
+        delete = self.store.delete
+
+        def locked(rec_id):
+            if rec_id == first:
+                raise PermissionError
+            delete(rec_id)
+
+        with mock.patch.object(self.store, "delete", locked), self.assertLogs("coax.recordings", "WARNING"):
+            removed = self.store.prune(0, 2.5 / 1024, 1000)
+        self.assertEqual([rec["id"] for rec in removed], [second])
+        self.assertEqual(self.kept(), {first, third})
+
+    def test_prune_by_size_deletes_the_oldest_first_and_counts_a_shared_file_once(self):
+        with mock.patch.object(self.store, "full", return_value=False):
+            first, second, third = self.done(100, 2), self.done(200, 2), self.done(300)
+            self.store.link(second, third, "seg-1.m4s")            # one file in both: 4 MB in all, not 6
+        self.assertEqual(self.store.prune(0, 5 / 1024, 1000), [])
+        self.assertEqual([rec["id"] for rec in self.store.prune(0, 3 / 1024, 1000)], [first])
+        self.assertEqual(self.kept(), {second, third})
+
     def read(self, rec_id, name="recording.json"):
         with open(os.path.join(self.root, rec_id, name), "rb") as handle:
             return handle.read()

@@ -589,6 +589,46 @@ class StopTests(RecordingsCase):
     def stored(self, rec_id):
         return self.app.recorders.store.get(rec_id)
 
+    def test_stop_succeeds_even_if_cleanup_removes_it_before_the_answer(self):
+        rec_id = self.started()
+        self.poll(rec_id)
+        with open(os.path.join(self.root, rec_id, "big.ts"), "wb") as handle:
+            handle.truncate(2 << 30)
+        self.store.update(lambda cfg: cfg["recorder"].update(max_gb=1))
+        recorders = self.app.recorders
+        stop = recorders.stop
+
+        def wait_for_cleanup(*args):
+            result = stop(*args)
+            worker = recorders._pruner
+            if worker:
+                worker.join(3)
+            return result
+
+        with mock.patch.object(recorders, "stop", wait_for_cleanup):
+            status, answer = self.stop(rec_id)
+        self.assertIsNone(self.stored(rec_id))
+        self.assertEqual((status, answer["id"], answer["state"]), (200, rec_id, "done"))
+        self.assertFalse(any(answer["playable"].values()))
+
+    def test_discard_counts_only_the_files_left_after_deletion(self):
+        old = self.started()
+        self.stop(old)
+        self.next_program()
+        new = self.started()
+        for rec_id in (old, new):
+            with open(os.path.join(self.root, rec_id, "big.ts"), "wb") as handle:
+                handle.truncate(700 << 20)
+        self.store.update(lambda cfg: cfg["recorder"].update(max_gb=1))
+        recorders = self.app.recorders
+        with mock.patch.object(recorders, "prune", wraps=recorders.prune) as prune:
+            self.assertEqual(self.delete(new), 204)
+            worker = recorders._pruner
+            if worker:
+                worker.join(3)
+            prune.assert_called_once_with()
+        self.assertEqual(os.listdir(self.root), [old])
+
     def test_stop_ends_it_done_and_keeps_the_files(self):
         rec_id = self.started()
         self.poll(rec_id)
@@ -815,6 +855,11 @@ class AlertTests(RecordingsCase):
         self.assertEqual((note["kind"], note["popup"]), ("recording_stopped", True))
         self.assertEqual((self.alerts(self.sam), self.alerts(self.admin)), ([], []))
 
+    def test_a_recording_removed_by_retention_is_not_announced_as_ready(self):
+        event, popup, text, *_ = self.ended(removed_by_limit=True)[0]
+        self.assertEqual((event, popup), ("recording_stopped", True))
+        self.assertIn("deleted", text)
+
     def test_little_saved_is_a_stop(self):
         to = {"profile": self.kids}
         self.assertEqual(self.ended(duration=540.0), [("recording_done", False, "News on Cat Courtroom is ready.", to, 3)])
@@ -967,6 +1012,25 @@ class StartUpTests(RecordingsCase):
             self.assertFalse(resumed.is_set())
             answers.set()
             self.assertTrue(resumed.wait(5))
+
+    def test_a_folder_that_comes_up_late_is_waited_for(self):
+        resumed, usable = threading.Event(), iter([False, False, True])
+        with mock.patch.object(self.app.recorders.store, "usable", lambda: next(usable)), \
+                mock.patch.object(self.app.recorders, "resume_all", resumed.set), mock.patch.object(main, "RESUME_WAIT", 0.01):
+            main.resume_recordings(self.app)
+            self.assertTrue(resumed.wait(5))
+
+    def test_recording_off_is_not_waited_for_and_says_so(self):
+        self.app.recorders.store.root = os.devnull
+        with mock.patch.object(self.app.recorders, "resume_all") as resume_all, \
+                mock.patch.object(main, "RESUME_WAIT", 0.01), mock.patch.object(main.os.path, "isdir") as isdir:
+            isdir.return_value = False
+            self.resume()
+        resume_all.assert_not_called()
+        self.assertEqual(isdir.call_count, 2)   # usable's own, then the one that ends the wait
+        with self.assertNoLogs("coax", "WARNING"):
+            status, body = self.ask("GET", "/recordings", self.viewer)[:2]
+        self.assertEqual((status, body["error"]), (503, "recordings are off on this server"))
 
     def test_a_restart_goes_on(self):
         rec_id = self.started()

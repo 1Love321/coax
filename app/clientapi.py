@@ -108,7 +108,7 @@ class MediaUses:
 def server_info(server_id, cfg, accounts, tunnel):
     """What anyone may know before signing in. tunnel is app.tunnel.Tunnel, or None."""
     state = tunnel.status() if tunnel else {}
-    return {"id": server_id, "name": mdns._instance(), "version": VERSION, "api": API, "accounts": accounts,
+    return {"id": server_id, "name": mdns.shown(), "version": VERSION, "api": API, "accounts": accounts,
             "signin_at_home": bool((cfg.get("access") or {}).get("require_signin_at_home")), "link": True,
             "remote_url": state["url"] if state.get("state") == "connected" else ""}
 

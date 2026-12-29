@@ -37,6 +37,7 @@ class Cut:
         self.cond = threading.Condition()
         self.starting = threading.Lock()     # one tune at a time: the playlist can be asked for twice at once
         self.viewer = None
+        self._reader = 0
         self.seen = {}                       # who asked -> when
         self.segments = collections.deque()
         self.ads = adbreaks.Clear()
@@ -44,6 +45,7 @@ class Cut:
         self.gone_breaks = 0                 # discontinuities that left the window
         self.target = int(SEGMENT)
         self.refused = False                 # the picture is not one for HLS
+        self._refused_at = 0.0
         self._reset()
 
     def _reset(self):
@@ -68,22 +70,31 @@ class Cut:
         now = time.time()
         return {w for w, at in list(self.seen.items()) if now - at <= IDLE} <= {who}
 
+    def stands(self):
+        """Whether its refusal is still the answer: a player that asks again within IDLE seconds gets it without a tune."""
+        return self.refused and time.time() - self._refused_at <= IDLE
+
     def run(self, viewer):
         """Read this viewer's stream from here on, in a thread of its own."""
         with self.cond:
             self._reset()
             self._break = self.seq > self.first
+            self._reader += 1
+            reader = self._reader
             self.viewer, self.refused = viewer, False
+            self.cond.notify_all()
         viewer.cut = self
-        viewer.client_gone = lambda: self.idle() > IDLE
-        threading.Thread(target=self._read, args=(viewer,), daemon=True, name="coax-cut-%s" % viewer.channel_id).start()
+        viewer.client_gone = lambda: self.refused or self.idle() > IDLE
+        threading.Thread(target=self._read, args=(viewer, reader), daemon=True, name="coax-cut-%s" % viewer.channel_id).start()
 
-    def _read(self, viewer):
+    def _read(self, viewer, reader):
         try:
             for data in viewer.iter_bytes():
                 if self.idle() > IDLE:
                     break
                 self.feed(data)
+                if self.refused:     # no player can have it: the line is not held for one that asks again
+                    break
         except Exception:  # noqa: BLE001 - a background thread never takes coax down; the next request starts it again
             log.exception("[%s] cutting the stream for HLS failed", self.name)
         finally:
@@ -93,10 +104,11 @@ class Cut:
                 self.cond.notify_all()
             viewer.close()
         # A player goes on with the segments it was told of while its next request tunes again. Then none stays in memory.
-        while self.viewer is None and self.idle() <= IDLE:
-            time.sleep(1)
         with self.cond:
-            if self.viewer is None:
+            # A quick retune can end between two idle checks. Only its reader should wait.
+            while self._reader == reader and self.idle() <= IDLE:
+                self.cond.wait(1)
+            if self._reader == reader:
                 self.gone_breaks += sum(s.breaks for s in self.segments)
                 self.segments.clear()
                 self._reset()
@@ -142,6 +154,7 @@ class Cut:
             self._start = None
         with self.cond:
             self.refused = kind != H264
+            self._refused_at = time.time()
             self.cond.notify_all()
 
     def _picture(self, pkt, ahead):

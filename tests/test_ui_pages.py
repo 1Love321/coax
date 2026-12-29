@@ -869,6 +869,8 @@ const openModal = () => m;
 const list = els["#gList"];
 list.listeners.change({ target: { dataset: { ev: "PPV" }, value: "slots" } });
 const html = list.innerHTML;
+await els["[data-save]"].onclick({ currentTarget: {} });
+if (calls.length || !html.includes("Choose a time zone")) throw Error("Slots accepted without a zone");
 list.listeners.change({ target: { dataset: { zone: "PPV" }, value: "America/Denver" } });
 list.listeners.change({ target: { dataset: { g: "Gone" }, checked: false } });
 list.listeners.change({ target: { dataset: { ev: "Teams" }, value: "off" } });
@@ -1808,8 +1810,8 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
                  "let cfg = { server: { base_url: 'http://old:7780' } };"
                  "let draft = { base_url: 'http://new:7780', dvr: '', port: 7780, xmltv_sources: [], regions: [], timezone: '',"
                  " transcode: 'off', backups: {}, thesportsdb_key: '', thesportsdb_clear: false, egress: { endpoints: [] },"
-                 " jellyfin: {}, emby: {}, quality: {} };"
-                 "const api = { putConfig: async (b) => ({ server: b.server }) };"
+                 " jellyfin: {}, emby: {}, quality: {}, recorder: { keep_days: 7, max_gb: 45 } };"
+                 "const api = { putConfig: async (b) => { calls.push(b.recorder); return { server: b.server, recorder: { keep_days: 14, max_gb: 45 } }; } };"
                  "const $ = () => null, $$ = () => []; const noop = () => {};"
                  "const invalidate = noop, drawSave = noop, toast = noop, loadPlexStatus = noop, loadJellyfinStatus = noop,"
                  " reloadDvrAdminIfDestChanged = noop,"
@@ -1820,7 +1822,8 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
         got = run(stubs + fn + "(async () => { const out = [];"
                   "for (const t of ['general', 'guide']) { tab = t; calls.length = 0; await save(); out.push([...calls]); }"
                   "console.log(JSON.stringify(out)); })();")
-        self.assertEqual(got, [[["draw", "http://new:7780"]], [["draw", "http://new:7780"], ["load"]]])
+        limits = {"keep_days": 7, "max_gb": 45}
+        self.assertEqual(got, [[limits, ["draw", "http://new:7780"]], [None, ["draw", "http://new:7780"], ["load"]]])
 
     def test_the_access_switch_is_sent_only_when_changed_here(self):
         """And taken from every answer: a page left open from before a change must not undo it, at its second save either."""
@@ -1884,17 +1887,11 @@ console.log(JSON.stringify(out));""" % (before, after))
             "Home", "On Now", "Guide", "On Later", "Up Next", "TV Shows", "Movies", "Videos",
             "Collections", "Playlists", "Recordings", "News", "Sports", "Kids", "Schedule", "Search")])
 
-    def test_settings_dvr_admin_read_sections(self):
-        # Task 5a: the Outputs DVR admin sections are read-only. This runs the page's own builders and
-        # loaders (extracted like the other settings tests) against a fake api that records every call:
-        # sections render from the payloads, a failed read is a per-section callout that breaks nothing
-        # else, and every recorded call is a GET read helper — no write helper is ever reached.
+    def _dvr_admin_page(self):
+        # The Outputs DVR admin sections' own builders, loaders and dvrAdminAct (extracted like the other
+        # settings tests) over a fake api that records every call. `admin` is what can("admin") answers,
+        # `confirmAnswer` what confirmDialog answers; `asked` holds each dialog, `toasts` each toast.
         js = source("settings.js")
-        for write_helper in ("dvrMaintenance", "dvrRenameClient", "dvrRemoveClient", "dvrSetClientSetting",
-                             "dvrCopyClientSettings", "dvrResetClientSettings", "dvrSetSidebar",
-                             "dvrSetChannelCollections", "dvrBackupCreate", "dvrBackupDelete",
-                             "dvrBackupRestore", "dvrBackupUpload"):
-            self.assertNotIn(write_helper, js)
         self.assertIn('type="button" class="btn btn-sm" data-dvradmin-refresh="${esc(what)}"', js)
         self.assertIn('t.closest("[data-dvradmin]")', js)   # admin inputs never enter the draft or mark it dirty
         save_block = re.search(r"^async function save\(.*?^}\n", js, re.S | re.M).group(0)
@@ -1905,7 +1902,7 @@ console.log(JSON.stringify(out));""" % (before, after))
                       + re.search(r"^export const SIDEBAR = \[.*?^\];$", catalog, re.S | re.M).group(0).replace("export const", "const", 1)
                       + re.search(r"^export const NAVIGATION_ITEMS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1)
                       + re.search(r"^export const CHANNEL_COLLECTIONS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1))
-        names = ["plural", "loadDvrAdmin", "dvrAdminErrorHtml", "dvrAdminField", "dvrAdminText", "dvrAdminItems",
+        names = ["redrawDvrEditor", "resetDvrAdmin", "dvrAdminDest", "plural", "dvrAdminMissingIds", "dvrAdminClientWritesHtml", "dvrAdminRestored", "loadDvrAdmin", "dvrAdminErrorHtml", "dvrAdminField", "dvrAdminText", "dvrAdminItems",
                  "dvrAdminHead", "dvrAdminBackupsHtml", "dvrAdminFramesLine", "dvrAdminMaintenanceHtml",
                  "dvrAdminTrashHtml", "dvrAdminClientId", "dvrAdminClientName", "dvrAdminClientSeen",
                  "dvrAdminClientMatches", "dvrAdminClientRowHtml", "dvrAdminClientsListHtml", "dvrAdminValueText",
@@ -1916,27 +1913,37 @@ console.log(JSON.stringify(out));""" % (before, after))
         fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in names)
         fns += "".join(re.search(r"^async function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
                        for n in ("loadDvrAdminBackups", "loadDvrAdminMaintenance", "loadDvrAdminClients",
-                                 "loadDvrAdminTrash", "openDvrAdminClient"))
+                                 "loadDvrAdminTrash", "openDvrAdminClient", "dvrAdminAct"))
+        fns += re.search(r"^const DVR_MAINT = \[.*?^\];\n", js, re.S | re.M).group(0)
         stubs = """
 const esc = (s) => String(s ?? "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const icon = () => ""; const fmtAgo = (v) => "ago(" + v + ")";
 let root = {}; const els = {};
 let cfg = { channels_dvr: { url: "http://dvr-a:8089" } };   // the list's DVR, bound into download links
 const $ = (sel) => (els[sel] ??= { innerHTML: "" });
-let dvrAdminStarted = false;
+const $$ = (sel) => els[sel] || [];
+let admin = false, confirmAnswer = true; const asked = [], toasts = [];
+const can = () => admin;
+const confirmDialog = async (o) => { asked.push(o); return confirmAnswer; };
+const toast = (...a) => { toasts.push(a); }; const toastError = (what, e) => { toasts.push([what, e.message, "bad"]); };
+class FormData { constructor() { this.parts = []; } append(...a) { this.parts.push(a); } }
+let dvrAdminStarted = false, dvrAdminFor = "";
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
-let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "";
+let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
 let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
+const dvrClientWrites = new Set(); let dvrSubmission = 0;
 const calls = []; let failTrash = false;
 const CLIENTS = { total: 3, clients: [
   { id: "cid-live", hostname: "Living Room", alias: "Den TV", device: "AppleTV14,1", platform: "tvOS 27", connected: true, seen_at: 1797114000 },
   { id: "cid-stale", hostname: "Stale Box", device: "FireTV", platform: "Android", connected: false, seen_at: 1700000000 },
   { id: "cid-old", hostname: "Old iPad", device: "iPad8,6", platform: "iPadOS", connected: false, seen_at: 1600000000 }] };
-const write = (name) => async () => { calls.push("POST " + name); throw new Error("write helper called"); };
+const answers = {};   // what a write helper answers, by name
+const write = (name) => async (...args) => { if (args.pop() !== "http://dvr-a:8089") throw new Error("wrong DVR"); calls.push(["POST", name, ...args.map((a) => a instanceof FormData ? a.parts.map(([k, v, n]) => [k, typeof v === "string" ? v : n]) : a)]);
+  if (!admin) throw new Error("write helper called"); return answers[name] ?? { ok: true }; };
 const api = {
   dvrBackups: async () => { calls.push("GET dvrBackups");
     return { backups: [{ name: "backup-2026-12-12.zip", time: "2026-12-12T03:00:00Z" },
@@ -1959,7 +1966,27 @@ const api = {
   dvrBackupRestore: write("dvrBackupRestore"), dvrBackupUpload: write("dvrBackupUpload"),
 };
 """
-        script = stubs + catalog_js + fns + """
+        return stubs + catalog_js + fns
+
+    def test_dvr_reads_send_the_displayed_destination(self):
+        result = run(source("../api.js").replace("export ", "") + """
+const calls = [];
+globalThis.fetch = async (url) => {
+  calls.push(new URL(url, "http://coax").searchParams.get("dvr"));
+  return { ok: true, status: 200, text: async () => "{}" };
+};
+const dest = "http://dvr-a:8089";
+Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("den", dest),
+             api.dvrTrash(dest), api.dvrMissing(dest), api.dvrFrames(dest)])
+  .then(() => console.log(JSON.stringify(calls)));
+""")
+        self.assertEqual(result, ["http://dvr-a:8089"] * 6)
+
+    def test_settings_dvr_admin_read_sections(self):
+        # What a manager gets: the reads. Sections render from the payloads, a failed read is a
+        # per-section callout that breaks nothing else, every recorded call is a GET read helper, and
+        # there is no button or field that changes Channels DVR.
+        script = self._dvr_admin_page() + """
 (async () => {
   await loadDvrAdminBackups(); await loadDvrAdminMaintenance(); await loadDvrAdminClients(); await loadDvrAdminTrash();
   const out = { backups: els["#dvrAdminBackups"].innerHTML, maintenance: els["#dvrAdminMaintenance"].innerHTML,
@@ -1972,12 +1999,15 @@ const api = {
   failTrash = true; await loadDvrAdminTrash();
   out.trashErr = els["#dvrAdminTrash"].innerHTML;
   out.backupsAfter = els["#dvrAdminBackups"].innerHTML;
+  out.all = Object.values(els).map((e) => e.innerHTML).join("");
   out.calls = calls;
   console.log(JSON.stringify(out));
 })();"""
         got = run(script)
         self.assertTrue(got["calls"])
-        self.assertTrue(all(c.startswith("GET ") for c in got["calls"]), got["calls"])
+        self.assertTrue(all(isinstance(c, str) and c.startswith("GET ") for c in got["calls"]), got["calls"])
+        self.assertNotIn("data-dvract", got["all"])     # a manager sees no write button
+        self.assertNotIn("data-dvrf", got["all"])
         self.assertIn("GET dvrClientSettings cid-live", got["calls"])
         self.assertIn("GET dvrClientSettings global", got["calls"])
         # Backups: last-backup line and Name|Time|Download table. The download is a plain GET anchor
@@ -1988,7 +2018,7 @@ const api = {
         self.assertIn('href="/api/dvr/backups/download?name=backup-2026-12-12.zip" download>Download</a>', got["backups"])
         self.assertIn('href="/api/dvr/backups/download?name=backup%202026-12-12%20%26%20co.zip" download>Download</a>', got["backups"])
         self.assertNotIn("Downloads are not available yet", got["backups"])
-        self.assertNotIn("Back Up Now", got["backups"])
+        self.assertNotIn("Back up now", got["backups"])
         for section, what in ((got["backups"], "backups"), (got["maintenance"], "maintenance"),
                               (got["clients"], "clients"), (got["trashOk"], "trash")):
             self.assertIn('type="button" class="btn btn-sm" data-dvradmin-refresh="%s"' % what, section)
@@ -2028,6 +2058,193 @@ const api = {
         self.assertIn("trash broke", got["trashErr"])
         self.assertIn("backup-2026-12-12.zip", got["backupsAfter"])
 
+    def _dvr_admin_writes(self, body):
+        # Runs `body` (JS, inside an async function) as an admin with every section loaded and the
+        # connected client's editor open. act(dataset) clicks one button; W() takes the write calls made
+        # since the last W(). Answers {out, html: every section's markup, asked, toasts}.
+        return run(self._dvr_admin_page() + """
+(async () => {
+  admin = true;
+  await loadDvrAdminBackups(); await loadDvrAdminMaintenance(); await loadDvrAdminClients(); await loadDvrAdminTrash();
+  await openDvrAdminClient("cid-live");
+  const html = Object.fromEntries(Object.entries(els).map(([k, e]) => [k, e.innerHTML]));
+  const act = (dataset) => dvrAdminAct({ dataset });
+  const W = () => calls.splice(0).filter((c) => Array.isArray(c)).map((c) => c.slice(1));
+  W(); const out = {};
+  """ + body + """
+  console.log(JSON.stringify({ out, html, asked, toasts }));
+})();""")
+
+    def test_client_editor_survives_hidden_list_and_does_not_copy_to_another_client(self):
+        got = self._dvr_admin_writes("""
+  globalThis.document = { activeElement: null };
+  const field = { dataset: { dvrf: "alias", edited: "1" }, value: "New name" };
+  const editor = (cid) => ({ dataset: { dvrclienteditor: cid }, contains: () => false,
+                            querySelectorAll: () => [field] });
+  let current = editor("cid-live");
+  root.querySelector = () => current;
+  redrawDvrEditor(() => { current = null; });
+  redrawDvrEditor(() => {});
+  field.value = "";
+  redrawDvrEditor(() => { current = { ...editor("cid-live"), querySelectorAll: () => [] }; });
+  redrawDvrEditor(() => { current = editor("cid-live"); });
+  out.restored = field.value;
+  redrawDvrEditor(() => { current = null; });
+  field.value = "";
+  redrawDvrEditor(() => { current = editor("cid-stale"); });
+  out.other = field.value;
+""")
+        self.assertEqual(got["out"], {"restored": "New name", "other": ""})
+
+    def test_old_restore_cannot_discard_edits_on_a_new_visit(self):
+        got = self._dvr_admin_writes("""
+  api.dvrBackupRestore = async () => {
+    resetDvrAdmin();
+    dvrAdminOpenCid = "new-visit";
+    return { ok: true };
+  };
+  await act({ dvract: "backup-restore", name: "test.zip" });
+  out.open = dvrAdminOpenCid;
+""")
+        self.assertEqual(got["out"]["open"], "new-visit")
+
+    def test_hidden_draft_clears_on_save_and_a_second_client_write_is_refused(self):
+        got = self._dvr_admin_writes("""
+  let finish;
+  api.dvrSetSidebar = () => new Promise(resolve => { finish = resolve; });
+  const item = { checked: true, value: "guide", dataset: { edited: "1" } };
+  els["[data-dvrside]"] = [item];
+  const saving = act({dvract: "sidebar"});
+  const edits = new Map([["side:guide", [item.dataset.edited, true]], ["alias", ["1", "New name"]]]);
+  dvrAdminDraft = { cid: "cid-live", edits };
+  els["[data-dvrside]"] = [];
+  await act({dvract: "setting-clear"});
+  out.during = W().length;
+  finish();
+  await saving;
+  out.keys = [...edits.keys()];
+  await act({dvract: "setting-clear"});
+  out.after = W().length;
+""")
+        self.assertEqual(got["out"], {"during": 0, "keys": ["alias"], "after": 1})
+
+    def test_failed_sidebar_write_keeps_draft_until_success(self):
+        got = self._dvr_admin_writes("""
+  const item = { checked: true, value: "channels:Guide", dataset: { edited: "1" } };
+  els["[data-dvrside]"] = [item];
+  const send = api.dvrSetSidebar;
+  api.dvrSetSidebar = async () => { throw new Error("offline"); };
+  await act({dvract: "sidebar"});
+  out.failed = !!item.dataset.edited;
+  api.dvrSetSidebar = async () => { item.dataset.edited = "1"; };
+  await act({dvract: "sidebar"});
+  out.changed = !!item.dataset.edited;
+  api.dvrSetSidebar = send;
+  await act({dvract: "sidebar"});
+  out.saved = !!item.dataset.edited;
+""")
+        self.assertEqual(got["out"], {"failed": True, "changed": True, "saved": False})
+
+    def test_dvr_admin_maintenance_buttons(self):
+        got = self._dvr_admin_writes("""
+  out.plain = [];
+  for (const a of DVR_MAINT.map(([a]) => a).filter((a) => a !== "guide-force" && a !== "clear-cache")) { await act({ dvract: "maint", action: a }); out.plain.push(...W()); }
+  out.askedPlain = asked.length;
+  await act({ dvract: "maint", action: "guide-force" }); await act({ dvract: "maint", action: "clear-cache" });
+  answers.dvrMaintenance = { requested: ["m1"], pruned: ["m1"], not_pruned: [] };
+  await act({ dvract: "maint", action: "prune-deleted" });
+  out.confirmed = W();
+  confirmAnswer = false;
+  for (const a of ["guide-force", "clear-cache", "prune-deleted"]) await act({ dvract: "maint", action: a });
+  out.refused = W();""")
+        out, html = got["out"], got["html"]["#dvrAdminMaintenance"]
+        plain = ["scan", "prune-imports", "reindex", "movieinfo", "fingerprint", "guide-fetch", "virtual", "logos", "frames"]
+        self.assertEqual(out["plain"], [["dvrMaintenance", a, {}] for a in plain])
+        self.assertEqual(out["askedPlain"], 0)
+        self.assertEqual(out["confirmed"], [["dvrMaintenance", "guide-force", {"confirm": True}],
+                                            ["dvrMaintenance", "clear-cache", {"confirm": True}],
+                                            ["dvrMaintenance", "prune-deleted", {"ids": ["m1"]}]])
+        self.assertEqual(out["refused"], [])                 # a refused confirm calls nothing
+        self.assertEqual(len(got["asked"]), 6)
+        # One button for each of dvradmin.MAINTENANCE's actions, and none for anything else.
+        from app import dvradmin
+        self.assertEqual(sorted(re.findall(r'data-dvract="maint" data-action="([a-z-]+)"', html)), sorted(dvradmin.MAINTENANCE))
+        # A job is only started: no toast says it is done.
+        started = [t for t in got["toasts"] if t[0].endswith(": started")]
+        self.assertEqual(len(started), 11)
+        self.assertIn(["1 item moved to Trash", "", "ok"], got["toasts"])
+
+    def test_dvr_admin_client_buttons(self):
+        got = self._dvr_admin_writes("""
+  els['[data-dvrf="alias"]'] = { value: " Den " }; els['[data-dvrf="key"]'] = { value: "general.channelsort" };
+  els['[data-dvrf="value"]'] = { value: "" }; els['[data-dvrf="slugs"]'] = { value: "coax-main, kids,," };
+  els['[data-dvrf="src"]'] = { value: "global" };
+  els["[data-dvrside]"] = [{ checked: true, value: "channels:Guide" }, { checked: false, value: "channels:Home" }];
+  for (const a of ["rename", "setting", "setting-clear", "sidebar", "collections", "copy", "reset", "remove"]) await act({ dvract: a });
+  out.confirmed = W(); out.asked = asked.map((a) => a.title);
+  await openDvrAdminClient("cid-live"); confirmAnswer = false;
+  for (const a of ["copy", "reset", "remove"]) await act({ dvract: a });
+  out.refused = W();
+  confirmAnswer = true;
+  els["[data-dvrside]"] = Array.from({ length: 16 }, (_, i) => ({ checked: true, value: "x" + i }));
+  await act({ dvract: "sidebar" }); out.tooMany = W();""")
+        out, ed = got["out"], got["html"]["#dvrAdminClientList"]
+        self.assertEqual(out["confirmed"], [
+            ["dvrRenameClient", "cid-live", "Den"],
+            ["dvrSetClientSetting", "cid-live", "general.channelsort", ""],      # Set with no value: set empty
+            ["dvrSetClientSetting", "cid-live", "general.channelsort", None],    # Back to default: inherit
+            ["dvrSetSidebar", "cid-live", ["channels:Guide"]],
+            ["dvrSetChannelCollections", "cid-live", ["coax-main", "kids"]],
+            ["dvrCopyClientSettings", "global", "cid-live"],
+            ["dvrResetClientSettings", "cid-live"],
+            ["dvrRemoveClient", "cid-live"]])
+        self.assertEqual(out["asked"], ["Copy settings to this client?", "Reset this client's settings?", "Remove this client?"])
+        self.assertEqual(out["refused"], [])
+        self.assertEqual(out["tooMany"], [])                 # over 15 sidebar items never reaches the server
+        for act in ("rename", "remove", "setting", "setting-clear", "sidebar", "collections", "copy", "reset"):
+            self.assertEqual(ed.count('data-dvract="%s"' % act), 1, act)
+        self.assertIn('data-dvrf="alias" value="Den TV"', ed)
+        self.assertIn('<option value="general.channelsort">', ed)
+        self.assertIn('data-dvrside value="channels:Home" checked', ed)       # the sidebar it has now is ticked
+        self.assertIn('data-dvrside value="channels:Search">', ed)
+        self.assertIn('data-dvrf="slugs" value="coax-main, kids"', ed)
+        self.assertIn('<option value="global">Global settings</option><option value="cid-stale">Stale Box</option>', ed)
+
+    def test_dvr_admin_backup_buttons(self):
+        got = self._dvr_admin_writes("""
+  const name = "backup-2026-12-12.zip";
+  els['[data-dvrf="file"]'] = { files: [{ name: "mine.zip" }] };
+  for (const a of ["backup-create", "backup-delete", "backup-restore", "backup-upload"]) await act({ dvract: a, name });
+  out.open = dvrAdminOpenCid; out.confirmed = W(); out.messages = asked.map((a) => a.message);
+  answers.dvrBackupRestore = { ok: false, state: "still-down", path: "/mnt/channels-dvr" };
+  await act({ dvract: "backup-restore", name }); W(); out.down = toasts[toasts.length - 1];
+  answers.dvrBackupRestore = { ok: false, state: "unconfirmed" };
+  await act({ dvract: "backup-restore", name }); W(); out.unconfirmed = toasts[toasts.length - 1];
+  confirmAnswer = false;
+  for (const a of ["backup-delete", "backup-restore", "backup-upload"]) await act({ dvract: a, name });
+  out.refused = W();
+  confirmAnswer = true; els['[data-dvrf="file"]'] = { files: [] };
+  await act({ dvract: "backup-upload" }); out.noFile = W();""")
+        out, html = got["out"], got["html"]["#dvrAdminBackups"]
+        name = "backup-2026-12-12.zip"
+        self.assertEqual(out["open"], "")
+        self.assertEqual(out["confirmed"], [["dvrBackupCreate"], ["dvrBackupDelete", name], ["dvrBackupRestore", name],
+                                            ["dvrBackupUpload", [["confirm", "true"], ["file", "mine.zip"]]]])
+        self.assertEqual(out["refused"], [])
+        self.assertEqual(out["noFile"], [])
+        self.assertEqual(len(out["messages"]), 3)
+        for message in out["messages"][1:]:                  # both restores say what a restore costs
+            self.assertIn("Channels DVR restarts, and every recording in progress is cut.", message)
+        self.assertEqual(out["unconfirmed"][0], "The restore could not be confirmed")
+        self.assertIn("may not have been restored", out["unconfirmed"][1])
+        self.assertEqual(out["down"][0], "Channels DVR has not come back yet")
+        self.assertIn("/mnt/channels-dvr", out["down"][1])
+        self.assertEqual(html.count('data-dvract="backup-restore"'), 2)
+        self.assertEqual(html.count('data-dvract="backup-delete"'), 2)
+        for needle in ('data-dvract="backup-create"', 'data-dvract="backup-upload"', 'type="file"'):
+            self.assertIn(needle, html)
+        self.assertEqual(html.count(" download>Download</a>"), 2)
+
     def test_dvr_admin_reads_reload_when_the_saved_dvr_destination_changes(self):
         # Fable review: the admin panels loaded once per mount, so saving a different
         # DVR URL left the old server's backups/clients on screen (and its download
@@ -2046,7 +2263,7 @@ let dvrAdminStarted = false, dvrAdminFor = "";
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
-let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "";
+let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
 let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };

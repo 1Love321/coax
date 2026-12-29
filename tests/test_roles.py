@@ -418,6 +418,7 @@ class ManagerTests(ApiTestCase):
         self.assertEqual(self.ask("PUT", "/api/config", {"server": {"port": servermod.TUNNEL_PORT}})[0], 200)   # nor is an old port asked
         for provider in body["providers"]:
             provider["lines"][0].update(username="evil", password="evil", search="x", replace="evil")
+        body.update(recorder={"keep_days": 1, "max_gb": 1})
         body.update(access={"require_signin_at_home": False}, tunnel={"mode": "off"}, autosave_minutes=7)
         body["egress"].update(enabled=True, mode="fixed", default_endpoint="x", endpoints=[   # provider logins would go there
             {"id": "x", "kind": "direct", "socks": "evil.example:1080"}])
@@ -436,7 +437,7 @@ class ManagerTests(ApiTestCase):
         after = self.store.snapshot()
         self.assertEqual(after["autosave_minutes"], 7)
         for key in ("access", "tunnel", "egress", "jellyfin", "emby", "plex", "providers", "channels", "lineups",
-                    "server", "channels_dvr"):
+                    "server", "channels_dvr", "recorder"):
             self.assertEqual(after[key], before[key], key)
         self.assertEqual(after["xmltv_sources"][:2], before["xmltv_sources"])
         self.assertEqual(len(after["xmltv_sources"]), 3)
@@ -445,6 +446,12 @@ class ManagerTests(ApiTestCase):
         after = self.store.snapshot()
         for key in ("access", "tunnel", "egress", "jellyfin"):
             self.assertEqual(after[key], before[key], key)
+
+    def test_admin_recording_limits_keep_the_folder_and_padding(self):
+        self.store.update(lambda cfg: cfg["recorder"].update(root="/mnt/recordings", pad={"post": 180}))
+        limits = {"keep_days": 7, "max_gb": 36}
+        self.assertEqual(self.ask("PUT", "/api/config", {"recorder": limits}, user="Keith")[0], 200)
+        self.assertEqual(self.store.get()["recorder"], dict(limits, root="/mnt/recordings", retention_version=1, pad={"post": 180}))
 
     def test_a_managers_whole_config_save_deletes_nothing(self):
         stored = self.ask("GET", "/api/config")[1]

@@ -335,6 +335,55 @@ class SyncTest(unittest.TestCase):
         dc.sync(self.store, self.state_path, call=call)
         self.assertEqual(self.store.get()["lineups"][0]["collections"], ["News", "Sports", "Kids"])
 
+    def test_import_cleans_up_only_its_own_unclaimed_collection(self):
+        cfg = base_config()
+        cfg["lineups"][0]["collections_all"] = True
+        self.save(cfg)
+
+        def cancel(method, path):
+            if method == "POST":
+                self.store.update(lambda c: c["lineups"][0].update(collections_all=False))
+
+        call = FakeCall([col("2", "News", ["hand-added"])], fail=cancel)
+        call.fresh = {"77": col("77", "Sports", [])}
+        self.assertEqual(dc.import_all(self.store, call), 1)
+        self.assertEqual(self.store.get()["lineups"][0]["collections"], ["News"])
+        self.assertEqual([path for method, path, _ in call.calls if method == "DELETE"], [dc.PATH + "/77"])
+
+    def test_failed_cleanup_does_not_stop_later_groups(self):
+        for failure in ("GET", "DELETE"):
+            with self.subTest(failure=failure):
+                cfg = base_config()
+                cfg["lineups"][0]["collections_all"] = True
+                self.save(cfg)
+
+                def cancel(method, path):
+                    if method == "POST":
+                        self.store.update(lambda c: c["lineups"][0].update(collections_off=["News"]))
+                    return method == failure and path == dc.PATH + "/77"
+
+                call = FakeCall([col("2", "Sports", [])], fail=cancel)
+                call.fresh = {"77": col("77", "News", [])}
+                with self.assertLogs("coax.dvr", level="WARNING"):
+                    self.assertEqual(dc.import_all(self.store, call), 1)
+                self.assertEqual(self.store.get()["lineups"][0]["collections"], ["Sports"])
+
+    def test_canceled_import_spares_an_edited_or_uncertain_collection(self):
+        for fresh in (col("77", "Renamed", []), col("77", "Sports", ["mine"]), None):
+            cfg = base_config()
+            cfg["lineups"][0]["collections_all"] = True
+            self.save(cfg)
+
+            def cancel(method, path):
+                if method == "POST":
+                    self.store.update(lambda c: c["lineups"][0].update(collections_all=False))
+                    return fresh is None   # POST answer lost, only the name matches
+
+            call = FakeCall([col("2", "News", [])], fail=cancel)
+            call.fresh, call.land = {"77": fresh}, True
+            dc.import_all(self.store, call)
+            self.assertFalse(any(method == "DELETE" for method, _, _ in call.calls))
+
     def test_without_import_every_group_nothing_is_switched_on(self):
         self.save(base_config())
         self.assertEqual(dc.import_all(self.store, FakeCall([])), 0)

@@ -12,7 +12,6 @@ playlists or manifest and its segments read by coax through the WARP endpoint, f
 player is in.
 """
 import base64
-import datetime
 import io
 import logging
 import re
@@ -26,6 +25,7 @@ import requests
 
 from app import pvr, renditions
 from app.guide import output
+from app.recordings.dash import local_name as _local, timestamp
 
 log = logging.getLogger("coax.server")
 
@@ -66,7 +66,7 @@ class RelayError(Exception):
         self.status = status
 
 
-def _at_fastchannels(provider, address):
+def at_fastchannels(provider, address):
     """A stored address made absolute, or "" when it is not on the provider's own server."""
     from app.providers import fastchannels
     root = fastchannels.base(provider)
@@ -103,10 +103,10 @@ def addresses(provider, entry, system):
     if len(found) > 1 and (system != "fairplay" or "/fairplay/" not in stored.partition("?")[0]):
         return None
     block = fastchannels._catalog_drm(fastchannels.base(provider), entry)
-    out = {"manifest": block["manifest_url"], "license": _at_fastchannels(provider, stored),
+    out = {"manifest": block["manifest_url"], "license": at_fastchannels(provider, stored),
            "headers": {k: v for k, v in block.get("license_headers", {}).items() if k.strip().lower() not in FRAMING}}
     if system == "fairplay":
-        out["certificate"] = _at_fastchannels(provider, entry.get("server_certificate_url") or "")
+        out["certificate"] = at_fastchannels(provider, entry.get("server_certificate_url") or "")
         out["inline"] = entry.get("server_certificate") or ""
         if not (out["certificate"] or out["inline"]):
             return None
@@ -175,12 +175,14 @@ def _stands_alone(provider, body):
         return False
 
 
-def _ask(step, method, provider, url, data=None, headers=None):
+def _ask(step, method, provider, url, data=None, headers=None, deadline=None):
     """FastChannels' answer: the body, or for the manifest the address it redirects to (the body, as bytes, when it
     serves the manifest itself)."""
     import urllib3
     from app.providers import net
     end = time.monotonic() + DEADLINE
+    if deadline is not None:
+        end = min(end, deadline)
     resp = None
     try:
         resp = net.send(method, url, provider, label=step, deadline=end, data=data, follow=False, stream=True,
@@ -287,10 +289,6 @@ def warp_playlist(text, url, name, limit=None):
     return "\n".join(out) + "\n", master
 
 
-def _local(element):
-    return element.tag.rpartition("}")[2]
-
-
 def _xml(element, spaces, top=True, default=""):
     """The element as text. spaces: {namespace: its prefix}, all declared on the first element."""
     def named(name):
@@ -319,12 +317,10 @@ CLOCK_FAILED = 60  # the same after one that did not answer or said no time
 
 def clock_time(text):
     """Unix seconds of what a clock answered (an xs:dateTime, as http-xsdate and http-iso send it), or None."""
-    text = text.strip()
     try:
-        when = datetime.datetime.fromisoformat(text[:-1] + "+00:00" if text[-1:] in "Zz" else text)
+        return timestamp(text)
     except ValueError:
         return None
-    return (when if when.tzinfo else when.replace(tzinfo=datetime.timezone.utc)).timestamp()
 
 
 def warp_mpd(provider, body, url, name, limit=None, ahead=None):
@@ -363,7 +359,7 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
         except ValueError:
             raise RelayError("manifest: the source names a broken address") from None
         if host not in hosts:   # looked up once: a manifest names the same one hundreds of times
-            hosts[host] = public(address) and not _at_fastchannels(provider, address)
+            hosts[host] = public(address) and not at_fastchannels(provider, address)
         if not (hosts[host] and address.isascii()):
             raise RelayError("manifest: the source names an address coax does not read")
         head = address.partition("$")[0]
@@ -421,8 +417,11 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
         for child in bases + [child for child in element if _local(child) in DROPPED]:
             element.remove(child)
         segments = next((child for child in element if _local(child) == "SegmentList"), None)
+        if segments is not None:
+            # Explicit child files replace just those inherited kinds before changing base.
+            # An inherited Initialization, if any, still needs the original base.
+            fixed = fixed - {_local(child) for child in segments if _local(child) in FILES}
         if segments is not None and any(_local(child) == "SegmentURL" for child in segments):
-            fixed = fixed - {"SegmentURL"}   # an inherited Initialization, if any, still needs the original base
             listed = _listed(segments)   # the child list replaces the parent's files, even with byte ranges
         if bases:   # the first: the others are the same files elsewhere
             if fixed:
@@ -464,7 +463,7 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
             if ahead and told and named:
                 try:
                     address = join(base, named[0])
-                    if public(address) and not _at_fastchannels(provider, address):
+                    if public(address) and not at_fastchannels(provider, address):
                         offset = ahead(address)
                 except (ValueError, RelayError):
                     log.info("ignoring an invalid DASH clock address")
@@ -503,7 +502,7 @@ class Relay:
         self._lock = threading.Lock()
         self._certificates = {}   # (provider id, server, source) -> (until, bytes)
         self._cookies = {}        # where a WARP play's stream is from -> [last used, its cookie jar]
-        self._clocks = {}         # a source's clock address -> (when asked, seconds it is ahead of coax's, seconds it is kept)
+        self._clocks = {}         # a source's clock address -> (when asked, source time minus monotonic time or None, seconds it is kept)
         self._plays = {}          # viewer() -> the play
         self._left = {}           # viewer() -> when it last went on to something else (monotonic)
         self._sources = {}        # (user, device id or address, channel, system) -> (until, the stream it started with)
@@ -532,12 +531,12 @@ class Relay:
             self._failures[line] = now + 60
             return True
 
-    def manifest(self, provider, found):
+    def manifest(self, provider, found, deadline=None):
         """The source's manifest address, to redirect the player to: only ever one on the public internet. Or the
         manifest itself (bytes) when FastChannels serves it and it can be passed on."""
         url = found["manifest"]
-        if _at_fastchannels(provider, url):
-            url = _ask("manifest", "GET", provider, url)
+        if at_fastchannels(provider, url):
+            url = _ask("manifest", "GET", provider, url, deadline=deadline)
             if isinstance(url, bytes):
                 if not _stands_alone(provider, url):
                     raise RelayError("manifest: FastChannels answered HTTP 200")
@@ -570,7 +569,11 @@ class Relay:
         """Seconds the clock at address is ahead of coax's own. read(address) is its answer, asked once in CLOCK_KEPT.
         One that does not answer or says no time keeps what it last said, 0.0 before that, and is asked again after
         CLOCK_FAILED: the play goes on."""
-        now = time.time()
+        def offset(sample):
+            # A wall clock correction must not move the estimated source clock.
+            return 0.0 if sample[1] is None else (sample[1] + time.monotonic()) - time.time()
+
+        now = time.monotonic()
         with self._lock:
             kept = self._clocks.get(address)
         if kept is None or not 0 <= now - kept[0] < kept[2]:
@@ -581,20 +584,20 @@ class Relay:
             except (renditions.RenditionError, RelayError) as exc:
                 told = None
                 log.info("the clock a DASH manifest names did not answer (%s); the last one known is sent", exc)
-            after = time.time()
+            after = time.monotonic()
             previous = kept
             kept = (after, told - (now + after) / 2, CLOCK_KEPT) if told is not None else \
-                (after, kept[1] if kept else 0.0, CLOCK_FAILED)
+                (after, kept[1] if kept else None, CLOCK_FAILED)
             with self._lock:
                 current = self._clocks.get(address)
                 if told is None and current is not None and current is not previous:
-                    return current[1]   # a concurrent refresh finished while this one failed
+                    return offset(current)   # a concurrent refresh finished while this one failed
                 # A clock due for refresh still needs its offset if the next request fails.
                 self._clocks.pop(address, None)
                 if len(self._clocks) >= 256:
                     del self._clocks[next(iter(self._clocks))]   # least recently refreshed
                 self._clocks[address] = kept
-        return kept[1]
+        return offset(kept)
 
     def cookies(self, origin):
         """The cookies of one stream read through WARP, as a player keeps them: Fubo's CDN names its access token in one

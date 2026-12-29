@@ -782,6 +782,57 @@ class EspnScoreboardTests(unittest.TestCase):
         self.assertEqual(espn.game(parse("ESPN+ 110: Georgia Southern vs. Kentucky @ Oct 30 7:00PM ET"))["league"],
                          "NCAA Men's Soccer")                            # the other boards still count
 
+    def test_missing_board_does_not_force_repeated_reads(self):
+        import urllib.error
+        get = mock.Mock(side_effect=[{}, urllib.error.HTTPError("url", 404, "missing", {}, None)])
+        with mock.patch.object(events, "ESPN_BOARDS", ["a", "b"]):
+            espn = events.Espn(get_json=get)
+            espn._day("20261030")
+            self.assertFalse(espn.partial_days)
+            events.Espn(get_json=get, fresh=events.RESOLVE_RETRY)._day("20261030")
+            self.assertEqual(get.call_count, 2)
+
+    def test_partial_day_replaces_an_old_stamp_and_retries(self):
+        import urllib.error
+        day = "20261030"
+        events._keep_day(day, [])
+        self.assertIn(day, events._kept_stamps())
+        get = mock.Mock(side_effect=[{}, urllib.error.HTTPError("url", 503, "down", {}, None)])
+        with mock.patch.object(events, "ESPN_BOARDS", ["a", "b"]):
+            partial = events.Espn(get_json=get)
+            partial._day(day)
+            self.assertEqual(partial.partial_days, {day})
+            self.assertIn(day, events._kept_days())
+            self.assertNotIn(day, events._kept_stamps())
+            retry = mock.Mock(return_value={})
+            events.Espn(get_json=retry, fresh=events.RESOLVE_RETRY)._day(day)
+            retry.assert_called_once_with(events.ESPN_SCOREBOARD % ("b", day))
+
+    def test_interrupted_day_resumes_at_the_first_unanswered_board(self):
+        import urllib.error
+        with mock.patch.object(events, "ESPN_BOARDS", ["a", "b", "c"]):
+            for day, error in [("20261030", urllib.error.HTTPError("url", 429, "busy", {}, None)),
+                               ("20261031", TimeoutError())]:
+                events._keep_day(day, [{"path": p, "start": NOW} for p in ("a", "b")])
+                get = mock.Mock(side_effect=[{}, error])
+                partial = events.Espn(get_json=get)
+                partial._day(day)
+                self.assertEqual(partial.partial_days, {day})
+                self.assertEqual(get.call_count, 2)
+                self.assertEqual([g["path"] for g in events.Espn(offline=True)._day(day)], ["b"])
+                retry = mock.Mock(return_value={})
+                events.Espn(get_json=retry, fresh=events.RESOLVE_RETRY)._day(day)
+                self.assertEqual(retry.call_args_list, [mock.call(events.ESPN_SCOREBOARD % (p, day)) for p in ("b", "c")])
+
+    def test_rate_limit_stops_the_board_pass(self):
+        import urllib.error
+        read = mock.Mock(side_effect=urllib.error.HTTPError("https://example.org", 429, "slow down", {}, None))
+        espn = events.Espn(get_json=read)
+        with mock.patch.object(events, "_keep_day") as kept:
+            espn.game(parse("ESPN+ 110: Georgia Southern vs. Kentucky @ Oct 30 7:00PM ET"))
+            kept.assert_not_called()
+        self.assertEqual(read.call_count, 1)
+
     def test_every_board_refused_is_down_not_an_empty_day(self):
         # Every board answering HTTP error (an ESPN outage) used to keep an authoritative empty day:
         # resolve() stored the miss for RESOLVE_RETRY and the kept copy read as "no games" for 2 h.

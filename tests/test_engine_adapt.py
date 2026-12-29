@@ -23,6 +23,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from app.engine import provider_error
+
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "app" / "engine"
 ENGINES = ("hlsloop", "tsloop")
 
@@ -371,6 +373,24 @@ class DrmKeyTest(unittest.TestCase):
         # The main-loop gate reads feeds() first and only fails back to a feed coax still lists.
         self.assertIn("src not in fb_feeds", engine_source("hlsloop"))
 
+    def test_no_failback_probe_on_the_line_the_backup_plays_on(self):
+        import re
+        import urllib.parse
+        same = extract("hlsloop", {"same_line", "XC"}, {"re": re, "up": urllib.parse, "os": os})["same_line"]
+        with mock.patch.dict(os.environ, COAX_FASTCHANNELS="1"):
+            self.assertFalse(same("http://fc/play/news/1.m3u8", "http://fc/play/news/2.m3u8"))
+        self.assertTrue(same("http://p/joe/pw/1", "http://p/joe/pw/2.ts?x=1"))
+        self.assertTrue(same("http://p/joe/pw/1.m3u8", "http://p/live/joe/pw/2.m3u8"))
+        self.assertFalse(same("http://p/joe/pw/1", "http://p/joe/other/2"))
+        self.assertFalse(same("http://p/pub/news/a.m3u8", "http://p/pub/news/b.m3u8"))
+        self.assertTrue(same("http://p.example:8080/live/joe/pw/1.m3u8", "http://p.example:8080/live/joe/pw/2.m3u8"))
+        self.assertTrue(same("http://p.example:8080/live/joe/pw/1.m3u8", "http://p.example:8080/hls/joe/pw/2/x.m3u8"))
+        for other in ("http://p.example:8080/live/ann/pw/2.m3u8", "http://q.example:8080/live/joe/pw/2.m3u8",
+                      "http://fc.example:5523/play/2.m3u8", "http://192.168.1.50:5004/auto/v2.1"):
+            self.assertFalse(same("http://p.example:8080/live/joe/pw/1.m3u8", other), other)
+            self.assertFalse(same(other, "http://p.example:8080/live/joe/pw/1.m3u8"), other)
+        self.assertIn("not same_line(src, cur)", engine_source("hlsloop"))
+
     def test_failure_handoff_still_marks_the_feed_left(self):
         ns, probes = self._handoff_ns({"preferred": True})
         ns["rpart"] = [7, 1880]
@@ -598,6 +618,7 @@ class RetryAfterTest(unittest.TestCase):
 
 class GoneTest(unittest.TestCase):
     def test_first_gone_hands_off_even_with_a_full_reserve(self):
+        import requests
         from types import SimpleNamespace
         from unittest.mock import Mock
 
@@ -611,7 +632,7 @@ class GoneTest(unittest.TestCase):
                 failure = OSError("gone")
                 failure.response = SimpleNamespace(status_code=410, headers={})
                 handoff = Mock()
-                ns = dict(failure=failure, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
+                ns = dict(provider_error=provider_error, failure=failure, requests=requests, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
                           e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
                           FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
                           BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
@@ -632,6 +653,18 @@ class GoneTest(unittest.TestCase):
                     ns.update(stalled=True, ph=0)
                     exec(compile(test, name, "exec"), ns)
                     ns["time"].sleep.assert_called_once_with(0.2)
+                    failure = requests.HTTPError("HTTP 503 for https://example.test/?token=private")
+                    failure.response = SimpleNamespace(status_code=503, headers={})
+                    ns.update(failure=failure, stalled=False)
+                    exec(compile(test, name, "exec"), ns)
+                    logged = ns["log"].call_args.args[0]
+                    self.assertIn("503", logged)
+                    self.assertNotIn("private", logged)
+                    ns.update(got=-100)
+                    handoff.reset_mock()
+                    exec(compile(test, name, "exec"), ns)
+                    handoff.assert_called_once()
+                    self.assertNotIn("private", handoff.call_args.args[0])
 
     def test_not_found_before_the_first_video_hands_off_at_once(self):
         # A playlist answering 404 at the tune waited out the 30 s no-video clock (41 s of keepalive, Dec 25, 2026).
@@ -648,7 +681,7 @@ class GoneTest(unittest.TestCase):
         def run(sent, status=404, e0=None, serving=""):
             failure.response = SimpleNamespace(status_code=status, headers={}) if status else None
             handoff = Mock()
-            ns = dict(failure=failure, gone_streak=0, handoff=handoff, mono=lambda: 1, e0=e0, got=1, err=0,
+            ns = dict(provider_error=provider_error, failure=failure, gone_streak=0, handoff=handoff, mono=lambda: 1, e0=e0, got=1, err=0,
                       stalled=False, DEADT=60, cushlim=lambda: 30, Qs=[0], wlead=0, time=Mock(),
                       log=Mock(), inc=Mock(), SV=[sent], SEGSTORE=serving, cold_n=0, cold_empty=lambda *args: False, **consts)
             exec(compile(test, "hlsloop", "exec"), ns)

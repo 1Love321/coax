@@ -23,8 +23,8 @@ Credits list them all):
   * Reading a slot name alone: the label, then the date, time and zone, then trailing notes, each piece on its
     own. What "nothing on" looks like (NO EVENT, TBD, an empty slot, a 2060-2099 sentinel date), and a "No event
     scheduled" block for it: an empty guide cell looks broken rather than empty.
-  * "EST" all year means New York (providers never write "EDT"); a numeric date with a month over 12 is
-    day-first; a date with no year takes the year nearest today.
+  * "EST" all year means New York (providers never write "EDT"); a numeric date that works both ways follows the
+    named zone, or the group zone for UTC, GMT and unzoned times. The year is the one nearest today.
   * The episode-num value starts with "episode/". Channels DVR uses such a value as the airing's identity
     whatever its system attribute says; any other episode-num is ignored and the sub-title decides. The id is
     the same on every channel carrying the event, so Channels DVR records it once.
@@ -211,6 +211,9 @@ _CLOCK = r"(?P<h>\d{1,2})(?::(?P<mi>\d{2}))?\s*(?P<ap>[ap])\.?m\.?(?:\s*\(?(?P<t
 _NIGHT = r"(?:(?:snf|mnf|tnf|sunday night|monday night|thursday night)\s+)?"
 CLOCK_FIRST = re.compile(r"^%s%s\s+%s(?P<body>.+)$" % (_NIGHT, _CLOCK, _NIGHT), re.I)
 CLOCK_LAST = re.compile(r"^(?P<body>.+?)\s*[@|,-]?\s*%s\s*$" % _CLOCK, re.I)
+# Both coasts: "9pm ET / 6pm PT Fury vs Usyk". The first clock and its zone are the time, the second says nothing new.
+_COAST = re.compile(r"(\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\s*\(?(?:%s)\)?)\s*/\s*\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?"
+                    r"(?:\s*\(?(?:%s)\b\)?)?" % (_ZONE, _ZONE), re.I)
 # The same on a 24-hour clock, read only in an event group: "19:30 Snowball Derby", "Snowball Derby 07:05 PT".
 _CLOCK24 = r"(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?(?:\s*\(?(?P<tz>%s)\)?)?" % _ZONE
 CLOCK24_FIRST = re.compile(r"^%s%s\s+%s(?P<body>.+)$" % (_NIGHT, _CLOCK24, _NIGHT), re.I)
@@ -274,7 +277,11 @@ def _when(m, now, group_zone=None):
             month, day, year = int(g["m3"]), int(g["d3"]), g["y3"]
         else:
             month, day = int(g["m4"]), int(g["d4"])
-            if month > 12 >= day:     # a day-first feed
+            # UTC and GMT set the clock but leave date order to the group.
+            neutral = ("UTC", "GMT", "Etc/UTC", "Etc/GMT")
+            order = group_zone if group_zone is not None and tz.key in neutral else tz
+            month_first = order.key in neutral or order.key.startswith(("America/", "US/", "Canada/", "Pacific/Honolulu"))
+            if day <= 12 and (month > 12 or not month_first):
                 month, day = day, month
             year = g["y4"] or g["y"]
         if year:
@@ -388,6 +395,7 @@ def parse(name, zone, now, group_zone=None, day=None, seen=None, slot_labels=())
     w = WINDOW.search(rest)
     if w:
         return _window(base, rest, w, zone, now, group_zone) if group_zone is not None else None
+    rest = _COAST.sub(r"\1", rest)
     notes = []
     s = SCHEDULE.match(rest)
     while not s and len(notes) < 3:
@@ -713,9 +721,10 @@ class Whofights:
                     new = [e for e in data if isinstance(e, dict)]
                     # The list is upcoming cards only: one that has started stays from the kept copy for 2 days.
                     listed = {e.get("id") for e in new}
-                    since = (clock() - datetime.timedelta(days=2)).isoformat()
+                    since = clock() - datetime.timedelta(days=2)
                     kept["events"] = new + [e for e in kept["events"] if e.get("id") not in listed
-                                            and since <= str(e.get("startsAt") or "") <= clock().isoformat()]
+                                            and (at := _iso_time(e.get("startsAt"))) is not None
+                                            and since <= at <= clock()]
                 except Exception as exc:  # noqa: BLE001 - a volunteer's server: the name alone still gives a guide
                     log.warning("WhoFights fight cards not read (%s); using the kept copy", type(exc).__name__)
                 try:
@@ -755,8 +764,58 @@ _SHERDOG_BOUT = re.compile(r"<meta itemprop=\"name\" content=\"([^\"]+)\"")
 _SHERDOG_WEIGHT = re.compile(r"class=\"weight_class\">([^<]+)")
 
 
+_ROBOTS_RETRY = 5 * 60
+_ROBOTS = {}   # site -> (next check, rules, None for a missing file or False while unavailable)
+
+
+class _RulesUnavailable(PermissionError):
+    """The first robots.txt read failed. Check again before the usual page refresh."""
+
+
+def _retry_rules(exc, record, stamp, fresh):
+    if isinstance(exc, _RulesUnavailable):  # recheck the cached rules on a later rebuild
+        record["at"] = stamp - fresh + _ROBOTS_RETRY
+
+
+def _may_read(url, timeout=10, *, raise_unavailable=False):
+    """Respect robots.txt, keeping the last rules during outages. Wait for a first answer before reading."""
+    import urllib.parse
+    import urllib.robotparser
+    part = urllib.parse.urlsplit(url)
+    site = "%s://%s" % (part.scheme, part.netloc)
+    check, rules = _ROBOTS.get(site, (0, None))
+    if time.time() >= check:
+        ttl = 24 * 3600
+        fresh = urllib.robotparser.RobotFileParser()
+        try:
+            fresh.parse(_page(site + "/robots.txt", timeout).splitlines())
+            rules = fresh
+        except Exception as exc:  # noqa: BLE001 - a failed read is no reason to discard earlier rules
+            if isinstance(exc, urllib.error.HTTPError) and exc.code in (404, 410):
+                rules = None
+            else:
+                log.warning("robots.txt refresh failed for %s (%s), eligible to retry in five minutes",
+                            part.hostname, type(exc).__name__)
+                ttl = _ROBOTS_RETRY
+                if site not in _ROBOTS:
+                    rules = False
+        _ROBOTS[site] = (time.time() + ttl, rules)
+    if rules is False:    # no answer yet
+        if raise_unavailable:
+            raise _RulesUnavailable("robots.txt unavailable")
+        return False
+    return rules is None or rules.can_fetch("coax", url)
+
+
 def _web_text(url, timeout=10):
-    """A web page's text (at most 4 MB), asked for under coax's own name."""
+    """A web page's text (at most 4 MB), asked for under coax's own name, unless the site asks not to be read."""
+    import urllib.parse
+    if not _may_read(url, timeout, raise_unavailable=True):
+        raise PermissionError("%s asks not to be read (robots.txt)" % urllib.parse.urlsplit(url).netloc)
+    return _page(url, timeout)
+
+
+def _page(url, timeout=10):
     import urllib.request
     request = urllib.request.Request(url, headers={"User-Agent": "coax", "Accept": "text/html"})
     end = time.monotonic() + timeout * 3
@@ -778,7 +837,7 @@ class Sherdog:
     says it for UFC. Its list of upcoming cards is one page, read when an event with no league asks and the kept
     copy (cache/sherdog-events.json) is older than SHERDOG_FRESH; a card that fits has its own page read for the
     bouts, at most SHERDOG_PAGES pages per rebuild. No event name is sent. A page that does not answer, or whose
-    markup has changed, leaves the kept copy, and is not asked again for SHERDOG_FRESH. Matched as Sportsdb
+    markup has changed, leaves the kept copy for SHERDOG_FRESH. Missing initial rules retry after five minutes. Matched as Sportsdb
     matches."""
 
     def __init__(self, offline=False, get_text=None):
@@ -826,11 +885,13 @@ class Sherdog:
                     raise ValueError("no cards in the page")
                 # Upcoming cards only: one that has started stays from the kept copy for 2 days.
                 listed = {e["url"] for e in new}
-                since = (clock() - datetime.timedelta(days=2)).isoformat()
+                since = clock() - datetime.timedelta(days=2)
                 kept["events"] = new + [e for e in kept["events"] if isinstance(e, dict) and e.get("url") not in listed
-                                        and since <= str(e.get("start") or "") <= clock().isoformat()]
+                                        and (at := _iso_time(e.get("start"))) is not None
+                                        and since <= at <= clock()]
                 kept["cards"] = {u: c for u, c in kept["cards"].items() if u in {e["url"] for e in kept["events"]}}
             except Exception as exc:  # noqa: BLE001 - a website: the name alone still gives a guide
+                _retry_rules(exc, kept, stamp, SHERDOG_FRESH)
                 log.warning("Sherdog fight cards not read (%s); using the kept copy", type(exc).__name__)
                 self._down = True
             self._save()
@@ -856,6 +917,7 @@ class Sherdog:
                                       html.unescape(weight.group(1)).strip() if weight else ""])
                 card["bouts"] = bouts or card["bouts"]
             except Exception as exc:  # noqa: BLE001
+                _retry_rules(exc, card, stamp, SHERDOG_FRESH)
                 log.warning("a Sherdog fight card not read (%s); using the kept copy", type(exc).__name__)
                 self._down = True       # one page that does not answer ends the asking for this rebuild
             kept["cards"][url] = card
@@ -985,6 +1047,7 @@ class _Site:
                                         and since <= _iso_time(e["start"]) <= clock()]
                 kept["pages"] = {u: c for u, c in kept["pages"].items() if u in {e["url"] for e in kept["events"]}}
             except Exception as exc:  # noqa: BLE001 - a website: the name alone still gives a guide
+                _retry_rules(exc, kept, stamp, self.FRESH)
                 log.warning("%s events not read (%s); using the kept copy", self.LABEL, type(exc).__name__)
                 self._down = True
             self._save()
@@ -1003,6 +1066,7 @@ class _Site:
             try:
                 page.update(self._facts(_ld_event(self._get(url))))
             except Exception as exc:  # noqa: BLE001
+                _retry_rules(exc, page, stamp, self.FRESH)
                 log.warning("a %s event page not read (%s); using the kept copy", self.LABEL, type(exc).__name__)
                 self._down = True
             kept["pages"][url] = page
@@ -1441,6 +1505,7 @@ class Espn:
         self.fresh = fresh        # a timedelta: a day kept on disk this recently is read from disk, not ESPN
         self._teams = {}
         self._days = {}
+        self.partial_days = set()
         self._down = False
         self._deadline = None     # LOOKUP_SECONDS from the first scoreboard of this rebuild
 
@@ -1473,11 +1538,22 @@ class Espn:
                     self._days[day] = kept
                     return kept
         get_json = self.get_json or _espn_json
-        games = []
+        games, covered, began = [], set(), clock()
+        key = (_days_path(), day)
+        if self.fresh is not None:
+            with _DAYS_LOCK:
+                previous = _PARTIAL.get(key)
+                if previous and datetime.timedelta() <= began - previous[0] < self.fresh:
+                    kept = _kept_days().get(day)
+                    if kept is not None:
+                        began, covered = previous[0], set(previous[1])
+                        games = [g for g in kept if g.get("path") in covered]
         if self._deadline is None:
             self._deadline = time.monotonic() + LOOKUP_SECONDS
-        answered = 0
+        answered = len(covered)
         for path in ESPN_BOARDS:
+            if path in covered:
+                continue
             if time.monotonic() > self._deadline:
                 log.warning("ESPN scoreboards too slow; the rest of the streaming events use their names only")
                 self._down = True
@@ -1486,12 +1562,20 @@ class Espn:
                 data = get_json(ESPN_SCOREBOARD % (path, day)) or {}
             except urllib.error.HTTPError as exc:
                 log.warning("ESPN scoreboard %s not read (HTTP %s); skipped", path, exc.code)
+                if exc.code == 429:   # stop the pass, as with an outage, instead of asking every remaining board
+                    self._down = True
+                    break
+                if exc.code not in (400, 403, 404, 410):  # absent or refused boards can wait for normal refresh
+                    self.partial_days.add(day)
+                else:
+                    covered.add(path)
                 continue    # one board ESPN renamed or refuses: the others still count
             except Exception as exc:  # noqa: BLE001 - names alone still give a guide
                 log.warning("ESPN scoreboards not read (%s); streaming events use their names only", exc)
                 self._down = True
                 break
             answered += 1
+            covered.add(path)
             games.extend(board_games(path, data))
         if not answered and not self._down:
             # Every board refused (an ESPN outage or rate limit read as per-board HTTP errors): an empty day
@@ -1499,8 +1583,10 @@ class Espn:
             log.warning("ESPN scoreboards all refused for %s; streaming events use their names only", day)
             self._down = True
         self._days[day] = games
-        if not self._down:
-            _keep_day(day, games)    # every board answered or refused: the events-only rebuild reads this copy
+        if self._down and answered:
+            self.partial_days.add(day)
+        if answered:
+            _keep_day(day, games, complete=day not in self.partial_days, partial=(began, covered))    # offline reads can use a partial copy
         return games
 
     def logo(self, league, p):
@@ -1572,6 +1658,7 @@ def _days_path():
 
 
 _DAYS_LOCK = threading.Lock()
+_PARTIAL = {}   # (cache path, day) -> (first attempt, boards successfully read or permanently absent)
 
 
 def _kept_days():
@@ -1602,7 +1689,7 @@ def _kept_stamps():
         return {}
 
 
-def _keep_day(day, games):
+def _keep_day(day, games, complete=True, partial=None):
     """Keep one scoreboard day's games, dropping days more than a day before the Eastern today."""
     oldest = (clock().astimezone(zoneinfo.ZoneInfo("America/New_York")).date()
               - datetime.timedelta(days=1)).strftime("%Y%m%d")
@@ -1618,13 +1705,26 @@ def _keep_day(day, games):
             log.warning("could not read the kept ESPN scoreboards (%s); starting fresh", exc)
             stored = {}
         stored = {d: g for d, g in stored.items() if d >= oldest}
-        stored[day] = [dict(g, start=g["start"].isoformat()) for g in games]
+        rows = [dict(g, start=g["start"].isoformat()) for g in games]
+        if not complete and partial and isinstance(stored.get(day), list):
+            # Offline readers still need the last games on boards the refresh could not reach.
+            rows.extend(g for g in stored[day] if isinstance(g, dict) and g.get("path") not in partial[1])
+        stored[day] = rows
         stamps = {d: at.isoformat() for d, at in _kept_stamps().items() if d in stored}
-        stamps[day] = clock().isoformat()
+        if complete:
+            stamps[day] = (partial[0] if partial else clock()).isoformat()
+        else:
+            stamps.pop(day, None)   # Offline readers can use the partial day. Online readers must retry it.
         try:
             from app.providers import catalog
             catalog.atomic_write_json(_days_path(), stored)
             catalog.atomic_write_json(_stamps_path(), stamps)
+            key = (_days_path(), day)
+            _PARTIAL.pop(key, None)
+            if not complete and partial:
+                if len(_PARTIAL) >= 32:
+                    _PARTIAL.pop(next(iter(_PARTIAL)))
+                _PARTIAL[key] = partial
         except OSError as exc:
             log.warning("could not keep the ESPN scoreboards: %s", exc)
 
@@ -1811,21 +1911,6 @@ def slot_labels(provider_id, group):
 
 
 DEFAULT_SLOT_ZONE = "America/New_York"
-
-
-def visible(config, ch, now=None, memo=None):
-    """Whether the M3U lists this channel right now: False only for an event slot/team channel
-    currently hidden (no game today). Mirrors _entries' listing decision in guide/output.py.
-    Callers that only need the boolean (the DVR sync snapshot) use this instead of re-deriving
-    slot/team state; any failure inside counts as visible, like the M3U fallback there."""
-    now = now or clock()
-    slot = slot_state(config, ch, now)
-    if slot is not None:
-        return bool(slot.get("visible"))
-    team = team_state(config, ch, now, memo)
-    if team is not None:
-        return bool(team.get("visible"))
-    return True
 
 
 def slot_state(config, ch, now=None):
@@ -2477,6 +2562,10 @@ def resolve(config, now=None, guide=None):
                 guide = guide or Guide(config, now=now, espn=Espn(fresh=RESOLVE_RETRY))
                 for key, name, p, sides, old in due:
                     game = _find(p, sides, guide, now)
+                    if game is None and guide.espn.partial_days.intersection(_espn_days(p, now)):
+                        if old is not None:
+                            kept[key] = old
+                        continue
                     if game is None and old is not None:
                         kept[key] = dict(old, at=now.isoformat())
                         continue
@@ -3185,7 +3274,7 @@ def suggest_group(provider_id, group, names, now=None, memo=None):
         if teams is None:
             # No list on disk yet (they are kept for tagged leagues): ESPN's is read once, only for a group whose
             # name names the league, and kept ESPN_DAYS like any other.
-            teams = memo[("teams", league)] = Espn()._load(league)
+            teams = memo[("teams", league)] = Espn(get_json=lambda url: _espn_json(url, timeout=5))._load(league)
         # the whole name, as _team reads it: a name it could not resolve once tagged does not count
         one = sum(1 for name in names if len(_hits(
             lambda level, name=name: {t["name"] for t in teams if t.get("name") and _women(t["name"]) == _women(name)

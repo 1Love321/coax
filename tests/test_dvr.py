@@ -492,7 +492,7 @@ class DvrAdminMaintenanceTests(DvrTestCase):
         "virtual":       ("PUT", "/dvr/lineups/X-VIRTUAL", False),
         "logos":         ("PUT", "/dvr/guide/stations", False),
         "frames":        ("PUT", "/dvr/frames?scope=detected", False),
-        "clear-cache":   ("DELETE", "/dvr/cache", False),
+        "clear-cache":   ("DELETE", "/dvr/cache", True),
         "prune-deleted": ("PUT", "/dvr/pruner/deleted", False),
     }
 
@@ -518,10 +518,17 @@ class DvrAdminMaintenanceTests(DvrTestCase):
                 continue                      # covered separately (confirm / ids)
             with self.subTest(action=action):
                 self.fake.requests.clear()
-                result = dvradmin.maintenance(self.cfg(), action)
+                result = dvradmin.maintenance(self.cfg(), action, confirm=needs_confirm)
                 self.assertEqual(result, {"ok": True, "action": action, "result": True})
                 self.assertEqual(self.fake.calls(), [(method, path)])
                 self.assertIsNone(self.fake.requests[-1][2])     # body-less: no body sent
+
+    def test_clear_cache_requires_explicit_confirmation(self):
+        for value in (False, None, 1, "true"):
+            with self.assertRaises(dvr.DvrError) as ctx:
+                dvradmin.maintenance(self.cfg(), "clear-cache", confirm=value)
+            self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(self.fake.requests, [])
 
     def test_guide_force_with_confirm_issues_its_call(self):
         result = dvradmin.maintenance(self.cfg(), "guide-force", confirm=True)
@@ -2193,6 +2200,22 @@ class HdhrSweepTests(DvrTestCase):
         dvr.sync_hdhr_provider(self.store, self.store.get())   # idempotent
         self.assertEqual(len(self.store.get()["providers"]), n)
 
+    def test_a_deleted_provider_stays_deleted(self):
+        self.fake.devices = self.DEVICES
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+        self.store.update(lambda c: c.update(providers=[p for p in c["providers"] if p["id"] != dvr.HDHR_PROVIDER_ID]))
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+        self.assertFalse(any(p["id"] == dvr.HDHR_PROVIDER_ID for p in self.store.get()["providers"]))
+
+    def test_one_from_before_the_mark_stays_deleted_too(self):
+        self.fake.devices = self.DEVICES
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+        self.store.update(lambda c: c["channels_dvr"].pop("hdhr_made"))
+        dvr.sync_hdhr_provider(self.store, self.store.get())     # sees the provider: marks it
+        self.store.update(lambda c: c.update(providers=[p for p in c["providers"] if p["id"] != dvr.HDHR_PROVIDER_ID]))
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+        self.assertFalse(any(p["id"] == dvr.HDHR_PROVIDER_ID for p in self.store.get()["providers"]))
+
     def test_no_tuners_no_provider(self):
         self.fake.devices = []
         dvr.sync_hdhr_provider(self.store, self.store.get())
@@ -2222,6 +2245,23 @@ class AddTests(DvrTestCase):
     def test_source_key(self):
         self.assertEqual(dvr.source_key("my-cable_1"), "coaxmycable1")
         self.assertEqual(dvr.source_key("my-cable_1", "hls"), "coaxmycable1hls")
+
+    def test_a_split_lineups_hls_start_follows_its_ts_part(self):
+        """Numbers counted from a start: the HLS source starts after the MPEG-TS entries, and has to be written
+        again when their count changes, or two channels are on one number in Channels DVR."""
+        self.split_config()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv", "numbering": "ignore", "start_number": "500"})
+        self.assertEqual(self.fake.sources["coaxcablehls"]["start_number"], "501")
+        self.store.update(lambda c: c["lineups"][0].__setitem__("channels", [1, 2, 3]))   # one more MPEG-TS channel
+        syncer.sync_all()
+        self.assertEqual(syncer.baseline["cable"]["numbers"], {"coax-1": "500", "coax-2": "501", "coax-3": "502"})
+        self.assertEqual(self.fake.sources["coaxcablehls"]["start_number"], "502")
+        marker = len(self.fake.calls())
+        self.store.update(lambda c: c["lineups"][0].__setitem__("channels", [1, 3]))
+        syncer.sync_all()
+        self.assertEqual(self.fake.sources["coaxcablehls"]["start_number"], "501")
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), self.fake.calls()[marker:])
 
     def split_config(self):
         """make_config plus a bridge-HLS channel in the cable lineup, with direct_hls on (split)."""

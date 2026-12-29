@@ -279,7 +279,12 @@ def _plan(config, now, health, games):
         number = p["channel"]
         if number is None:
             if key not in notified and health is not None:
-                text = OVERFLOW % (_name(lead, parts), _when(lead["start"], config), guide.limit(config))
+                when = _when(lead["start"], config)
+                if p.get("pool_full"):
+                    text = ("%s (%s) was left out of the guide because all game channel numbers from %d to %d "
+                            "were in use." % (_name(lead, parts), when, guide.FIRST, guide.LAST))
+                else:
+                    text = OVERFLOW % (_name(lead, parts), when, guide.limit(config))
                 health.note("overflow", _name(lead, parts), text, now)
                 notified[key] = end
             continue

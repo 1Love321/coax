@@ -141,6 +141,19 @@ class ReconcileTests(FcCase):
         self.addCleanup(fastchannels.forget_bridged, "p9")
         return provider
 
+    def test_only_unused_vanished_previews_are_pruned_after_a_good_listing(self):
+        cfg = self.cfg("gone")
+        cfg["channels"][0]["enabled"] = False
+        state = fastchannels.load_state("p9")
+        state["resolved"] = {sid: {"xmltv_id": sid} for sid in ("gone", "old", AETV)}
+        fastchannels.save_state("p9", state)
+        self.fake.set("/api/channels", (200, JSON, b'{"channels":[]}'))
+        fcsync.reconcile(self.provider, cfg)
+        self.assertEqual(fastchannels.load_state("p9")["resolved"], state["resolved"])
+        self.serve_pages()
+        self.assertFalse(fcsync.reconcile(self.provider, self.cfg(), current=lambda: cfg)["error"])
+        self.assertEqual(set(fastchannels.load_state("p9")["resolved"]), {"gone", AETV})
+
     def test_patches_and_records_owned(self):
         sync = fcsync.reconcile(self.provider, self.cfg(COOKING, AETV))
         self.assertEqual(self.patches(), [{"method": "PATCH", "key": "/api/channels/" + COOKING,
@@ -192,6 +205,20 @@ class ReconcileTests(FcCase):
         drm_lines = [line for line in logs.output if "only through a bridge" in line]
         self.assertEqual(len(drm_lines), 1)
         self.assertIn("(%s)" % COOKING, drm_lines[0])
+
+    def test_what_fastchannels_refused_is_not_turned_on(self):
+        """Rejected in FC's review, a duplicate, or found dead: FC's decision, which an enable would undo."""
+        for change in ({"review_state": "rejected"}, {"is_duplicate": True},
+                       {"is_active": False, "disable_reason": "Dead"}):
+            pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+            for page in pages:
+                for ch in page["channels"]:
+                    if str(ch["id"]) == COOKING:
+                        ch.update(dict(change, is_enabled=False))
+            self.fake.set("/api/channels", *[(200, JSON, json.dumps(p).encode()) for p in pages])
+            sync = fcsync.reconcile(self.provider, self.cfg(COOKING))
+            self.assertEqual((self.patches(), sync["error"], sync["enabled"]), ([], "", 0), change)
+            self.assertEqual(fastchannels.load_state("p9")["owned"], [], change)
 
     def test_a_channel_coax_marked_drm_is_not_turned_on(self):
         pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]

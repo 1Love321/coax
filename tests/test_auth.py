@@ -113,6 +113,14 @@ class StoreTests(unittest.TestCase):
             end(sessions, token)
             self.assertIsNone(auth.Sessions(self.dir).user_for(token))
 
+    def test_a_last_used_time_that_could_not_be_saved_fails_no_request(self):
+        sessions, devices = auth.Sessions(self.dir), auth.Devices(self.dir)
+        token, (_id, bearer) = sessions.create("Keith"), devices.create("Keith", "Phone", "app", "viewer")
+        with mock.patch.object(auth, "TOUCH_EVERY", -1), mock.patch.object(auth, "_save", side_effect=OSError("full")), \
+                self.assertLogs("coax.auth", "WARNING"):
+            self.assertEqual(sessions.user_for(token), "Keith")
+            self.assertEqual(devices.lookup(bearer)["name"], "Phone")
+
 
 class FailLimitTests(unittest.TestCase):
     def test_fail_limit(self):

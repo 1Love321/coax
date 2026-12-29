@@ -316,7 +316,8 @@ def _place(units, held, config, now):
 
 def plan(games, config, now, held=None):
     """{game key: {"state": "in_guide", "no_source" or "over_limit", "channel": number or None, "from", "by"}} of
-    every followed game not over yet; the parts of a card also carry "card", the card's key. held: {game key: number}
+    every followed game not over yet. pool_full distinguishes exhausted numbers from a daily limit.
+    For combat sports, the parts of a card also carry "card", the card's key. held: {game key: number}
     of the stored game channels (a card is held when any of its parts is). A followed untimed game is
     {"state": "no_time", "channel": None, "from": None, "by"} until its date is over everywhere."""
     held = held or {}
@@ -327,9 +328,11 @@ def plan(games, config, now, held=None):
     placed, refused = _place(_units(chosen(games, config, now)), held, config, now)
     out = {}
 
-    def put(g, b, parts, state, number):
+    def put(g, b, parts, state, number, pool_full=False):
         for k in parts:
             out[k] = {"state": state, "channel": number, "from": g["start"] - AHEAD, "by": b}
+            if pool_full:
+                out[k]["pool_full"] = True
             if len(parts) > 1:
                 out[k]["card"] = g["key"]
 
@@ -382,7 +385,7 @@ def plan(games, config, now, held=None):
         if number is not None:
             taken.append((lo, hi, number, rank))
         put(g, b, parts, "over_limit" if number is None else "no_source" if not g.get("sources") else "in_guide",
-            number)
+            number, pool_full=number is None)
     for g, b in _followed(games, config):
         if not g.get("timed", True) and g["start"] + AHEAD > now:      # its start is 12:00 UTC of its date
             out[g["key"]] = {"state": "no_time", "channel": None, "from": None, "by": b}

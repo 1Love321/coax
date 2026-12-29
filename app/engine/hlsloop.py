@@ -97,6 +97,7 @@ try:
 except ImportError:
     print("[hlsloop] python requests module not found", file=sys.stderr)
     sys.exit(1)
+import provider_error  # noqa: E402
 src, ua = (sys.argv[1], sys.argv[2])
 chid = sys.argv[3] if len(sys.argv) > 3 else ""
 cdvr = CHANNELS_DVR.strip().rstrip("/")
@@ -1297,6 +1298,23 @@ bt = threading.Thread(target=beat, daemon=True)
 bt.start()
 XC = re.compile("/(live|hls)/([^/]+)/([^/]+)/")
 
+def same_line(a, b):
+    """True when two stream addresses are one provider login: one connection there, so no request for the one
+    while the other plays."""
+    # /play/source/123.m3u8 looks like a short Xtream login. Only the provider knows which.
+    if os.environ.get("COAX_FASTCHANNELS") == "1":
+        return False
+    def login(path):
+        short = re.fullmatch(r"/([^/]+)/([^/]+)/\d+(?:\.(?:ts|m3u8))?/?", path, re.I)
+        if short:
+            return short.groups()
+        match = XC.search(path)
+        return match.group(2, 3) if match else None
+
+    first, second = up.urlsplit(a), up.urlsplit(b)
+    pair = login(first.path)
+    return bool(pair and first.netloc == second.netloc and pair == login(second.path))
+
 ROUTES = {}   # backup stream URL -> the SOCKS address coax says it must leave by ("" is direct)
 RT = [os.environ.get("COAX_PROXY") or ""]   # the route this session leaves by now ("" is direct)
 if "COAX_HOME_PROXY" in os.environ:
@@ -2368,7 +2386,7 @@ while not gone():
                             raise  # first 410 goes straight to handoff
                         log("segment %d: HTTP 410 Gone" % n)
                         break  # no media since handoff: keep the normal missing-segment skip path
-                    log("segment %d: %s" % (n, e))
+                    log("segment %d: %s" % (n, provider_error.detail(e)))
                     if getattr(getattr(e, "response", None), "status_code", 0) in BUSY:
                         rb = mono() + 2
                         time.sleep(2)
@@ -2472,7 +2490,10 @@ while not gone():
         # or (in passthrough after the first video) the playing stream is the only one a
         # decoder may be switched to. Reading feeds() first also refreshes src's route.
         # Probe first; a failed probe re-marks src with backoff, so this cannot flap.
-        if cur != src and last is not None and not stalled and fbad.get(src, [0])[0] <= now \
+        # Never on the line the backup is playing on: a line is one connection, and asking for src's playlist there
+        # is a second one (a 509, or the provider ends the stream being watched). That leaves the failback for what
+        # it was built for, a preferred feed on another source, and the backup stays until the next tune.
+        if cur != src and last is not None and not stalled and fbad.get(src, [0])[0] <= now and not same_line(src, cur) \
                 and now - got < 2 * tgt and Qs[0] > 30 and now - globals().get("_fb_try", 0) > 60:
             # Qs[0] > 30: the probe runs in this fetch loop, and a bridge feed's cold-start retries can hold it
             # for ~15s; only spend that while the reserve is deep enough to cover it (#48 review).
@@ -2555,7 +2576,7 @@ while not gone():
             dl = 1
         if not stalled:
             dl = max(0.5, min(dl, max(cushlim(), DEADT) - (mono() - got)))
-        log("playlist error (%s); retry %d in %ds" % (e, err, dl))
+        log("playlist error (%s); retry %d in %ds" % (provider_error.detail(e), err, dl))
         inc("pe")
         rb = mono() + dl
         time.sleep(dl)

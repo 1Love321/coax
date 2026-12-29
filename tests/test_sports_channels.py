@@ -390,6 +390,14 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(card["game_key"], "main")
         self.assertEqual([p.get("info", {}).get("desc") for p in card["parts"]], ["Early fights.", None])
 
+    def test_exhausted_numbers_are_not_a_daily_limit(self):
+        bell = Bell()
+        with mock.patch.object(guide, "LAST", guide.FIRST):
+            channels.plan(cfg(("league", "l/epl")), NOW, bell,
+                          games=[game("a", NOW + H), game("b", NOW + 2 * H, teams=("t/c", "t/d"))])
+        self.assertEqual(len(bell.notes), 1)
+        self.assertIn("all game channel numbers", bell.notes[0][2])
+
     def test_overflow_rings_the_bell_once_per_game(self):
         many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(101)]
         bell = Bell()
@@ -466,6 +474,28 @@ class SportsWorkerTest(unittest.TestCase):
             threads[0]["target"]()
         self.assertEqual(fake.refresh.call_count, 1)    # the pass after the failure ran
         self.assertEqual(fake.plan.call_count, 1)
+
+    def test_config_save_during_refresh_replans_between_reads(self):
+        from app import main
+
+        class Stop(BaseException):
+            pass
+
+        store, fake, threads = mock.Mock(listeners=[]), mock.Mock(), []
+
+        def refresh(cfg, sleep, on_publish):
+            store.get.return_value = {"providers": []}
+            store.listeners[0](cfg, store.get())
+            sleep(0)
+            sleep(0)
+            raise Stop()
+
+        fake.refresh.side_effect = refresh
+        with mock.patch.object(main.threading, "Thread", side_effect=lambda **kw: threads.append(kw) or mock.Mock()):
+            main.start_sports(store, first=0)
+        with mock.patch.object(main.importlib, "import_module", return_value=fake), self.assertRaises(Stop):
+            threads[0]["target"]()
+        fake.plan.assert_called_once_with({"providers": []}, health=None)
 
     def test_config_saves_do_not_put_off_the_hourly_refresh(self):
         from app import main

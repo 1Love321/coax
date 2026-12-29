@@ -497,6 +497,33 @@ class GameRecord(unittest.TestCase):
         self.fake.device_guide["M3U-coaxcable"] = [
             {"Channel": {"ChannelID": "coax-game-6000", "Number": "6000"}, "Airings": list(airings)}]
 
+    def test_short_delay_leaves_a_running_recording_alone(self):
+        self.guide(self.airing())
+        self.syncer.sync_all(tick=True)
+        later = self.start + 600
+        GameOutputs.store(self, n6000=assignment("espn:1", start=later))
+        self.guide(self.airing(Time=later))
+        with mock.patch("time.time", return_value=self.start + 120):
+            self.syncer.sync_all(tick=True)
+        self.assertEqual([j["Airing"]["Time"] for j in self.fake.jobs], [self.start])
+
+    def test_postponed_past_a_day_is_recorded_at_the_new_time(self):
+        """Postponed three days, the game has no channel until the old time is past: the move shows only then."""
+        self.guide(self.airing())
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(self.record.requests()["espn:1"]["at"], self.start)
+        later = self.start + 72 * H
+        GameOutputs.store(self, n6000=assignment("espn:1", start=later))
+        self.guide(self.airing(Time=later))
+        game = {"key": "espn:1", "sport": "Unamerican Football", "start": later, "stop": None, "title": "", "timed": True}
+        with mock.patch("time.time", return_value=later - 23 * H), \
+                mock.patch("app.sports.index.followed", return_value=[game]):
+            self.record.expire(self.store)
+            self.syncer.sync_all(tick=True)
+            request = self.record.requests()["espn:1"]
+        self.assertEqual((request["state"], request["at"]), ("scheduled", later))
+        self.assertEqual([j["Airing"]["Time"] for j in self.fake.jobs], [later])
+
     def test_held_until_the_program_is_in_the_guide_then_scheduled_once(self):
         self.syncer.sync_all(tick=True)                 # no program yet: held, nothing scheduled
         self.assertNotIn(self.NEW, self.fake.calls())

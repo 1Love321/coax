@@ -152,8 +152,8 @@ def part_source_clash(cfg, lineup, part):
 def sync_hdhr_provider(store, cfg):
     """Sweep DVR /devices for HDHomeRun tuners and keep one managed provider pointing at Channels DVR,
     so DVR-held tuners are sports sources and backups without coax owning the tuner. Creates the
-    provider once, follows the DVR URL afterwards; never deletes and never fights a user edit (a
-    different type on the fixed id). Read-only against DVR; any DVR problem is a no-op, never a sync
+    provider once (channels_dvr.hdhr_made: a deleted one stays deleted), follows the DVR URL afterwards; never
+    deletes and never fights a user edit (a different type on the fixed id). Read-only against DVR; any DVR problem is a no-op, never a sync
     failure. The config write wakes one more debounced pass, which finds nothing to change."""
     from app.providers import dvrhdhr
     url = ((cfg.get("channels_dvr") or {}).get("url") or "").strip().rstrip("/")
@@ -167,9 +167,14 @@ def sync_hdhr_provider(store, cfg):
     if not any(dvrhdhr.is_hdhr_device(d) for d in (devices if isinstance(devices, list) else [])):
         return
     existing = next((p for p in cfg.get("providers") or [] if p.get("id") == HDHR_PROVIDER_ID), None)
+    made = (cfg.get("channels_dvr") or {}).get("hdhr_made")
+    if existing is None and made:
+        return   # made once and deleted by the user: never again
     if existing is not None:
         if existing.get("type") != "dvrhdhr":
             return   # the user put something else on the fixed id; never overwrite it
+        if not made:   # one from before the mark was kept
+            store.update(lambda c: c.setdefault("channels_dvr", {}).update(hdhr_made=True))
         if (existing.get("server") or "").strip().rstrip("/") != url:
             def follow(c):
                 p = next((x for x in c.get("providers") or [] if x.get("id") == HDHR_PROVIDER_ID), None)
@@ -186,6 +191,7 @@ def sync_hdhr_provider(store, cfg):
                   "groups": [dvrhdhr.GROUP], "enabled": True,
                   "lines": [dict(configmod.default_line(), id="l1", name="Default", max_streams=0)]})
         c.setdefault("providers", []).append(p)
+        c.setdefault("channels_dvr", {})["hdhr_made"] = True
     store.update(create)
     log.info("Channels DVR HDHomeRun tuners added as provider %s", HDHR_PROVIDER_ID)
 
@@ -616,13 +622,8 @@ def add_or_update(store, lineup_id, opts):
 
 # ---------------------------------------------------------------- automatic sync
 
-_visible_failing = set()   # channel ids whose visibility check is failing, each logged once until it works again
-
-
 def _snapshot(cfg, lineup_id, m3u_func):
-    """What the DVR cares about for one lineup: playlist text, visible member channels (listed and not hidden as
-    an idle event slot, with no slot or team channel: output.source_only, and no TV-lineup only group channel
-    its TV lineup does not carry), all listed members and guide fields."""
+    """What the DVR cares about for one lineup: playlist text, listed channels and guide fields."""
     from app.guide import output
     lineup = _find_lineup(cfg, lineup_id)
     output.prepare_tv_numbers(cfg, lineup_id)
@@ -633,22 +634,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
     # not carry are in no output, so neither is a member here.
     members = [] if lineup.get("enabled", True) is False else [
         ch["id"] for ch in output.listed_channels(cfg, lineup_id)]
-    from app.guide import events
-    visible = set()
-    memo = {}   # team schedules, asked once per league and day
-    for cid in members:
-        # One channel at a time, like the M3U: a channel whose check fails counts as visible (the M3U lists it).
-        try:
-            shown = events.visible(cfg, by_id.get(cid) or {}, memo=memo)
-            _visible_failing.discard(cid)
-        except Exception:  # noqa: BLE001 - visibility never stops the syncer
-            shown = True
-            if cid not in _visible_failing:
-                _visible_failing.add(cid)
-                log.exception("could not tell whether channel %s of lineup %s is visible; counted as listed",
-                              cid, lineup_id)
-        if shown:
-            visible.add(cid)
+    listed = set(members)
     guide_fields = []
     for cid in sorted(members, key=str):   # a playlist sort alone needs no guide rebuild
         g = (by_id.get(cid) or {}).get("guide") or {}
@@ -696,7 +682,11 @@ def _snapshot(cfg, lineup_id, m3u_func):
         source_type = None
     part_types = {"ts": source_type}
     if "hls" in parts:
-        part_types["hls"] = "HLS"
+        # With numbers counted from a start, the HLS source starts after the MPEG-TS entries (source_payload), and
+        # Channels DVR keeps that start until the source is written again: it is part of what the source is, so a
+        # MPEG-TS part that grew or shrank rewrites it (else two channels share a number).
+        hls_start = start + len(re.findall(r"^#EXTINF:", text or "", re.M)) if start is not None and built else None
+        part_types["hls"] = "HLS" if start is None else ("HLS@%d" % hls_start if built else None)
     # The game channels listed, as the M3U lists them (one ending hides with no plan run): a change rewrites their
     # guide and downloads it. Their numbers never count as a renumber: each number keeps its channel id, and their
     # XMLTV programs are healed by the lineup's own guide download.
@@ -713,10 +703,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
     if numbers is not None and "hls" in parts:
         # One number space over both parts (numbers are computed over the whole lineup, then partitioned):
         # the HLS part counts from start + the TS part's entry count, mirroring source_payload.
-        _hls_start = start
-        if start is not None:
-            _hls_start = start + len(re.findall(r"^#EXTINF:", text or "", re.M))
-        numbers.update({cid: n for cid, n in _numbers(part_texts.get("hls", ""), _hls_start).items()
+        numbers.update({cid: n for cid, n in _numbers(part_texts.get("hls", ""), hls_start).items()
                         if not cid.startswith("coax-game-")})
     # Which part each numbered channel belongs to in THIS snapshot: held-number bookkeeping
     # must classify by the snapshot it compares (old numbers by the old assignment, the
@@ -728,7 +715,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
             ch = by_tvg.get(cid)
             if ch is not None:
                 channel_parts[cid] = "hls" if len(parts) > 1 and output._channel_hls_served(cfg, lineup, ch) else "ts"
-    return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
+    return {"m3u": text, "listed": listed, "guide": lineup.get("guide"), "guide_fields": guide_fields,
             "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"), "source_type": source_type,
             "part_m3u": part_texts or None, "part_types": part_types,
             "games": games, "plex_guide": bool((cfg.get("plex_guide") or {}).get("enabled")),
@@ -741,9 +728,9 @@ def _in_event_group(entry):
     return len(entry) > 5 and bool(entry[5])
 
 
-def _default_m3u(cfg, lineup_id):
+def _default_m3u(cfg, lineup_id, part=None):
     from app.guide import output
-    return output.m3u(cfg, lineup_id)
+    return output.m3u(cfg, lineup_id, part)
 
 
 def _default_xmltv_refresh(cfg):
@@ -1036,8 +1023,13 @@ class Syncer:
                     # The game moved before it began: the job coax made is one fixed time in Channels DVR and
                     # stays at the old one. Delete it and schedule again (below, or once the guide has the new
                     # program). A job the DVR already had (no id kept) is the user's and is left alone.
-                    if (r.get("state") == "scheduled" and r.get("job_id") and isinstance(r.get("at"), int)
-                            and key in live and int(live[key][1]) != r["at"] and time.time() < r["at"]):
+                    # Postponed by more than a day, it has no channel until the old time is past.
+                    # Reschedule that case too, but never cut a running recording for a short delay.
+                    if (r.get("state") != "scheduled" or not r.get("job_id") or not isinstance(r.get("at"), int)
+                            or key not in live):
+                        continue
+                    old, new, now = r["at"], int(live[key][1]), time.time()
+                    if new != old and (now < old or (new - old > 24 * 3600 and new > now)):
                         try:
                             unschedule(cfg, r["job_id"])
                         except DvrError as exc:
@@ -1368,7 +1360,8 @@ class Syncer:
                     refresh_source(cfg, lineup_id)
                     result["refreshed_ts"] = True   # completed: the public refreshed result counts only these
                     self._fire_pushed()   # per source request, not per pass: partial pushes show at once
-                if "hls" in parts and (part_playlist_changed.get("hls") or split_changed or "hls" in retry_parts
+                if "hls" in parts and (part_playlist_changed.get("hls") or part_type_changed.get("hls")
+                                       or split_changed or "hls" in retry_parts
                                        or settings_changed or type_changed or old_limit):
                     if "hls" not in refused_parts:
                         hls_clash = part_source_clash(cfg, lineup, "hls")
@@ -1396,7 +1389,8 @@ class Syncer:
                     log.info("Channels DVR source %s reloaded", source_key(lineup_id))
                 guide_attempted, guide_ok = set(), set()
                 hls_guide = "hls" in parts and "hls" not in refused_parts and (
-                    full_guide or "hls" in retry_parts or part_playlist_changed.get("hls") or split_changed)
+                    full_guide or "hls" in retry_parts or part_playlist_changed.get("hls") or split_changed
+                    or part_type_changed.get("hls"))
                 if guide_changed or hls_guide or "ts" in retry_parts:
                     if full_guide:
                         rebuild()    # downloads every source: only once the reload worked (a failed pass is retried)

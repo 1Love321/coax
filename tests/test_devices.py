@@ -35,6 +35,14 @@ class DeviceStoreTests(unittest.TestCase):
             self.assertNotIn(token, handle.read())
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
 
+    def test_a_user_past_the_most_devices_loses_the_one_used_longest_ago(self):
+        _, other = self.devices.create("Keith", "Phone", "app", "admin")
+        with mock.patch.object(auth, "DEVICE_MAX", 3), mock.patch.object(auth.time, "time", side_effect=range(100, 200)):
+            tokens = [self.devices.create("Sam", "Phone %d" % i, "app", "viewer")[1] for i in range(4)]
+            self.assertIsNone(self.devices.lookup(tokens[0]))
+            self.assertEqual([self.devices.lookup(t)["name"] for t in tokens[1:]], ["Phone 1", "Phone 2", "Phone 3"])
+        self.assertIsNotNone(self.devices.lookup(other))
+
     def test_a_list_has_no_token_or_hash(self):
         _, token = self.devices.create("Sam", "Den TV", "tv", "viewer")
         self.devices.create("Keith", "Phone", "app", "admin")
@@ -66,6 +74,22 @@ class DeviceStoreTests(unittest.TestCase):
         self.devices.end_user("KEITH")
         for devices in (self.devices, auth.Devices(self.dir)):
             self.assertEqual([devices.lookup(t) for t in (t1, t2, t3)], [None] * 3)
+
+    def test_explicit_role_changes_only_raise_marked_home_devices_after_restart(self):
+        _, older = self.devices.create("Sam", "Old", "home", "viewer")
+        _, linked = self.devices.create("Sam", "Linked", "tv", "viewer", linked_by="Sam")
+        _, direct = self.devices.create("Sam", "Direct", "tv", "viewer", home=True)
+        auth.Devices(self.dir).set_home_role("Sam", "admin")
+        again = auth.Devices(self.dir)
+        self.assertEqual([again.lookup(t)["cap"] for t in (older, linked, direct)], ["viewer", "viewer", "admin"])
+
+    def test_a_failed_replacement_keeps_the_existing_device(self):
+        _, token = self.devices.create("Sam", "Den TV", "tv", "viewer")
+        with mock.patch.object(auth, "DEVICE_MAX", 1), mock.patch.object(auth, "_save", side_effect=OSError("full")):
+            with self.assertRaises(OSError):
+                self.devices.create("Sam", "New TV", "tv", "viewer")
+        self.assertIsNotNone(self.devices.lookup(token))
+        self.assertEqual([d["name"] for d in self.devices.list()], ["Den TV"])
 
     def test_a_removal_that_could_not_be_saved_can_be_tried_again(self):
         for remove in (lambda: self.devices.revoke(device_id), lambda: self.devices.end_user("Sam")):

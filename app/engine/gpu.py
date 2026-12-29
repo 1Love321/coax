@@ -53,6 +53,8 @@ def _test(ff):
     try:
         if os.path.exists(RENDER_NODE) and subprocess.run(
                 base + ["-vaapi_device", RENDER_NODE] + test[:4] + ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi"]
+                # A CQP-only driver can encode the probe without a bitrate but fails both engines.
+                + ["-b:v", "2M", "-maxrate", "2M", "-bufsize", "4M", "-bf", "0"]
                 + test[4:], capture_output=True, timeout=15).returncode == 0:
             return "vaapi"
         if subprocess.run(base + test[:4] + ["-c:v", "h264_nvenc"] + test[4:],

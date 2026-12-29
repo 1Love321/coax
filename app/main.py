@@ -155,6 +155,16 @@ def start_sports(store, health=None, first=60, every=3600):
             channels.seed_follows(store)                  # never raises
             channels.plan(store.get(), health=health)     # never raises
 
+        def between_reads(seconds):
+            time.sleep(seconds)
+            # A cold build can take minutes. Plan from the last published index during its pauses.
+            if wake.is_set() and not _SPORTS_STOP.is_set():
+                wake.clear()
+                try:
+                    planned()
+                except Exception:  # noqa: BLE001 - a failed re-plan must not abort the index refresh
+                    log.exception("sports pass failed")
+
         store.listeners.append(lambda _old, _new: wake.set())
         _SPORTS_STOP.wait(first)
         while not _SPORTS_STOP.is_set():
@@ -162,7 +172,7 @@ def start_sports(store, health=None, first=60, every=3600):
                 index = importlib.import_module("app.sports.index")
                 channels = importlib.import_module("app.sports.channels")
                 record = importlib.import_module("app.sports.record")
-                index.refresh(store.get(), on_publish=planned)
+                index.refresh(store.get(), sleep=between_reads, on_publish=planned)
                 record.expire(store)                          # never raises; the DVR syncer's passes do it too
                 planned()
             except Exception:  # noqa: BLE001 - every exception in a background thread is caught (AGENTS.md)
@@ -212,12 +222,25 @@ def start_scheduler(store, on_refresh=None):
         log.exception("provider scheduler failed to start")
 
 
+RESUME_WAIT = 30
+
+
 def resume_recordings(app):
     """Go on with the recordings a restart cut. In a thread: a network share that hangs must not hold up live TV."""
     def resume():
         try:
-            if app.recorders.store.usable():
-                app.recorders.resume_all()
+            root = app.recorders.store.root
+            # A share that comes up after coax: wait for it, or what a restart cut stays "recording" for good.
+            # Not for a root that is no folder (the default mount, /dev/null): recording is off.
+            delay = RESUME_WAIT
+            while not app.recorders.store.usable():
+                if os.path.exists(root) and not os.path.isdir(root):
+                    return
+                if delay == RESUME_WAIT:
+                    log.warning("waiting for the recordings folder before resuming recordings")
+                time.sleep(delay)
+                delay = min(delay * 2, 900)   # keep late mounts recoverable without frequent probes
+            app.recorders.resume_all()
         except Exception:  # noqa: BLE001 - live TV works without recordings
             log.exception("could not go on with the recordings")
     threading.Thread(target=resume, name="resume-recordings", daemon=True).start()
@@ -356,16 +379,18 @@ def main(argv=None):
         importlib.import_module("app.snapshots").start(store)
     except Exception:  # noqa: BLE001 - backups are optional
         log.exception("config backup scheduler failed to start")
-    try:
-        importlib.import_module("app.cleanup").start(store, os.path.dirname(os.path.abspath(path)))
-    except Exception:  # noqa: BLE001 - cleanup is optional
-        log.exception("cleanup scheduler failed to start")
     threading.Thread(target=gpu.startup, args=(watchmod._ffmpeg(),), name="gpu-check", daemon=True).start()
     try:
         httpd = servermod.make_server(app, "", port)
     except OSError as exc:
         log.error("cannot listen on port %d: %s", port, exc)
         return 2
+    # Only the process that owns the port knows which recordings are playing.
+    try:
+        importlib.import_module("app.cleanup").start(store, os.path.dirname(os.path.abspath(path)),
+                                                    prune_recordings=app.recorders.prune)
+    except Exception:  # noqa: BLE001 - cleanup is optional
+        log.exception("cleanup scheduler failed to start")
     resume_recordings(app)   # not before the port is coax's: another coax may be running, recording the same
     try:   # Plex and other apps find each lineup as an HDHomeRun tuner on the LAN
         importlib.import_module("app.hdhr").start(store)

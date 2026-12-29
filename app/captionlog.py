@@ -4,6 +4,7 @@ channel's video never passes through coax, so only the player can read them.
 Taken only while an admin has Settings > Access > Collect captions on. No name, device or address is kept.
 """
 import json
+import logging
 import math
 import os
 import re
@@ -20,6 +21,8 @@ DAYS = 14
 STATES = ("playing", "paused", "stalled")
 CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 _lock = threading.Lock()
+_said = [None]               # the last error of a write: said once, not for each batch
+log = logging.getLogger("coax.captionlog")
 
 
 def seconds(value, most=playing.MOST):
@@ -65,9 +68,15 @@ def keep(data_dir, uid, batch):
     name = time.strftime("%Y%m%d.jsonl", time.gmtime(now))
     line = (json.dumps(dict(batch, uid=uid, time=round(now, 3)), ensure_ascii=False) + "\n").encode()
     with _lock:
-        os.makedirs(path, exist_ok=True)
-        file = os.path.join(path, name)
-        size = os.path.getsize(file) if os.path.exists(file) else 0
-        if size + len(line) <= DAY_MOST:
-            with open(file, "ab") as out:
-                out.write(line)
+        try:
+            os.makedirs(path, exist_ok=True)
+            file = os.path.join(path, name)
+            size = os.path.getsize(file) if os.path.exists(file) else 0
+            if size + len(line) <= DAY_MOST:
+                with open(file, "ab") as out:
+                    out.write(line)
+            _said[0] = None
+        except OSError as exc:      # a full or read-only folder: the app sends a batch every 5 s
+            if _said[0] != str(exc):
+                _said[0] = str(exc)
+                log.error("captions not kept: %s", exc)

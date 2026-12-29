@@ -693,7 +693,7 @@ function viewHeadHtml() {
   const offCount = (v.extra || []).filter((x) => offExtras.includes(x.lineup)).length;
   const n = differing.reduce((sum, l) => sum + diffs(l), 0) + offCount;
   const unadded = v.lineups.filter((l) => !l.added && (!l.refused || l.missing?.length));
-  const clean = v.checked && !v.stale && !n && !unadded.length && !(v.lineups || []).some((l) => l.refused || l.numbering_failed);
+  const clean = v.checked && !v.stale && !n && !unadded.length && !(v.lineups || []).some((l) => l.refused || l.numbering_failed || l.over_limit);
   const said = v.checked && v.stale
     ? `Last checked against Channels DVR ${esc(fmtAgo(v.checked_at))}; Channels DVR is not answering now.`
     : v.checked
@@ -714,10 +714,12 @@ function viewHeadHtml() {
     }).join("");
   const refusedNote = (v.lineups || []).filter((l) => l.refused)
     .map((l) => `<span>${esc(name(l))} shares a Channels DVR source with another lineup, so coax cannot write that part.</span>`).join("");
+  const limitNote = v.lineups.filter((l) => l.over_limit)
+    .map((l) => `<span>Channels DVR loads only the first ${fmtInt(l.source_limit)} channels per source. ${esc(name(l))} has ${fmtInt(l.over_limit)} beyond that limit. Move them to another lineup.</span>`).join("");
   const numberingNote = (v.lineups || []).filter((l) => l.numbering_failed)
     .map((l) => `<span>${esc(name(l))}'s channel numbers could not be determined, so its comparison is unavailable.</span>`).join("");
   return `<div class="seg lv-tabs" role="group" aria-label="View">${tabs}</div>
-    <div class="lv-status small ${v.checked && clean ? "" : "warn"}"><span>${icon(v.checked && clean ? "check" : "alert")} ${said}</span>${missing}${stale}${retired}${refusedNote}${numberingNote}${sync}</div>`;
+    <div class="lv-status small ${v.checked && clean ? "" : "warn"}"><span>${icon(v.checked && clean ? "check" : "alert")} ${said}</span>${missing}${stale}${retired}${refusedNote}${limitNote}${numberingNote}${sync}</div>`;
 }
 function countersHtml(k) {
   return `<div class="counters ${k.missing ? "five" : ""}">

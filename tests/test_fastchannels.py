@@ -317,6 +317,18 @@ class CatalogTests(unittest.TestCase):
                     for c in json.loads(fixture_bytes(p))["channels"]}
         self.assertEqual(streams["A&E"]["group"], channels["A&E"]["source_name"])
 
+    def test_sources_failure_keeps_the_group_a_stream_had(self):
+        good = self.catalog()
+        catalog.atomic_write_json(catalog.cache_path("p9"), good)
+        self.fake.set("/api/sources", (500, {}, b"boom"))
+        with self.assertLogs("coax.providers", "WARNING"):
+            again = self.catalog()
+        self.assertEqual([s["group"] for s in again["streams"]], [s["group"] for s in good["streams"]])
+        self.assertEqual(again["groups"], good["groups"])
+        short = {c["source_name"] for p in ("fc_channels_p1.json", "fc_channels_p2.json")
+                 for c in json.loads(fixture_bytes(p))["channels"]}
+        self.assertFalse(short & set(again["groups"]))      # the display names, not the sources' short ones
+
     def test_in_use_kept_with_state(self):
         fastchannels.save_state("p9", {"in_use": [self.id_named("Comics Unleashed")]})
         streams = self.streams()
@@ -1419,6 +1431,20 @@ class ResolveTests(unittest.TestCase):
         fastchannels._down["p9"] = 0                           # the pause is over
         self.fake.json(self.PATH, "fc_preview_aetv.json")
         self.assertTrue(providers.stream_url(self.provider, self.line, "2709").endswith("/aetv.m3u8"))
+
+    def test_one_channel_fc_does_not_have_leaves_the_others_asked(self):
+        self.fake.set(self.PATH, (404, {}, b"gone"))
+        with self.assertRaises(ProviderError):
+            providers.stream_url(self.provider, self.line, "2709")
+        self.assertEqual(fastchannels._down, {})
+
+    def test_service_errors_pause_uncached_tunes(self):
+        for status in (401, 403, 408, 429):
+            fastchannels._down.clear()
+            self.fake.set(self.PATH, (status, {}, b"unavailable"))
+            with self.assertRaises(ProviderError):
+                providers.stream_url(self.provider, self.line, "2709")
+            self.assertIn(str(self.provider["id"]), fastchannels._down, status)
 
     def test_stream_url_raises_without_play_url(self):
         self.fake.set(self.PATH, (200, {"Content-Type": "application/json"}, b'{"channel": {}}'))

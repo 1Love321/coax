@@ -291,7 +291,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **Switching is a last resort:** stay on a slow or briefly stalled feed to keep the viewer's place; switch on a
   placeholder, a dead feed (before the reserve runs out), a stuck download, audio and video timestamps more
   than 3 s apart, or a feed that stays far below real time for minutes (HLS below 0.75x while the reserve
-  drains, TS below 0.85x with the reserve nearly empty, 5 minutes). Antenna signal errors are one more trigger
+  drains, TS below 0.85x with the reserve nearly empty, 5 minutes). An HTTP 410 switches at once, whatever the
+  reserve (Dec 20, 2026: the provider says the stream is gone; the one trigger that does not wait). Antenna signal errors are one more trigger
   (Dec 26, 2026): errors only, never strength or quality, only to a backup checked to send video, and never off a
   stream picked with Switch.
 - **Auto-match:** backups come only from the provider's selected groups (searching the whole catalog once
@@ -672,6 +673,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 
 ## 8. Open items
 
+- On a test DVR, favorite a channel in a split lineup and change its main stream from HLS to MPEG-TS.
+  Check whether favorites, hidden flags and manual mappings survive the move between sources.
+
 - Client API (`/client/v1`, roles, devices, linking, DRM relay), Dec 22: tested offline only. Not run:
   - on the production server, with a real client app, on a real TV, or against a real FastChannels;
   - the relay with a real Widevine or FairPlay license, and the `t=` HLS addresses on an AirPlay receiver;
@@ -757,6 +761,18 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     what it has by then. Never timed on a real source;
   - a start of the same program while a recording is past its end with segments still to save extends it, and the
     tracks that were done can have a gap there.
+- Channels DVR admin buttons (Dec 28, 2026), Settings > Outputs, admins only: run as page tests against a fake fetch, and
+  rendered at phone and desktop width against a server with scratch data and made-up answers, every confirm dialog
+  opened and refused, one maintenance button and one rename clicked through. NO action was run against a real Channels
+  DVR; the maintainer clicks each once on his own before a release:
+  - maintenance: scan, prune-imports, reindex, movieinfo, fingerprint, guide-fetch, guide-force, virtual, logos,
+    frames, clear-cache, prune-deleted (it sends every listed missing item, with no picking);
+  - clients: rename, remove, set one setting, set it empty, back to default, copy from another client and from global,
+    reset, sidebar, channel collections;
+  - backups: create, delete, restore, restore from a file, and the three answers of a restore (up, still down, not
+    confirmed).
+  Known limits: *Backup made* is said when Channels DVR answers, which was never timed against the zip being done; a
+  setting's value is typed as text, whatever its type.
 - Favorites and notifications (`/client/v1/favorites`, `/client/v1/notifications`, the bell's messages), Dec 28: tested
   offline only, and no client uses either yet. Not run:
   - with a real client;
@@ -766,6 +782,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   Known limits:
   - at home, apps and browsers without a sign-in are one person: they share favorites and read marks, everyone there
     sees stream alerts, and anyone can send a message;
+  - Channels DVR tunes and signed-out players at the same address share a viewer identity;
   - a backup restored on a server that has accounts brings back no favorites;
   - an app's alert can be 30 s late;
   - dismissed and expired notes stay in the file until their audience's limit pushes them out;
@@ -887,7 +904,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   opened with Sling credentials counts as one of Sling's own, which coax does not add up. An app's
   protected play counts until the app reports its end (`/client/v1/playing`), the device plays something else, or 4
   hours without a report (an app that does not report, or ended without saying so). A restart of coax forgets it, and a
-  report does not bring it back. Not tried with a real app.
+  report does not bring it back. Not tried with a real app. Two FastChannels providers using the same account
+  have separate counts for that account.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Ad marks (`app/engine/admarks.py`), Dec 27: run offline only (both real engines on local HLS and MPEG-TS feeds with made-up
   cues, and a restart inside a segment of an ad with ffmpeg 8.1.3). Not run: on a real channel through a real break. Known
@@ -975,8 +993,11 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - A moved game's recording (the job deleted and made again) ran against the fake DVR and, by hand, as the same two
   calls on production; the syncer itself was not run live.
 - The transcode audio filter has not had a 10+ minute live watch on a healthy HE-AAC feed.
-- Audit of every engine switch trigger against "no switch while the reserve is healthy and the feed still
-  delivers" (playlist errors after 5 retries, about 18 s, mark a stream failed).
+- Engine switch triggers were audited Dec 28, 2026 against "no switch while the reserve is healthy and the feed still
+  delivers" (26 triggers, read from the code, none run): only HTTP 410 switches with a healthy reserve, by decision
+  (section 4). The old "5 playlist retries, about 18 s" rule is no longer in the code. Not run: a 410 on one segment
+  followed by a good playlist with 50 s in reserve, to see whether reading the playlist again would have kept the
+  stream; that run is what would reopen the decision.
 - A health check at tune time, every ~30 minutes and on failover: discussed, deferred. If built, it must decide
   in seconds at tune time; multi-minute measurement runs were rejected.
 - `desync` entries in `feedhealth` `TEXT`/`RANK_W` and `verified()` have no producer; harmless.

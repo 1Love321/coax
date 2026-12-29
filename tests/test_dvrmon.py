@@ -345,6 +345,31 @@ class HistoryTests(Base):
         self.assertEqual(len(self.lines()), 4)
         self.assertEqual(self.mon.snapshot()["now_playing"], [])
 
+    def test_history_reader_waits_for_an_append(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        row = dict(started=NOW, ended=NOW + 60)
+        attempted = threading.Event()
+        lock = self.mon._file_lock
+
+        class ReaderLock:
+            def __enter__(self):
+                attempted.set()
+                lock.acquire()
+
+            def __exit__(self, *args):
+                lock.release()
+
+        with ThreadPoolExecutor(1) as pool, mock.patch.object(self.mon, "_file_lock", ReaderLock()):
+            with lock, open(self.mon.history_path, "w", encoding="utf-8") as f:
+                f.write("{")
+                f.flush()
+                read = pool.submit(self.mon._load)
+                self.assertTrue(attempted.wait(2))
+                self.assertFalse(read.done())
+                f.write(json.dumps(row)[1:] + "\n")
+            self.assertEqual(read.result(timeout=2), [row])
+
     def test_failed_history_write_is_kept_and_retried_once(self):
         self.mon.poll()
         self.fake.now = NOW + 20
@@ -439,6 +464,11 @@ class SignalTests(Base):
                                      "recent_signal_err_pct": 0}
         self.mon.poll()
         self.fake.now += 20
+        self.mon.poll()
+        self.assertNotIn("signal", self.playing()[key])
+        # A fresh sample can have the same last value.
+        stream["tuner"]["signal"] = dict(stream["tuner"]["signal"], quality={"last": 73, "count": 2})
+        self.fake.now += 10
         self.mon.poll()
         playing = self.playing()
         self.assertEqual(playing[key]["signal"],

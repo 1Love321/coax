@@ -118,9 +118,16 @@ class TLSPortTests(ApiTestCase):
                             seen.add(plain)
         self.assertLessEqual({200, 302, 401}, seen)   # the cases do tell them apart
 
+    def test_configured_home_name_is_local_only_on_tls(self):
+        self.assertEqual(self.ask(self.tls_port, "/api/config", Host=HOME)[0], 200)
+        self.assertEqual(self.ask(self.port, "/api/config", Host=HOME)[0], 401)
+        self.assertEqual(self.ask(self.tls_port, "/api/config", Host="other.example.org")[0], 401)
+        self.assertEqual(self.ask(self.tls_port, "/api/config", Host=HOME, X_Forwarded_For="192.168.1.9")[0], 401)
+
     def test_a_page_of_another_site_changes_nothing(self):
         host = "%s:%d" % (HOME, self.tls_port)
-        for origin, status in (("https://" + host, 200), ("https://coax.example.com", 403), ("http://" + host.replace("home", "x"), 403)):
+        for origin, status in (("https://coax.example.com", 403), ("http://" + host.replace("home", "x"), 403),
+                               ("https://" + host, 200)):
             self.assertEqual(self.ask(self.tls_port, "/api/home-https", "PUT", {"hostname": ""}, Host=host, Origin=origin)[0], status)
 
     def test_addresses_are_the_secure_ones(self):

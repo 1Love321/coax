@@ -34,7 +34,7 @@ class MdnsTest(unittest.TestCase):
         sid = "0b7a3c1e-5d2f-4a8b-9c6d-1e2f3a4b5c6d"
         packet = mdns.reply(self.cfg, _query("_coax._tcp.local"), "192.168.1.5", server_id=sid)
         for entry in ("url=http://192.168.1.5:7780", "client=/client/v1", "id=" + sid,
-                      "name=" + mdns._instance(), "version=1"):
+                      "name=" + mdns.shown(), "version=1"):
             self.assertIn(bytes([len(entry)]) + entry.encode(), packet)
 
     def test_the_longest_answer_fits_one_frame(self):
@@ -56,6 +56,12 @@ class MdnsTest(unittest.TestCase):
         self.assertIsNone(mdns.reply(self.cfg, _query("_other._tcp.local"), "192.168.1.5"))
         self.assertIsNone(mdns.reply(self.cfg, _query("_coax._tcp.local", mdns.TYPE_SRV), "192.168.1.5"))
         self.assertIsNone(mdns.reply(self.cfg, b"short", "192.168.1.5"))
+
+    def test_a_container_id_is_no_part_of_the_name_people_read(self):
+        with mock.patch.object(mdns.socket, "gethostname", return_value="3f9c2a1b7d4e"):
+            self.assertEqual((mdns.shown(), mdns._instance()), ("Coax", "Coax 3f9c2a1b7d4e"))    # the mDNS instance stays one of a kind
+        with mock.patch.object(mdns.socket, "gethostname", return_value="tower"):
+            self.assertEqual(mdns.shown(), "Coax tower")
 
     def test_service_enumeration_and_instance_queries(self):
         # _services._dns-sd._udp.local PTR lists the service type.
@@ -122,6 +128,14 @@ class MdnsTest(unittest.TestCase):
         packet = mdns.reply(self.cfg, _query("_coax._tcp.local"), "192.168.1.5")
         self.assertEqual(struct.unpack(">H", packet[:2])[0], 0)
         self.assertIn(struct.pack(">H", mdns.CACHE_FLUSH), packet)
+
+    def test_a_socket_that_fails_for_good_does_not_spin(self):
+        sock = mock.Mock(recvfrom=mock.Mock(side_effect=OSError("gone")))
+        with mock.patch.object(mdns.time, "sleep", side_effect=[None, None, StopIteration]) as sleep:
+            with self.assertLogs("coax.mdns", "WARNING") as messages:
+                self.assertRaises(StopIteration, mdns.serve, sock, dict)
+            self.assertEqual(len(messages.output), 1)
+        self.assertEqual((sock.recvfrom.call_count, sleep.call_count), (3, 3))
 
 
 if __name__ == "__main__":

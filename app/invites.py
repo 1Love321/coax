@@ -16,6 +16,7 @@ MAX_INVITES = 50
 CODE_SECONDS = 600   # a mailed six-digit code
 CODE_TRIES = 5
 CODE_SENDS = 3   # in an hour, per invite
+FIELDS = {"id", "name_hint", "email", "role", "grants", "made_by", "created", "expires"}   # of a stored invite
 
 
 class WrongCode(ValueError):
@@ -76,8 +77,11 @@ class Invites:
         held = auth._load(self.path, {})
         if not isinstance(held, dict):
             held = {}   # as an unreadable file
-        rows = {k: v for k, v in held.items() if now < v["expires"]}
-        self._forget(v for k, v in held.items() if k not in rows)
+        # A damaged row (a hand edit) is dropped like an expired one: it would fail every invites call.
+        whole = {k: v for k, v in held.items() if isinstance(v, dict) and FIELDS <= v.keys()
+                 and isinstance(v["expires"], (int, float)) and isinstance(v["created"], (int, float))}
+        rows = {k: v for k, v in whole.items() if now < v["expires"]}
+        self._forget(v for k, v in whole.items() if k not in rows)
         return rows, len(rows) != len(held)
 
     def make(self, made_by, name_hint="", email="", role="viewer", grants=None, now=None):

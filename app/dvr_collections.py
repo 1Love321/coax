@@ -90,6 +90,7 @@ def import_all(store, call=None):
     off by hand there (collections_off), is switched on, a group that appeared since too. A name Channels DVR
     already has is added to, so the channels the user put there stay; else coax makes the collection. Returns how
     many groups it switched on. Raises DvrError."""
+    call = call or channels_dvr._call
     count = 0
     for lineup_id in [l["id"] for l in store.get().get("lineups") or [] if l.get("dvr") and l.get("collections_all")]:
         cfg = store.get()
@@ -101,17 +102,40 @@ def import_all(store, call=None):
             if name in skip:
                 continue
             cfg = store.get()
-            rec = None if name in (cfg.get("dvr_collections") or {}) else new_record(cfg, name, "shared", call)
+            current = output.find_lineup(cfg, lineup_id)
+            if not current or not current.get("dvr") or not current.get("collections_all"):
+                break
+            if name in (current.get("collections") or []) or name in (current.get("collections_off") or []):
+                continue
+            created = set()
+            rec = None if name in (cfg.get("dvr_collections") or {}) else new_record(cfg, name, "shared", call, created)
 
             def mutate(c, name=name, rec=rec):
                 target = output.find_lineup(c, lineup_id)
-                if target is None or name in (target.get("collections") or []):
+                if (not target or not target.get("dvr") or not target.get("collections_all")
+                        or name in (target.get("collections_off") or []) or name in (target.get("collections") or [])):
+                    return False
+                if rec is None and name not in (c.get("dvr_collections") or {}):
                     return False
                 target["collections"] = list(target.get("collections") or []) + [name]
                 if rec is not None:
                     c.setdefault("dvr_collections", {}).setdefault(name, rec)
                 return True
             count += bool(store.update(mutate))
+            if rec and rec["slug"] in created:
+                # An edit during the POST can cancel the import or claim the group with another slug.
+                path = "%s/%s" % (PATH, rec["slug"])
+                if any(r.get("slug") == rec["slug"] for r in (store.get().get("dvr_collections") or {}).values()):
+                    continue
+                try:
+                    cur = call(cfg, "GET", path, missing_ok=True)
+                    if not isinstance(cur, dict) or not linked(cur, name, rec) or cur.get("items") != []:
+                        continue
+                    records = store.get().get("dvr_collections") or {}
+                    if not any(r.get("slug") == rec["slug"] for r in records.values()):
+                        call(cfg, "DELETE", path, missing_ok=True)
+                except channels_dvr.DvrError:
+                    log.warning("Channel collections: could not clean up an unclaimed collection after import")
     return count
 
 
@@ -139,7 +163,7 @@ def listing(cfg, call):
     return cols
 
 
-def create(cfg, call, name, items, before):
+def create(cfg, call, name, items, before, created=None):
     """POST a new collection and return its slug. If the answer is lost, list again and adopt the collection with
     that name that was not there before (`before`: the slugs listed before the POST), so a retry never makes a
     second one."""
@@ -159,6 +183,8 @@ def create(cfg, call, name, items, before):
     if not slug:
         raise channels_dvr.DvrError("Channels DVR did not return the new collection's id")
     log.info("Channel collection %r created in Channels DVR (%d channels)", name, len(items))
+    if created is not None:   # an adopted slug is never ours to discard after a canceled import
+        created.add(slug)
     return slug
 
 
@@ -390,7 +416,7 @@ def state_path(store):
     return os.path.join(os.path.dirname(store.path), STATE_FILE)
 
 
-def new_record(cfg, name, clash=None, call=None):
+def new_record(cfg, name, clash=None, call=None, created=None):
     """The dvr_collections record for a group switched on with no record yet. A collection of the user's with the
     same name raises Clash unless `clash` answers it: "shared" adds to theirs, "mine" makes "<name> (coax)".
     Without a clash, coax makes a collection named after the group. Items come with the next sync."""
@@ -406,7 +432,7 @@ def new_record(cfg, name, clash=None, call=None):
             raise Clash(found)
         sep = "%s (coax)" % name
         return {"mode": "mine", "slug": create(cfg, call, sep, [], before), "separate": True, "name": sep}
-    return {"mode": "mine", "slug": create(cfg, call, name, [], before), "name": name}
+    return {"mode": "mine", "slug": create(cfg, call, name, [], before, created), "name": name}
 
 
 def change_mode(cfg, store, path, name, mode, call=None):
