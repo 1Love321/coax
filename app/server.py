@@ -2060,8 +2060,10 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _session_cookie(self, token):
+        # Secure also behind the user's own HTTPS proxy. A made-up header only gives a cookie its sender's browser drops.
+        https = self.server.tunnel or (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
         return "%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s" % (
-            authmod.COOKIE, token, authmod.SESSION_DAYS * 86400, "; Secure" if self.server.tunnel else "")
+            authmod.COOKIE, token, authmod.SESSION_DAYS * 86400, "; Secure" if https else "")
 
     def _audit(self, event, **fields):
         audit.record(self.app.store.data_dir, event, self.user or "-", self.client_address[0], self.via, **fields)

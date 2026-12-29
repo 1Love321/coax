@@ -156,6 +156,8 @@ class AuthServerTests(ApiTestCase):
         self.assertIn("HttpOnly", flags)
         self.assertIn("SameSite=Lax", flags)
         self.assertNotIn("Secure", flags)
+        with remote():   # the user's own HTTPS proxy in front of the main port
+            self.assertIn("Secure", self.login(headers={"X-Forwarded-Proto": "https"})[2].getheader("Set-Cookie"))
         res = self.login(port=self.start_tunnel())[2]
         self.assertIn("Secure", res.getheader("Set-Cookie"))
 
