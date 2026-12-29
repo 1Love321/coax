@@ -733,9 +733,9 @@ def _in_event_group(entry):
     return len(entry) > 5 and bool(entry[5])
 
 
-def _default_m3u(cfg, lineup_id):
+def _default_m3u(cfg, lineup_id, part=None):
     from app.guide import output
-    return output.m3u(cfg, lineup_id)
+    return output.m3u(cfg, lineup_id, part)
 
 
 def _default_xmltv_refresh(cfg):

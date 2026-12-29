@@ -2243,8 +2243,7 @@ class AddTests(DvrTestCase):
         """Numbers counted from a start: the HLS source starts after the MPEG-TS entries, and has to be written
         again when their count changes, or two channels are on one number in Channels DVR."""
         self.split_config()
-        from app.guide import output
-        syncer = dvr.Syncer(self.store, start=False, m3u_func=lambda c, l, part=None: output.m3u(c, l, part))
+        syncer = dvr.Syncer(self.store, start=False)
         syncer.add("cable", {"guide": "xmltv", "numbering": "ignore", "start_number": "500"})
         self.assertEqual(self.fake.sources["coaxcablehls"]["start_number"], "501")
         self.store.update(lambda c: c["lineups"][0].__setitem__("channels", [1, 2, 3]))   # one more MPEG-TS channel
