@@ -155,6 +155,16 @@ def start_sports(store, health=None, first=60, every=3600):
             channels.seed_follows(store)                  # never raises
             channels.plan(store.get(), health=health)     # never raises
 
+        def between_reads(seconds):
+            time.sleep(seconds)
+            # A cold build can take minutes. Plan from the last published index during its pauses.
+            if wake.is_set() and not _SPORTS_STOP.is_set():
+                wake.clear()
+                try:
+                    planned()
+                except Exception:  # noqa: BLE001 - a failed re-plan must not abort the index refresh
+                    log.exception("sports pass failed")
+
         store.listeners.append(lambda _old, _new: wake.set())
         _SPORTS_STOP.wait(first)
         while not _SPORTS_STOP.is_set():
@@ -162,7 +172,7 @@ def start_sports(store, health=None, first=60, every=3600):
                 index = importlib.import_module("app.sports.index")
                 channels = importlib.import_module("app.sports.channels")
                 record = importlib.import_module("app.sports.record")
-                index.refresh(store.get(), on_publish=planned)
+                index.refresh(store.get(), sleep=between_reads, on_publish=planned)
                 record.expire(store)                          # never raises; the DVR syncer's passes do it too
                 planned()
             except Exception:  # noqa: BLE001 - every exception in a background thread is caught (AGENTS.md)
