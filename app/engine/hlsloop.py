@@ -1297,6 +1297,12 @@ bt = threading.Thread(target=beat, daemon=True)
 bt.start()
 XC = re.compile("/(live|hls)/([^/]+)/([^/]+)/")
 
+def same_line(a, b):
+    """True when two stream addresses are one provider login: one connection there, so no request for the one
+    while the other plays."""
+    ma, mb = XC.search(a), XC.search(b)
+    return bool(ma and mb and ma.group(2, 3) == mb.group(2, 3) and up.urlsplit(a).netloc == up.urlsplit(b).netloc)
+
 ROUTES = {}   # backup stream URL -> the SOCKS address coax says it must leave by ("" is direct)
 RT = [os.environ.get("COAX_PROXY") or ""]   # the route this session leaves by now ("" is direct)
 if "COAX_HOME_PROXY" in os.environ:
@@ -2472,7 +2478,10 @@ while not gone():
         # or (in passthrough after the first video) the playing stream is the only one a
         # decoder may be switched to. Reading feeds() first also refreshes src's route.
         # Probe first; a failed probe re-marks src with backoff, so this cannot flap.
-        if cur != src and last is not None and not stalled and fbad.get(src, [0])[0] <= now \
+        # Never on the line the backup is playing on: a line is one connection, and asking for src's playlist there
+        # is a second one (a 509, or the provider ends the stream being watched). That leaves the failback for what
+        # it was built for, a preferred feed on another source, and the backup stays until the next tune.
+        if cur != src and last is not None and not stalled and fbad.get(src, [0])[0] <= now and not same_line(src, cur) \
                 and now - got < 2 * tgt and Qs[0] > 30 and now - globals().get("_fb_try", 0) > 60:
             # Qs[0] > 30: the probe runs in this fetch loop, and a bridge feed's cold-start retries can hold it
             # for ~15s; only spend that while the reserve is deep enough to cover it (#48 review).

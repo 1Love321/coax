@@ -371,6 +371,19 @@ class DrmKeyTest(unittest.TestCase):
         # The main-loop gate reads feeds() first and only fails back to a feed coax still lists.
         self.assertIn("src not in fb_feeds", engine_source("hlsloop"))
 
+    def test_no_failback_probe_on_the_line_the_backup_plays_on(self):
+        import re
+        import urllib.parse
+        same = extract("hlsloop", {"same_line"}, {"XC": re.compile("/(live|hls)/([^/]+)/([^/]+)/"),
+                                                  "up": urllib.parse})["same_line"]
+        self.assertTrue(same("http://p.example:8080/live/joe/pw/1.m3u8", "http://p.example:8080/live/joe/pw/2.m3u8"))
+        self.assertTrue(same("http://p.example:8080/live/joe/pw/1.m3u8", "http://p.example:8080/hls/joe/pw/2/x.m3u8"))
+        for other in ("http://p.example:8080/live/ann/pw/2.m3u8", "http://q.example:8080/live/joe/pw/2.m3u8",
+                      "http://fc.example:5523/play/2.m3u8", "http://192.168.1.50:5004/auto/v2.1"):
+            self.assertFalse(same("http://p.example:8080/live/joe/pw/1.m3u8", other), other)
+            self.assertFalse(same(other, "http://p.example:8080/live/joe/pw/1.m3u8"), other)
+        self.assertIn("not same_line(src, cur)", engine_source("hlsloop"))
+
     def test_failure_handoff_still_marks_the_feed_left(self):
         ns, probes = self._handoff_ns({"preferred": True})
         ns["rpart"] = [7, 1880]
