@@ -4,7 +4,9 @@ import os
 import unittest
 from unittest import mock
 
-from app import adbreaks, audit, renditions
+from app import adbreaks, audit, hub, renditions, share
+from app.guide import output
+from tests.test_admarks import cue, picture, tables
 from tests.test_auth_server import remote
 from tests.test_captionlog import batch
 from tests.test_drm_relay import CDN, FP, MPD, RelayCase
@@ -108,6 +110,7 @@ class TalkTests(unittest.TestCase):
 class AdsTests(RelayCase):
     def setUp(self):
         super().setUp()
+        self.app.hub = hub.Hub(self.store.get)
         self.asked, self.media = [], playlist(60, {4: SPLICE % CUES[0], 31: SPLICE % CUES[1], 43: SPLICE % CUES[2]})
         self.clock = 1000.0
         mock.patch.object(renditions, "read", self.read).start()
@@ -122,6 +125,47 @@ class AdsTests(RelayCase):
     def ads(self, **more):
         status, answer = self.ask("POST", "/ads", self.token, batch(**dict({"at": 500.0, "date": NOON + 100, "lines": []}, **more)))
         return answer["ads"] if status == 200 else status
+
+    def test_clear_viewers_ask_about_the_same_stream_on_their_own_clocks(self):
+        session = mock.Mock(closed=False, channel_id=9)
+        session.share = share.Share(session)
+        viewer = mock.Mock(channel_id=3, dropped=False, at=0, taps=0)
+        session.share.viewers.append(viewer)
+        self.app.hub._sessions.append(session)
+        data = adbreaks.admarks.Marks().put(tables() + picture(100) + cue(104, 30) + picture(104) + picture(110) + picture(135))
+        session.iter_bytes.return_value = iter(data[i:i + 157] for i in range(0, len(data), 157))
+        while session.share.read(viewer, 0):
+            pass
+        for at in (101, 120):
+            self.assertEqual(self.ads(stream="ts", at=at), [{"start": 104, "end": 134, "by": "source"}])
+        viewer.dropped = True
+        self.assertEqual(self.ads(stream="ts", at=120), [])
+        self.assertEqual(self.asked, [])
+
+    def test_clear_hls_segments_can_arrive_out_of_order_and_cut_a_break_short(self):
+        session = mock.Mock(closed=False, channel_id=3, hls_last_seen=1)
+        session.share = share.Share(session)
+        self.app.hub._sessions.append(session)
+        for seq, frame in [(2, picture(120)), (1, picture(110, more=adbreaks.admarks._sei("bridge", 30)))]:
+            reader = adbreaks.Pictures()
+            reader.feed(tables() + frame)
+            session.share.ads.segment(seq, reader)
+        self.assertEqual(self.ads(stream="hls", at=111), [{"start": 110, "end": 120, "by": "source"}])
+        self.assertEqual(self.ads(stream="ts", at=111), [])
+        clock = session.share.ads.dates_for
+        with mock.patch.object(adbreaks.time, "time", return_value=NOON + 20):
+            playlist = output.variant_playlist({"segs": [[1, 10], [2, 10]]}, "?t=test", clock)
+        self.assertIn("#EXT-X-PROGRAM-DATE-TIME:2026-12-29T12:00:00.000+00:00", playlist)
+        self.assertEqual(self.ads(stream="hls", at=2, date=NOON + 1), [{"start": 1, "end": 11, "by": "source"}])
+
+    def test_clear_silence_is_open_until_a_plain_keyframe_even_across_wrap(self):
+        clear = adbreaks.Clear()
+        wrap = adbreaks.admarks.WRAP / adbreaks.admarks.TICKS
+        clear.pictures.feed(tables() + picture(wrap - 2, more=adbreaks.admarks._sei("quiet-7", None)))
+        self.assertEqual(clear.during(1), [{"start": -2, "end": None, "by": "captions"}])
+        self.assertEqual(clear.during(14), [])
+        clear.pictures.feed(picture(4))
+        self.assertEqual(clear.during(1), [{"start": -2, "end": 4, "by": "captions"}])
 
     def test_the_sources_own_word_on_the_players_clock(self):
         self.assertEqual(self.ask("GET", "/capabilities", self.token)[1]["ads"], adbreaks.EVERY)

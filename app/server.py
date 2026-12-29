@@ -3164,6 +3164,9 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request(str(exc))
         if self.app.store.get()["access"]["collect_captions"]:
             captionlog.keep(self.app.store.data_dir, channel, batch)
+        if batch["stream"] in ("ts", "hls"):
+            hub = self.app.hub
+            return {"ads": hub.clear_ads(channel, batch["stream"], batch["at"], date, self.device and self.device["id"]) if hub else []}
         viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
         return {"ads": self.app.ads.during(viewer, int(uid), batch, date)}
 
@@ -4370,7 +4373,8 @@ class Handler(BaseHTTPRequestHandler):
         for _ in range(16):
             state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
             # The same token each time: a segment whose address changes is a new one to a player.
-            body = _output.variant_playlist(state, self.media_token and "?t=" + self.media_token)
+            clock = session.share.ads.dates_for if self.media_token and hasattr(session, "share") else None
+            body = _output.variant_playlist(state, self.media_token and "?t=" + self.media_token, clock)
             if body is not None:
                 break
             time.sleep(0.5)
@@ -4392,7 +4396,13 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         hub.hls_touch(uuid)
         path = os.path.join(hub.segstore_dir(uuid, getattr(session, "instance", 0)), name)
-        self._send_file(path, ctype)
+        if name.endswith(".ts") and hasattr(session, "share") and not session.share.ads.has_segment(int(name[:-3])):
+            pictures = adbreaks.Pictures()
+            self._send_file(path, ctype, observe=pictures.feed)
+            if pictures.events:
+                session.share.ads.segment(int(name[:-3]), pictures)
+        else:
+            self._send_file(path, ctype)
 
     def h_stream_seg(self, uuid, seq):
         self._hls_store_file(uuid, "%s.ts" % seq, "video/mp2t")
@@ -4454,7 +4464,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_file(self, path, ctype, ranges=False):
+    def _send_file(self, path, ctype, ranges=False, observe=None):
         """ranges: answer a request for a part of the file with that part."""
         # Open first, size from that fd, stream from the same fd: the engine can evict the
         # file at any moment, and a 200 already sent must never turn into a failed open.
@@ -4493,6 +4503,8 @@ class Handler(BaseHTTPRequestHandler):
                 chunk = f.read(min(left, 1024 * 256))
                 if not chunk:
                     break
+                if observe:
+                    observe(chunk)
                 self.wfile.write(chunk)
                 left -= len(chunk)
         finally:

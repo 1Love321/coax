@@ -1,17 +1,20 @@
-"""Where the ads are in what one of coax's own apps plays (POST /client/v1/ads), when the video never passes through coax:
-a protected channel's goes from the source to the player, so no picture of it can be marked (app/engine/admarks.py).
+"""Breaks for POST /client/v1/ads. Clear streams share the timeline read from the outgoing pictures.
+Protected video goes directly to the player, so no picture of it can be marked (app/engine/admarks.py).
 
 The playlist of such a stream is not encrypted, and most sources announce their ads in it: coax reads the one the player
 was sent to and answers with the ads on the player's own clock. The player says what time of day it is showing, since the
 two share no other clock. Where nothing is announced, the captions the player reads tell, by their silence
 (app/engine/captions.py). Nothing here is written down.
 """
+import collections
+import json
 import logging
 import os
 import re
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from urllib.parse import urljoin
 
 import requests
@@ -118,6 +121,145 @@ class Talk(captions.Quiet):
         return self.last + after if after < self.now - self.last < captions.MOST else None
 
 
+class Pictures:
+    """Read marks once, on the clock of the outgoing video. A remux can change the source timestamps."""
+
+    def __init__(self):
+        self.reader = admarks.Marks()
+        self.first = self.last = None
+        self.rest = b""
+        self.events = collections.deque(maxlen=2000)
+        self.failed = False
+
+    def feed(self, chunk):
+        # A broken picture must never interrupt the shared stream or a segment download.
+        try:
+            self._read(chunk)
+        except Exception as exc:
+            if not self.failed:
+                log.warning("could not read ad marks (%s)", type(exc).__name__)
+            self.__init__()
+            self.failed = True
+
+    def _read(self, chunk):
+        data = self.rest + chunk
+        end = len(data) // 188 * 188
+        self.rest, data = data[end:], data[:end]
+        r = self.reader
+        for i in range(0, end, 188):
+            if data[i] != 0x47 or (not data[i + 1] & 0x40 and not r.parts):
+                continue
+            pid = (data[i + 1] & 31) << 8 | data[i + 2]
+            if pid in (0, r.pmt):
+                r._table(pid, data[i:i + 188])
+                continue
+            if pid != r.video or not data[i + 1] & 0x40:
+                continue
+            p = data[i:i + 188]
+            at = r._pts(p)
+            if at is None:
+                continue
+            if self.last is not None and abs(admarks._since(at, self.last)) > admarks.NEAR:
+                self.events.clear()
+            self.last = at
+            if self.first is None:
+                self.first = at
+            o = 5 + p[4] if p[3] & 0x20 else 4
+            head, cut = r._head(data, i, o + 9 + p[o + 8])
+            if cut is None:
+                if end - i < admarks.AHEAD * 188:
+                    self.rest = data[i:] + self.rest
+                    break
+                continue
+            mark = self._mark(head)
+            if mark is None and not (p[3] & 0x20 and p[4] and p[5] & 0x40 or admarks.KEY.search(head) or admarks._recovers(head)):
+                continue
+            if self.events:
+                last, old = self.events[-1]
+                gap = admarks._since(at, last)
+                if mark is None and old is None:
+                    continue
+                if mark and old and 0 <= gap < 1 and mark[0] == old[0] and (mark[1] is None) == (old[1] is None):
+                    continue    # a bridge can mark every frame
+            self.events.append((at, mark))
+
+    @staticmethod
+    def _mark(head):
+        pos = head.find(admarks.UUID)
+        if pos < 3 or head[pos - 2] != 5 or pos + head[pos - 1] > len(head):
+            return None
+        try:
+            item = json.loads(head[pos + 16:pos + head[pos - 1]])
+            if isinstance(item, dict) and isinstance(item.get("ad"), str):
+                left = item.get("left")
+                if "left" not in item or type(left) in (float, int) and 0 <= left <= admarks.LONGEST:
+                    return item["ad"], left
+        except (ValueError, RecursionError):
+            pass
+        return None
+
+
+class Clear:
+    """One timeline per shared stream. Direct HLS segments may arrive out of order or more than once."""
+
+    def __init__(self):
+        self.pictures = Pictures()
+        self.segments = {}
+        self.dates = {}
+        self.lock = threading.Lock()
+
+    def dates_for(self, segments):
+        """Give native HLS players a shared clock even when each starts its item at zero."""
+        with self.lock:
+            start = time.time() - sum(row[1] for row in segments)
+            for row in segments:
+                seq = int(row[0])
+                start = self.dates.setdefault(seq, start) + row[1]
+            self.dates = dict(sorted(self.dates.items())[-240:])
+            return {int(row[0]): datetime.fromtimestamp(self.dates[int(row[0])], timezone.utc).isoformat(timespec="milliseconds")
+                    for row in segments if int(row[0]) in self.dates}
+
+    def has_segment(self, seq):
+        with self.lock:
+            return seq in self.segments
+
+    def segment(self, seq, pictures):
+        with self.lock:
+            self.segments[seq] = pictures.events, pictures.first
+            if len(self.segments) > 120:
+                del self.segments[min(self.segments)]
+
+    def during(self, at, date=None):
+        with self.lock:
+            segments = [(self.dates.get(seq), *self.segments[seq]) for seq in sorted(self.segments)]
+        events = []
+        for start, marks, first in segments or [(None, list(self.pictures.events), None)]:
+            base, origin = at, round(at * admarks.TICKS)
+            if date is not None and start is not None:
+                base, origin = at + (start - date), first
+            events.extend((base + admarks._since(pts, origin), mark) for pts, mark in marks)
+        spans = []
+        opened = None
+        for when, mark in events:
+            if mark is None:
+                if opened is not None:
+                    opened[1] = min(opened[1], when)
+                    opened[3] = False
+                    opened = None
+                continue
+            ident, left = mark
+            end = when + (15 if left is None else left)
+            if opened is None or when > opened[1] + 1 or when < opened[0]:
+                opened = [when, end, ident.startswith("quiet-"), left is None]
+                spans.append(opened)
+            else:
+                opened[1], opened[3] = end, left is None
+                opened[2] &= ident.startswith("quiet-")
+        return [{"start": round(start, 3), "end": None if unknown else round(end, 3), "by": "captions" if quiet else "source"}
+                for start, end, quiet, unknown in spans
+                if start < end and start < at + NEAR and end > (at if unknown else at - NEAR)]
+
+
 class Ads:
     def __init__(self):
         self._lock = threading.Lock()
@@ -175,8 +317,6 @@ class Ads:
     def during(self, viewer, uid, batch, date):
         """[{"start", "end" (None: not known), "by"}] of the ads near what the player shows, on its own clock. batch: of
         captionlog.read. date: the time of day of the picture on the screen, or None."""
-        if batch["stream"] not in ("fairplay", "widevine"):
-            return []       # coax marks the ads of the others in their pictures
         now, at = time.monotonic(), batch["at"]
         with self._lock:
             self._plays = {k: p for k, p in self._plays.items() if p[0] + KEEP > now}

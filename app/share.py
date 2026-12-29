@@ -11,6 +11,7 @@ import logging
 import threading
 import time
 
+from app import adbreaks
 from app.engine import quality
 
 log = logging.getLogger("coax.hub")
@@ -98,6 +99,7 @@ class Share:
 
     def __init__(self, session):
         self.session = session
+        self.ads = adbreaks.Clear()
         self.viewers = []
         self.cond = threading.Condition()    # taken after the hub's lock, never before it
         self.chunks = collections.deque()    # (offset, monotonic time, bytes)
@@ -173,6 +175,8 @@ class Share:
         chunk = None
         try:
             chunk = next(self.source, None)
+            if chunk:
+                self.ads.pictures.feed(chunk)
         finally:
             with self.cond:
                 self.pulling = False

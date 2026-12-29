@@ -2578,6 +2578,24 @@ class Hub:
         """The sessions whose engine runs as this channel id; with the engine's instance (it says which it is), at most one."""
         return [s for s in self._sessions if str(s.engine[0]) == str(channel_id) and instance in (None, s.engine[1])]
 
+    def clear_ads(self, channel, stream, at, date, device):
+        """A recording and a live tune can have different clocks. Prefer the session this device joined."""
+        with self._lock:
+            matches = {}
+            for s in self._sessions:
+                if s.closed:
+                    continue
+                if stream == "hls":
+                    if getattr(s, "hls_last_seen", None) is not None and str(s.channel_id) == channel:
+                        matches[s.share.ads] = False
+                else:
+                    for v in s.share.live:
+                        if str(v.channel_id) == channel:
+                            matches[s.share.ads] = matches.get(s.share.ads, False) or bool(device and v.device == device)
+        if len(matches) > 1:
+            matches = {timeline for timeline, own in matches.items() if own}
+        return next(iter(matches)).during(at, date) if len(matches) == 1 else []
+
     def viewed(self, engine_id, instance=None):
         """The channels behind the one session with this engine, the session's own first; [] when no session or more than
         one fits."""

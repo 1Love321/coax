@@ -40,7 +40,7 @@ info:
     fresh `t=` from `media-token` when it had one, as that may have ended (`?t=1` is for hls addresses). An hls stream ends
     (404 from then on): read the channel list again for its `ts` entry.
 
-    **Ad marks.** A clear stream can say which pictures are an ad, so that a player can mute it: coax marks the ads that a
+    **Ad marks.** Apps can ask `/client/v1/ads` without parsing the video. A clear stream can say which pictures are an ad, so that a player can mute it: coax marks the ads that a
     channel announces, and the breaks that show only by its captions falling silent (H.264 in MPEG-TS only), and a DRM bridge
     those of its streams, which coax sends on as they are. Muting, and a viewer's choice not to, are the player's. A mark is an H.264 SEI
     message in the video, *user data unregistered* (payload type 5) with the UUID `d2c1a7e6-5b3f-4c8e-9a71-c63d85f4b92e`, then
@@ -934,14 +934,19 @@ paths:
     post:
       summary: Where the ads are in what the app plays.
       description: |
-        Only while `capabilities.ads` is there: it is the number of seconds between two questions. For a stream coax
-        cannot mark itself: a protected one goes from the source to the player. Ask while it plays, with the body of
-        `/client/v1/captions`, and mute from `start` to `end`. Each answer replaces the one before; after a failed question
-        the last one holds, but a break without an `end` only for 15 seconds after its answer, also when you stop asking. Send the captions also while they are not shown. While they cannot be read (AirPlay), do not ask: that is no silence. A clear stream has no ads here. Do not send the same batch to
-        `/client/v1/captions` too: where an admin collects captions, coax keeps those of this question.
-        `by: source` is the source's own announcement, minutes ahead at best. `by: captions` means that the captions have been
-        silent for so long that it is ads; it has no `end`, and is over with the next caption the player reads. Never
-        leave the channel for a break without an `end`.
+        Ask every `capabilities.ads` seconds while playing. Skip this request when the capability is absent.
+        Each answer replaces the previous one. Mute from `start` to `end` on the playback clock. After a failed
+        request keep the last answer. An open break expires 15 seconds after the answer. Never switch away
+        for a break without an end.
+
+        For clear MPEG-TS send the displayed picture's source PTS in seconds as `at`. For direct HLS send
+        the player position and the corresponding playlist `date`. Coax reads the outgoing marks once per
+        shared stream. An unmarked stream returns an empty list. Send empty `lines` and `track: false` unless
+        caption collection is enabled.
+
+        For protected streams send captions even when hidden. Skip the request when the player cannot read
+        captions during AirPlay. A new caption ends an open break reported as `by: captions`.
+        When caption collection is enabled this request also saves the batch. Do not post it twice.
       requestBody:
         required: true
         content:
@@ -953,7 +958,7 @@ paths:
               properties:
                 date:
                   type: [number, "null"]
-                  description: "The time of day of the picture at `at`, in seconds since 1970: AVPlayerItem.currentDate(), Shaka's getPlayheadTimeAsDate(). Without it only the captions are gone by."
+                  description: "The time of day of the picture at `at`, in seconds since 1970: AVPlayerItem.currentDate(), Shaka's getPlayheadTimeAsDate(). Without it clear streams use source PTS and protected streams use captions alone."
       responses:
         "200":
           description: The ads near what is on the screen, those to come included as far as they are known.

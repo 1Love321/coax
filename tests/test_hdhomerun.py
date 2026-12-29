@@ -360,6 +360,18 @@ class BridgeHlsCase(ApiTestCase):
 class BridgeHlsEndpointTests(BridgeHlsCase):
     """Master/variant/segment endpoints over the loop's segment store."""
 
+    def test_a_stored_segment_populates_the_shared_breaks_without_changing_its_bytes(self):
+        from pathlib import Path
+        from app import adbreaks, share
+        from tests.test_admarks import picture, tables
+        self.session.share = share.Share(self.session)
+        data = tables() + picture(30, more=adbreaks.admarks._sei("bridge", 9)) + picture(37)
+        Path(self.store_dir, "104.ts").write_bytes(data)
+        for _ in range(2):
+            status, body, _headers = self.request("GET", "/stream/u1/seg/104.ts")
+            self.assertEqual((status, body), (200, data))
+        self.assertEqual(self.session.share.ads.during(33), [{"start": 30, "end": 37, "by": "source"}])
+
     def test_master_variant_and_segment(self):
         # Follow the variant URI the master emits (urljoin against the master URL), never a
         # separately constructed one: a bare "variant.m3u8" would resolve to
