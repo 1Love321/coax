@@ -4,7 +4,7 @@
 import { api, ApiError } from "../api.js";
 import { newDraft, keepOnServer } from "../autosave.js";
 import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, refocus, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
-import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, signInBadge, confidenceHtml, fmtInt, fmtAgo, can } from "../ui.js";
+import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, cached, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, signInBadge, confidenceHtml, fmtInt, fmtAgo, can } from "../ui.js";
 import { loadProviders, loadLineups, loadConfig, invalidate, normalizeGroups, normalizePage, providerName, pct, HIGH, LOW } from "../state.js";
 import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst, gridRowHtml, isPlayable, liveBackups, effectiveFirst, providerRank } from "./lineupview.js";
 
@@ -885,7 +885,7 @@ function numberCellHtml(c, e = {}) {
 function nameCellHtml(c, e, p) {
   const lineup = e.row ? `<span class="lchip">${esc(lineupName(e.row.lineup))}</span>` : "";
   const why = e.reason && e.reason !== "event" ? `<span class="faint">${esc(REASONS[e.reason] || "")}</span>` : "";
-  return `<div class="cell-name">${logo(c.logo, c.name)}<div style="min-width:0"><div class="row name-row" style="gap:4px"><button type="button" class="name name-btn" data-act="panel" aria-label="Streams and settings of ${esc(c.name)}">${esc(c.name)}</button>${sourceOnly(c)}<button class="btn btn-ghost btn-sm btn-icon edit-ch" data-act="edit" aria-label="Edit name, number, group and logo of ${esc(c.name)}" data-pop="Edit channel" data-pop-sub="Name, number, group and logo" data-pop-always>${icon("edit")}</button></div><div class="meta">${rowBadge(e.channel ? e : { channel: c }, S.pending, S.view?.stale)}${lineup || lineupCell(c)}${why}</div>${sourceNote(c)}</div></div>`;
+  return `<div class="cell-name">${logo(cached(c.logo), c.name)}<div style="min-width:0"><div class="row name-row" style="gap:4px"><button type="button" class="name name-btn" data-act="panel" aria-label="Streams and settings of ${esc(c.name)}">${esc(c.name)}</button>${sourceOnly(c)}<button class="btn btn-ghost btn-sm btn-icon edit-ch" data-act="edit" aria-label="Edit name, number, group and logo of ${esc(c.name)}" data-pop="Edit channel" data-pop-sub="Name, number, group and logo" data-pop-always>${icon("edit")}</button></div><div class="meta">${rowBadge(e.channel ? e : { channel: c }, S.pending, S.view?.stale)}${lineup || lineupCell(c)}${why}</div>${sourceNote(c)}</div></div>`;
 }
 function rowHtml(c, e = {}) {
   const sel = S.selected.has(c.id);
@@ -2012,7 +2012,7 @@ function guideModal(c) {
     title: `Guide · ${c.name}`,
     wide: true,
     body: `
-      <div class="row row-wrap" style="margin-bottom:16px">${logo(c.logo, c.name, "logo-lg")}<div><div style="font-weight:620;font-size:16px">${esc(c.name)}</div><div class="faint small">${esc(c.group || "")}${xmltvOnly(c) ? " · in XMLTV-only lineups" : ""}</div></div><span class="spacer"></span>
+      <div class="row row-wrap" style="margin-bottom:16px">${logo(cached(c.logo), c.name, "logo-lg")}<div><div style="font-weight:620;font-size:16px">${esc(c.name)}</div><div class="faint small">${esc(c.group || "")}${xmltvOnly(c) ? " · in XMLTV-only lineups" : ""}</div></div><span class="spacer"></span>
       </div>
       <div class="grid grid-2">
         <div class="stack" data-pane="gn">

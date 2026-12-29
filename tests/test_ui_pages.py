@@ -192,7 +192,7 @@ class UiPageTests(unittest.TestCase):
         stubs = ("const history = new Map(); const esc = (s) => String(s); const icon = () => '';"
                  "const spark = () => ''; const fmtRate = () => ''; const fmtDuration = () => '';"
                  "const fmtBytes = () => ''; const stopChannelButton = () => '';"
-                 "const logo = () => ''; const tcBadge = () => ''; const speedBadge = () => ''; const feedBadge = () => '';"
+                 "const logo = () => ''; const cached = (x) => x; const tcBadge = () => ''; const speedBadge = () => ''; const feedBadge = () => '';"
                  "const fmtHtml = () => ''; const gameHtml = () => ''; const feedsHtml = () => ''; const eventsHtml = () => '';"
                  "const signalBadge = () => '';"
                  "const flag = (cc) => '[' + cc + ']';"
@@ -220,7 +220,7 @@ class UiPageTests(unittest.TestCase):
         card = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in ("viewerRows", "cardInner"))
         stubs = ("const history = new Map(); const esc = (s) => String(s); const epLine = () => ''; const viewerHtml = () => '';"
                  + "".join("const %s = () => '';" % n for n in (
-                     "spark", "fmtRate", "fmtDuration", "fmtBytes", "stopChannelButton", "logo", "tcBadge", "speedBadge",
+                     "spark", "fmtRate", "fmtDuration", "fmtBytes", "stopChannelButton", "logo", "cached", "tcBadge", "speedBadge",
                      "feedBadge", "fmtHtml", "gameHtml", "feedsHtml", "eventsHtml", "progressHtml", "dvrArt", "signalBadge")))
         feeds = [{"group": "Fubo TV"}, {"group": "NFL", "playing": True}]
         fc = {"channel": "NFL Network", "provider": "FastChannels", "provider_type": "fastchannels", "line": "Default", "feeds": feeds}
@@ -694,7 +694,7 @@ console.log(JSON.stringify([p, {...p, bridges:[]}, {...p, server:"http://moved"}
         script = """
 const S = { lineups: [], pending: new Map() };
 const lineupsOf = () => []; const esc = (s) => String(s); const stationLabel = () => ''; const confidenceHtml = () => '';
-const logo = () => ''; const icon = () => ''; const rowBadge = () => ''; const lineupCell = () => '';
+const logo = () => ''; const cached = (x) => x; const icon = () => ''; const rowBadge = () => ''; const lineupCell = () => '';
 const lineupName = (id) => id; const REASONS = {};
 %s
 const ev = { id: 1, name: "Slot", event: true, guide: { mode: "xmltv", xmltv_id: "" } };

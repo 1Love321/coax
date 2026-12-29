@@ -222,7 +222,7 @@ class PvrLineupsTests(PvrChannelsCase):
         self.assertEqual(one["uid"], 1)
         self.assertEqual(one["number"], "2.1")
         self.assertEqual(one["name"], "Example HD")
-        self.assertEqual(one["logo"], "http://logo/1.png")
+        self.assertEqual(one["logo"], "http://coax:7780/logo?u=http%3A%2F%2Flogo%2F1.png")   # coax's own copy
         self.assertEqual(one["group"], "News")
         self.assertEqual(one["groups"], ["News"])
         self.assertEqual(one["streams"], [{"kind": "ts", "url": "http://coax:7780/stream/u1.ts",

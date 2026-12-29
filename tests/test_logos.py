@@ -1,0 +1,103 @@
+"""Channel logos from coax's own copy: the real HTTP server against a fake logo host. Nothing leaves 127.0.0.1."""
+import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
+from urllib.parse import quote
+
+from app import cleanup
+from app import guide
+from app import logos
+from tests.test_server_api import ApiTestCase
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 100
+
+
+class Host:
+    def __init__(self):
+        host = self
+        self.hits, self.body = [], PNG
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                host.hits.append(self.path)
+                self.send_response(200 if host.body else 500)
+                self.send_header("Content-Type", "application/octet-stream")   # as many logo hosts say
+                self.send_header("Content-Length", str(len(host.body)))
+                self.end_headers()
+                self.wfile.write(host.body)
+
+            def log_message(self, *a):
+                pass
+        self.httpd = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.url = "http://127.0.0.1:%d" % self.httpd.server_address[1]
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class Logos(ApiTestCase):
+    def setUp(self):
+        super().setUp()
+        self.host = Host()
+        self.addCleanup(self.host.close)
+        patch = mock.patch.object(guide, "CACHE_DIR", os.path.join(self.dir, "cache"))
+        patch.start()
+        self.addCleanup(patch.stop)
+        logos._given.clear()
+        logos._failed.clear()
+        self.logo = self.host.url + "/one.png?a=1&b=2"
+        self.store.update(lambda cfg: cfg["channels"].append(
+            {"id": 901, "name": "Raccoon Network HD", "number": "901", "logo": self.logo, "streams": []}))
+
+    def get(self, url):
+        return self.request("GET", "/logo?u=" + quote(url, safe=""))
+
+    def test_a_channel_logo_is_fetched_once_and_kept(self):
+        status, body, res = self.get(self.logo)
+        self.assertEqual((status, body, res.getheader("Content-Type")), (200, PNG, "image/png"))
+        self.assertIn("max-age=604800", res.getheader("Cache-Control"))
+        self.host.body = b""                       # the host is gone: coax's copy answers, a restart included
+        logos._failed.clear()
+        self.assertEqual(self.get(self.logo)[:2], (200, PNG))
+        self.assertEqual(self.host.hits, ["/one.png?a=1&b=2"])
+
+    def test_only_a_known_logo_is_fetched(self):
+        self.assertEqual(self.get(self.host.url + "/other.png")[0], 404)
+        self.assertEqual(self.get("file:///etc/passwd")[0], 404)
+        self.assertEqual(self.request("GET", "/logo")[0], 404)
+        self.assertEqual(self.host.hits, [])
+        mine = logos.link("http://coax:7780/", self.host.url + "/game.png")     # one coax gave out itself
+        self.assertEqual(mine, "http://coax:7780/logo?u=" + quote(self.host.url + "/game.png", safe=""))
+        self.assertEqual(self.get(self.host.url + "/game.png")[0], 200)
+        self.assertEqual(logos.link("http://coax:7780", ""), "")
+
+    def test_what_is_no_picture_is_refused_and_not_asked_for_again_at_once(self):
+        self.host.body = b"<svg onload=alert(1)>"
+        self.assertEqual(self.get(self.logo)[0], 404)
+        self.assertEqual(self.get(self.logo)[0], 404)
+        self.assertEqual(len(self.host.hits), 1)
+
+    def test_a_week_old_logo_is_renewed_and_kept_when_that_fails(self):
+        cfg = self.store.get()
+        self.assertEqual(logos.get(cfg, self.logo), ("image/png", PNG))
+        gif = b"GIF89a" + b"y" * 50
+        self.host.body = gif
+        later = time.time() + logos.RENEW + 1
+        self.assertEqual(logos.get(cfg, self.logo, now=later), ("image/gif", gif))
+        os.utime(logos._path(self.logo), (0, 0))
+        self.host.body = b""
+        self.assertEqual(logos.get(cfg, self.logo), ("image/gif", gif))
+
+    def test_cleanup_removes_a_logo_not_renewed_for_a_month(self):
+        cfg = self.store.get()
+        logos.get(cfg, self.logo)
+        path = logos._path(self.logo)
+        data_dir = os.path.dirname(os.path.dirname(os.path.dirname(path)))
+        cleanup.run(cfg, data_dir, tmp_dir=os.path.dirname(path))
+        self.assertTrue(os.path.exists(path))
+        cleanup.run(cfg, data_dir, tmp_dir=os.path.dirname(path), now=time.time() + 31 * 86400)
+        self.assertFalse(os.path.exists(path))

@@ -78,7 +78,7 @@ LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in, but for OPEN_PATHS and OPEN_PREFIXES
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
 # static files the owner put into the data folder's tv folder (_serve_page).
-OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
+OPEN_PATHS = ("/healthz", "/logo", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
               "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/",
               "/invite.html", "/invite.js", "/api/invite/look", "/api/invite/code",
               "/api/invite/accept")
@@ -1471,6 +1471,7 @@ class Handler(BaseHTTPRequestHandler):
     # Xtream Codes address). At home every request is an admin, unless access.require_signin_at_home is on.
     ROUTES = [
         ("GET", r"/healthz", "h_healthz", "open"),
+        ("GET", r"/logo", "h_logo", "open"),
         ("POST", r"/api/auth/login", "h_auth_login", "open"),
         ("POST", r"/api/invite/look", "h_invite_look", "open"),
         ("POST", r"/api/invite/code", "h_invite_code", "open"),
@@ -3078,7 +3079,10 @@ class Handler(BaseHTTPRequestHandler):
         rows = lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
                                         output=lazy("app.guide.output"), hls_served=served,
                                         warp=self._warp() is not None, warp_first=self._abroad(), cut=not limited)
-        return self._named([row for row in rows if keep(row["uid"])])
+        rows = self._named([row for row in rows if keep(row["uid"])])
+        for row in rows:    # after the names: an address with a login in it is hidden as itself, not inside coax's
+            row["logo"] = lazy("app.logos").link(base, row["logo"])
+        return rows
 
     def h_client_epg(self, lineup_id):
         cfg = self.app.store.get()
@@ -3325,12 +3329,12 @@ class Handler(BaseHTTPRequestHandler):
                 lazy("app.providers.fastchannels").mark_rewind(provider, entry)
             except OSError:   # the play goes on; the next one tries again
                 log.warning("could not save that a source can rewind", exc_info=True)
+        if early:
             url = self._drm_playlist(uid, provider, url, "live")
         if isinstance(url, bytes):
             if own:
                 return self._send_bytes(200, url, "application/dash+xml", {"Cache-Control": "no-store"})
             token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
-        if early:
             url = "%s/client/v1/drm/%s/%s/manifest.mpd%s" % (self._xc_base(), uid, system, "?t=" + token if token else "")
         if "as" in self.query:   # for a client that cannot read where a redirect leads
             return {"location": url}
@@ -6523,6 +6527,15 @@ class Handler(BaseHTTPRequestHandler):
         ctype, body = self._dvr_art_fetch(src)
         self._send_bytes(200, body, ctype, {"Cache-Control": "private, max-age=%d" % ART_TTL,
                                             "X-Content-Type-Options": "nosniff"})
+
+    def h_logo(self):
+        """A channel's logo from coax's own copy (app.logos). Open: an app's image loader sends no sign-in, and the
+        address has to be one coax knows as a logo before anything is fetched."""
+        logos = lazy("app.logos")
+        found = logos.get(self.app.store.get(), self.query.get("u") or "")
+        if not found:
+            raise not_found("no such image")
+        self._send_bytes(200, found[1], found[0], {"Cache-Control": logos.BROWSER, "X-Content-Type-Options": "nosniff"})
 
     # -- Channels DVR admin reads (app.dvradmin): stateless reads over channels_dvr._call, no generic proxy
     def _dvradm(self, method, *args, **kw):

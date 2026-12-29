@@ -3,7 +3,7 @@
 // A provider's stream can be added as a channel or as a backup from everywhere it shows. A row with something to play
 // has a play button: the Watch dialog plays it in the browser, and the dock keeps it playing in a corner of the page.
 import { api, routes } from "../api.js";
-import { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy, debounce } from "../ui.js";
+import { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy, debounce, cached } from "../ui.js";
 import { invalidate } from "../state.js";
 import { createPlayer, codecName, logoHtml, headHtml, providerOf, feedIdent } from "./watch.js";
 
@@ -668,7 +668,7 @@ const placeHtml = (row) => `<div class="gd-place" ${keyAttrs(row)}>${channelHtml
 function channelHtml(row, inGrid = false) {
   const on = row.channel_name, state = {       // of a provider's stream. The name can be cut off, so it is last
     added: on ? `Added to ${on}` : "Added", off: on ? `Added, turned off: ${on}` : "Added, turned off" }[row.state];
-  return `${logoHtml(row.logo)}<div class="gd-ch" data-pop="${esc(channelText(row))}" data-pop-sub="${esc([row.source_name, row.group, state].filter(Boolean).join(", "))}">
+  return `${logoHtml(String(row.key).startsWith("c:") ? cached(row.logo) : row.logo)}<div class="gd-ch" data-pop="${esc(channelText(row))}" data-pop-sub="${esc([row.source_name, row.group, state].filter(Boolean).join(", "))}">
     <div class="gd-ch-name ellip">${row.number ? `<span class="num gd-num">${esc(row.number)}</span> ` : ""}${esc(row.name)}</div>
     <div class="gd-ch-meta"><span class="ellip">${esc(row.feed || (row.kind === "stream" && row.group ? `${row.fc ? "FC" : row.source_name} - ${row.group}` : row.source_name))}</span>${row.how === "name" ? `<span class="gd-tag">matched by name</span>` : row.how === "fastchannels" ? `<span class="gd-tag">guide from FastChannels</span>` : ""}${state ? `<span class="gd-tag gd-${row.state} ellip">${esc(state)}</span>` : ""}</div></div>${playHtml(row, inGrid)}${actionsHtml(row, inGrid)}`;
 }
