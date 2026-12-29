@@ -129,6 +129,12 @@ class MdnsTest(unittest.TestCase):
         self.assertEqual(struct.unpack(">H", packet[:2])[0], 0)
         self.assertIn(struct.pack(">H", mdns.CACHE_FLUSH), packet)
 
+    def test_a_socket_that_fails_for_good_does_not_spin(self):
+        sock = mock.Mock(recvfrom=mock.Mock(side_effect=OSError("gone")))
+        with mock.patch.object(mdns.time, "sleep", side_effect=[None, None, StopIteration]) as sleep:
+            self.assertRaises(StopIteration, mdns.serve, sock, dict)
+        self.assertEqual((sock.recvfrom.call_count, sleep.call_count), (3, 3))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,7 @@ import re
 import socket
 import struct
 import threading
+import time
 import zlib
 from urllib.parse import urlsplit
 
@@ -247,6 +248,10 @@ def serve(sock, get_config, multicast=(GROUP, PORT), server_id=""):
     while True:
         try:
             data, address = sock.recvfrom(9000)
+        except OSError:
+            time.sleep(1)       # a socket that fails for good must not spin a core
+            continue
+        try:
             cfg = get_config() or {}
             answer = reply(cfg, data, _local_ip(address), cache_flush=address[1] == PORT,
                            server_id=server_id)
