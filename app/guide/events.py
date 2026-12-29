@@ -761,8 +761,37 @@ _SHERDOG_BOUT = re.compile(r"<meta itemprop=\"name\" content=\"([^\"]+)\"")
 _SHERDOG_WEIGHT = re.compile(r"class=\"weight_class\">([^<]+)")
 
 
+_ROBOTS = {}   # site -> (when read, its rules or None); a day each
+
+
+def _may_read(url, timeout=10):
+    """False when the site's robots.txt asks coax, or everyone, not to read this page. coax reads these sites
+    for every install under one name, so it stops by itself where a site says no. A site without the file, or whose
+    file cannot be read, forbids nothing."""
+    import urllib.parse
+    import urllib.robotparser
+    part = urllib.parse.urlsplit(url)
+    site = "%s://%s" % (part.scheme, part.netloc)
+    read, rules = _ROBOTS.get(site, (None, None))
+    if read is None or time.time() - read > 24 * 3600:
+        try:
+            rules = urllib.robotparser.RobotFileParser()
+            rules.parse(_page(site + "/robots.txt", timeout).splitlines())
+        except Exception:  # noqa: BLE001 - no file, or not now
+            rules = None
+        _ROBOTS[site] = (time.time(), rules)
+    return rules is None or rules.can_fetch("coax", url)
+
+
 def _web_text(url, timeout=10):
-    """A web page's text (at most 4 MB), asked for under coax's own name."""
+    """A web page's text (at most 4 MB), asked for under coax's own name, unless the site asks not to be read."""
+    import urllib.parse
+    if not _may_read(url, timeout):
+        raise PermissionError("%s asks not to be read (robots.txt)" % urllib.parse.urlsplit(url).netloc)
+    return _page(url, timeout)
+
+
+def _page(url, timeout=10):
     import urllib.request
     request = urllib.request.Request(url, headers={"User-Agent": "coax", "Accept": "text/html"})
     end = time.monotonic() + timeout * 3

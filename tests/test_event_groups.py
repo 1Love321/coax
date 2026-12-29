@@ -836,3 +836,26 @@ class ClocksAndDatesTest(unittest.TestCase):
                                   ("NFL 01: Ravens at Bills 02/01 1:00 PM", east, "2027-02-01T13:00:00-05:00"),
                                   ("NFL 01: Ravens at Bills 02/01 1:00 PM ET", london, "2027-02-01T13:00:00-05:00")):
             self.assertEqual(events.parse(name, None, now, zone)["start"].isoformat(), start, name)
+
+
+class RobotsTest(unittest.TestCase):
+    """coax reads a few sites for every install under one name, and stops where a site's robots.txt says no."""
+
+    def setUp(self):
+        events._ROBOTS.clear()
+        self.addCleanup(events._ROBOTS.clear)
+
+    def test_a_site_that_says_no_is_not_read(self):
+        asked = []
+
+        def page(url, timeout=10):
+            asked.append(url)
+            return "User-agent: coax\nDisallow: /events\n\nUser-agent: *\nDisallow: /account/\n"
+        with mock.patch.object(events, "_page", page):
+            self.assertFalse(events._may_read("https://fights.example/events/1"))
+            self.assertTrue(events._may_read("https://fights.example/fighter/2"))
+        self.assertEqual(asked, ["https://fights.example/robots.txt"])      # read once a day
+
+    def test_no_file_forbids_nothing(self):
+        with mock.patch.object(events, "_page", side_effect=OSError("HTTP 404")):
+            self.assertTrue(events._may_read("https://fights.example/events/1"))
