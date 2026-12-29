@@ -404,6 +404,55 @@ class UiPageTests(unittest.TestCase):
         self.assertRegex(js, r"d\.thesportsdb_clear \? \{ thesportsdb_key: \"\" \}")    # empty = remove
         self.assertRegex(js, r"tsdbKey \? \{ thesportsdb_key: tsdbKey \}")                 # typed = replace; neither = keep
 
+    def test_the_secure_address_card(self):
+        js = source("settings.js")
+        code = ui_esc() + js[js.index("const HS_STATE = "):js.index("async function loadHomeHttps")].replace("export function", "function")
+        base = {"state": "off", "error": "", "note": "", "url": "", "hostname": "", "suggested": "coax-home.example.com", "address": "",
+                "until": 0, "port": 7782, "token": True}
+        on = dict(base, state="on", hostname="tv.example.com", url="https://tv.example.com:7782", address="192.168.1.50", until=1806246896)
+        cases = [dict(base, token=False), base, on, dict(on, state="error", error="<b>no</b>"), dict(base, token=False, note="Delete it")]
+        none, off, live, bad, note = run(code + "console.log(JSON.stringify(%s.map(homeHttpsForm)));" % json.dumps(cases))
+        self.assertIn("Cloudflare account", none)
+        self.assertNotIn("<input", none)
+        self.assertIn('value="coax-home.example.com"', off)
+        self.assertIn("What becomes public", off)
+        self.assertNotIn("data-hsoff", off)
+        self.assertIn('href="https://tv.example.com:7782"', live)
+        self.assertIn("data-hsoff", live)
+        self.assertIn("&lt;b&gt;no", bad)
+        self.assertNotIn('href="https://tv', bad)
+        self.assertIn("Delete it", note)
+        no, yes = run(code + "console.log(JSON.stringify(['no', 'yes'].map((r) => homeHttpsStatus(%s, r))));" % json.dumps(on))
+        self.assertIn("Port 7782 has to be published", no)
+        self.assertIn("can open it", yes)
+
+    def test_the_secure_address_card_shows_the_newest_answer(self):
+        js = source("settings.js")
+        code = js[js.index("let homeTimer = "):js.index('document.addEventListener("click"', js.index("function watchHomeHttps"))]
+        out = run(ui_esc() + code.replace("export function", "function") + '''
+const body = { innerHTML: "" }, status = { isConnected: true }, root = { isConnected: true }, location = { protocol: "https:" };
+const $ = (id) => id === "#hsBody" ? body : id === "#hsStatus" ? status : null;
+const document = { activeElement: null }, asked = [], timers = [];
+const api = { homeHttps: () => new Promise((ok, no) => asked.push({ ok, no })) };
+globalThis.setTimeout = (fn, ms) => timers.push({ fn, ms }); globalThis.clearTimeout = () => {};
+const tick = async () => { for (let i = 0; i < 9; i++) await null; };
+const state = (s, error = "") => ({ state: s, error, note: "", url: "", hostname: "tv.example.com", token: true, until: 1, port: 7782 });
+const shown = () => (body.innerHTML.match(/<\\/span>(On|Off|Error|Getting ready)</) || [])[1] || body.innerHTML;
+(async () => {
+  const seen = [];
+  loadHomeHttps(); loadHomeHttps();
+  asked[1].ok(state("error", "no")); await tick(); seen.push(shown());
+  asked[0].ok(state("off")); await tick(); seen.push(shown());               // the older answer comes last
+  loadHomeHttps(); loadHomeHttps();
+  asked[3].ok(state("error", "no")); asked[2].no(new Error("late")); await tick(); seen.push(shown());
+  const wait = timers.at(-1); seen.push(wait.ms);                             // an error is looked at again
+  wait.fn(); await tick(); asked[4].ok(state("starting")); await tick(); seen.push(shown(), timers.at(-1).ms);
+  timers.at(-1).fn(); await tick(); asked[5].no(new Error("lost")); await tick(); seen.push(shown());   // asked again
+  timers.at(-1).fn(); await tick(); asked[6].ok(state("on")); await tick(); seen.push(shown(), asked.length, timers.length);
+  console.log(JSON.stringify(seen));
+})();''')
+        self.assertEqual(out, ["Error", "Error", "Error", 15000, "Getting ready", 2000, "Getting ready", "On", 7, 4])
+
     def test_an_empty_measure_interval_saves_the_default(self):
         # Clearing "Measure every (minutes)" must save the server's default, not a far shorter interval that logs in
         # to every panel from every exit many times more often.

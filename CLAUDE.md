@@ -859,6 +859,24 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - at home with sign-in off, a browser that lost its session cannot get back to the welcome page: the sign-in page
     sends it on to the web UI;
   - a mail password shorter than 6 characters is not redacted from the log, as with provider logins.
+- https at home (`app/homehttps.py`, `app/acme.py`), Dec 28: run offline: the suite, and the whole service against Pebble
+  (Let's Encrypt's own test server) with a made-up Cloudflare. Run once on a Mac against Let's Encrypt's staging server
+  and the real Cloudflare: record, certificate, a TLS request, removal, nothing left behind. The arm64 image on a Mac, against
+  Pebble: plain, with 90 s certificates (two renewals under one playing stream, no packet lost), and behind Gluetun with a
+  WireGuard server of its own (record and certificate through the VPN, a play, a restart). On the production server (amd64)
+  with a certificate of Let's Encrypt's production server: an antenna channel as sent, in MPEG-2, for a minute each in Safari
+  on the iPhone XR and in the app on an Apple TV. Not run:
+  - a renewal on the production server;
+  - a router with DNS rebind protection.
+  Known limits:
+  - a name looked up before it exists stays unknown to the home's DNS server for up to half an hour;
+  - IPv4 only, and the address follows the Base URL: a wrong one there points the name at the wrong place;
+  - `http` logos do not show on an https page;
+  - with sign-in at home on, a browser signed in at `https://<name>:7782` may not keep a sign-in at `http://<name>:7780` (same
+    name, one Secure cookie; from browser rules, not tried);
+  - the compose files publish 7782 for everybody, and it cannot be another port;
+  - switched off while Cloudflare cannot be reached, the record stays until a later try; with a token that may not
+    delete it, for good (the card says so).
 - Antenna routing, signal and game order (Dec 26, 2026). Run on production Dec 27, one channel, from the server
   itself: 50 s through Channels DVR from coax's own playlist with a coax restart partway, no gap; and through coax,
   MPEG-2 to 1080p60 H.264, 42 s on the CPU (about three cores) with no gap, and 32 s on VAAPI (the log showed no
@@ -911,9 +929,21 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - H.264 with CEA-608 only: nothing is read of CEA-708 alone, WebVTT or TTML, nor in protected streams that go to a player as they are.
 - Captions from coax's own apps (`app/captionlog.py`, Settings > Access > Collect captions, off by default), Dec 28: run offline
   only (the suite). Known limits:
-  - nothing reads them back: a protected channel (FairPlay, Widevine) that goes to the player as it is still has no ads found;
-  - an app has to be built for it, and sends nothing to a server with the switch off;
+  - nothing reads back what was kept;
+  - an app has to be built for it. The switch decides what is kept: of a protected channel an app also sends its captions with the
+    switch off, to `/client/v1/ads`, which holds the last words in memory for the play and writes nothing down;
   - switched off, the days already kept stay in `captions` until they are 14 days old.
+- Ads of protected channels (`app/adbreaks.py`, `POST /client/v1/ads`), Dec 28: the playlist reading was run on production's real
+  sources (read only, outside coax's own process); the route only offline, with no app. Announced in the HLS that a FairPlay
+  player gets: DirecTV, Fubo, Disney, ESPN, Versant, Peacock, Tennis, 156 of 183 protected channels; not Sling, HBO Max, NBC (once) or CNN.
+  Checked against DirecTV's plain subtitles: on Discovery breaks of 180 and 315 s began and ended within about 5 s of the program's words.
+  Known limits:
+  - some channels announce only a part of a break (the 60 s a distributor sells), and the rest of it is heard;
+  - ESPN's ads by day have captions (53 minutes without a silence over 32 s), so there only the announcement finds them;
+  - DASH is not read: Peacock's cues were 12 s off its own HLS. A Widevine player has only the captions there, HLS sources aside;
+  - during AirPlay the Apple app does not ask, since hidden captions cannot be read then: only what was announced before is muted;
+  - after a restart of coax a play has only its captions until its next start;
+  - a source that names no time of day, or a player that does not know it, has only the captions.
 - Ads by their words, Dec 28: not in coax, measured on recorded captions only. A word model trained on podcast ads, as it is, told FXX's
   and NFL Network's captioned ads from FXX's film at AUC 0.87 and from news and sport at 0.94 (20 s of captions, 1.0 is perfect). With the
   silence and ad phrases beside it, 69 to 79% of the hand-labelled breaks was muted, where silence alone had 16%. In 9.7 hours of

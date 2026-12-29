@@ -127,6 +127,7 @@ export async function mount(el) {
   render();
 }
 export function unmount() {
+  clearTimeout(homeTimer);
   clearTimeout(tunnelTimer);
   stopConnect(); connect = null;
   if (jfc?.timer) clearTimeout(jfc.timer);   // a Quick Connect code shown here ends with the page
@@ -961,6 +962,8 @@ function render() {
       <div class="card-body stack" id="dvList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account from the Users page.</p></div></div>
       <div class="card-body stack" id="tnBody" style="gap:14px"><span class="skel" style="height:40px"></span></div></section>
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Secure address at home</h2><p class="faint small">An https address for your home network, on your own Cloudflare domain. Browsers allow some things only at https, such as playing protected video. What you watch stays on your network: it does not go through Cloudflare. The plain http address keeps working for Channels DVR and everything else.</p></div></div>
+      <div class="card-body stack" id="hsBody" style="gap:14px"><span class="skel" style="height:40px"></span></div></section>
 
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Mail server</h2><p class="faint small">Optional. coax sends mail through this server. Port 465 is encrypted from the start; any other port has to offer STARTTLS.</p></div></div>
       <div class="card-body stack" id="mlBody" style="gap:14px"></div></section>
@@ -1605,7 +1608,7 @@ function wire() {
   const form = $("#sForm", root);
   form.addEventListener("input", (e) => {
     const t = e.target;
-    if (t.closest("#tnBody, #mlBody")) return;   // the Tunnel and Mail server cards save themselves
+    if (t.closest("#tnBody, #hsBody, #mlBody")) return;   // the Tunnel, Secure address and Mail server cards save themselves
     if (t.closest("[data-dvradmin]")) {   // the DVR admin reads: a search, never a setting, and never dirty
       if (t.matches("[data-dvrclientq]")) { dvrAdminClientQ = t.value; drawDvrAdminClientList(); }
       return;
@@ -1967,7 +1970,7 @@ function wireExtra() {
     }
   });
   loadBackups();
-  if (can("admin")) { loadDevices(); loadTunnel(); loadMail(); }
+  if (can("admin")) { loadDevices(); loadTunnel(); loadHomeHttps(); loadMail(); }
 }
 
 // ---------- Access: devices signed in to coax's own apps (kept in /data/devices.json) ----------
@@ -2125,6 +2128,78 @@ function watchTunnel(d) {   // refresh only the status line: often while it star
   }, wait);
 }
 
+// ---------- Access: https at home (config key home_https, saved with PUT /api/home-https) ----------
+let homeTimer = null, homeGen = 0;
+const HS_STATE = { on: ["badge-ok", "On"], starting: ["badge-info", "Getting ready"], error: ["badge-bad", "Error"], stopping: ["badge-info", "Turning off"], off: ["", "Off"] };
+
+export function homeHttpsStatus(d, reach = "") {   // reach: what this browser found, "yes", "no" or "" for not asked
+  const [cls, label] = HS_STATE[d.state] || ["", d.state];
+  const url = d.state === "on" ? ` <a href="${esc(d.url)}" target="_blank" rel="noopener" class="tn-url">${esc(d.url)}</a>` : "";
+  const lines = [];
+  if (d.state === "starting") lines.push("coax adds the DNS record and gets the certificate. This takes about a minute.");
+  if (d.error) lines.push((d.state === "on" ? "The address works, but the last check failed. coax tries again by itself. " : "") + d.error);
+  if (d.state === "on") lines.push(`${d.address ? `Points at ${d.address}. ` : ""}Certificate until ${new Date(d.until * 1000).toLocaleDateString()}, renewed by itself.`);
+  if (d.note) lines.push(d.note);
+  if (reach === "yes") lines.push("This browser can open it.");
+  if (reach === "no") lines.push(`This browser cannot open it. Check two things. Port ${d.port} has to be published in your compose file. And many routers block public names that lead to home addresses ("DNS rebind protection"): allow ${d.hostname} there, or use another DNS server on this device.`);
+  return `<div class="tn-status"><span class="badge ${cls}"><span class="dot"></span>${esc(label)}</span>${url}</div>${lines.map((l) => `<p class="faint small">${esc(l)}</p>`).join("")}`;
+}
+
+export function homeHttpsForm(d) {
+  if (!d.token && !d.hostname) return `<p class="faint small">Needs your own domain at Cloudflare: under Tunnel, pick <strong>Your Cloudflare account</strong> and connect it first.</p>${d.state === "off" && !d.error && !d.note ? "" : `<div id="hsStatus">${homeHttpsStatus(d)}</div>`}`;
+  return `<div class="field"><label for="hsHost">Name</label><input class="input" id="hsHost" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${esc(d.suggested || "coax-home.example.com")}" value="${esc(d.hostname || d.suggested)}"><span class="hint">A name of its own on your domain, not the tunnel's.</span></div>
+    <p class="faint small"><strong>What becomes public:</strong> anyone can look up this name and will see coax's address on your home network, and the name is listed in public certificate logs. Nobody can reach coax from outside with either. Turning it on accepts the <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener">terms of Let's Encrypt</a>, who make the certificate.</p>
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-primary btn-sm" data-hson>${!d.hostname ? "Turn on" : d.error ? "Try again" : "Save"}</button>${d.hostname ? `<button type="button" class="btn btn-sm" data-hsoff>Turn off</button>` : ""}</div>
+    <div id="hsStatus" role="status">${homeHttpsStatus(d)}</div>`;
+}
+
+async function loadHomeHttps(answer) {   // answer: what a poll has just read
+  const el = $("#hsBody", root);
+  if (!el) return;
+  const gen = ++homeGen;   // a load overtaken by a newer one never draws its older answer
+  try {
+    const d = answer || await api.homeHttps();
+    if (gen !== homeGen) return;
+    const old = $("#hsHost", el), typed = old && old.value !== old.defaultValue ? old.value : null, focused = old && old === document.activeElement;
+    el.innerHTML = homeHttpsForm(d);
+    if (typed != null && $("#hsHost", el)) $("#hsHost", el).value = typed;   // it can come while a name is being typed
+    if (focused) $("#hsHost", el)?.focus();
+    watchHomeHttps(d);
+    tryHomeHttps(d);
+  } catch (e) { if (gen === homeGen) el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
+}
+
+function watchHomeHttps(d) {   // often while it gets ready, now and then after an error: coax tries again by itself
+  clearTimeout(homeTimer);
+  const gen = homeGen, wait = ["starting", "stopping"].includes(d.state) ? 2000 : d.error ? 15000 : 0;
+  if (!wait) return;
+  homeTimer = setTimeout(async () => {
+    if (!root.isConnected || !$("#hsStatus", root)) return;
+    let n = d;
+    try { n = await api.homeHttps(); } catch { /* asked again */ }
+    if (gen !== homeGen) return;
+    if (n.state === d.state && n.error === d.error) watchHomeHttps(n); else loadHomeHttps(n);
+  }, wait);
+}
+
+async function tryHomeHttps(d) {   // once it is on, this browser tries the address itself
+  if (d.state === "on" && location.protocol === "http:") {   // from the tunnel's address a browser would ask for permission
+    const el = $("#hsStatus", root);
+    let reach = "yes";
+    try { await fetch(d.url + "/healthz", { mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(8000) }); } catch { reach = "no"; }
+    if (el?.isConnected) el.innerHTML = homeHttpsStatus(d, reach);   // gone when the card was drawn anew meanwhile
+  }
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-hson], [data-hsoff]");
+  if (!b || !root || !root.isConnected || !root.contains(b)) return;
+  const name = b.dataset.hson != null ? $("#hsHost", root).value.trim() : "";
+  if (b.dataset.hson != null && !name) { $("#hsHost", root).focus(); return; }
+  try { await busy(b, () => api.saveHomeHttps(name)); } catch (err) { toastError("Save failed", err); return; }
+  loadHomeHttps();
+});
+
 document.addEventListener("change", (e) => {
   if (!root || !root.isConnected || e.target.id !== "tnMode") return;
   const el = $("#tnBody", root);
@@ -2141,6 +2216,7 @@ document.addEventListener("click", async (e) => {
       if (c.dataset.tntest != null) { out.innerHTML = tunnelResult(await busy(c, () => api.testTunnel(body))); return; }
       const r = await busy(c, () => api.connectTunnel(body));
       await loadTunnel();
+      loadHomeHttps();   // it needs the token
       $("#tnResult", root).innerHTML = tunnelResult(r);
     } catch (err) { out.innerHTML = `<p>${esc(err.message)}</p>`; }
     return;
@@ -2150,7 +2226,7 @@ document.addEventListener("click", async (e) => {
     const body = { mode: $("#tnMode", root).value };
     if ($("#tnToken", root)) body.api_token = $("#tnToken", root).value;
     if ($("#tnHost", root)) body.hostname = $("#tnHost", root).value.trim();
-    try { await busy(s, () => api.saveTunnel(body)); toast("Tunnel saved", "", "ok"); loadTunnel(); } catch (err) { toastError("Save failed", err); }
+    try { await busy(s, () => api.saveTunnel(body)); toast("Tunnel saved", "", "ok"); loadTunnel(); loadHomeHttps(); } catch (err) { toastError("Save failed", err); }
     return;
   }
   const t = e.target.closest("[data-dvrevoke]");

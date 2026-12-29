@@ -19,6 +19,7 @@ import ipaddress
 import json
 import select
 import socket
+import ssl
 import sys
 import logging
 import math
@@ -41,7 +42,7 @@ from app import clientapi
 from app import config as configmod
 from app import drmrelay
 from app import invites as invitesmod
-from app import captionlog, playing
+from app import adbreaks, captionlog, playing
 from app.providers import fcsources
 from app import renditions
 from app import viewers
@@ -75,6 +76,7 @@ LIVE_LABELS = {"jellyfin": "Jellyfin", "emby": "Emby"}
 BYTE_RANGE = re.compile(r"^bytes=(\d{0,19})-(\d{0,19})$")   # int() raises on thousands of digits
 DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+HTTPS_PORT = 7782    # the same app over TLS for the home network, while Settings > Access has a secure address
 TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in, but for OPEN_PATHS and OPEN_PREFIXES
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
 # static files the owner put into the data folder's tv folder (_serve_page).
@@ -331,12 +333,14 @@ class App:
         self.renditions = renditions.Names(self.identity["key"])
         self.link_starts = authmod.FailLimit()   # every link a TV starts counts, by address
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
+        self.home_https = None      # app.homehttps.HomeHTTPS, set by main (the TLS port and its certificate)
         self.refresh_lock = threading.Lock()
         self.refresh_results = {}   # provider id -> last result dict
         self.refreshing = set()
         self.refresh_pending = set()
         self.dvr = None             # app.channels_dvr.Syncer, set by main (created on demand otherwise)
         self.drm = drmrelay.Relay()
+        self.ads = adbreaks.Ads()
         self.playing = playing.Plays()
         self.recorders = recorder.Recorders(Store(store.get()["recorder"]["root"]), self.drm, store.get)
         self.recorders.ended = self._recording_ended
@@ -1530,6 +1534,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/client/v1/report", "h_client_report", "viewer"),
         ("POST", r"/client/v1/playing", "h_client_playing", "viewer"),
         ("POST", r"/client/v1/captions", "h_client_captions", "viewer"),
+        ("POST", r"/client/v1/ads", "h_client_ads", "viewer"),
         ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest\.mpd", "h_client_drm_mpd", "viewer"),
@@ -1554,6 +1559,8 @@ class Handler(BaseHTTPRequestHandler):
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
         ("POST", r"/api/tunnel/test", "h_tunnel_test", "admin"),
         ("POST", r"/api/tunnel/connect", "h_tunnel_connect", "admin"),
+        ("GET", r"/api/home-https", "h_home_https_get", "admin"),
+        ("PUT", r"/api/home-https", "h_home_https_put", "admin"),
         ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u", "machine"),
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv", "machine"),
         ("GET", r"/livetv/([A-Za-z0-9_-]+)\.xml", "h_livetv_xmltv", "machine"),
@@ -1972,7 +1979,10 @@ class Handler(BaseHTTPRequestHandler):
             return True
         except ValueError:
             pass
-        base = (self.app.store.get().get("server") or {}).get("base_url") or ""
+        cfg = self.app.store.get()
+        if self.server.tls and host == (cfg.get("home_https") or {}).get("hostname"):
+            return True
+        base = (cfg.get("server") or {}).get("base_url") or ""
         try:
             return host == (urllib.parse.urlsplit(base).hostname or "").lower()
         except ValueError:
@@ -2061,7 +2071,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _session_cookie(self, token):
         # Secure also behind the user's own HTTPS proxy. A made-up header only gives a cookie its sender's browser drops.
-        https = self.server.tunnel or (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
+        https = self.server.tunnel or self.server.tls or (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
         return "%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s" % (
             authmod.COOKIE, token, authmod.SESSION_DAYS * 86400, "; Secure" if https else "")
 
@@ -2136,7 +2146,7 @@ class Handler(BaseHTTPRequestHandler):
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \
                     and not re.fullmatch(KEY_REQUEST, path) and not re.fullmatch(RECORDING_POSITION, path) \
                     and not re.fullmatch(NOTE_MARKS, path) \
-                    and path not in ("/client/v1/report/preview", "/client/v1/playing", "/client/v1/captions",
+                    and path not in ("/client/v1/report/preview", "/client/v1/playing", "/client/v1/captions", "/client/v1/ads",
                                      "/client/v1/favorites")
                 self._check_role(name, role)
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
@@ -3155,10 +3165,8 @@ class Handler(BaseHTTPRequestHandler):
         return clientapi.capabilities(self.app.store.get(), self.app.catalogs, self._place,
                                       self.app.recorders.store.usable())
 
-    def h_client_captions(self):
-        """The captions of the channel the caller's app plays, kept to build the search for ads on."""
-        if not self.app.store.get()["access"]["collect_captions"]:
-            raise not_found("this server takes no captions")
+    def _caption_batch(self):
+        """(the body, the channel's uid, its id in the config, the batch) of what the caller's app sends of its captions."""
         body = self._body_object(limit=256 * 1024)
         try:
             batch = captionlog.read(body)
@@ -3172,8 +3180,27 @@ class Handler(BaseHTTPRequestHandler):
         if found is None:
             raise not_found("unknown channel %s" % uid)
         self._need_channel(uid)
-        captionlog.keep(self.app.store.data_dir, str(found[0]["id"]), batch)   # a game channel's uid is another game's later
+        return body, uid, str(found[0]["id"]), batch   # a game channel's uid is another game's later
+
+    def h_client_captions(self):
+        """The captions of the channel the caller's app plays, kept to build the search for ads on."""
+        if not self.app.store.get()["access"]["collect_captions"]:
+            raise not_found("this server takes no captions")
+        _body, _uid, channel, batch = self._caption_batch()
+        captionlog.keep(self.app.store.data_dir, channel, batch)
         self._send_no_content()
+
+    def h_client_ads(self):
+        """Where the ads are in what the caller's app plays. Its captions are kept only where an admin wants them."""
+        body, uid, channel, batch = self._caption_batch()
+        try:
+            date = None if body.get("date") is None else captionlog.seconds(body["date"], adbreaks.LATEST)
+        except ValueError as exc:
+            raise bad_request(str(exc))
+        if self.app.store.get()["access"]["collect_captions"]:
+            captionlog.keep(self.app.store.data_dir, channel, batch)
+        viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+        return {"ads": self.app.ads.during(viewer, int(uid), batch, date)}
 
     def h_client_playing(self):
         """What the caller's app plays, how far it is and how well: every playing.EVERY seconds, and at each change."""
@@ -3356,6 +3383,8 @@ class Handler(BaseHTTPRequestHandler):
                 url = self.app.drm.manifest(provider, found)
             early = system == "fairplay" and isinstance(url, str) and drmrelay.starts_early(provider, url)
         self._drm_play(uid, channel, system, self._drm_asked)
+        if not own:
+            self._ads_in(uid, provider, url)
         if early:
             try:
                 lazy("app.providers.fastchannels").mark_rewind(provider, entry)
@@ -3370,6 +3399,10 @@ class Handler(BaseHTTPRequestHandler):
         if "as" in self.query:   # for a client that cannot read where a redirect leads
             return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
+
+    def _ads_in(self, uid, provider, url, proxies=None):
+        """h_client_ads looks for the ads in what the player gets now."""
+        self.app.ads.sent(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), provider, url, proxies)
 
     def h_client_drm_mpd(self, uid, system):
         self.h_client_drm_manifest(uid, system, own=True)
@@ -3401,6 +3434,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise not_found("no WARP endpoint can be used")
             with self._drm_step(channel, "fairplay", step):
                 url = self.app.drm.manifest(provider, found)
+        self._ads_in(uid, provider, url, self._warp())
         url = self._drm_playlist(uid, provider, url, "warp")
         if "as" in self.query:
             return {"location": url}
@@ -3874,6 +3908,7 @@ class Handler(BaseHTTPRequestHandler):
         token = body.get("api_token")
 
         def mutate(cfg):
+            self._not_home_name(cfg, hostname)
             t = cfg["tunnel"]
             t["mode"] = mode
             if "hostname" in body and hostname != t.get("hostname"):
@@ -3891,6 +3926,11 @@ class Handler(BaseHTTPRequestHandler):
         if (hostname or required) and not configmod.HOSTNAME_RE.fullmatch(hostname):
             raise bad_request("Hostname must be a name like coax.example.com, without https:// or a path")
         return hostname
+
+    @staticmethod
+    def _not_home_name(cfg, hostname):   # within the save: the other name can be saved at the same moment
+        if hostname and hostname == cfg["home_https"]["hostname"]:
+            raise bad_request("%s is the secure address at home. The tunnel needs a name of its own" % hostname)
 
     def _tunnel_token(self, body):
         token = str(body.get("api_token") or "").strip()
@@ -3912,6 +3952,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.app.users.empty():
             raise bad_request("Add an account first: with the tunnel on, nobody could sign in from outside without one")
         hostname = self._tunnel_host(body, required=True)
+        self._not_home_name(self.app.store.get(), hostname)   # before anything changes at Cloudflare
         token = self._tunnel_token(body)
         cf = lazy("app.cloudflare")
         saved = self.app.store.get()["tunnel"]
@@ -3921,10 +3962,37 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request(str(exc))
 
         def mutate(cfg):
+            self._not_home_name(cfg, hostname)
             cfg["tunnel"].update(mode="account", api_token=token, hostname=hostname,
                                  **{k: result[k] for k in configmod.TUNNEL_CONNECT})
         self.app.store.update(mutate)
         return dict(self.h_tunnel_get(), dns=result["dns"], record=result["record"], message=result["message"])
+
+    def h_home_https_get(self):
+        cfg = self.app.store.get()
+        outside, home = cfg["tunnel"]["hostname"], cfg["home_https"]["hostname"]
+        first, _, rest = outside.partition(".")
+        state = self.app.home_https.status() if self.app.home_https is not None else {
+            "state": "error" if home else "off", "url": "", "address": "", "until": 0,
+            "note": "", "error": "The secure address is not running (see Logs)" if home else ""}
+        return dict(state, hostname=home, suggested="%s-home.%s" % (first, rest) if "." in rest else "",
+                    port=HTTPS_PORT, token=bool(cfg["tunnel"]["api_token"]))
+
+    def h_home_https_put(self):
+        """Switch the secure address on with a name, off with an empty one. The work goes on in app.homehttps."""
+        hostname = self._tunnel_host(self._body_object())
+
+        def mutate(cfg):
+            if hostname and not cfg["tunnel"]["api_token"]:
+                raise bad_request("Connect your Cloudflare account under Tunnel first: coax uses its API token for this")
+            if hostname and hostname == cfg["tunnel"]["hostname"]:
+                raise bad_request("%s is the tunnel's name. Pick another one, like %s" % (
+                    hostname, "coax-home." + (hostname.partition(".")[2] if hostname.count(".") > 1 else hostname)))
+            cfg["home_https"]["hostname"] = hostname
+        self.app.store.update(mutate)
+        if self.app.home_https is not None:
+            self.app.home_https.again()   # the same name saved again is a wish to try again
+        return self.h_home_https_get()
 
     def h_healthz(self):
         self._send_bytes(200, b"ok", "text/plain; charset=utf-8", {"Cache-Control": "no-store"})
@@ -4505,11 +4573,19 @@ class Handler(BaseHTTPRequestHandler):
         return cfg
 
     def _xc_base(self):
-        """Where this app reached coax: the tunnel's address through the tunnel, else the Base URL."""
+        """Where this app reached coax: the tunnel's address through the tunnel, the secure one on the TLS port (a page
+        at https may not load http), else the Base URL."""
         if self.server.tunnel:
             base = (self.app.tunnel.status().get("url") or "") if self.app.tunnel is not None else ""
             if not base.strip():
                 raise ApiError(503, "the Cloudflare Tunnel has no address yet; try again once it is connected")
+        elif self.server.tls:
+            name = self.app.store.get()["home_https"]["hostname"]
+            if not name:   # switched off a moment ago
+                raise ApiError(409, "The secure address at home is switched off")
+            host, _, port = (self.headers.get("Host") or "").strip().lower().partition(":")
+            # The port that was asked, where Docker publishes another one. The name is never the caller's.
+            base = "https://%s:%s" % (name, port if host == name and port.isdigit() else HTTPS_PORT)
         else:
             base = self.app.store.get()["server"].get("base_url") or ""
         if not base.strip():
@@ -4641,6 +4717,8 @@ class Handler(BaseHTTPRequestHandler):
     def _client_gone(self):
         """True when the DVR has closed its end. Used while coax has nothing to send yet, or its send waits."""
         try:
+            if isinstance(self.connection, TLSConnection):
+                return self.connection.closed_by_peer()
             poll = select.poll()     # select() refuses a descriptor above 1023, which would read as gone
             poll.register(self.connection, select.POLLIN)
             if not poll.poll(0):
@@ -4810,6 +4888,8 @@ class Handler(BaseHTTPRequestHandler):
         if server is not None and server.get("port") == TUNNEL_PORT:
             # Refused on save only: a config already on 7781 still starts (main then runs no tunnel, the card says why).
             raise bad_request("Port %d is coax's tunnel port, where every request signs in. Pick another." % TUNNEL_PORT)
+        if server is not None and server.get("port") == HTTPS_PORT:
+            raise bad_request("Port %d is for coax's secure address at home. Pick another." % HTTPS_PORT)
         if server is not None and "base_url" in server:
             server["base_url"] = fix_url(server["base_url"])
             if not server["base_url"]:
@@ -4826,6 +4906,7 @@ class Handler(BaseHTTPRequestHandler):
             body["timezone"] = tzname
         body.pop("events", None)   # the old "Games on team and event channels" choice: read by nothing, never saved
         body.pop("timezone_effective", None)
+        body.pop("home_https", None)   # as the tunnel (PUT /api/home-https)
         body.pop("tunnel", None)   # Settings > Access > Tunnel saves it (PUT /api/tunnel), never a whole-config save
         body.pop("sports", None)   # the Sports page saves it (POST /api/sports/pin and /guide), never a whole-config save
         body.pop("logins_hidden", None)
@@ -7500,12 +7581,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             # A closed tab sends no stop: notice the closed socket even while nothing is being written.
             threading.Thread(target=self._watch_client, args=(watch,), daemon=True).start()
-            self.wfile.write(first)
-            self.wfile.flush()
+            self._send_live(first)
             for chunk in chunks:
                 if chunk:
-                    self.wfile.write(chunk)
-                    self.wfile.flush()
+                    self._send_live(chunk)
         except DISCONNECT_ERRORS:
             left = True
         except OSError as exc:
@@ -9532,13 +9611,54 @@ def redact(text, provider):
 
 # ---------------------------------------------------------------- server
 
+class TLSConnection(ssl.SSLSocket):
+    """A TLS connection that says a peer has gone in the way a plain one does, for all that writes to it."""
+
+    def __new__(cls, *args, **kwargs):   # ssl makes these without calling __init__
+        self = super().__new__(cls, *args, **kwargs)
+        self._sending = threading.RLock()
+        return self
+
+    def settimeout(self, value):   # never while closed_by_peer has its own set in another thread: it puts back the one before
+        with self._sending:
+            super().settimeout(value)
+
+    def send(self, data, flags=0):   # sendall comes through here too
+        try:
+            with self._sending:
+                return super().send(data, flags)
+        except (ssl.SSLEOFError, ssl.SSLZeroReturnError) as exc:
+            raise BrokenPipeError(str(exc)) from None
+
+    def closed_by_peer(self):
+        """Without waiting. What is readable can also be TLS's own, so this reads, where a plain connection peeks: after a
+        request that is answered with a stream nothing more is expected. Other threads ask this too (app/share.py): while one
+        is writing the peer counts as there, and a write that goes nowhere ends by its own timeout."""
+        if not self._sending.acquire(blocking=False):
+            return False
+        try:
+            before = self.gettimeout()
+            self.settimeout(0)
+            try:
+                return self.recv(1) == b""
+            except (ssl.SSLWantReadError, ssl.SSLWantWriteError):
+                return False
+            finally:
+                self.settimeout(before)
+        finally:
+            self._sending.release()
+
+
 class CoaxHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 64
 
-    def __init__(self, address, app, tunnel=False):
+    def __init__(self, address, app, tunnel=False, tls=None):
         self.app = app
+        self.tls = None        # the SSL context of the secure port at home. Who asks there is judged as on the plain one
+        if tls is not None:
+            self.use_tls(tls)
         self.tunnel = tunnel   # the cloudflared port: every request is remote
         super().__init__(address, Handler)
 
@@ -9551,13 +9671,44 @@ class CoaxHTTPServer(ThreadingHTTPServer):
         self.server_name = str(host)
         self.server_port = port
 
+    def use_tls(self, context):
+        """Also with a new certificate, for the connections that come after. A context of its own each time: changing the
+        one in use leaves a moment with the new certificate and the old key."""
+        context.sslsocket_class = TLSConnection
+        self.tls = context
+
+    def shutdown_request(self, request):
+        if self.tls is not None:   # say goodbye in TLS too: without it an answer of no stated length looks cut off
+            try:
+                with request._sending:   # OpenSSL's memory breaks with two threads in one connection
+                    request.settimeout(0)
+                    request.unwrap()
+            except (OSError, ValueError):   # not waiting for the other side's, or the connection is gone
+                pass
+        super().shutdown_request(request)
+
+    def get_request(self):
+        sock, address = super().get_request()
+        if self.tls is not None:   # the handshake waits for the connection's own thread: a slow one holds up nobody
+            sock = self.tls.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        return sock, address
+
+    def finish_request(self, request, client_address):
+        if self.tls is not None:
+            request.settimeout(REQUEST_TIMEOUT)
+            try:
+                request.do_handshake()
+            except OSError as exc:   # no TLS, an old browser, or gone
+                return log.debug("TLS with %s failed: %s", client_address[0], exc)
+        super().finish_request(request, client_address)
+
     def handle_error(self, request, client_address):
         import sys
         exc = sys.exc_info()[1]
-        if isinstance(exc, DISCONNECT_ERRORS):
+        if isinstance(exc, DISCONNECT_ERRORS + (ssl.SSLError,)):   # also a browser that does not take the certificate
             return
         log.exception("unhandled error from %s", client_address[0] if client_address else "?")
 
 
-def make_server(app, host="", port=7780, tunnel=False):
-    return CoaxHTTPServer((host, port), app, tunnel)
+def make_server(app, host="", port=7780, tunnel=False, tls=None):
+    return CoaxHTTPServer((host, port), app, tunnel, tls)
