@@ -505,6 +505,11 @@ class HomeHTTPSTests(ApiTestCase):
         self.home._pass()
         self.assertEqual((len(self.issued), self.home.status()["state"]), (1, "on"))
 
+    def test_a_certificate_that_comes_after_the_stop_opens_no_port(self):
+        self.home.stop()
+        self.home._pass()
+        self.assertEqual((len(self.issued), self.home._server), (1, None))
+
     def test_a_full_disk_is_named_and_the_port_stays(self):
         self.home._pass()   # the record and the account are there
         self.home._account()

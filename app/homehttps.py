@@ -259,6 +259,8 @@ class HomeHTTPS:
         if not times or times[1] <= time.time():
             return self._close()
         with self._lock:
+            if self._stop.is_set():   # the certificate came after stop() had given up waiting for it
+                return
             if self._server is not None:
                 self._server.use_tls(context)   # for new connections; the open ones go on
             else:
