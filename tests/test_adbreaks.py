@@ -183,6 +183,18 @@ class AdsTests(RelayCase):
         self.clock += adbreaks.EVERY
         self.assertEqual(self.ads(at=530.0, date=NOON + 530), [])
 
+    def test_a_paused_player_keeps_the_break_that_left_the_playlist(self):
+        self.media = playlist(20, {4: "#EXT-X-CUE-OUT:60"})
+        self.drm("/3/fairplay/manifest")
+        ask = {"at": 21.0, "date": NOON + 21}
+        self.assertEqual(self.ads(**ask), [{"start": 20, "end": 80, "by": "source"}])
+        self.media = playlist(20, first=10)
+        self.clock += adbreaks.EVERY
+        self.assertEqual(self.ads(**ask)[0]["start"], 20)
+        self.media = playlist(20, first=25)
+        self.clock += adbreaks.EVERY
+        self.assertEqual(self.ads(**ask)[0]["start"], 20)
+
     def test_a_playlist_that_stands_still_does_not_mute_for_good(self):
         self.media = playlist(10, {4: "#EXT-X-CUE-OUT"})
         self.drm("/3/fairplay/manifest")

@@ -47,8 +47,9 @@ def _joined(spans):
     return out
 
 
-def of_hls(marks, text):
-    """[[start, end or None]] of the ads in a media playlist, as times of day. marks: of the readings before."""
+def of_hls(marks, text, before=()):
+    """[[start, end or None]] of the ads in a media playlist, as times of day. marks: of the readings before, and before:
+    what they gave. What has left the playlist stays for NEAR: a paused player still shows it."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     first = next((int(line[22:]) for line in lines if re.fullmatch(r"#EXT-X-MEDIA-SEQUENCE:\d+", line)), 0)
     segs, dates, date, length = [], [], None, 0.0
@@ -67,7 +68,9 @@ def of_hls(marks, text):
     if marks.last is not None and first > marks.last + 1:
         marks.open = None       # its end may have been in what was not read
     marks.playlist(lines, segs)
-    spans = []
+    since = next((date for date in dates[:1] if date is not None), None)
+    spans = [] if since is None else [[start, since if end is None else min(end, since)] for start, end in before
+                                      if start < since and (end is None or end > since - NEAR)]
     for seg, date in zip(segs, dates):
         for start, left, *_ in marks.of.get(seg["n"], ()) if date is not None else ():
             end = seg["d"] if left is None else min(left, seg["d"])
@@ -156,7 +159,7 @@ class Ads:
                     return []
                 if not text.lstrip().startswith("#EXTM3U"):
                     raise ValueError("no playlist")
-                source["spans"], source["failed"] = of_hls(source["marks"], text), False
+                source["spans"], source["failed"] = of_hls(source["marks"], text, source["spans"]), False
             except (renditions.RenditionError, ValueError) as exc:
                 if not source["failed"]:
                     log.info("could not look for ads in a protected stream's playlist: %s",
