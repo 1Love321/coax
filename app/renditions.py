@@ -36,7 +36,7 @@ TYPES = {"m3u8": "application/vnd.apple.mpegurl", "ts": "video/mp2t", "aac": "au
          "m4v": "video/mp4", "cmfa": "audio/mp4", "cmfv": "video/mp4", "cmft": "application/mp4", "mov": "video/quicktime",
          "mpegts": "video/mp2t", "mpg": "video/mpeg", "mpeg": "video/mpeg", "mp2": "audio/mpeg", "eac3": "audio/eac3",
          "wav": "audio/wav", "flac": "audio/flac", "ogg": "audio/ogg", "vtt": "text/vtt", "webvtt": "text/vtt",
-         "bin": "application/octet-stream"}
+         "mpd": "application/dash+xml", "bin": "application/octet-stream"}
 # The tags passed on. Any other can name an address (a preload hint, a date range), and none is needed to play.
 # Not EXT-X-PROGRAM-DATE-TIME: the served video has no dates, and Kodi, timing the one by dates and the other from 0, waited
 # at the first break for good (Pluto, Dec 23, 2026).
@@ -258,7 +258,7 @@ def _on_internet(host, resolve):
 def read(provider, url, source, limit, byte_range=None, proxies=None, cookies=None, seconds=DEADLINE):
     """(status, body, the address that answered, its Content-Range) of one of the source's addresses.
 
-    source: the channel's own stream address. A provider on the internet must not have coax read addresses at home for
+    source: the channel's own stream address, "" for one that is never at home. A provider on the internet must not have coax read addresses at home for
     it, where coax itself is open without a sign-in; one at home (FastChannels' bridge) may name others there. Checked
     at each redirect. shortcut: a name can answer another address when it is asked again, and over a proxy it is not
     looked up at all; pin the checked address if a provider is ever that hostile.
@@ -268,7 +268,7 @@ def read(provider, url, source, limit, byte_range=None, proxies=None, cookies=No
     provider = provider or {}
     # Over a proxy the names are the proxy's to look up: asking here would show them outside the VPN.
     resolve = not net.proxies_for(provider.get("id"), kind=provider.get("type"))
-    trusted = _addresses(urlsplit(source).hostname, resolve)
+    trusted = _addresses(urlsplit(source).hostname, resolve) if source else []   # "": what FastChannels' own manifest names
     at_home = bool(trusted) and all(trusted)   # one address on the internet is enough not to trust it
     end = time.monotonic() + seconds
     headers = {"Accept-Encoding": "identity"}

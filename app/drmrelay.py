@@ -7,16 +7,19 @@ request, and no redirect is followed. The video goes from the source to the play
 A source can tell the player to start a live stream in the past (EXT-X-START, Sling). AVPlayer obeys, so coax hands out
 such a stream's playlists itself (/fairplay/live/), without that tag; the video still goes from the source to the player.
 
-With a WARP endpoint an HLS stream, FairPlay or Widevine, has a second entry (/<system>/warp/): the same encrypted stream,
-its playlists and segments read by coax through the WARP endpoint, for a source that refuses the place the player is in.
+With a WARP endpoint a stream, HLS or DASH, has a second entry (/<system>/warp/): the same encrypted stream, its
+playlists or manifest and its segments read by coax through the WARP endpoint, for a source that refuses the place the
+player is in.
 """
 import base64
+import io
 import logging
 import re
 import threading
 import time
 import xml.etree.ElementTree as ET
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
+from xml.sax.saxutils import escape, quoteattr
 
 import requests
 
@@ -45,6 +48,11 @@ HELD_FOR = 4 * 3600
 TAGS = (renditions.TAGS - {"EXT-X-START"}) | {"EXTINF", "EXT-X-STREAM-INF", "EXT-X-MEDIA", "EXT-X-I-FRAME-STREAM-INF", "EXT-X-I-FRAMES-ONLY",
                           "EXT-X-SESSION-KEY", "EXT-X-PROGRAM-DATE-TIME"}
 LISTS = ("EXT-X-STREAM-INF", "EXT-X-MEDIA", "EXT-X-I-FRAME-STREAM-INF")   # what they name is a playlist
+# The same for a DASH manifest (warp_mpd). A SegmentTemplate's addresses, which can hold $Number$ and the like:
+ADDRESSED = ("media", "initialization", "index", "bitstreamSwitching")
+# ... and what names an address the player would ask itself, and is not needed to play. Without its patches a player
+# reads the whole manifest again.
+DROPPED = ("PatchLocation", "ContentSteering", "Metrics")
 
 
 class RelayError(Exception):
@@ -266,6 +274,149 @@ def warp_playlist(text, url, name, limit=None):
     if master and not left:
         raise RelayError("playlist: every version is above the quality limit")
     return "\n".join(out) + "\n", master
+
+
+def _local(element):
+    return element.tag.rpartition("}")[2]
+
+
+def _xml(element, spaces, top=True):
+    """The element as text. spaces: {namespace: its prefix}, all declared on the first element."""
+    def named(name):
+        space, _, local = name[1:].rpartition("}") if name.startswith("{") else ("", "", name)
+        return "%s:%s" % (spaces[space], local) if spaces.get(space) else local
+
+    tag = named(element.tag)
+    declared = [" xmlns%s=%s" % (":" + prefix if prefix else "", quoteattr(space))
+                for space, prefix in spaces.items() if top and prefix != "xml"]
+    attrs = [" %s=%s" % (named(key), quoteattr(value)) for key, value in element.attrib.items()]
+    return "<%s%s>%s%s</%s>%s" % (tag, "".join(declared + attrs), escape(element.text or ""),
+                                 "".join(_xml(child, spaces, False) for child in element), tag,
+                                 "" if top else escape(element.tail or ""))
+
+
+def warp_mpd(provider, body, url, name, limit=None):
+    """A DASH manifest (bytes) read from url, with coax's address in place of every address in it, complete: it has no
+    BaseURL left but a Representation's own file. name(address, ending) is coax's address of one file, and
+    name(address, "dir", rest) that of rest under an address ending in "/": a template ($Number$, $Time$) names files
+    coax cannot list, so what it has before its first $ is named once. ContentProtection stays as the source sent it.
+    limit: (max height, max kbps), 0 for none; the pictures above it are left out."""
+    spaces, root = {"http://www.w3.org/XML/1998/namespace": "xml"}, None
+    try:
+        for event, item in ET.iterparse(io.BytesIO(body), ("start-ns", "start")):
+            if event == "start":
+                root = item if root is None else root
+            elif item[1] not in spaces:   # the prefix as the source wrote it: players look for cenc:pssh by that name
+                spaces[item[1]] = item[0] if item[0] not in spaces.values() else "n%d" % len(spaces)
+    except (ET.ParseError, ValueError, LookupError):
+        root = None
+    if root is None or _local(root) != "MPD":
+        raise RelayError("manifest: the source sent no DASH manifest")
+    hosts = {}
+
+    def own(address, ending=None):
+        try:
+            host = urlsplit(address)[:2]
+        except ValueError:
+            raise RelayError("manifest: the source names a broken address") from None
+        if host not in hosts:   # looked up once: a manifest names the same one hundreds of times
+            hosts[host] = public(address) and not _at_fastchannels(provider, address)
+        if not (hosts[host] and address.isascii()):
+            raise RelayError("manifest: the source names an address coax does not read")
+        head = address.partition("$")[0]
+        if head == address:
+            return name(address, ending)
+        cut = head.partition("?")[0].rfind("/") + 1
+        if not urlsplit(address[:cut]).netloc:
+            raise RelayError("manifest: the source names a broken address")
+        return name(address[:cut], "dir", address[cut:])
+
+    def join(base, address):
+        try:
+            return urljoin(base, address.strip())
+        except ValueError:   # its text can hold the address
+            raise RelayError("manifest: the source names a broken address") from None
+
+    def over(representation, group):
+        height, rate = representation.get("height") or group.get("height") or "", representation.get("bandwidth") or ""
+        return any(most and (not value.isdigit() or int(value) > most)
+                   for most, value in ((limit[0], height), (limit[1] * 1000, rate)))
+
+    for period in [item for item in root.iter() if _local(item) == "Period"] if limit else ():
+        pictures = left = 0
+        for group in [item for item in period if _local(item) == "AdaptationSet"]:
+            versions = [item for item in group if _local(item) == "Representation"]
+            for version in versions:
+                kind = version.get("mimeType") or group.get("mimeType") or group.get("contentType") or ""
+                if kind.startswith("video") or version.get("height") or group.get("height"):
+                    pictures += 1
+                    if over(version, group):
+                        group.remove(version)
+                    else:
+                        left += 1
+            if versions and not any(_local(item) == "Representation" for item in group):
+                period.remove(group)
+        if pictures and not left:
+            raise RelayError("manifest: every version is above the quality limit")
+
+    def walk(element, base, above, listed, fixed):
+        """above: the SegmentTemplate addresses the levels over this one give it, as the source wrote them. listed: a
+        level over it names every file. fixed: a level over it names files that coax has put an address to already."""
+        kind, space = _local(element), element.tag[:element.tag.rfind("}") + 1]
+        if kind == "ContentProtection":
+            return
+        bases = [child for child in element if _local(child) == "BaseURL"]
+        for child in bases + [child for child in element if _local(child) in DROPPED]:
+            element.remove(child)
+        if bases:   # the first: the others are the same files elsewhere
+            if fixed:
+                raise RelayError("manifest: it names its files above the address they are under")
+            base = join(base, bases[0].text or "")
+        template = next((child for child in element if _local(child) == "SegmentTemplate"), None)
+        if template is None and bases and above:   # the template over it means other files under this address
+            template = ET.SubElement(element, space + "SegmentTemplate")
+        if template is not None:
+            mine = {key: template.get(key) for key in ADDRESSED if template.get(key) is not None}
+            above = dict(above, **mine)
+            for key in above if bases else mine:
+                template.set(key, own(join(base, above[key])))
+        listed = listed or _listed(next((child for child in element if _local(child) == "SegmentList"), None))
+        if kind == "Representation" and "media" not in above and not listed:   # it is one file: the address so far
+            ET.SubElement(element, space + "BaseURL").text = own(base)
+        for key, value in list(element.attrib.items()):
+            if key.rpartition("}")[2] == "href":
+                raise RelayError("manifest: parts of it are kept at another address")
+            if key in ("media", "index", "sourceURL") and kind != "SegmentTemplate":
+                element.set(key, own(join(base, value)))
+        if kind == "Location":
+            element.text = own(join(url, element.text or ""), "mpd")
+        # A clock the player asks over HTTP ("direct" holds the time itself, "ntp" names no web address).
+        if kind == "UTCTiming" and (element.get("schemeIdUri") or "").startswith("urn:mpeg:dash:utc:http-"):
+            element.set("value", " ".join(own(join(base, value)) for value in (element.get("value") or "").split()))
+        fixed = fixed or any(key in ("media", "index", "sourceURL") for child in element
+                             if _local(child) in ("SegmentList", "SegmentBase", "SegmentTemplate")
+                             for item in child.iter() if item is not child for key in item.attrib)
+        for child in list(element):
+            if kind != "Representation" or _local(child) != "BaseURL":   # not the one just made
+                walk(child, base, above, listed, fixed)
+
+    try:
+        walk(root, url, {}, False, False)
+        return ('<?xml version="1.0" encoding="UTF-8"?>\n' + _xml(root, spaces)).encode()
+    except RecursionError:
+        raise RelayError("manifest: the source sent no DASH manifest") from None
+
+
+def under(base, rest, query=""):
+    """The address of rest, a template as a player filled it in, under an address warp_mpd named. Never one outside it."""
+    url = base + rest + ("?" + query if query else "")
+    try:
+        sent, top = (requests.Request("GET", address).prepare().url for address in (url, base))
+    except (requests.RequestException, ValueError):
+        sent = top = ""
+    if not top or not sent.startswith(top) or any(part in (".", "..") for part in re.split(r"[/\\]", unquote(rest))):
+        raise RelayError("stream: the player asked for an address outside the one coax named")
+    return url
 
 
 class Relay:

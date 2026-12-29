@@ -1073,12 +1073,12 @@ paths:
         "424": {$ref: "#/components/responses/DrmStep"}
   /client/v1/drm/{uid}/{system}/warp/manifest:
     get:
-      summary: Where the HLS stream's playlist is on coax, its video read through the server's WARP endpoint.
+      summary: Where the stream's playlist or DASH manifest is on coax, its video read through the server's WARP endpoint.
       description: |
         For a source that refuses the place the player is in. With a WARP endpoint, a FairPlay entry and a Widevine
-        entry whose `kind` is `hls` have a twin in `streams` with this `manifest_url`; its `kind`, certificate and
+        entry, `hls` or `dash`, have a twin in `streams` with this `manifest_url`; its `kind`, certificate and
         license addresses are the direct one's. It is after the direct one, or before it for a viewer in another country
-        than the endpoint. The video stays encrypted. A Widevine entry whose `kind` is `dash` has no twin, and 404 here.
+        than the endpoint. The video stays encrypted.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
         - {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
@@ -1108,12 +1108,14 @@ paths:
         "424": {$ref: "#/components/responses/DrmStep"}
   /client/v1/drm/{uid}/{system}/{way}/{name}:
     get:
-      summary: A playlist, segment or init file of the channel's encrypted HLS stream, from coax.
+      summary: A playlist, DASH manifest, segment or init file of the channel's encrypted stream, from coax.
       description: >-
         Only ever reached from a redirect; `t=` stands for the device's token. `warp` (from `warp/manifest`): all of
-        it is read through WARP, and a playlist's key lines are the source's. `live` (FairPlay only, from
-        `fairplay/manifest`, when the source's playlist says to start in the past): playlists only, without that tag,
-        their segments at the source.
+        it is read through WARP, and a playlist's key lines and a DASH manifest's `ContentProtection` are the
+        source's. A DASH manifest (`application/dash+xml`) has coax's complete address, with its `t=`, in place of
+        every address, and no `BaseURL` but that of a Representation that is one file; what is above a quality limit
+        is left out. `live` (FairPlay only, from `fairplay/manifest`, when the source's playlist says to start in the
+        past): playlists only, without that tag, their segments at the source.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
         - {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
@@ -1122,7 +1124,30 @@ paths:
         - {name: t, in: query, required: false, schema: {type: string}}
       responses:
         "200":
-          description: The file. Under `warp` every web address in a playlist is coax's, under `live` only the playlists'.
+          description: The file. Under `warp` every web address in a playlist or manifest is coax's, under `live` only the playlists'.
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "206": {description: The part a `Range` asked for.}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/NoDrm"}
+        "424": {$ref: "#/components/responses/DrmStep"}
+  /client/v1/drm/{uid}/{system}/warp/{name}/{file}:
+    get:
+      summary: A segment or init file that a DASH manifest's template names, from coax.
+      description: >-
+        Only ever reached from a manifest coax served. A template (`$Number$`, `$Time$`, `$RepresentationID$`,
+        `$Bandwidth$`) names files coax cannot list, so the source's address up to the first `$` has one name, and
+        `file` is the rest as the player filled it in, with its own query before the `t=`. It is read through WARP.
+        Nothing outside the named address is read: a `file` with `..` in it answers 424.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+        - {name: system, in: path, required: true, schema: {type: string, enum: [widevine]}}
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: file, in: path, required: true, schema: {type: string}, description: Can hold `/`.}
+        - {name: t, in: query, required: false, schema: {type: string}}
+      responses:
+        "200":
+          description: The file.
           content:
             application/octet-stream: {schema: {type: string, format: binary}}
         "206": {description: The part a `Range` asked for.}

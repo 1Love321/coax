@@ -1025,11 +1025,12 @@ class PvrStreamsTests(PvrChannelsCase):
                      for d in streams if d.get("drm", {}).get("type") != "widevine"]
             self.assertEqual(names, want)
 
-    def test_a_widevine_hls_entry_has_a_warp_twin_and_a_dash_one_has_none(self):
+    def test_a_widevine_entry_has_a_warp_twin_hls_or_dash(self):
         self.resolve_fc()
         self.add_fc_channel_ref()
         for entry, kind, first, want in (({}, "hls", False, ["manifest", "warp/manifest"]), ({}, "hls", True, ["warp/manifest", "manifest"]),
-                                         ({"manifest_kind": "dash"}, "dash", False, ["manifest"])):
+                                         ({"manifest_kind": "dash"}, "dash", False, ["manifest", "warp/manifest"]),
+                                         ({"manifest_kind": "dash"}, "dash", True, ["warp/manifest", "manifest"])):
             self.resolve_fc(**entry)
             cfg = self.store.get()
             args = (cfg, cfg["lineups"][0]["id"], cfg["channels"][-1], "http://coax:7780")
