@@ -1971,7 +1971,7 @@ while not gone():
                 gap = max(gap or 0.0, RES) if pend else gap
             sl0 = 0.0
             ph += 1
-            handoff("HTTP 410 Gone" if c == 410 else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]), code=c)
+            handoff("HTTP 410 Gone" if c == 410 else "no new video for %ds (%s)" % (mono() - got, e), code=c)
             if not stalled:
                 err = 0
                 e0 = None
@@ -1987,7 +1987,7 @@ while not gone():
             dl_ = min(dl_, 2)
         if ph > 1:
             dl_ = max(dl_, min(ph - 1, 10))
-        log("stream error (%s); reconnect %d in %.1fs" % (str(e)[:120], err, dl_))
+        log("stream error (%s); reconnect %d in %.1fs" % (e, err, dl_))
         rb = mono() + dl_
         time.sleep(dl_)
 bye()
