@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from app import reports
-from test_client_api import ClientApiCase, remote
+from tests.test_client_api import ClientApiCase, remote
 
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\nxx").decode()
 
