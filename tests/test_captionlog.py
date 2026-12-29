@@ -44,6 +44,11 @@ class CaptionTests(RelayCase):
         self.assertEqual((second["lines"], second["track"]), ([], False))
         self.assertNotIn("/client/v1/captions", [r.get("path") for r in audit.read(self.store.data_dir)])
 
+    def test_a_batch_that_cannot_be_written_is_said_once(self):
+        with remote(), mock.patch("os.makedirs", side_effect=OSError("disk full")), self.assertLogs("coax.captionlog", "ERROR") as logs:
+            self.assertEqual([self.send(batch()), self.send(batch())], [204, 204])
+        self.assertEqual(len(logs.output), 1)
+
     def test_only_while_an_admin_has_it_on(self):
         said = lambda: self.ask("GET", "/capabilities", self.token)[1].get("captions")
         self.assertEqual(said(), captionlog.EVERY)
