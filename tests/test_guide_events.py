@@ -782,6 +782,22 @@ class EspnScoreboardTests(unittest.TestCase):
         self.assertEqual(espn.game(parse("ESPN+ 110: Georgia Southern vs. Kentucky @ Oct 30 7:00PM ET"))["league"],
                          "NCAA Men's Soccer")                            # the other boards still count
 
+    def test_partial_day_replaces_an_old_stamp_and_retries(self):
+        import urllib.error
+        day = "20261030"
+        events._keep_day(day, [])
+        self.assertIn(day, events._kept_stamps())
+        get = mock.Mock(side_effect=[{}, urllib.error.HTTPError("url", 503, "down", {}, None)])
+        with mock.patch.object(events, "ESPN_BOARDS", ["a", "b"]):
+            partial = events.Espn(get_json=get)
+            partial._day(day)
+            self.assertEqual(partial.partial_days, {day})
+            self.assertIn(day, events._kept_days())
+            self.assertNotIn(day, events._kept_stamps())
+            retry = mock.Mock(return_value={})
+            events.Espn(get_json=retry, fresh=events.RESOLVE_RETRY)._day(day)
+            self.assertEqual(retry.call_count, 2)
+
     def test_every_board_refused_is_down_not_an_empty_day(self):
         # Every board answering HTTP error (an ESPN outage) used to keep an authoritative empty day:
         # resolve() stored the miss for RESOLVE_RETRY and the kept copy read as "no games" for 2 h.

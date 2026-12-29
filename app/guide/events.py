@@ -1478,6 +1478,7 @@ class Espn:
         self.fresh = fresh        # a timedelta: a day kept on disk this recently is read from disk, not ESPN
         self._teams = {}
         self._days = {}
+        self.partial_days = set()
         self._down = False
         self._deadline = None     # LOOKUP_SECONDS from the first scoreboard of this rebuild
 
@@ -1523,6 +1524,7 @@ class Espn:
                 data = get_json(ESPN_SCOREBOARD % (path, day)) or {}
             except urllib.error.HTTPError as exc:
                 log.warning("ESPN scoreboard %s not read (HTTP %s); skipped", path, exc.code)
+                self.partial_days.add(day)
                 continue    # one board ESPN renamed or refuses: the others still count
             except Exception as exc:  # noqa: BLE001 - names alone still give a guide
                 log.warning("ESPN scoreboards not read (%s); streaming events use their names only", exc)
@@ -1537,7 +1539,7 @@ class Espn:
             self._down = True
         self._days[day] = games
         if not self._down:
-            _keep_day(day, games)    # every board answered or refused: the events-only rebuild reads this copy
+            _keep_day(day, games, complete=day not in self.partial_days)    # every board answered or refused: the events-only rebuild reads this copy
         return games
 
     def logo(self, league, p):
@@ -1639,7 +1641,7 @@ def _kept_stamps():
         return {}
 
 
-def _keep_day(day, games):
+def _keep_day(day, games, complete=True):
     """Keep one scoreboard day's games, dropping days more than a day before the Eastern today."""
     oldest = (clock().astimezone(zoneinfo.ZoneInfo("America/New_York")).date()
               - datetime.timedelta(days=1)).strftime("%Y%m%d")
@@ -1657,7 +1659,10 @@ def _keep_day(day, games):
         stored = {d: g for d, g in stored.items() if d >= oldest}
         stored[day] = [dict(g, start=g["start"].isoformat()) for g in games]
         stamps = {d: at.isoformat() for d, at in _kept_stamps().items() if d in stored}
-        stamps[day] = clock().isoformat()
+        if complete:
+            stamps[day] = clock().isoformat()
+        else:
+            stamps.pop(day, None)   # Offline readers can use the partial day. Online readers must retry it.
         try:
             from app.providers import catalog
             catalog.atomic_write_json(_days_path(), stored)
@@ -2514,6 +2519,10 @@ def resolve(config, now=None, guide=None):
                 guide = guide or Guide(config, now=now, espn=Espn(fresh=RESOLVE_RETRY))
                 for key, name, p, sides, old in due:
                     game = _find(p, sides, guide, now)
+                    if game is None and guide.espn.partial_days.intersection(_espn_days(p, now)):
+                        if old is not None:
+                            kept[key] = old
+                        continue
                     if game is None and old is not None:
                         kept[key] = dict(old, at=now.isoformat())
                         continue

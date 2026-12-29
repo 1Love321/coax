@@ -121,6 +121,20 @@ class ResolveTests(Base):
         found, calls, _ = self.run_resolve(NOW + datetime.timedelta(minutes=5))
         self.assertEqual((found, calls), (0, []))
 
+    def test_partial_day_does_not_hold_a_miss_for_two_hours(self):
+        import urllib.error
+
+        def partial(url):
+            if "/football/nfl/" in url:
+                raise urllib.error.HTTPError(url, 503, "down", {}, None)
+            return {}
+
+        slot("NFL 03: 49ers vs Seahawks")
+        with mock.patch.object(events, "ESPN_BOARDS", ["football/nfl", "baseball/mlb"]):
+            guide = events.Guide(config(), now=NOW, espn=events.Espn(get_json=partial))
+            self.assertEqual(events.resolve(config(), now=NOW, guide=guide), 0)
+            self.assertEqual(self.run_resolve(NOW + datetime.timedelta(minutes=5))[0], 1)
+
     def test_miss_is_retried_after_two_hours(self):
         slot("PPV 01: Raccoons vs Possums")
         self.assertEqual(self.run_resolve()[0], 0)
