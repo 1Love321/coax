@@ -2193,6 +2193,22 @@ class HdhrSweepTests(DvrTestCase):
         dvr.sync_hdhr_provider(self.store, self.store.get())   # idempotent
         self.assertEqual(len(self.store.get()["providers"]), n)
 
+    def test_a_deleted_provider_stays_deleted(self):
+        self.fake.devices = self.DEVICES
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+        self.store.update(lambda c: c.update(providers=[p for p in c["providers"] if p["id"] != dvr.HDHR_PROVIDER_ID]))
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+        self.assertFalse(any(p["id"] == dvr.HDHR_PROVIDER_ID for p in self.store.get()["providers"]))
+
+    def test_one_from_before_the_mark_stays_deleted_too(self):
+        self.fake.devices = self.DEVICES
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+        self.store.update(lambda c: c["channels_dvr"].pop("hdhr_made"))
+        dvr.sync_hdhr_provider(self.store, self.store.get())     # sees the provider: marks it
+        self.store.update(lambda c: c.update(providers=[p for p in c["providers"] if p["id"] != dvr.HDHR_PROVIDER_ID]))
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+        self.assertFalse(any(p["id"] == dvr.HDHR_PROVIDER_ID for p in self.store.get()["providers"]))
+
     def test_no_tuners_no_provider(self):
         self.fake.devices = []
         dvr.sync_hdhr_provider(self.store, self.store.get())

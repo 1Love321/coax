@@ -152,8 +152,8 @@ def part_source_clash(cfg, lineup, part):
 def sync_hdhr_provider(store, cfg):
     """Sweep DVR /devices for HDHomeRun tuners and keep one managed provider pointing at Channels DVR,
     so DVR-held tuners are sports sources and backups without coax owning the tuner. Creates the
-    provider once, follows the DVR URL afterwards; never deletes and never fights a user edit (a
-    different type on the fixed id). Read-only against DVR; any DVR problem is a no-op, never a sync
+    provider once (channels_dvr.hdhr_made: a deleted one stays deleted), follows the DVR URL afterwards; never
+    deletes and never fights a user edit (a different type on the fixed id). Read-only against DVR; any DVR problem is a no-op, never a sync
     failure. The config write wakes one more debounced pass, which finds nothing to change."""
     from app.providers import dvrhdhr
     url = ((cfg.get("channels_dvr") or {}).get("url") or "").strip().rstrip("/")
@@ -167,9 +167,14 @@ def sync_hdhr_provider(store, cfg):
     if not any(dvrhdhr.is_hdhr_device(d) for d in (devices if isinstance(devices, list) else [])):
         return
     existing = next((p for p in cfg.get("providers") or [] if p.get("id") == HDHR_PROVIDER_ID), None)
+    made = (cfg.get("channels_dvr") or {}).get("hdhr_made")
+    if existing is None and made:
+        return   # made once and deleted by the user: never again
     if existing is not None:
         if existing.get("type") != "dvrhdhr":
             return   # the user put something else on the fixed id; never overwrite it
+        if not made:   # one from before the mark was kept
+            store.update(lambda c: c.setdefault("channels_dvr", {}).update(hdhr_made=True))
         if (existing.get("server") or "").strip().rstrip("/") != url:
             def follow(c):
                 p = next((x for x in c.get("providers") or [] if x.get("id") == HDHR_PROVIDER_ID), None)
@@ -186,6 +191,7 @@ def sync_hdhr_provider(store, cfg):
                   "groups": [dvrhdhr.GROUP], "enabled": True,
                   "lines": [dict(configmod.default_line(), id="l1", name="Default", max_streams=0)]})
         c.setdefault("providers", []).append(p)
+        c.setdefault("channels_dvr", {})["hdhr_made"] = True
     store.update(create)
     log.info("Channels DVR HDHomeRun tuners added as provider %s", HDHR_PROVIDER_ID)
 
