@@ -1,0 +1,238 @@
+"""Where the ads are in a protected play (POST /client/v1/ads, app/adbreaks.py)."""
+import json
+import os
+import unittest
+from unittest import mock
+
+from app import adbreaks, audit, renditions
+from tests.test_auth_server import remote
+from tests.test_captionlog import batch
+from tests.test_drm_relay import CDN, FP, MPD, RelayCase
+
+NOON = 1798545600.0      # 2026-12-29T12:00:00Z, where these playlists begin
+SPLICE = "#EXT-X-SPLICEPOINT-SCTE35:%s"      # as DirecTV sends them: 135 s of a provider's ads, then 60 s of a distributor's, 15 s
+CUES = ("/DA8AAAAAAAAAP/wBQb/5BNkiwAmAiRDVUVJADB1Fn//AAC5ZPAMEERJU0MxMDE3MDIzOV85OTkwAQFAzFz+",
+        "/DAxAAAAAAAAAP/wFAUAACOOf+//5Mz48X4AUm8dAAAAAAAMAQpDVUVJAJ8wNDcqUPMq8g==",
+        "/DA8AAAAAAAAAP/wBQb/5R9zyQAmAiRDVUVJADB1SH//AAAUmXAMEERJU0MxMDE3MDIyNV85OTkwAQG0kJ+s")
+MASTER = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow/v.m3u8?s=1\n"
+
+
+def playlist(count, tags=None, first=0):
+    """Segments of 5 s. tags: {number: line ahead of it}."""
+    lines = ["#EXTM3U", "#EXT-X-MEDIA-SEQUENCE:%d" % first, "#EXT-X-PROGRAM-DATE-TIME:2026-12-29T12:%02d:%02d.000Z" % divmod(first * 5, 60)]
+    for n in range(first, first + count):
+        lines += [(tags or {}).get(n, "#"), "#EXTINF:5.000,", "s%d.m4s" % n]
+    return "\n".join(lines) + "\n"
+
+
+def after(spans):
+    return [[start - NOON, end and end - NOON] for start, end in spans]
+
+
+class PlaylistTests(unittest.TestCase):
+    def of(self, text, marks=None):
+        return after(adbreaks.of_hls(marks or adbreaks.admarks.Marks(), text))
+
+    def test_ads_that_follow_at_once_are_one_break(self):
+        text = playlist(60, {4: SPLICE % CUES[0], 31: SPLICE % CUES[1], 43: SPLICE % CUES[2]})
+        [[start, end]] = self.of(text)
+        self.assertEqual((start, round(end)), (20, 230))
+
+    def test_a_break_that_is_still_on(self):
+        date = '#EXT-X-DATERANGE:ID="%s",CLASS="com.apple.hls.interstitial",START-DATE="2026-12-29T12:00:22.000Z"%s,X-RESUME-OFFSET=1'
+        self.assertEqual(self.of(playlist(6, {4: date % ("a", ",PLANNED-DURATION=60")})), [[22, 82]])
+        self.assertEqual(self.of(playlist(6, {4: "#EXT-X-CUE-OUT"})), [[20, None]])
+
+    def test_its_first_tag_has_left_the_playlist(self):
+        marks = adbreaks.admarks.Marks()
+        self.assertEqual(self.of(playlist(6, {4: "#EXT-X-CUE-OUT"}), marks), [[20, None]])
+        self.assertEqual(self.of(playlist(6, {9: "#EXT-X-CUE-IN"}, first=5), marks), [[25, 45]])
+
+    def test_no_ads_and_no_time_of_day(self):
+        self.assertEqual(self.of(playlist(6)), [])
+        self.assertEqual(self.of(playlist(6, {2: "#EXT-X-CUE-OUT:10"}).replace("PROGRAM-DATE", "X")), [])
+
+
+class TalkTests(unittest.TestCase):
+    def play(self, until, lines, talk=None, begin=0):
+        """The first and last question at which it is ads."""
+        talk, on = talk or adbreaks.Talk(), []
+        for at in range(begin, until, 5):
+            talk.hear(at, [line for line in lines if at - 5 < line[0] <= at], at)
+            if talk.silent() is not None:
+                on.append(at)
+        return (on[0], on[-1]) if on else None
+
+    TALK = [[at, at + 3, "SOMETHING WAS SAID HERE IN THE PROGRAM NUMBER %d" % at] for at in range(0, 100, 4)]
+
+    def test_a_silence_after_talk(self):
+        self.assertEqual(self.play(200, self.TALK + [[180, None, "WELCOME BACK"]]), (130, 175))
+
+    def test_sooner_after_words_that_lead_to_a_break(self):
+        self.assertEqual(self.play(180, self.TALK + [[99, 100, "WE'LL BE RIGHT BACK."], [150, None, "HELLO"]]), (110, 145))
+
+    def test_a_program_without_captions_is_left_alone(self):
+        self.assertIsNone(self.play(400, []))
+        self.assertIsNone(self.play(400, [[1, 2, "[MUSIC]"]]))
+        self.assertEqual(self.play(900, self.TALK)[1], 395)      # and a long silence is no break
+
+    def test_live_captions_that_grow_count_once(self):
+        lines = [[1, None, "WE ARE LIVE FROM THE STADIUM TONIGHT"[:n]] for n in range(2, 37)]
+        talk = adbreaks.Talk()
+        talk.hear(5, lines, 5)
+        self.assertEqual((talk.text, talk.count), (" WE ARE LIVE FROM THE STADIUM TONIGHT", 37))
+
+    def test_a_seek_begins_anew(self):
+        talk = adbreaks.Talk()
+        self.play(100, self.TALK, talk)
+        talk.hear(1000, [], 100)
+        self.assertIsNone(talk.silent())
+
+    def test_a_time_in_which_nobody_asked_is_no_silence(self):
+        talk = adbreaks.Talk()
+        self.play(100, self.TALK, talk)
+        talk.hear(220, [], 220)
+        self.assertIsNone(talk.silent())
+
+    def test_a_caption_that_is_loaded_ahead_counts_from_when_it_is_shown(self):
+        talk = adbreaks.Talk()
+        self.play(130, self.TALK, talk)
+        talk.hear(135, [[148, 150, "WELCOME BACK"]], 135)
+        self.assertEqual(talk.silent(), 129)
+        talk.hear(140, [], 140)
+        self.assertEqual(talk.silent(), 129)
+        talk.hear(150, [], 150)
+        self.assertIsNone(talk.silent())
+
+
+class AdsTests(RelayCase):
+    def setUp(self):
+        super().setUp()
+        self.asked, self.media = [], playlist(60, {4: SPLICE % CUES[0], 31: SPLICE % CUES[1], 43: SPLICE % CUES[2]})
+        self.clock = 1000.0
+        mock.patch.object(renditions, "read", self.read).start()
+        mock.patch.object(adbreaks.time, "monotonic", lambda: self.clock).start()
+
+    def read(self, provider, url, source, limit, **how):
+        self.asked.append(url)
+        if isinstance(self.media, Exception):
+            raise self.media
+        return 200, (MASTER if url == CDN else self.media).encode(), url, None
+
+    def ads(self, **more):
+        status, answer = self.ask("POST", "/ads", self.token, batch(**dict({"at": 500.0, "date": NOON + 100, "lines": []}, **more)))
+        return answer["ads"] if status == 200 else status
+
+    def test_the_sources_own_word_on_the_players_clock(self):
+        self.assertEqual(self.ask("GET", "/capabilities", self.token)[1]["ads"], adbreaks.EVERY)
+        self.drm("/3/fairplay/manifest")
+        with remote():
+            [ad] = self.ads()
+        self.assertEqual((ad["start"], round(ad["end"]), ad["by"]), (420, 630, "source"))
+        self.assertEqual(self.ads(at=0, date=NOON + 100)[0]["start"], -80)
+        self.assertEqual(self.asked, [CDN, "https://8.8.8.8/low/v.m3u8?s=1"])      # once for both questions
+        self.clock += adbreaks.EVERY
+        self.ads()
+        self.assertEqual(len(self.asked), 3)
+        self.assertEqual(self.ads(date=NOON + 5000), [])
+        self.assertNotIn("/client/v1/ads", [r.get("path") for r in audit.read(self.store.data_dir)])
+
+    def test_nothing_is_read_for_what_the_player_did_not_ask_for(self):
+        self.assertEqual(self.ads(), [])
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual((self.ads(date=None), self.ads(stream="ts")), ([], []))
+        self.assertEqual(self.asked, [])
+
+    def test_a_dash_manifest_is_not_read_again(self):
+        self.media = MPD.decode()
+        self.drm("/3/fairplay/manifest")
+        for _ in range(3):
+            self.assertEqual(self.ads(), [])
+            self.clock += adbreaks.EVERY
+        self.assertEqual(len(self.asked), 2)
+        self.fake.set(FP + ".m3u8", (200, {}, MPD))      # one that coax passes on itself
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual((self.ads(), len(self.asked)), ([], 2))
+
+    def test_the_captions_tell_when_the_source_does_not_answer(self):
+        self.media = renditions.RenditionError("the source answered HTTP 403")
+        self.drm("/3/fairplay/manifest")
+        with self.assertLogs("coax.server", "INFO") as logs:
+            for at in range(0, 60, 5):
+                self.assertEqual(self.ads(at=at, lines=[[at, at + 1, "%d THINGS WERE SAID IN THE PROGRAM" % at]]), [])
+                self.clock += 5
+            for at in range(60, 90, 5):
+                said = self.ads(at=at)
+                self.clock += 5
+        self.assertEqual(said, [])
+        self.assertEqual(self.ads(at=90), [{"start": 86, "end": None, "by": "captions"}])
+        self.assertEqual(sum("could not look for ads" in line for line in logs.output), 1)
+
+    def test_a_break_without_an_end_does_not_outlast_the_source(self):
+        self.media = playlist(10, {4: "#EXT-X-CUE-OUT"})
+        self.drm("/3/fairplay/manifest")
+        ask = {"at": 30.0, "date": NOON + 30}
+        self.assertEqual(self.ads(**ask), [{"start": 20, "end": None, "by": "source"}])
+        self.media = renditions.RenditionError("the source answered HTTP 403")
+        self.clock += adbreaks.EVERY
+        self.assertEqual(len(self.ads(**ask)), 1)       # once can be a hiccup
+        self.clock += adbreaks.EVERY
+        self.assertEqual(self.ads(**ask), [])
+        self.assertEqual(self.asked[-1], CDN)           # the version's address may have run out: from the start again
+        self.media = playlist(10, first=100)            # and what was not read may have had the end
+        self.clock += adbreaks.EVERY
+        self.assertEqual(self.ads(at=530.0, date=NOON + 530), [])
+
+    def test_a_paused_player_keeps_the_break_that_left_the_playlist(self):
+        self.media = playlist(20, {4: "#EXT-X-CUE-OUT:60"})
+        self.drm("/3/fairplay/manifest")
+        ask = {"at": 21.0, "date": NOON + 21}
+        self.assertEqual(self.ads(**ask), [{"start": 20, "end": 80, "by": "source"}])
+        self.media = playlist(20, first=10)
+        self.clock += adbreaks.EVERY
+        self.assertEqual(self.ads(**ask)[0]["start"], 20)
+        self.media = playlist(20, first=25)
+        self.clock += adbreaks.EVERY
+        self.assertEqual(self.ads(**ask)[0]["start"], 20)
+
+    def test_a_playlist_that_stands_still_does_not_mute_for_good(self):
+        self.media = playlist(10, {4: "#EXT-X-CUE-OUT"})
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual([len(self.ads(at=float(at), date=NOON + at)) for at in (30, 300, 21 + adbreaks.admarks.MOST)], [1, 1, 0])
+
+    def test_the_sources_word_goes_before_the_silence(self):
+        self.media = playlist(60, {20: "#EXT-X-CUE-OUT:60"})
+        self.drm("/3/fairplay/manifest")
+        said = {}
+        for at in range(0, 200, 5):
+            said[at] = [ad["by"] for ad in self.ads(at=at, date=NOON + at, lines=[[at, at + 1, "%d THINGS WERE SAID IN THE PROGRAM" % at]] if at < 90 else [])]
+            self.clock += 5
+        self.assertEqual((said[120], said[155], said[185], said[195]), (["source"], ["source"], ["source"], ["source", "captions"]))
+
+    def test_another_channels_ads_are_not_told(self):
+        with mock.patch.object(self.app.drm, "viewer", lambda *_: "one"):
+            self.app.ads.sent("one", 4, {}, CDN)
+            self.assertEqual((self.ads(), self.asked), ([], []))
+            self.app.ads.sent("one", 3, {}, CDN)
+            self.assertEqual(self.ads()[0]["by"], "source")
+
+    def test_the_answer_is_the_contracts(self):
+        with open(os.path.join(os.path.dirname(__file__), "fixtures", "clientapi", "ads.json")) as handle:
+            recorded = json.load(handle)["ads"]
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual(self.ads()[0], recorded[0])
+
+    def test_captions_are_kept_only_where_an_admin_wants_them(self):
+        path = os.path.join(self.store.data_dir, "captions")
+        self.assertEqual(self.ads(), [])
+        self.assertFalse(os.path.exists(path))
+        self.store.update(lambda cfg: cfg["access"].update(collect_captions=True))
+        self.assertEqual(self.ads(), [])
+        self.assertEqual(len(os.listdir(path)), 1)
+
+    def test_refused(self):
+        for bad in ({"date": "noon"}, {"date": NOON * 1000}, {"date": float("nan")}, {"play": "x"}, {"id": "../3"}):
+            self.assertEqual(self.ads(**bad), 400, bad)
+        self.assertEqual(self.ads(id="99"), 404)
+        with remote():
+            self.assertEqual(self.ask("POST", "/ads", None, batch())[0], 401)

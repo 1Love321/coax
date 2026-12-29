@@ -41,7 +41,7 @@ from app import clientapi
 from app import config as configmod
 from app import drmrelay
 from app import invites as invitesmod
-from app import captionlog, playing
+from app import adbreaks, captionlog, playing
 from app.providers import fcsources
 from app import renditions
 from app import viewers
@@ -335,6 +335,7 @@ class App:
         self.refresh_pending = set()
         self.dvr = None             # app.channels_dvr.Syncer, set by main (created on demand otherwise)
         self.drm = drmrelay.Relay()
+        self.ads = adbreaks.Ads()
         self.playing = playing.Plays()
         self.recorders = recorder.Recorders(Store(store.get()["recorder"]["root"]), self.drm, store.get)
         self.recorders.ended = self._recording_ended
@@ -1529,6 +1530,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/client/v1/report", "h_client_report", "viewer"),
         ("POST", r"/client/v1/playing", "h_client_playing", "viewer"),
         ("POST", r"/client/v1/captions", "h_client_captions", "viewer"),
+        ("POST", r"/client/v1/ads", "h_client_ads", "viewer"),
         ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest\.mpd", "h_client_drm_mpd", "viewer"),
@@ -2111,7 +2113,7 @@ class Handler(BaseHTTPRequestHandler):
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \
                     and not re.fullmatch(KEY_REQUEST, path) and not re.fullmatch(RECORDING_POSITION, path) \
                     and not re.fullmatch(NOTE_MARKS, path) \
-                    and path not in ("/client/v1/report/preview", "/client/v1/playing", "/client/v1/captions",
+                    and path not in ("/client/v1/report/preview", "/client/v1/playing", "/client/v1/captions", "/client/v1/ads",
                                      "/client/v1/favorites")
                 self._check_role(name, role)
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
@@ -3123,10 +3125,8 @@ class Handler(BaseHTTPRequestHandler):
         return clientapi.capabilities(self.app.store.get(), self.app.catalogs, self._place,
                                       self.app.recorders.store.usable())
 
-    def h_client_captions(self):
-        """The captions of the channel the caller's app plays, kept to build the search for ads on."""
-        if not self.app.store.get()["access"]["collect_captions"]:
-            raise not_found("this server takes no captions")
+    def _caption_batch(self):
+        """(the body, the channel's uid, its id in the config, the batch) of what the caller's app sends of its captions."""
         body = self._body_object(limit=256 * 1024)
         try:
             batch = captionlog.read(body)
@@ -3140,8 +3140,27 @@ class Handler(BaseHTTPRequestHandler):
         if found is None:
             raise not_found("unknown channel %s" % uid)
         self._need_channel(uid)
-        captionlog.keep(self.app.store.data_dir, str(found[0]["id"]), batch)   # a game channel's uid is another game's later
+        return body, uid, str(found[0]["id"]), batch   # a game channel's uid is another game's later
+
+    def h_client_captions(self):
+        """The captions of the channel the caller's app plays, kept to build the search for ads on."""
+        if not self.app.store.get()["access"]["collect_captions"]:
+            raise not_found("this server takes no captions")
+        _body, _uid, channel, batch = self._caption_batch()
+        captionlog.keep(self.app.store.data_dir, channel, batch)
         self._send_no_content()
+
+    def h_client_ads(self):
+        """Where the ads are in what the caller's app plays. Its captions are kept only where an admin wants them."""
+        body, uid, channel, batch = self._caption_batch()
+        try:
+            date = None if body.get("date") is None else captionlog.seconds(body["date"], adbreaks.LATEST)
+        except ValueError as exc:
+            raise bad_request(str(exc))
+        if self.app.store.get()["access"]["collect_captions"]:
+            captionlog.keep(self.app.store.data_dir, channel, batch)
+        viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+        return {"ads": self.app.ads.during(viewer, int(uid), batch, date)}
 
     def h_client_playing(self):
         """What the caller's app plays, how far it is and how well: every playing.EVERY seconds, and at each change."""
@@ -3325,6 +3344,8 @@ class Handler(BaseHTTPRequestHandler):
             kept = []
             early = system == "fairplay" and isinstance(url, str) and drmrelay.starts_early(provider, url, kept)
         self._drm_play(uid, channel, system, self._drm_asked)
+        if not own:
+            self._ads_in(uid, provider, url)
         if early or sum(kept) >= drmrelay.KEEPS:   # ESPN keeps 4 hours and starts at live
             try:
                 lazy("app.providers.fastchannels").mark_rewind(provider, entry)
@@ -3340,6 +3361,10 @@ class Handler(BaseHTTPRequestHandler):
         if "as" in self.query:   # for a client that cannot read where a redirect leads
             return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
+
+    def _ads_in(self, uid, provider, url, proxies=None):
+        """h_client_ads looks for the ads in what the player gets now."""
+        self.app.ads.sent(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), provider, url, proxies)
 
     def h_client_drm_mpd(self, uid, system):
         self.h_client_drm_manifest(uid, system, own=True)
@@ -3371,6 +3396,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise not_found("no WARP endpoint can be used")
             with self._drm_step(channel, "fairplay", step):
                 url = self.app.drm.manifest(provider, found)
+        self._ads_in(uid, provider, url, self._warp())
         url = self._drm_playlist(uid, provider, url, "warp")
         if "as" in self.query:
             return {"location": url}

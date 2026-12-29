@@ -662,8 +662,10 @@ class WarpTests(RelayCase):
         return [s["drm"]["manifest_url"].partition("/drm/")[2] for r in rows if r["uid"] == 3 for s in r["streams"] if "drm" in s]
 
     def open(self):
-        status, _, location = self.drm("/3/fairplay/warp/manifest")
+        with mock.patch.object(self.app.ads, "sent") as sent:
+            status, _, location = self.drm("/3/fairplay/warp/manifest")
         self.assertEqual(status, 302)
+        self.assertEqual((sent.call_args[0][1], sent.call_args[0][4]), (3, self.PROXIES))   # and its ads are looked for the same way
         return location
 
     def test_it_comes_after_the_direct_one_and_only_with_warp(self):
