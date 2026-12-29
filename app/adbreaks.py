@@ -264,7 +264,7 @@ class Clear:
             runs[-1].append((first, marks, duration))
             last, previous = first, clock
         for run in reversed(runs):
-            if any(0 <= admarks.elapsed(origin, first) < duration for first, _, duration in run):
+            if any(0 <= admarks.elapsed(origin, first) < duration + 0.05 for first, _, duration in run):
                 return [marks for _, marks, _ in run]
         return []
 

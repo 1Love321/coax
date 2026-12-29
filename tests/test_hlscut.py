@@ -262,6 +262,15 @@ class RouteTests(_MediaTokenCase):
         Handler.h_stream_live_segment(handler, "u1", "7")
         self.assertTrue(self.cut.ads.has_segment(7))
 
+    def test_cut_marks_without_dates(self):
+        with remote():
+            master = self.get("/stream/u1/live.m3u8?t=1&ads=marks", self.token)[1]
+            variant = self.get(master.splitlines()[-1])[1]
+            self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", variant)
+            path = next(line for line in variant.splitlines() if line.startswith("live/7.ts?ads=marks&t="))
+            self.assertEqual(self.get("/stream/u1/" + path), (200, "SEG7"))
+            self.assertTrue(self.cut.ads.has_segment(7))
+
     def test_a_signed_player_opts_in_to_dates(self):
         with remote():
             master = self.get("/stream/u1/live.m3u8?t=1&ads=1", self.token)[1]

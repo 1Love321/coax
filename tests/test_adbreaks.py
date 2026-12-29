@@ -184,7 +184,7 @@ class AdsTests(RelayCase):
         self.assertEqual(self.ads(stream="hls", at=111, date=None), [])
         self.assertEqual(self.ads(stream="ts", at=111), [])
         self.assertEqual(self.ads(stream="hls", at=111, date=NOON), [])
-        clock = session.share.ads.dates_for
+        clock = lambda rows, run: session.share.ads.window(rows, run, dated=True)
         with mock.patch.object(adbreaks.time, "time", return_value=NOON + 20):
             playlist = output.variant_playlist({"segs": [[1, 10], [2, 10]]}, "?t=test", clock)
         self.assertIn("#EXT-X-PROGRAM-DATE-TIME:2026-12-29T12:00:00.000+00:00", playlist)
@@ -215,9 +215,21 @@ class AdsTests(RelayCase):
         cut.ads.sent(cut.seq, tables() + picture(106, more=adbreaks.admarks._sei("old", 20)))
         cut._begin(112, b"")
         cut._end(6)
-        cut.ads.sent(cut.seq, tables() + picture(112))
+        cut.ads.sent(cut.seq, tables() + picture(112, more=adbreaks.admarks._sei("old", 20)))
+        self.assertEqual(len({run for run, _ in cut.ads.windows.values()}), 1)
+        cut._break = True
+        cut._begin(118, b"")
+        cut._end(6)
+        cut.ads.sent(cut.seq, tables() + picture(118))
         self.assertTrue(cut.ads.during(107, pts=True))
-        self.assertEqual(cut.ads.during(113, pts=True), [])
+        self.assertTrue(cut.ads.during(113, pts=True))
+        self.assertEqual(cut.ads.during(119, pts=True), [])
+
+    def test_short_extinf_rounding_gap(self):
+        ads = adbreaks.Clear()
+        ads.window([[1, 6]])
+        ads.sent(1, tables() + picture(100, more=adbreaks.admarks._sei("ad", 10)))
+        self.assertTrue(ads.during(106.01, pts=True))
 
     def test_by_time_stamps_only_the_segments_on_the_same_clock_count(self):
         clear, ad = adbreaks.Clear(), adbreaks.admarks._sei

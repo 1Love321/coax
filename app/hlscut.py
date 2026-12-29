@@ -41,7 +41,6 @@ class Cut:
         self.segments = collections.deque()
         self.ads = adbreaks.Clear()
         self._ad_run = 0
-        self._ad_source = None
         self.seq = self.first = int(time.time())     # goes on over a restart of coax too: at most one segment a second
         self.gone_breaks = 0                 # discontinuities that left the window
         self.target = int(SEGMENT)
@@ -169,10 +168,9 @@ class Cut:
 
     def _begin(self, at, ahead):
         self._start, self._last, self._sps = at, at, _sps(ahead) or self._sps
-        source = getattr(getattr(self.viewer, "session", None), "cur_key", None)
-        if source != self._ad_source or self._break:
+        # The engine may still send buffered pictures after the hub selects another stream.
+        if self._break:
             self._ad_run += 1
-            self._ad_source = source
         self._opens = self._break
         self._break = False
         self._data = bytearray(self._pat + self._pmt)

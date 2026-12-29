@@ -4440,9 +4440,8 @@ class Handler(BaseHTTPRequestHandler):
             clock = None
             mode = self.query.get("ads")
             if mode in ("1", "marks") and hasattr(session, "share"):
-                def clock(rows):
-                    run = state.get("dseq")
-                    return session.share.ads.window(rows, run if isinstance(run, int) else 0, mode == "1")
+                def clock(rows, run):
+                    return session.share.ads.window(rows, run, mode == "1")
             body = _output.variant_playlist(state, query, clock)
             if body is not None:
                 break

@@ -1189,6 +1189,14 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
     def mint(self):
         return clientapi.mint(self.app.identity["key"], self.device_id, "u1")
 
+    def test_marks_follow_the_served_discontinuity_sequence(self):
+        from app import share
+        self.session.share = share.Share(self.session)
+        self.state.update({"from": 2, "dseq": 7, "segs": [[1, 6], [2, 6, 1], [3, 6]]})
+        _, variant, _ = self.follow("/stream/u1.m3u8?ads=marks&t=" + self.mint())
+        self.assertIn("#EXT-X-DISCONTINUITY-SEQUENCE:8", variant)
+        self.assertEqual(self.session.share.ads.windows, {2: (8, 6), 3: (8, 6)})
+
     def test_app_playlists_get_dates_without_changing_dvr_playlists(self):
         from app import share
         self.session.share = share.Share(self.session)
