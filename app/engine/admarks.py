@@ -29,7 +29,7 @@ SLICE = re.compile(rb"\x00?\x00\x00\x01[\x01\x02\x05\x21\x22\x25\x41\x42\x45\x61
 AHEAD = 64          # packets that a picture's parameters and messages take at most
 
 
-def _since(a, b):
+def elapsed(a, b):
     """Seconds from b to a, two 33-bit clock readings."""
     return ((a - b + WRAP // 2) % WRAP - WRAP // 2) / TICKS
 
@@ -302,7 +302,48 @@ class Marks:
             return data
         # shortcut: H.264 in MPEG-TS only. fMP4 and HEVC stay unmarked, when a channel in them announces its ads.
         out, done, first, cuts, end = [], 0, None, [], len(data)
+        for i, p, o, at, head, cut in self.pictures(data):
+            new = first is None and n is not None
+            first = at if first is None else first
+            if self.now is not None and self.ads and abs(elapsed(at, self.now)) > NEAR:     # a reconnect sends up to 21 s again
+                self.ads = []           # the video's clock began anew, and theirs with it
+            self.now = at
+            if self.waiting:
+                said, self.waiting = self.waiting, None
+                self._splice(said)
+            if cut is None and n is None and len(data) - i < AHEAD * 188 and (self.ads or self.silent):
+                end, self.held = i, data[i:]
+                break
+            self.silent = self.quiet.put(0.0 if self.read is None else elapsed(at, self.read), captions.pairs(head),
+                                         NEAR if self.again else 30.0 if n is None else 2.0)
+            self.read, self.again = at, False
+            if UUID in head:        # the bridge's word, as the channel's below, goes before what the captions suggest
+                self.quiet.announced()
+            if not given and not self.ads and not self.silent:
+                continue
+            key = self.keyframe(p, head)
+            ad = self._ad(at, elapsed(at, first), given) if key or new else None
+            if ad:
+                self.quiet.announced()
+            elif self.silent and (key or new):
+                ad = "quiet-%d" % self.quiet.last, None
+            # A PES can begin with the end of the picture before: no telling then whose slice it is.
+            if ad and cut and head.lstrip(b"\0")[:1] == b"\1" and head[:2] == b"\0\0" and UUID not in head:
+                k, x = cut
+                sei = _sei(*ad)
+                out += (data[done:i], _longer(p, o, len(sei)), data[i + 188:k]) if k > i else (data[done:i],)
+                out.append(_split(data[k:k + 188] if k > i else _longer(p, o, len(sei)), x, sei, key and k == i))
+                done = k + 188
+                cuts.append(k)
+        if n is not None:
+            self.cuts[n] = cuts
+        return b"".join(out) + data[done:end] if out or self.held else data
+
+    def pictures(self, data, *, outgoing=False):
+        """Walk whole packets for both the engine and the server. Only the engine consumes splice cues."""
         for i in range(0, len(data), 188):
+            if outgoing and (data[i] != 0x47 or (not data[i + 1] & 0x40 and not self.parts)):
+                continue
             pid = (data[i + 1] & 31) << 8 | data[i + 2]
             if pid == self.video:
                 if not data[i + 1] & 0x40:
@@ -311,45 +352,15 @@ class Marks:
                 at = self._pts(p)
                 if at is None:
                     continue
-                new = first is None and n is not None
-                first = at if first is None else first
-                if self.now is not None and self.ads and abs(_since(at, self.now)) > NEAR:     # a reconnect sends up to 21 s again
-                    self.ads = []           # the video's clock began anew, and theirs with it
-                self.now = at
-                if self.waiting:
-                    said, self.waiting = self.waiting, None
-                    self._splice(said)
                 o = 5 + p[4] if p[3] & 0x20 else 4
                 head, cut = self._head(data, i, o + 9 + p[o + 8])
-                if cut is None and n is None and len(data) - i < AHEAD * 188 and (self.ads or self.silent):
-                    end, self.held = i, data[i:]
-                    break
-                self.silent = self.quiet.put(0.0 if self.read is None else _since(at, self.read), captions.pairs(head),
-                                             NEAR if self.again else 30.0 if n is None else 2.0)
-                self.read, self.again = at, False
-                if UUID in head:        # the bridge's word, as the channel's below, goes before what the captions suggest
-                    self.quiet.announced()
-                if not given and not self.ads and not self.silent:
-                    continue
-                key = bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or bool(KEY.search(head)) or _recovers(head)
-                ad = self._ad(at, _since(at, first), given) if key or new else None
-                if ad:
-                    self.quiet.announced()
-                elif self.silent and (key or new):
-                    ad = "quiet-%d" % self.quiet.last, None
-                # A PES can begin with the end of the picture before: no telling then whose slice it is.
-                if ad and cut and head.lstrip(b"\0")[:1] == b"\1" and head[:2] == b"\0\0" and UUID not in head:
-                    k, x = cut
-                    sei = _sei(*ad)
-                    out += (data[done:i], _longer(p, o, len(sei)), data[i + 188:k]) if k > i else (data[done:i],)
-                    out.append(_split(data[k:k + 188] if k > i else _longer(p, o, len(sei)), x, sei, key and k == i))
-                    done = k + 188
-                    cuts.append(k)
-            elif pid in (0, self.pmt, self.cues):
+                yield i, p, o, at, head, cut
+            elif pid in (0, self.pmt) or (not outgoing and pid == self.cues):
                 self._table(pid, data[i:i + 188])
-        if n is not None:
-            self.cuts[n] = cuts
-        return b"".join(out) + data[done:end] if out or self.held else data
+
+    @staticmethod
+    def keyframe(p, head):
+        return bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or bool(KEY.search(head)) or _recovers(head)
 
     def _head(self, data, i, es):
         """What the picture that begins at packet i has up to its first slice, and where that is: (packet, place in it) or None."""
@@ -371,11 +382,11 @@ class Marks:
     def _ad(self, at, since, given):
         """(id, seconds left or None) of the ad a picture is in: the one that goes on longest."""
         found = [(a[2], None if a[1] is None else a[1] - since) for a in given if a[0] <= since + 0.1]
-        spans = [(_since(a[0], at), _since(a[1], at)) for a in self.ads if a[1] is not None]
+        spans = [(elapsed(a[0], at), elapsed(a[1], at)) for a in self.ads if a[1] is not None]
         for start, end, ident, _ in self.ads:
-            if _since(at, start) >= -0.1 and (end is not None or _since(at, start) < MOST):
-                found.append((ident, None if end is None else _until(_since(end, at), spans)))
-        self.ads = [a for a in self.ads if _since(a[0], at) < NEAR and (_since(at, a[0]) < MOST if a[1] is None else _since(at, a[1]) < 60)]
+            if elapsed(at, start) >= -0.1 and (end is not None or elapsed(at, start) < MOST):
+                found.append((ident, None if end is None else _until(elapsed(end, at), spans)))
+        self.ads = [a for a in self.ads if elapsed(a[0], at) < NEAR and (elapsed(at, a[0]) < MOST if a[1] is None else elapsed(at, a[1]) < 60)]
         found = [f for f in found if f[1] is None or f[1] > 0.1]
         return max(found, key=lambda f: f[1] or 0.0, default=None)
 
@@ -433,14 +444,14 @@ class Marks:
             return
         end = None if length is None else round(at + length * TICKS) % WRAP
         if starts:
-            old = next((a for a in self.ads if a[2] == ident and a[3] == kind and abs(_since(at, a[0])) < MOST), None)
+            old = next((a for a in self.ads if a[2] == ident and a[3] == kind and abs(elapsed(at, a[0])) < MOST), None)
             if old:
                 old[1] = end if end is not None else old[1]     # each message is sent several times
             else:
                 self.ads.append([at, end, ident, kind])
         else:
             for a in self.ads:
-                if a[3] == kind and _since(at, a[0]) >= 0 and (a[1] is None or _since(a[1], at) > 0):
+                if a[3] == kind and elapsed(at, a[0]) >= 0 and (a[1] is None or elapsed(a[1], at) > 0):
                     a[1] = at
 
 

@@ -565,6 +565,11 @@ class RealVideoTests(unittest.TestCase):
             Path(marked).write_bytes(data)
             self.assertEqual(self.run_ff("-i", marked, "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-copyts", copied), "")
             self.assertEqual(sum(1 for x in marks(Path(copied).read_bytes()) if x), 4)
+            from app import adbreaks
+            timeline = adbreaks.Clear()
+            timeline.pictures.feed(Path(copied).read_bytes())
+            [ad] = timeline.during(3)
+            self.assertAlmostEqual(ad["end"] - ad["start"], 4, places=2)
             sums = []
             for name in (clean, marked, copied):
                 out = name + ".md5"

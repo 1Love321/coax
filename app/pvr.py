@@ -171,7 +171,7 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
     encrypted and the relay completes none.
 
     hls_served(channel id) is hub.channel_hls_direct. fc_states keeps each FastChannels state read, for a caller with
-    many channels. warp: after a FairPlay entry comes the same stream read through WARP (app/drmrelay.py), or
+    many channels. warp: after a DRM entry comes the same stream read through WARP (app/drmrelay.py), or
     before it with warp_first. cut: a clear MPEG-TS stream can be had as HLS too (app/hlscut.py)."""
     base = (base_url or "").rstrip("/")
     refs, providers = _refs(cfg, ch)
@@ -194,7 +194,7 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
             if fastchannels.rewind_mark(provider, entry) in fc_states[provider["id"]]["rewind"]:
                 drm["rewind"] = True
         ways = [drm]
-        if warp and system == "fairplay":
+        if warp:
             ways.insert(0 if warp_first else 1, dict(drm, manifest_url=relay + "warp/manifest"))
         out += [(place, {"kind": kind, "is_realtime": True, "drm": way}) for way in ways]
     clear = next((i for i, ref in enumerate(refs) if not _drm_only(providers[ref["provider"]], ref, catalog_lookup, fc_states)),

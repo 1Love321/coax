@@ -34,7 +34,7 @@ app/
   pvr.py             the lineups, channels (with every way to play each) and EPG /client/v1 answers with
   renditions.py      a direct HLS channel's separate audio and subtitle tracks, read through coax for a signed-in device
   playing.py         /client/v1/playing: what coax's own apps say they play, and how well, for Status
-  adbreaks.py        /client/v1/ads: where the ads are in a protected play, from the source's playlist, else its silent captions
+  adbreaks.py        /client/v1/ads: breaks from clear video marks or a protected playlist and captions
   captionlog.py      /client/v1/captions: captions of what coax's own apps play, kept to build the search for ads on
   drmrelay.py        /client/v1/drm: a FastChannels channel's manifest, certificate and keys for coax's own apps
   recordings/        recordings of protected channels (/client/v1/recordings), saved encrypted; see "Client API"
@@ -451,7 +451,7 @@ coax's own master playlist over one variant, served from the engine's segment st
   differed. `store_breaks` numbers the segments as the source does. A source can count from 0 again in each session, so
   the track comes from the master playlist the engine plays (state `mst`: its lines, its address, what to add to its
   numbers; `server._tracks`), and `renditions.playlist` starts it at the video's `dseq`. It drops
-  `EXT-X-PROGRAM-DATE-TIME`, which the video has not, and a `METHOD=NONE` key line where no segment has a key, and puts
+  `EXT-X-PROGRAM-DATE-TIME`, which Kodi also omits on the video by leaving out `ads=1`, and a `METHOD=NONE` key line where no segment has a key, and puts
   the key before leading breaks (Kodi keeps one encryption state for all tracks and copies it from part to part). Not
   covered: the source's own addresses (an unsigned machine at home), a source that marks breaks without
   `EXT-X-DISCONTINUITY-SEQUENCE`, and a failover to another stream.
@@ -1310,12 +1310,22 @@ Stream ids, URLs and credentials never reach the browser.
   change its route. The served video is behind the source by the reserve (`store_behind`, "behind" in the engine's state),
   and a track's playlist is held back as far (`Names._hold_back`): at the source's newest the sound started 36 s ahead of
   the picture. A track is read beside the engine's own connection and not counted on the line, as when players read it themselves, and has no reserve of its own: when the source stops, the picture goes on and the sound does not. Channels DVR reads the source's own track, not held back. The tracks are the main stream's, also after a failover.
-- With a usable WARP endpoint (`egress.warp_socks`) a FairPlay channel has a second FairPlay entry, at home too (Tailscale
+- With a usable WARP endpoint (`egress.warp_socks`) a DRM entry, FairPlay or Widevine, HLS or DASH, has a twin, at home too (Tailscale
   counts as home, and an app keeps the list it read there), after the direct one, or before it for a viewer known to be in another country
-  than the endpoint (`_abroad`: `CF-IPCountry` on the tunnel, else `viewers.describe`, which knows an address only after its first list), `/fairplay/warp/manifest`: `drmrelay.warp_playlist` renames every web address in the source's playlists
+  than the endpoint (`_abroad`: `CF-IPCountry` on the tunnel, else `viewers.describe`, which knows an address only after its first list), `/<system>/warp/manifest`: `drmrelay.warp_playlist` renames every web address in the source's playlists
   (`renditions.Names`, under `drm/<uid>`) and coax reads them through WARP, never another way. Its playlists
-  are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Keys (`skd://`), certificate
-  and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`). HLS only: no DASH.
+  are sent gzipped to a player that takes it (ESPN lists 4 hours of video). Key lines (`skd://`, Widevine's `data:`) stay as the source sent them; certificate
+  and license are the direct entry's. FastChannels stays direct everywhere else (`egress.direct_only`).
+  A DASH manifest is coax's own copy (`drmrelay.warp_mpd`, served at a `.mpd` name): every address in it is coax's, resolved, beside the manifest's own like a playlist's
+  (a device can reach coax at another address than the Base URL) and with the `t=`
+  (a file beside another loses that one's query), and only a local timing or single-file `BaseURL` remains.
+  A template (`$Number$`, `$Time$`) names files coax cannot list, so the source's address up to its first `$` is named once
+  (`<name>.dir`) and the player's rest is read under it (`DRM_WARP_UNDER`, `drmrelay.under`: nothing with `..`, and
+  `_checked` at each redirect as for any name). A template over a `BaseURL` is written out again below it; a
+  `SegmentList` or `SegmentBase` address over one, and `xlink:href`, are refused. `ContentProtection` is the source's to
+  the letter, namespace prefixes included (players look for `cenc:pssh` by that name). An HTTP `UTCTiming` becomes a `direct` one (ExoPlayer takes a clock's address as it is, so one beside the manifest would not do) with the source's time: coax asks an `http-xsdate` or `http-iso` clock through WARP once in 10 minutes (`Relay.ahead`, `CLOCK_KEPT`) and sends its own time plus the difference, its own time for `http-head` or a missing address. A failed read keeps the last offset or zero and retries after a minute (`CLOCK_FAILED`); `Location` is taken out and followed by coax (`Names.move`: the player's `.mpd` name stands for it from then on); `PatchLocation`, `ContentSteering` and `Metrics` are dropped. A quality limit leaves out the
+  pictures above it. A manifest FastChannels serves itself (`manifest_own`) is asked from FastChannels directly each
+  time; it is served only when all it names is complete and at the source (`_stands_alone`), so its segments go through WARP.
 - A live stream whose playlist says to start in the past (`EXT-X-START` with a positive offset; Sling's RedZone and NFL
   Network, up to 155 minutes back, Dec 27, 2026) is not redirected to: AVPlayer obeys and the viewer is not live. The
   direct manifest is then coax's `/fairplay/live/<name>` (`drmrelay.starts_early`): playlists only, read the provider's
@@ -1345,7 +1355,10 @@ Stream ids, URLs and credentials never reach the browser.
   (`clients[].app`), or adds a viewer to the channel's session (HLS players share one); protected ones and recordings are rows of `drm_plays`. The program
   is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
 - `POST /client/v1/ads` (`app/adbreaks.py`, `server.h_client_ads`): the ads in what an app plays, on the player's clock, asked
-  every `adbreaks.EVERY` seconds. The video of a protected channel never passes through coax, but its playlist is plain text:
+  every `adbreaks.EVERY` seconds. Clear streams share a bounded timeline in `Share.ads`. MPEG-TS uses the outgoing
+  picture timestamps. Direct and cut HLS use program dates only when requested with `ads=1`, signed or unsigned
+  to align each player's clock. Cut HLS keeps its timeline in `Cut.ads`.
+  The video of a protected channel never passes through coax, but its playlist is plain text:
   `h_client_drm_manifest` tells `Ads.sent` which address the player got, and coax reads the same one (the master once, then its first
   version) at most every `EVERY - 1` seconds per viewer, none for a clear stream. `admarks.Marks` reads the tags, `of_hls` makes times of day of them, and the app's `date` puts them on its
   own clock. Beside that `Talk` is `captions.Quiet` for lines a player read. Nothing is kept, except the captions while an admin collects them.

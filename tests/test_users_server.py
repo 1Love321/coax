@@ -862,6 +862,10 @@ class EnforcementTests(RecordingsCase):
             status, answer, _ = self.drm(path, body, token=self.dana)
             self.assertEqual((status, json.loads(answer)), self.NOT_SHARED, path)
 
+        for suffix in ("manifest", "0" * 32 + ".mpd", "0" * 32 + ".dir/v/1.m4s"):
+            status, answer, _ = self.drm("/3/widevine/warp/" + suffix, token=self.dana)
+            self.assertEqual((status, json.loads(answer)), self.NOT_SHARED, suffix)
+
     def test_recording_start_on_a_cut_channel_is_403_and_old_ones_still_play(self):
         rec_id = self.started(self.dana)
         self.poll(rec_id)
