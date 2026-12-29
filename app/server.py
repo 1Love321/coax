@@ -4212,10 +4212,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
 
     def h_stream_live_segment(self, uuid, seq):
-        data = self._cut_hub(uuid).cut_segment(uuid, int(seq), self._who())
-        if data is None:
+        seq = int(seq)
+        segment = self._cut_hub(uuid).cut_segment(uuid, seq, self._who())
+        if segment is None:
             raise ApiError(404, "this segment is gone")
+        data, ads = segment
         self._send_raw(200, data, "video/mp2t")
+        if self.media_token or self.query.get("ads") == "1":
+            ads.sent(seq, data)
 
     # -- HLS serving over the engine loop's segment store (opted-in direct-HLS lineups)
     #

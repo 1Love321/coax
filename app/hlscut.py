@@ -210,10 +210,6 @@ class Cut:
     def segment(self, seq):
         with self.cond:
             data = next((s.data for s in self.segments if s.seq == seq), None)
-        if data and seq in self.ads.dates and not self.ads.has_segment(seq):
-            pictures = adbreaks.Pictures()
-            pictures.feed(data)
-            self.ads.segment(seq, pictures)
         return data
 
 

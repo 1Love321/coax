@@ -137,11 +137,27 @@ class AdsTests(RelayCase):
         while session.share.read(viewer, 0):
             pass
         self.assertFalse(session.share.ads.pictures.events)  # nobody asked yet
-        for at in (101, 120):
-            self.assertEqual(self.ads(stream="ts", at=at), [{"start": 104, "end": 134, "by": "source"}])
+        other = mock.Mock(channel_id=3, dropped=False, device="tablet", engine=None, cut=None)
+        session.share.viewers.append(other)
+        expected = [{"start": 104, "end": 134, "by": "source"}]
+        self.assertEqual(self.ads(stream="ts", at=101), expected)
+        self.assertEqual(self.app.hub.clear_ads("3", "ts", 120, None, "tablet"), expected)
+        other.dropped = True
         viewer.dropped = True
         self.assertEqual(self.ads(stream="ts", at=120), [])
         self.assertEqual(self.asked, [])
+
+    def test_eviction_before_a_packet_boundary_across_two_polls(self):
+        stream = share.Share(mock.Mock())
+        stream._keep(tables() + picture(30, more=adbreaks.admarks._sei("a", 9)))
+        self.assertTrue(stream.breaks(32))
+        stream.chunks.clear()
+        stream.end += 100  # first retained byte is 88 bytes short of the next packet
+        stream._keep(bytes(17))
+        self.assertEqual(stream.breaks(32), [])
+        stream._keep(bytes(10))
+        stream._keep(bytes(61) + tables() + picture(50, more=adbreaks.admarks._sei("b", 4)))
+        self.assertEqual(stream.breaks(51), [{"start": 50, "end": 54, "by": "source"}])
 
     def test_clear_hls_segments_can_arrive_out_of_order_and_cut_a_break_short(self):
         session = mock.Mock(closed=False, channel_id=3, hls_last_seen=1, hls_devices={})
@@ -188,6 +204,7 @@ class AdsTests(RelayCase):
         cut._made = 1
         self.assertIn("#EXT-X-PROGRAM-DATE-TIME:", cut.playlist("?ads=1"))
         self.assertEqual(cut.segment(1), data)
+        cut.ads.sent(1, data)
         self.assertEqual(self.ads(stream="hls", at=2, date=cut.ads.dates[1] + 1), [{"start": 1, "end": 5, "by": "source"}])
 
     def test_reader_failure_is_logged_once_and_recovers(self):

@@ -1339,7 +1339,8 @@ Stream ids, URLs and credentials never reach the browser.
   is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
 - `POST /client/v1/ads` (`app/adbreaks.py`, `server.h_client_ads`): the ads in what an app plays, on the player's clock, asked
   every `adbreaks.EVERY` seconds. Clear streams share a bounded timeline in `Share.ads`. MPEG-TS uses the outgoing
-  picture timestamps. Direct HLS uses program dates from the signed variant playlist to align each player's clock.
+  picture timestamps. Direct and cut HLS use program dates in signed playlists and those requested with `?ads=1`
+  to align each player's clock. Cut HLS keeps its timeline in `Cut.ads`.
   The video of a protected channel never passes through coax, but its playlist is plain text:
   `h_client_drm_manifest` tells `Ads.sent` which address the player got, and coax reads the same one (the master once, then its first
   version) at most every `EVERY - 1` seconds per viewer, none for a clear stream. `admarks.Marks` reads the tags, `of_hls` makes times of day of them, and the app's `date` puts them on its

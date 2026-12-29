@@ -2470,12 +2470,13 @@ class Hub:
         return found, False
 
     def cut_segment(self, uuid, seq, who):
-        """A segment of cut()'s playlist, or None when it is gone. Never tunes."""
+        """The segment and its timeline, or None when it is gone. Never tunes."""
         found = self._cuts.get(uuid)
         if found is None:
             return None
         found.touch(who)
-        return found.segment(seq)
+        data = found.segment(seq)
+        return (data, found.ads) if data is not None else None
 
     def _leave_cuts(self, pids, who):
         """No line is free: end the HLS streams on these providers that only this player read, as it is at another channel

@@ -145,40 +145,25 @@ class Pictures:
         data = self.rest + chunk
         end = len(data) // 188 * 188
         self.rest, data = data[end:], data[:end]
-        r = self.reader
-        for i in range(0, end, 188):
-            if data[i] != 0x47 or (not data[i + 1] & 0x40 and not r.parts):
-                continue
-            pid = (data[i + 1] & 31) << 8 | data[i + 2]
-            if pid in (0, r.pmt):
-                r._table(pid, data[i:i + 188])
-                continue
-            if pid != r.video or not data[i + 1] & 0x40:
-                continue
-            p = data[i:i + 188]
-            at = r._pts(p)
-            if at is None:
-                continue
-            if self.last is not None and abs(admarks._since(at, self.last)) > admarks.NEAR:
+        for i, p, _, at, head, cut in self.reader.pictures(data, outgoing=True):
+            if self.last is not None and abs(admarks.elapsed(at, self.last)) > admarks.NEAR:
                 self.events.clear()
-            while self.events and admarks._since(at, self.events[0][0]) > admarks.LONGEST + NEAR:
+            while self.events and admarks.elapsed(at, self.events[0][0]) > admarks.LONGEST + NEAR:
                 self.events.popleft()
             self.last = at
             if self.first is None:
                 self.first = at
-            o = 5 + p[4] if p[3] & 0x20 else 4
-            head, cut = r._head(data, i, o + 9 + p[o + 8])
             if cut is None:
                 if end - i < admarks.AHEAD * 188:
                     self.rest = data[i:] + self.rest
                     break
                 continue
             mark = self._mark(head)
-            if mark is None and not (p[3] & 0x20 and p[4] and p[5] & 0x40 or admarks.KEY.search(head) or admarks._recovers(head)):
+            if mark is None and not self.reader.keyframe(p, head):
                 continue
             if self.events:
                 last, old = self.events[-1]
-                gap = admarks._since(at, last)
+                gap = admarks.elapsed(at, last)
                 if mark is None and old is None:
                     continue
                 if mark and old and abs(gap) < 1 and mark[0] == old[0] and (
@@ -227,6 +212,13 @@ class Clear:
         with self.lock:
             return seq in self.segments
 
+    def sent(self, seq, data):
+        """Scan a cut segment after sending the bytes to its player."""
+        if not self.has_segment(seq):
+            pictures = Pictures()
+            pictures.feed(data)
+            self.segment(seq, pictures)
+
     def segment(self, seq, pictures):
         with self.lock:
             self.segments[seq] = pictures.events, pictures.first
@@ -243,7 +235,7 @@ class Clear:
                 if start is None:
                     continue
                 base, origin = at + (start - date), first
-            events.extend((base + admarks._since(pts, origin), mark) for pts, mark in marks)
+            events.extend((base + admarks.elapsed(pts, origin), mark) for pts, mark in marks)
         spans = []
         opened = None
         for when, mark in events:

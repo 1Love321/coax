@@ -241,8 +241,23 @@ class RouteTests(_MediaTokenCase):
         self.cut._made = 2
         self.cut.segments.extend(hlscut.Segment(n, 4.0, b"SEG%d" % n, 0) for n in (7, 8))
         self.hub.cut = lambda uuid, ip, ua, who: (self.asked.append((uuid, who)), self.answer)[1]
-        self.hub.cut_segment = lambda uuid, seq, who: (self.asked.append((uuid, who)), self.cut.segment(seq))[1]
+
+        def cut_segment(uuid, seq, who):
+            self.asked.append((uuid, who))
+            data = self.cut.segment(seq)
+            return (data, self.cut.ads) if data is not None else None
+
+        self.hub.cut_segment = cut_segment
         self.asked, self.answer = [], (self.cut, False)
+
+    def test_send_the_segment_before_scanning_for_ads(self):
+        from app.server import Handler
+        handler = mock.Mock(media_token="", query={"ads": "1"})
+        handler._cut_hub.return_value = self.hub
+        handler._send_raw.side_effect = lambda *args: self.assertFalse(self.cut.ads.has_segment(7))
+        Handler.h_stream_live_segment(handler, "u1", "7")
+        handler._send_raw.assert_called_once_with(200, b"SEG7", "video/mp2t")
+        self.assertTrue(self.cut.ads.has_segment(7))
 
     def test_a_player_without_headers_plays(self):
         with remote():

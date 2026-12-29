@@ -367,6 +367,8 @@ class BridgeHlsEndpointTests(BridgeHlsCase):
         self.session.share = share.Share(self.session)
         data = tables() + picture(30, more=adbreaks.admarks._sei("bridge", 9)) + picture(37)
         Path(self.store_dir, "104.ts").write_bytes(data)
+        self.assertEqual(self.request("HEAD", "/stream/u1/seg/104.ts?ads=1")[0], 200)
+        self.assertFalse(self.session.share.ads.has_segment(104))
         for _ in range(2):
             status, body, _headers = self.request("GET", "/stream/u1/seg/104.ts?ads=1")
             self.assertEqual((status, body), (200, data))
