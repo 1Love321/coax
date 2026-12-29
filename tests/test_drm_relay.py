@@ -865,8 +865,12 @@ class WarpTests(RelayCase):
         with mock.patch.object(renditions.time, "monotonic", return_value=now + 3000):
             self.assertEqual(self.get(lines[6])[0], 200)
         self.assertLess(len(self.app.renditions._urls), 12)   # segments still go
-        with mock.patch.object(renditions.time, "monotonic", return_value=now + 5000):   # and all of it after the play
+        with mock.patch.object(renditions.time, "monotonic", return_value=now + 5000):   # a pause: the playlists stay
             self.app.renditions.name("drm/9", "https://8.8.8.8/x", ("fc1", "y"))
+            self.assertTrue(all(name.endswith(".m3u8") or uuid == "drm/9" for uuid, name in self.app.renditions._urls))
+            self.assertEqual(self.get(lines[4])[0], 200)
+        with mock.patch.object(renditions.time, "monotonic", return_value=now + 5000 + renditions.PLAY_KEEP + 61):
+            self.app.renditions.name("drm/9", "https://8.8.8.8/x", ("fc1", "y"))   # and all of it after the play
         self.assertEqual(len(self.app.renditions._urls), 1)
 
     def test_a_refusal_and_an_address_at_home(self):

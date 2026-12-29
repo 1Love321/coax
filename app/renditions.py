@@ -28,6 +28,7 @@ HOPS = 5
 UNKNOWN = 45.0   # how far to hold a track back while the engine has not said: it joins about 60 s from the source's newest
 LEAST = 3   # segments a track's playlist keeps, however far it is held back: a player starts that many from the end
 KEEP = 900   # a name unused this long is forgotten (a playlist's, once all of its stream is): far longer than a live playlist lists a segment
+PLAY_KEEP = 4 * 3600   # a protected play's playlists instead, as long as the play counts (drmrelay.HELD_FOR): a paused player asks again
 NAME = r"[0-9a-f]{32}\.[a-z0-9]{2,6}"
 # By the name's ending, never the source's own type: a page it sent would run as one of coax's. Players also go by the
 # ending (ffmpeg refuses a segment whose ending does not fit), so it is kept when it is one of these.
@@ -84,7 +85,8 @@ class Names:
                 # A player reads a master playlist once: the versions it does not play last as long as the one it does.
                 live = {(k[0], v[1]) for k, v in self._urls.items() if now - v[2] < KEEP}
                 self._urls = {k: v for k, v in self._urls.items()
-                              if now - v[2] < KEEP or k[1].endswith(".m3u8") and (k[0], v[1]) in live}
+                              if now - v[2] < KEEP or k[1].endswith(".m3u8") and (
+                                  (k[0], v[1]) in live or k[0].startswith("drm/") and now - v[2] < PLAY_KEEP)}
                 self._swept = now
             self._urls[(uuid, name)] = [url, origin, now, *(self._urls.get((uuid, name)) or [None] * 5)[3:]]
         return name

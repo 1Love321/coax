@@ -1267,7 +1267,7 @@ Stream ids, URLs and credentials never reach the browser.
   them only for a machine at home without a sign-in (Channels DVR). Everyone else, an admin too, gets
   `/stream/<uuid>/media/<name>` (`renditions.py`): coax reads the track's playlist, segments and keys over the provider's
   route when the player asks, with every address in them renamed. A name is keyed with server.json's key, the same after
-  a restart, good for its channel only, and forgotten 15 minutes after its last use (a playlist's, after the last use of its stream). Only the tags in `TAGS` are passed on,
+  a restart, good for its channel only, and forgotten 15 minutes after its last use (a playlist's, after the last use of its stream; a protected play's playlists after 4 hours, so a paused play resumes). Only the tags in `TAGS` are passed on,
   the content type goes by the name's ending, never by the source's, and a provider on the internet cannot name an address
   at home (`_checked`, at each redirect, on the address as requests asks for it): coax is open there. A source is at home only when all its addresses are. Over a proxy a name is
   not looked up, so only an address in numbers is caught. A name keeps the provider it came from, so a reorder does not

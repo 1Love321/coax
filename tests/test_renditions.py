@@ -253,6 +253,19 @@ class NamesTests(unittest.TestCase):
         self.assertIsNone(names.url("u1", old))
         self.assertEqual(names.url("u1", new), ("http://a/2.ts", ORIGIN))
 
+    def test_a_paused_protected_play_keeps_its_playlists(self):
+        names = renditions.Names(KEY)
+        with mock.patch("app.renditions.time.monotonic", return_value=100.0) as now:
+            kept = names.name("drm/u1", "http://a/v.m3u8", ORIGIN, "m3u8")
+            segment, clear = names.name("drm/u1", "http://a/1.ts", ORIGIN), names.name("u1", "http://a/v.m3u8", ORIGIN, "m3u8")
+            now.return_value += renditions.KEEP + 1
+            names.name("u2", "http://b/1.ts", ORIGIN)
+            self.assertEqual(names.url("drm/u1", kept), ("http://a/v.m3u8", ORIGIN))
+            self.assertEqual((names.url("drm/u1", segment), names.url("u1", clear)), (None, None))
+            now.return_value += renditions.PLAY_KEEP + 1
+            names.name("u2", "http://b/2.ts", ORIGIN)
+            self.assertIsNone(names.url("drm/u1", kept))
+
     def listed(self, names, name, first, count, behind, end=""):
         text = "#EXTM3U\n" + ("#EXT-X-MEDIA-SEQUENCE:%d\n" % first if first else "") + "".join("#EXTINF:6.0,\n%d.ts\n" % n for n in
                                                                          range(first, first + count)) + end
