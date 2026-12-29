@@ -359,8 +359,10 @@ class Marks:
                 self._table(pid, data[i:i + 188])
 
     @staticmethod
-    def keyframe(p, head):
-        return bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or bool(KEY.search(head)) or _recovers(head)
+    def keyframe(p, head, *, through_slice=False):
+        # The server has read through the first slice. SPS alone can precede every B picture.
+        idr = head[-1] & 31 == 5 if through_slice else bool(KEY.search(head))
+        return bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or idr or _recovers(head)
 
     def _head(self, data, i, es):
         """What the picture that begins at packet i has up to its first slice, and where that is: (packet, place in it) or None."""

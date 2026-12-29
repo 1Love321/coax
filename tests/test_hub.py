@@ -3004,8 +3004,8 @@ class HlsServingTests(unittest.TestCase):
         h._hls_ads["expired"] = (time.monotonic() - 61, 0, "store", object())
         h._sweep_hls_idle()
         self.assertNotIn("expired", h._hls_ads)
-        h._hls_ads["uuid-1"] = (time.monotonic() - 61, 0, "store", object())
         session, _ = h.hls_session("uuid-1", "ip", "ua")
+        h._hls_ads["uuid-1"] = (time.monotonic() - 61, 0, "store", object())
         self.assertEqual(h.hls_timeline(session, {"store_id": "store"}).dates, {})
         session.hls_devices["old"] = time.time() - h.HLS_IDLE - 1
         h.hls_device(session, "now")
@@ -3030,14 +3030,21 @@ class HlsServingTests(unittest.TestCase):
         first, _ = h.hls_session("uuid-1", "ip", "ua")
         state = {"store_id": "warm", "t": 10}
         timeline = h.hls_timeline(first, state)
-        dates = timeline.window([[50, 4]], dated=True)
+        from app import adbreaks
+        from tests.test_admarks import picture, tables
+        dates = timeline.window([[50, 4], [51, 4]], dated=True)
+        timeline.sent(50, tables() + picture(100, more=adbreaks.admarks._sei("old", 2)))
         first.close()
         second, _ = h.hls_session("uuid-1", "ip", "ua")
-        self.assertIs(h.hls_timeline(second, state), timeline)
-        self.assertEqual(timeline.window([[50, 4]], dated=True), dates)
+        pending = h.hls_timeline(second, {})
+        pending.sent(51, tables() + picture(104, more=adbreaks.admarks._sei("a", 2)))
+        resumed = h.hls_timeline(second, state)
+        self.assertTrue(resumed.has_segment(51))
+        self.assertEqual(resumed.window([[50, 4], [51, 4]], dated=True), dates)
+        self.assertEqual([ad["start"] for ad in resumed.during(105, pts=True)], [100, 104])
         fresh = h.hls_timeline(second, {"store_id": "different", "t": 20})
         self.assertFalse(fresh.dates)
-        h.hls_timeline(second, state)
+        self.assertIsNot(h.hls_timeline(second, state), fresh)
         self.assertIs(second.share.ads, fresh)
 
     def test_restart_rejects_another_store_instance(self):

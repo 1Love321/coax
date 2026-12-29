@@ -2610,8 +2610,8 @@ class Hub:
             if shared.store_id != store_id:
                 saved = self._hls_ads.pop(session.uuid, None)
                 if saved and time.monotonic() - saved[0] < 60 and saved[1:3] == (session.instance, store_id):
-                    shared.ads = saved[3]
-                else:
+                    shared.ads.resume(saved[3])
+                elif shared.store_id is not None or saved:
                     shared.ads = adbreaks.Clear()
                 shared.store_id = store_id
             return shared.ads

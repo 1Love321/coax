@@ -142,7 +142,7 @@ class Pictures:
         except Exception as exc:
             if not self.failed:
                 log.warning("could not read ad marks (%s)", type(exc).__name__)
-            self.__init__()
+            self.gap()
             self.rest = data[end:]  # the next chunk still starts partway through this packet
             self.failed = True
 
@@ -152,7 +152,7 @@ class Pictures:
                 # Revisit this picture once its header is complete. Count its timestamp only once.
                 self.rest = data[i:] + self.rest
                 break
-            key = self.reader.keyframe(p, head)
+            key = cut is not None and self.reader.keyframe(p, head, through_slice=True)
             # B pictures can arrive out of order. A keyframe repeating or crossing
             # the latest PTS starts a new clock, even on a short replay.
             step = admarks.elapsed(at, self.last) if self.last is not None else None
@@ -252,6 +252,16 @@ class Clear:
         self.ends = {}
         self.lock = threading.Lock()
 
+    def resume(self, old):
+        """Keep scans made before the engine published the identity of the resumed store."""
+        with old.lock:
+            dates, ends = old.dates.copy(), old.ends.copy()
+            windows, segments = old.windows.copy(), old.segments.copy()
+        with self.lock:
+            self.dates, self.ends, self.windows = dates, ends, windows
+            segments.update(self.segments)
+            self.segments = dict(list(segments.items())[-120:])
+
     def window(self, segments, run=0, dated=False):
         """Follow the published segments, including the old reserve still playing after a failover."""
         with self.lock:
@@ -295,24 +305,26 @@ class Clear:
                 else:
                     start = time.time() - offset
 
-            # Never move an advertised date or overlap it with a late window.
-            # If the real durations cannot fit, keep the dates already published.
-            if before is not None and start < self.ends[before] - 0.0005:
-                return self._published(segments)
-            window = {}
+            # Never move a published date. Skip only the missing interval that
+            # cannot fit between two known dates. Resume at the next known one.
+            limit = self.dates.get(after, float("inf"))
+            limits = {}
+            for row in reversed(segments):
+                seq = int(row[0])
+                limits[seq] = limit
+                limit = self.dates.get(seq, limit)
+            floor = self.ends.get(before, float("-inf"))
             for row in segments:
                 seq = int(row[0])
-                if seq in self.dates and self.dates[seq] < start - 0.0005:
-                    return self._published(segments)
-                window[seq] = self.dates.get(seq, start)
-                start = window[seq] + row[1]
-            if after is not None and start > self.dates[after] + 0.0005:
-                return self._published(segments)
-            for row in segments:
-                seq = int(row[0])
-                # Refresh by use, since a new store can have lower sequence numbers.
-                self.dates[seq] = self.dates.pop(seq, window[seq])
-                self.ends[seq] = self.dates[seq] + row[1]
+                if seq in self.dates:
+                    # Refresh by use, since a new store can have lower sequence numbers.
+                    self.dates[seq] = self.dates.pop(seq)
+                    start = floor = self.ends.setdefault(seq, self.dates[seq] + row[1])
+                elif start < floor - 0.0005 or start + row[1] > limits[seq] + 0.0005:
+                    start += row[1]
+                else:
+                    self.dates[seq] = start
+                    start = floor = self.ends[seq] = start + row[1]
             while len(self.dates) > 240:
                 oldest = next(iter(self.dates))
                 del self.dates[oldest]

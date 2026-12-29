@@ -135,6 +135,8 @@ class PictureClockTests(unittest.TestCase):
             before = clear.dates.copy()
             self.assertEqual(set(clear.dates_for([[1, 5], [2, 7], [3, 5]])), {1, 3})
             self.assertEqual(clear.dates, before)
+            self.assertEqual(set(clear.dates_for([[1, 5], [2, 7], [3, 5], [4, 5]])), {1, 3, 4})
+            self.assertEqual(clear.dates[4], before[3] + 5)
 
     def test_estimated_gap_is_bounded_in_either_direction(self):
         for first, second, distance in ((1, 10001, 241), (10001, 1, -241)):
@@ -152,6 +154,23 @@ class PictureClockTests(unittest.TestCase):
         reader.feed(picture(500, more=adbreaks.admarks._sei("new", 7)))
         self.assertEqual(clear.during(103)[0]["start"], 102)
         self.assertEqual(clear.during(500)[0]["start"], 500)
+
+    def test_repeated_sps_does_not_turn_a_b_picture_into_a_clock_reset(self):
+        clear = adbreaks.Clear()
+        sps = bytes.fromhex("00000167") + b"abc"
+        clear.pictures.feed(tables() + picture(10, more=adbreaks.admarks._sei("a", 5))
+                            + picture(10.12, key=False, more=sps) + picture(10.04, key=False, more=sps))
+        self.assertFalse(clear.pictures.previous)
+        self.assertEqual(clear.during(10.04), [{"start": 10, "end": 15, "by": "source"}])
+
+    def test_read_error_preserves_current_and_previous_breaks(self):
+        clear = adbreaks.Clear()
+        for at in (100, 500):
+            clear.pictures.feed(tables() + picture(at, more=adbreaks.admarks._sei("a", 5)))
+        with self.assertLogs("coax.server", "WARNING"), mock.patch.object(clear.pictures, "_read", side_effect=ValueError):
+            clear.pictures.feed(bytes(188))
+        for at in (100, 500):
+            self.assertEqual(clear.during(at)[0]["start"], at)
 
     def test_non_keyframe_clock_jump_thresholds(self):
         for step, reset in ((-1, False), (-1.01, True), (120, False), (121, True)):
