@@ -110,6 +110,15 @@ class UsersServerTests(ApiTestCase):
             status, me = self.ask("GET", "/me", token)
             self.assertEqual((status, me.get("role")), (200, role), path)
 
+    def test_a_raised_default_role_reaches_the_home_devices_made_below_it(self):
+        uid = self.users.default()["id"]
+        self.users.set_role(uid, "viewer")
+        token = self.ask("POST", "/profiles/select", body={"name": "default"})[1]["token"]
+        for path, body, role in (("/api/users/%s" % uid, {"role": "recorder"}, "recorder"),
+                                 ("/api/users/default/role", {"role": "admin"}, "admin")):
+            self.assertEqual(self.request("PUT", path, body)[0], 200)
+            self.assertEqual(self.ask("GET", "/me", token)[1].get("role"), role, path)
+
     def test_a_report_names_nobody_in_the_household(self):
         self.users.add_profile("Sam", "Rosalind")
         self.users.update(self.users.default()["id"], name="Grandma")

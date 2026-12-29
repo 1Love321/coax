@@ -938,6 +938,16 @@ class Devices:
     def rename(self, device_id, name):
         return self._set(device_id, name=self._name(name))
 
+    def recap(self, user, old, new):
+        """The devices on this user (an id) whose cap is old get the cap new: those made at the default user's role
+        follow it."""
+        with self.lock:
+            found = [v for v in self.items.values() if v["user"] == user and v["cap"] == old]
+            if found and old != new:
+                for item in found:
+                    item["cap"] = new
+                _save(self.path, self.items)
+
     def _keep(self, kept):
         """Drop every other device: saved first, so one that could not be dropped on disk can be dropped again."""
         _save(self.path, kept)

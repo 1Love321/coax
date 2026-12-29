@@ -2554,8 +2554,10 @@ class Handler(BaseHTTPRequestHandler):
         if "grants" in fields:
             fields["grants"] = self._known_lineups(fields["grants"])
         self._users_call(lambda: self.app.users.update(uid, **fields))
-        # Home devices are the default user's: a new role already holds on their next request, and signing them out
-        # would leave every one at home to be set up again. Nothing else here can be done to the default user.
+        # Home devices are the default user's: signing them out would leave every one at home to be set up again, so
+        # those made at its role get the new one. Nothing else here can be done to the default user.
+        if "role" in fields and account["default"]:
+            self.app.devices.recap(uid, account["role"], fields["role"])
         if ("role" in fields or "password" in fields or fields.get("blocked")) and not account["default"]:
             self._sign_out(uid)
         if (fields.get("role", "admin") != "admin" or fields.get("blocked")) and not account["default"]:
@@ -2584,9 +2586,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_users_role(self, name):
         name = urllib.parse.unquote(name)
+        before = self.app.users.get(name)
         stored = self._users_call(self.app.users.set_role, name, self._body_object().get("role"))
         account = self.app.users.get(stored)
-        if not account["default"]:   # as in h_users_update
+        if account["default"]:   # as in h_users_update
+            self.app.devices.recap(account["id"], before["role"], account["role"])
+        else:
             self._sign_out(stored)
             if account["role"] != "admin":
                 self.app.invites.drop_maker(account["id"])
