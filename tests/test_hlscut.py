@@ -193,6 +193,19 @@ class HubTests(SharedCase):
         self.assertEqual(self.used(h), 1)
         self.assertIsNotNone(again.viewer)
 
+    def test_a_picture_that_is_not_h264_gives_its_line_back(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
+        def feed(c, data):      # as _tables does for a program table without H.264
+            c.refused, c._refused_at = True, time.time()
+        with mock.patch.object(hlscut.Cut, "feed", feed):
+            c, _ = h.cut("uuid-1", "ip", "Safari", "phone")
+            self.assertTrue(wait_for(lambda: c.refused and c.viewer is None and self.used(h) == 0))
+            self.assertEqual((h.cut("uuid-1", "ip", "Safari", "phone"), self.eng.count()), ((c, False), 1))   # no new tune
+            self.assertIsNone(c.playlist())
+            c._refused_at -= hlscut.IDLE + 1
+            self.assertIsNotNone(h.cut("uuid-1", "ip", "Safari", "phone")[0])
+            self.assertEqual(self.eng.count(), 2)
+
     def test_the_same_player_at_another_channel_gets_its_line(self):
         chans = [channel(1, [("p1", "a")]), channel(2, [("p1", "b")])]
         for who, plays in (("phone", True), ("someone else", False)):

@@ -2460,7 +2460,7 @@ class Hub:
                 found = self._cuts[uuid] = hlscut.Cut(ch.get("name") or uuid)
             found.touch(who)
         with found.starting:
-            if found.viewer is None:
+            if found.viewer is None and not found.stands():
                 viewer, full = self.view(uuid, client_ip, user_agent, who=who)
                 if viewer is None:
                     return None, full
