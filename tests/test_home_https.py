@@ -196,6 +196,24 @@ class TLSPortTests(ApiTestCase):
         raw.shutdown(socket.SHUT_WR)
         self.assertTrue(eventually(lambda: len(self.hub.closed) == 1))
 
+    def test_a_browser_that_closed_during_a_send_ends_its_watch(self):
+        watch = mock.Mock(done=threading.Event())
+        watch.pipe.chunks = lambda: iter([b"G" * 188 * 100000] * 20)
+        watch.end.side_effect = lambda *_a: watch.done.set()
+        with mock.patch.object(type(self.app), "watches", mock.Mock(play=lambda *_a, **_k: watch)), \
+                mock.patch.object(servermod.Handler, "_watch_target", lambda *_a: (None, None, {}, "One")):
+            raw = socket.create_connection(self.tls.server_address[:2], 10)
+            self.addCleanup(raw.close)
+            conn = self.client.wrap_socket(raw.dup(), server_hostname=HOME)
+            self.addCleanup(conn.close)
+            conn.sendall(b"GET /api/watch HTTP/1.0\r\n\r\n")
+            self.assertIn(b"200", conn.recv(4096))
+            time.sleep(0.5)
+            self.assertFalse(watch.done.is_set())
+            raw.shutdown(socket.SHUT_WR)
+            self.assertTrue(watch.done.wait(5))
+        watch.end.assert_called_with("stopped")
+
     def test_a_viewer_that_stalls_and_reads_on_misses_nothing(self):
         # A TLS send that timed out has to go on with the same bytes, with questions about the viewer in between.
         chunks = [os.urandom(188 * 50000) for _ in range(4)]

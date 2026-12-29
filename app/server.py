@@ -7511,12 +7511,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             # A closed tab sends no stop: notice the closed socket even while nothing is being written.
             threading.Thread(target=self._watch_client, args=(watch,), daemon=True).start()
-            self.wfile.write(first)
-            self.wfile.flush()
+            self._send_live(first)
             for chunk in chunks:
                 if chunk:
-                    self.wfile.write(chunk)
-                    self.wfile.flush()
+                    self._send_live(chunk)
         except DISCONNECT_ERRORS:
             left = True
         except OSError as exc:
