@@ -29,8 +29,10 @@ DEADLINE = 4         # for a playlist, so that an answer is there before the nex
 MOST = 4 << 20       # bytes of a playlist: Fubo lists four hours of video
 KEEP = 15 * 60       # seconds without a question after which a play is over
 SOURCE_FOR = 24 * 3600   # as drmrelay.SOURCE_FOR: a play still has the stream it started with
+AHEAD = 1000         # of those lines
 MOVED = 15.0         # seconds a play gets ahead of the time that went by only when its viewer moves it
 LATEST = 1e11        # of a time of day: an app that sends milliseconds is told so
+AWAY = 4 * EVERY     # seconds without a question after which nobody knows what was said meanwhile
 NEAR = 600.0         # seconds around what is on the screen that an answer covers
 
 
@@ -62,6 +64,8 @@ def of_hls(marks, text):
             segs.append({"n": first + len(segs), "d": length})
             dates.append(date)
             date = None if date is None else date + length
+    if marks.last is not None and first > marks.last + 1:
+        marks.open = None       # its end may have been in what was not read
     marks.playlist(lines, segs)
     spans = []
     for seg, date in zip(segs, dates):
@@ -80,13 +84,18 @@ class Talk(captions.Quiet):
     def __init__(self):
         super().__init__()
         self.line, self.asked = "", None
+        self.ahead = []         # lines a player has already, of what is not on the screen yet
 
     def hear(self, at, lines, clock):
         """at: the player's position now. lines: [start, end or None, text], new since the last call."""
-        if self.asked and not -1 <= at - self.now <= clock - self.asked + MOVED:
+        if self.asked and (clock - self.asked > AWAY or not -1 <= at - self.now <= clock - self.asked + MOVED):
             self.__init__()         # what was said there says nothing of here
         self.now, self.asked = at, clock
+        lines = sorted(self.ahead + [tuple(line) for line in lines], key=lambda line: line[0])
+        self.ahead = [line for line in lines if line[0] > at][:AHEAD]
         for start, end, text in lines:
+            if start > at:
+                break
             if not text.strip():
                 continue
             silence = 0.0 if self.last is None else start - self.last
@@ -130,25 +139,31 @@ class Ads:
         with source["lock"]:
             if time.monotonic() - source["read"] < EVERY - 1:
                 return source["spans"]
+            end = time.monotonic() + DEADLINE
             try:
                 for _ in range(2):      # the master playlist, once, and a version of it
                     _code, body, at, _part = renditions.read(source["provider"], source["media"] or source["url"], source["url"], MOST,
-                                                             proxies=source["proxies"], cookies=source["cookies"], seconds=DEADLINE)
+                                                             proxies=source["proxies"], cookies=source["cookies"], seconds=max(end - time.monotonic(), 0.5))
                     text = body.decode("utf-8-sig", "replace")
                     lines = [line.strip() for line in text.splitlines()]
                     version = next((after for tag, after in zip(lines, lines[1:]) if tag.startswith("#EXT-X-STREAM-INF:")), None)
                     if not version:
                         break
                     source["media"] = urljoin(at, version)
-                if not text.lstrip().startswith("#EXTM3U"):
+                if "<MPD" in text[:4096]:
                     # shortcut: no DASH. Its cues were 12 s off the same channel's HLS (Peacock, Dec 28, 2026); see why first.
                     source["uid"] = None
                     return []
+                if not text.lstrip().startswith("#EXTM3U"):
+                    raise ValueError("no playlist")
                 source["spans"], source["failed"] = of_hls(source["marks"], text), False
             except (renditions.RenditionError, ValueError) as exc:
                 if not source["failed"]:
                     log.info("could not look for ads in a protected stream's playlist: %s",
                              exc if isinstance(exc, renditions.RenditionError) else "it cannot be read")
+                else:
+                    source["spans"] = [s for s in source["spans"] if s[1] is not None]      # nobody would see it end
+                source["media"] = None      # that address can have run out
                 source["failed"] = True
             source["read"] = time.monotonic()
             return source["spans"]
@@ -156,6 +171,8 @@ class Ads:
     def during(self, viewer, uid, batch, date):
         """[{"start", "end" (None: not known), "by"}] of the ads near what the player shows, on its own clock. batch: of
         captionlog.read. date: the time of day of the picture on the screen, or None."""
+        if batch["stream"] not in ("fairplay", "widevine"):
+            return []       # coax marks the ads of the others in their pictures
         now, at = time.monotonic(), batch["at"]
         with self._lock:
             self._plays = {k: p for k, p in self._plays.items() if p[0] + KEEP > now}
@@ -163,7 +180,7 @@ class Ads:
             play[0], talk = now, play[1]
             source = self._sources.get(viewer)
         out = []
-        if date is not None and source and source["uid"] == uid and batch["stream"] in ("fairplay", "widevine"):
+        if date is not None and source and source["uid"] == uid:
             out = [{"start": round(at + start - date, 3), "end": None if end is None else round(at + end - date, 3), "by": "source"}
                    for start, end in self._announced(source) if start < date + NEAR and (end is None or end > date - NEAR)]
         with self._lock:

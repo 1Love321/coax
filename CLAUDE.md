@@ -893,8 +893,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - H.264 with CEA-608 only: nothing is read of CEA-708 alone, WebVTT or TTML, nor in protected streams that go to a player as they are.
 - Captions from coax's own apps (`app/captionlog.py`, Settings > Access > Collect captions, off by default), Dec 28: run offline
   only (the suite). Known limits:
-  - nothing reads them back: a protected channel (FairPlay, Widevine) that goes to the player as it is still has no ads found;
-  - an app has to be built for it, and sends nothing to a server with the switch off;
+  - nothing reads back what was kept;
+  - an app has to be built for it. The switch decides what is kept: of a protected channel an app also sends its captions with the
+    switch off, to `/client/v1/ads`, which holds the last words in memory for the play and writes nothing down;
   - switched off, the days already kept stay in `captions` until they are 14 days old.
 - Ads of protected channels (`app/adbreaks.py`, `POST /client/v1/ads`), Dec 28: the playlist reading was run on production's real
   sources (read only, outside coax's own process); the route only offline, with no app. Announced in the HLS that a FairPlay
@@ -904,6 +905,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - some channels announce only a part of a break (the 60 s a distributor sells), and the rest of it is heard;
   - ESPN's ads by day have captions (53 minutes without a silence over 32 s), so there only the announcement finds them;
   - DASH is not read: Peacock's cues were 12 s off its own HLS. A Widevine player has only the captions there, HLS sources aside;
+  - during AirPlay the Apple app does not ask, since hidden captions cannot be read then: only what was announced before is muted;
   - after a restart of coax a play has only its captions until its next start;
   - a source that names no time of day, or a player that does not know it, has only the captions.
 - Ads by their words, Dec 28: not in coax, measured on recorded captions only. A word model trained on podcast ads, as it is, told FXX's
