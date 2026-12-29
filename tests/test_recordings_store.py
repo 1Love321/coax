@@ -42,6 +42,21 @@ class StoreTests(unittest.TestCase):
         self.assertEqual([rec["id"] for rec in self.store.prune(7, 0, 20 * day)], [old])
         self.assertEqual(self.kept(), {new, running})
 
+    def test_prune_keeps_counting_a_folder_it_cannot_delete(self):
+        with mock.patch.object(self.store, "full", return_value=False):
+            first, second, third = (self.done(end, 1) for end in (100, 200, 300))
+        delete = self.store.delete
+
+        def locked(rec_id):
+            if rec_id == first:
+                raise PermissionError
+            delete(rec_id)
+
+        with mock.patch.object(self.store, "delete", locked), self.assertLogs("coax.recordings", "WARNING"):
+            removed = self.store.prune(0, 2.5 / 1024, 1000)
+        self.assertEqual([rec["id"] for rec in removed], [second])
+        self.assertEqual(self.kept(), {first, third})
+
     def test_prune_by_size_deletes_the_oldest_first_and_counts_a_shared_file_once(self):
         with mock.patch.object(self.store, "full", return_value=False):
             first, second, third = self.done(100, 2), self.done(200, 2), self.done(300)

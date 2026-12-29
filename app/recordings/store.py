@@ -12,6 +12,8 @@ from app.config import _fsync_dir, atomic_write
 
 log = logging.getLogger("coax.recordings")
 
+_PRUNE = threading.Lock()   # daily cleanup and the recorder use different Store instances
+
 FLOOR = 5 << 30   # bytes free below which nothing new is written
 ONE_PLAY = 120    # seconds in which a user's refused licenses are one play: it asks for a key per track, and again
 
@@ -184,22 +186,47 @@ class Store:
         together are at most max_gb. 0 is no limit. Never one still recording. Returns what was deleted."""
         if not (keep_days or max_gb):
             return []
-        recordings = sorted(self.all(), key=lambda recording: recording["end"])   # oldest first
-        over = [r for r in recordings if r["state"] != "recording" and keep_days and r["end"] < now - keep_days * 86400]
-        if max_gb:
+        with _PRUNE:
+            return self._prune(keep_days, max_gb, now)
+
+    def _prune(self, keep_days, max_gb, now):
+        removed, kept, failed = [], [], set()
+
+        def remove(rec):
+            try:
+                self.delete(rec["id"])
+            except OSError as error:
+                log.warning("cannot delete recording %s: %s", rec["id"], type(error).__name__)
+                failed.add(rec["id"])
+                return False
+            removed.append(rec)
+            return True
+
+        for rec in sorted(self.all(), key=lambda r: r["end"]):
+            if keep_days and rec["state"] != "recording" and rec["end"] < now - keep_days * 86400:
+                if remove(rec):
+                    continue
+            kept.append(rec)
+
+        # Count a shared file against the last copy we could delete. Recount only after a
+        # failed delete: it may have removed some files and left links to others.
+        while max_gb:
             seen = set()
-            kept = [r for r in recordings if r not in over]
-            sizes = {r["id"]: self._size(r["id"], seen) for r in reversed(kept)}   # a shared file counts for the newer one
-            total = sum(sizes.values())
-            for r in kept:
+            candidates = [r for r in kept if r["state"] != "recording" and r["id"] not in failed]
+            total = sum(self._size(r["id"], seen) for r in kept if r["state"] == "recording" or r["id"] in failed)
+            sizes = {r["id"]: self._size(r["id"], seen) for r in reversed(candidates)}
+            total += sum(sizes.values())
+            for rec in candidates:
                 if total <= max_gb * (1 << 30):
+                    return removed
+                if not remove(rec):
+                    deleted = {r["id"] for r in removed}
+                    kept = [r for r in kept if r["id"] not in deleted]
                     break
-                if r["state"] != "recording":
-                    over.append(r)
-                    total -= sizes[r["id"]]
-        for r in over:
-            self.delete(r["id"])
-        return over
+                total -= sizes[rec["id"]]
+            else:
+                break
+        return removed
 
     def add_track(self, rec_id: str, track: dict):
         stored = {key: track[key] for key in ("id", "kind", "line")}

@@ -407,6 +407,7 @@ class _Reader:
             self.troubles.clear()
         # A playlist that failed says nothing of what is left to save: what the source listed meanwhile is still there
         # a poll later, so the end waits for it, OPEN_FOR at most.
+        now = self.owner.clock.time()   # a slow poll may have used up the grace period
         ending = {member_id: end for member_id, end in due.items()
                   if backlog >= end and not (self.unread and now < end + OPEN_FOR)}
         try:
@@ -842,17 +843,50 @@ class Recorders:
         self._running = {}       # (provider id, stream id) -> _Reader
         self._starting = set()   # (channel uid, provider id, stream id) being looked at by start()
         self._closed = False
+        self._pruner = None
+        self._pending = []
         self.ended = None        # ended(rec): told how a recording ended, unless it was stopped by hand
 
-    def prune(self):
-        """Makes room by the user's limits (Settings > General > Recordings): after each recording, and daily
-        (app.cleanup). Never raises."""
+    def prune(self, notice=None):
+        """Coalesce finishes while a scan runs. A slow recordings share must not stall the reader."""
         try:
             limits = self.config_get().get("recorder") or {}
-            for rec in self.store.prune(limits.get("keep_days") or 0, limits.get("max_gb") or 0, self.clock.time()):
-                log.info("recording %s (%s) deleted to keep within the limits in Settings", rec["id"], rec["channel"]["name"])
-        except Exception as error:  # noqa: BLE001 - a recording ends and live TV goes on without it
-            log.warning("cannot delete old recordings: %s", type(error).__name__)
+            if limits.get("keep_days") or limits.get("max_gb"):
+                with self._lock:
+                    self._pending.append(notice)
+                    if not self._pruner:
+                        worker = threading.Thread(target=self._prune, name="recording-cleanup", daemon=True)
+                        worker.start()
+                        self._pruner = worker
+                return
+        except Exception as error:  # noqa: BLE001 - live TV goes on without cleanup
+            log.warning("cannot schedule recording cleanup: %s", type(error).__name__)
+        if notice:
+            self._notify(notice)
+
+    def _prune(self):
+        while True:
+            with self._lock:
+                if not self._pending:
+                    self._pruner = None
+                    return
+                pending, self._pending = self._pending, []
+            try:
+                limits = self.config_get().get("recorder") or {}
+                for rec in self.store.prune(limits.get("keep_days") or 0, limits.get("max_gb") or 0, self.clock.time()):
+                    log.info("recording %s (%s) deleted to keep within the limits in Settings", rec["id"], rec["channel"]["name"])
+            except Exception as error:  # noqa: BLE001 - a recording ends and live TV goes on without it
+                log.warning("cannot delete old recordings: %s", type(error).__name__)
+            for rec in pending:
+                if rec:
+                    self._notify(rec, check=True)
+
+    def _notify(self, rec, check=False):
+        try:
+            if not check or self.store.get(rec["id"]):
+                self.ended(rec)
+        except Exception as error:  # noqa: BLE001 - telling must never break a recording
+            log.warning("cannot tell how recording %s ended: %s", rec["id"], type(error).__name__)
 
     def fetch(self, url, provider, binary):
         """Every read of the source: a playlist must not make coax read its own network and serve that to a user."""
@@ -963,9 +997,10 @@ class Recorders:
         """Ends a recording before its end, keeping what is saved. Nothing to do for one that is over or unknown. "done"
         is a user's stop: its end becomes now."""
         # One whose state cannot be written goes on, and can be stopped again.
-        reader = self._finish(rec_id, state, cut=state == "done")
+        reader, rec = self._finish(rec_id, state, cut=state == "done")
         if reader and reader.thread:
             reader.thread.join(STOP_WAIT)
+        return rec
 
     def resume_all(self):
         """After a restart: goes on with every recording whose end is ahead, and marks the others done."""
@@ -1039,11 +1074,11 @@ class Recorders:
 
     def _finish(self, rec_id, state, reason="", end=None, cut=False):
         """The one way a recording ends: whoever comes second changes nothing. With an end only if that is still its end.
-        cut moves an end that is still ahead to now. The reader when this was its last recording."""
+        cut moves an end that is still ahead to now. Returns the reader if retired, and a snapshot for Stop."""
         with self._lock:
             rec = self.store.get(rec_id)
             if rec is None or rec["state"] != "recording" or (end is not None and rec["end"] > end):
-                return None
+                return None, None
             reader = self._running.get((rec["provider"], rec["stream"]))
             with reader.lock if reader else nullcontext():   # no row comes between the length and the end
                 rec = self.store.get(rec_id) or rec   # the reader can have added its tracks while this waited
@@ -1057,7 +1092,7 @@ class Recorders:
                 try:
                     rec = self.store.update(rec_id, state=state, reason=reason, **saved)
                 except KeyError:   # deleted meanwhile
-                    return None
+                    return None, None
                 if reader:
                     reader.leave(rec_id)
             if reader and not reader.members:
@@ -1065,10 +1100,7 @@ class Recorders:
             else:
                 reader = None
         log.info("recording %s (%s) %s%s", rec_id, rec["channel"]["name"], state, reason and ": " + reason)
-        self.prune()
-        if self.ended and not cut and (state != "stopped" or reason):
-            try:
-                self.ended(rec)
-            except Exception as error:  # noqa: BLE001 - telling must never break a recording
-                log.warning("cannot tell how recording %s ended: %s", rec_id, type(error).__name__)
-        return reader
+        # A plain stop precedes DELETE. Count the library only after the caller removes that folder.
+        if state != "stopped" or reason:
+            self.prune(rec if self.ended and not cut else None)
+        return reader, rec

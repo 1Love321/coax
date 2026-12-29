@@ -17,6 +17,17 @@ def touch(path, age=0):
 
 
 class CleanupTest(unittest.TestCase):
+    def test_daily_recording_limits_use_the_configured_folder(self):
+        from app.recordings.store import Store
+        with tempfile.TemporaryDirectory() as root:
+            recordings = Store(root)
+            channel = {"uid": "1", "name": "News"}
+            old, active = [recordings.create("pat", channel, "p", "s", 0, 60, "shared")["id"] for _ in range(2)]
+            recordings.update(old, state="done")
+            cfg = {"recorder": {"root": root, "keep_days": 1}}
+            self.assertEqual(cleanup.run(cfg, root, tmp_dir=root, now=2 * cleanup.DAY), 1)
+            self.assertEqual([r["id"] for r in recordings.all()], [active])
+
     def test_prunes_stale_and_keeps_live(self):
         old = 2 * cleanup.DAY
         with tempfile.TemporaryDirectory() as d:

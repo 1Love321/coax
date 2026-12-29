@@ -986,6 +986,18 @@ class EndTests(RecorderCase):
         self.assertIsNone(self.wait(rec_id, recorder.OPEN_FOR))
         self.assertEqual(self.state(rec_id), ("done", ""))
 
+    def test_a_slow_failed_poll_uses_up_the_grace_period(self):
+        rec_id = self.start(seconds=4)
+        self.poll(rec_id)
+
+        def slow(*args):
+            self.clock.now += recorder.OPEN_FOR
+            raise RuntimeError("slow")
+
+        self.source.on_fetch = slow
+        self.assertIsNone(self.poll(rec_id, 1))
+        self.assertEqual(self.state(rec_id), ("done", ""))
+
     def test_a_playlist_that_fails_at_the_end_costs_no_segment(self):
         rec_id = self.start(seconds=8)
         self.poll(rec_id)
@@ -1069,6 +1081,40 @@ class EndTests(RecorderCase):
             heard.append((rec["id"], rec["state"], rec["reason"], "duration" in rec))
         self.recorders.ended = ended
         return heard
+
+    def test_finish_prunes_off_the_reader_and_skips_notice_for_removed_recording(self):
+        heard, rec_id = self.heard(), self.start(seconds=6)
+        self.poll(rec_id)
+        self.recorders.config_get = lambda: {"providers": [PROVIDER], "recorder": {"max_gb": 1}}
+        with open(os.path.join(self.root, rec_id, "big.ts"), "wb") as handle:
+            handle.truncate(2 << 30)
+        release = threading.Event()
+        prune = self.store.prune
+
+        def delayed(*args):
+            release.wait(3)
+            return prune(*args)
+
+        with mock.patch.object(self.store, "prune", delayed):
+            self.poll(rec_id, 2)
+            worker = self.recorders._pruner
+            release.set()
+            self.assertIsNotNone(worker)
+            worker.join(3)
+        self.assertIsNone(self.store.get(rec_id))
+        self.assertEqual(heard, [])
+
+    def test_stop_applies_age_limit_with_the_recorders_clock(self):
+        old = self.start(program=1)
+        self.recorders.stop(old, "done")
+        self.clock.now += 2 * 86400
+        new = self.start(program=2)
+        self.recorders.config_get = lambda: {"recorder": {"keep_days": 1}}
+        self.recorders.stop(new, "done")
+        worker = self.recorders._pruner
+        if worker:
+            worker.join(3)
+        self.assertEqual([rec["id"] for rec in self.store.all()], [new])
 
     def test_ended_is_told_once_at_the_end(self):
         heard, rec_id = self.heard(), self.start(seconds=6)
