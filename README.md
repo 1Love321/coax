@@ -3155,6 +3155,10 @@ private ranges 10.x, 172.16-31.x, 192.168.x, link-local and IPv6 local addresses
 (100.64.0.0/10) do not sign in and can do everything, unless you turn on *Require sign-in at home* (below).
 Everything else signs in with a user name and password. No header a client sends can make a request count as local.
 Another web page cannot show coax inside a frame, so a dashboard can link to coax but not embed it.
+A request also has to ask for coax by a home name to count as local: its IP address, a name without a dot
+(`http://tower:7780`), a name ending in `.local`, `.lan`, `.home`, `.internal`, `.home.arpa`, `.localdomain` or
+`.ts.net`, or the name in the Base URL. Under any other name coax asks for a sign-in, at home too. Without this, a web
+page on another site could point a name of its own at coax's address and act as you through your browser.
 
 **Accounts.** On the [Users](#users) page, add an account, or send an invite, for each person who will use coax from
 outside or in one of its [client apps](#client-apps). The first account is an admin, and an admin stays as long as there are other
@@ -3238,6 +3242,11 @@ and keeps the previous file as `audit.jsonl.1`.
 **Do not port-forward 7780.** Docker usually keeps a visitor's public address, which coax would make sign in, but
 some setups show Docker's own private address instead, and then the whole internet would look like your home
 network. Use the tunnel or Tailscale.
+
+**Do not put a reverse proxy in front of 7780** (nginx, Caddy, Traefik, Nginx Proxy Manager) unless you turn on
+*Require sign-in at home* first. coax sees the proxy's address, which is on your home network, so everyone the proxy
+lets through counts as at home and can do everything. A proxy that sends `X-Forwarded-For` or `X-Real-IP` is treated
+as outside and has to sign in; many send neither unless told to. The tunnel needs no proxy.
 
 ## Updating
 
