@@ -2250,6 +2250,11 @@ class AddTests(DvrTestCase):
         syncer.sync_all()
         self.assertEqual(syncer.baseline["cable"]["numbers"], {"coax-1": "500", "coax-2": "501", "coax-3": "502"})
         self.assertEqual(self.fake.sources["coaxcablehls"]["start_number"], "502")
+        marker = len(self.fake.calls())
+        self.store.update(lambda c: c["lineups"][0].__setitem__("channels", [1, 3]))
+        syncer.sync_all()
+        self.assertEqual(self.fake.sources["coaxcablehls"]["start_number"], "501")
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), self.fake.calls()[marker:])
 
     def split_config(self):
         """make_config plus a bridge-HLS channel in the cable lineup, with direct_hls on (split)."""

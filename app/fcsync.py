@@ -139,6 +139,8 @@ def reconcile(provider, cfg, gen=None, current=None):
         # What FastChannels itself rejected, found a duplicate, serves as DASH or found dead is its user's or its
         # own decision: turning it on would undo that (an explicit enable approves a channel), every pass.
         refused = {i for i, c in by_id.items() if i not in drm and not fastchannels.drm(c) and fastchannels.channel_state(c)}
+        if wanted & refused:
+            log.info("FastChannels refused %d configured channel(s), leaving them off", len(wanted & refused))
         steps = plan(wanted, fc_enabled, owned, drm | refused)
         new_owned = set(steps["owned"])
         drm_used = sorted(wanted & drm)

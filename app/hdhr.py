@@ -15,6 +15,7 @@ import zlib
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
+from app import channels_dvr
 from app.auth import is_local_ip
 from app.guide import output
 from app.providers import catalog, is_enabled, tuners, usable_lines
@@ -47,6 +48,8 @@ def tuner_count(config):
     total = 0
     for provider in config.get("providers") or []:
         if not is_enabled(provider) or str(provider.get("id")) in through_dvr:
+            continue
+        if provider.get("type") == "dvrhdhr" and not channels_dvr.is_on(config):
             continue
         limits = [int(line.get("max_streams") or 0) for line in usable_lines(provider)]
         # 0 is no limit: a line without one, a provider without lines (a plain M3U), FastChannels.

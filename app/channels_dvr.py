@@ -636,7 +636,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
     # not carry are in no output, so neither is a member here.
     members = [] if lineup.get("enabled", True) is False else [
         ch["id"] for ch in output.listed_channels(cfg, lineup_id)]
-    visible = set(members)
+    listed = set(members)
     guide_fields = []
     for cid in sorted(members, key=str):   # a playlist sort alone needs no guide rebuild
         g = (by_id.get(cid) or {}).get("guide") or {}
@@ -720,7 +720,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
             ch = by_tvg.get(cid)
             if ch is not None:
                 channel_parts[cid] = "hls" if len(parts) > 1 and output._channel_hls_served(cfg, lineup, ch) else "ts"
-    return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
+    return {"m3u": text, "channels": listed, "listed": listed, "guide": lineup.get("guide"), "guide_fields": guide_fields,
             "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"), "source_type": source_type,
             "part_m3u": part_texts or None, "part_types": part_types,
             "games": games, "plex_guide": bool((cfg.get("plex_guide") or {}).get("enabled")),
@@ -1365,7 +1365,8 @@ class Syncer:
                     refresh_source(cfg, lineup_id)
                     result["refreshed_ts"] = True   # completed: the public refreshed result counts only these
                     self._fire_pushed()   # per source request, not per pass: partial pushes show at once
-                if "hls" in parts and (part_playlist_changed.get("hls") or split_changed or "hls" in retry_parts
+                if "hls" in parts and (part_playlist_changed.get("hls") or part_type_changed.get("hls")
+                                       or split_changed or "hls" in retry_parts
                                        or settings_changed or type_changed or old_limit):
                     if "hls" not in refused_parts:
                         hls_clash = part_source_clash(cfg, lineup, "hls")
@@ -1393,7 +1394,8 @@ class Syncer:
                     log.info("Channels DVR source %s reloaded", source_key(lineup_id))
                 guide_attempted, guide_ok = set(), set()
                 hls_guide = "hls" in parts and "hls" not in refused_parts and (
-                    full_guide or "hls" in retry_parts or part_playlist_changed.get("hls") or split_changed)
+                    full_guide or "hls" in retry_parts or part_playlist_changed.get("hls") or split_changed
+                    or part_type_changed.get("hls"))
                 if guide_changed or hls_guide or "ts" in retry_parts:
                     if full_guide:
                         rebuild()    # downloads every source: only once the reload worked (a failed pass is retried)

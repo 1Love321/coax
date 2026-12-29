@@ -236,6 +236,9 @@ class XcOutputTests(unittest.TestCase):
         catalogs = {"direct": {"device_id": "ABC"}, "managed": {"streams": [{"stream_id": "ABC/2.1"}]}}
         with mock.patch.object(hdhr.catalog, "load", side_effect=catalogs.get):
             self.assertEqual(hdhr.tuner_count(config), 4)
+            config["channels_dvr"]["enabled"] = False
+            self.assertEqual(hdhr.tuner_count(config), 4)
+            config["channels_dvr"]["enabled"] = True
             catalogs["direct"]["device_id"] = "DEF"
             self.assertEqual(hdhr.tuner_count(config), 8)
 
@@ -265,7 +268,8 @@ class XcOutputTests(unittest.TestCase):
         self.assertEqual(hdhr.tuner_count({"providers": [lines(2), lines(0)]}), hdhr.UNLIMITED_TUNERS)
         self.assertEqual(hdhr.tuner_count({"providers": [dict(lines(0), enabled=False), lines(1)]}), 1)
         for kind in ("hdhomerun", "dvrhdhr"):   # an antenna counts its tuners, not "no limit"
-            self.assertEqual(hdhr.tuner_count({"providers": [lines(1), dict(lines(0), type=kind, tuners=4)]}), 5)
+            self.assertEqual(hdhr.tuner_count({"channels_dvr": {"url": "http://dvr"},
+                                               "providers": [lines(1), dict(lines(0), type=kind, tuners=4)]}), 5)
         _, root = self.get("/discover.json")                 # typed without a path: the first lineup switched on
         self.assertEqual((root["BaseURL"], root["LineupURL"]), ("http://coax:7780", "http://coax:7780/lineup.json"))
         self.assertEqual(root["DeviceID"], self.get("/hdhr/main/discover.json")[1]["DeviceID"])

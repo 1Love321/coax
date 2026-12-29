@@ -43,6 +43,14 @@ class DvrHdhrTests(unittest.TestCase):
         self.assertEqual(got["streams"][0]["url"],
                          self.fake.url + "/devices/107AD491/channels/2.1/stream.mpg")
 
+    def test_a_partial_count_is_not_a_cap_for_the_whole_provider(self):
+        other = dict(DEVICES[0], DeviceID="107AD492")
+        del other["TunerCount"]
+        self.fake.set("/devices", (200, {"Content-Type": "application/json"}, json.dumps(DEVICES + [other]).encode()))
+        got = dvrhdhr.fetch_catalog(self.provider)
+        self.assertEqual(len(got["streams"]), 2)
+        self.assertEqual(got["tuners"], 0)
+
     def test_catalog_fetch_dispatches_dvrhdhr(self):
         # Round 47: catalog.fetch must route dvrhdhr like every other type (the scheduler and
         # manual refresh go through it; calling fetch_catalog directly bypassed the bug).
