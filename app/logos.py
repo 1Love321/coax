@@ -28,6 +28,8 @@ RETRY = 600            # a logo that did not come is not asked for again this lo
 BROWSER = "public, max-age=%d" % RENEW
 # By its first bytes, never by what the host says it is (many say octet-stream). Never SVG: it can carry script.
 _KINDS = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF8", "image/gif"))
+# ffmpeg reads a logo as the kind its first bytes say, never as whatever else it could take the file for.
+_READ_AS = {"image/png": "png_pipe", "image/jpeg": "jpeg_pipe", "image/gif": "gif", "image/webp": "webp_pipe"}
 
 BADGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "rewind-badge.png")   # scripts/make_rewind_badge.py
 # The logo fitted into a frame of its own, the mark in the frame's corner: a wide, short logo has no corner to spare.
@@ -79,13 +81,19 @@ def _badged(path, out):
             return None
     tmp = "%s.%d.tmp" % (out, threading.get_ident())
     try:
-        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-i", BADGE, "-filter_complex", _BADGED,
+        with open(path, "rb") as f:
+            kind = _READ_AS[_kind(f.read(12))]
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", kind, "-i", path, "-i", BADGE, "-filter_complex", _BADGED,
                         "-frames:v", "1", "-f", "image2", "-c:v", "png", tmp],
                        check=True, timeout=20, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         os.replace(tmp, out)
         with open(out, "rb") as f:
             return f.read()
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, KeyError, subprocess.SubprocessError) as exc:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
         log.warning("could not put the rewind mark on a logo: %s",
                     (getattr(exc, "stderr", b"") or b"").decode("utf-8", "replace").strip()[-200:] or exc)
         with _lock:
@@ -114,7 +122,8 @@ def of(cfg, ch):
     return url
 
 
-def _known(cfg, url):
+def known(cfg, url):
+    """True for an address coax knows as a logo: the only kind it fetches, or sends a player on to."""
     with _lock:
         if url in _given:
             return True
@@ -154,7 +163,7 @@ def get(cfg, url, now=None, rewind=False):
         body, age = b"", RENEW
     with _lock:
         wait = _failed.get(url, 0) > now
-    if age >= RENEW and not wait and _known(cfg, url):
+    if age >= RENEW and not wait and known(cfg, url):
         fresh = _fetch(url)
         with _lock:
             _failed.pop(url, None)

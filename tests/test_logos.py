@@ -80,10 +80,12 @@ class Logos(ApiTestCase):
         self.assertEqual(logos.link("http://coax:7780", ""), "")
 
     def test_what_is_no_picture_is_refused_and_not_asked_for_again_at_once(self):
-        self.host.body = b"<svg onload=alert(1)>"
-        self.assertEqual(self.get(self.logo)[0], 404)
-        self.assertEqual(self.get(self.logo)[0], 404)
+        self.host.body = b"<svg onload=alert(1)>"       # never served by coax: the player is sent to where it is
+        for _ in range(2):
+            status, body, res = self.get(self.logo)
+            self.assertEqual((status, body, res.getheader("Location")), (302, b"", self.logo))
         self.assertEqual(len(self.host.hits), 1)
+        self.assertEqual(self.get(self.host.url + "/unknown.svg")[0], 404)       # and nobody is sent to an address coax does not know
 
     def test_a_week_old_logo_is_renewed_and_kept_when_that_fails(self):
         cfg = self.store.get()

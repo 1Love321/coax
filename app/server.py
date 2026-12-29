@@ -6615,7 +6615,10 @@ class Handler(BaseHTTPRequestHandler):
         logos = lazy("app.logos")
         found = logos.get(self.app.store.get(), self.query.get("u") or "", rewind=self.query.get("b") == "rewind")
         if not found:
-            raise not_found("no such image")
+            # One coax cannot keep (an SVG, a host that refuses coax) is still the channel's: the player loads it itself.
+            if not logos.known(self.app.store.get(), self.query.get("u") or ""):
+                raise not_found("no such image")
+            return self._send_bytes(302, b"", "text/plain", {"Location": self.query["u"], "Cache-Control": "max-age=%d" % logos.RETRY})
         self._send_bytes(200, found[1], found[0], {"Cache-Control": logos.BROWSER, "X-Content-Type-Options": "nosniff"})
 
     # -- Channels DVR admin reads (app.dvradmin): stateless reads over channels_dvr._call, no generic proxy
