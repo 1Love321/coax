@@ -110,6 +110,8 @@ AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/clie
                "/api/invite/look", "/api/invite/code", "/api/invite/accept")
 INVITE_ENDED = "This invite has ended or was already used."
 DEFAULT_PORTS = {"http": 80, "https": 443}
+# Names no public DNS answers for, so no page elsewhere can bring a browser here under one (_home_host).
+HOME_SUFFIXES = (".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain", ".ts.net")
 
 MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -1759,7 +1761,7 @@ class Handler(BaseHTTPRequestHandler):
         valid t= of this address, or "")."""
         if self.server.tunnel:
             self.via = "tunnel"
-        elif authmod.is_local_ip(self.client_address[0]) \
+        elif authmod.is_local_ip(self.client_address[0]) and self._home_host() \
                 and not (self.headers.get("X-Forwarded-For") or self.headers.get("X-Real-IP")):
             # A proxy in front of 7780 would make every visitor look like the proxy's LAN address:
             # forwarded-for/real-ip headers mean the peer is not the visitor, so fail closed to a
@@ -1954,6 +1956,27 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(403, "This channel is not shared with you.")
         self.media_token = token
         return device, account
+
+    def _home_host(self):
+        """False when the Host is a name a page on another site can point at this address (DNS rebinding): its
+        browser is then at home and the page would be the admin. Home names cannot be made to do that: an address,
+        a name without a dot or under a suffix that is never public, and the Base URL's own name."""
+        try:
+            host = (urllib.parse.urlsplit("//" + (self.headers.get("Host") or "")).hostname or "").rstrip(".").lower()
+        except ValueError:
+            return False
+        if "." not in host or host.endswith(HOME_SUFFIXES):   # no Host at all: not a browser
+            return True
+        try:
+            ipaddress.ip_address(host)
+            return True
+        except ValueError:
+            pass
+        base = (self.app.store.get().get("server") or {}).get("base_url") or ""
+        try:
+            return host == (urllib.parse.urlsplit(base).hostname or "").lower()
+        except ValueError:
+            return False
 
     def _home_signs_in(self):
         """True when this request needs a sign-in on the home network too (Settings > Access)."""

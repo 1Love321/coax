@@ -106,6 +106,20 @@ class AuthServerTests(ApiTestCase):
             self.assertEqual(self.raw("GET", "/api/config", headers={"Cookie": cookie})[0], 401)
         self.assertEqual([r["event"] for r in self.entries() if r["event"] != "change"], ["logout", "login"])
 
+    def test_a_name_from_elsewhere_is_not_home(self):
+        """DNS rebinding: a page elsewhere points its own name at coax, and its browser asks from the home network."""
+        for host in ("evil.example:7780", "evil.example", "192.168.1.5.evil.example", "coax.local.evil.example"):
+            self.assertEqual(self.raw("GET", "/api/config", headers={"Host": host})[0], 401, host)
+            self.assertEqual(self.raw("POST", "/api/users", {"name": "Eve", "password": "s3cret-pass"},
+                                      headers={"Host": host, "Origin": "http://" + host})[0], 401, host)
+        self.assertTrue(self.app.users.empty())
+        for host in ("192.168.1.5:7780", "[::1]:7780", "localhost:7780", "tower:7780", "coax.local", "tower.lan:7780",
+                     "box.tail1234.ts.net:7780"):
+            self.assertEqual(self.raw("GET", "/api/config", headers={"Host": host})[0], 200, host)
+        self.app.store.update(lambda c: c.setdefault("server", {}).update(base_url="http://tv.example.com:7780"))
+        self.assertEqual(self.raw("GET", "/api/config", headers={"Host": "tv.example.com:7780"})[0], 200)
+        self.assertEqual(self.raw("GET", "/api/config", headers={"Host": "other.example.com:7780"})[0], 401)
+
     def test_forwarding_headers_ignored_on_main_port(self):
         with remote():
             for header in ("X-Forwarded-For", "CF-Connecting-IP", "X-Real-IP"):
