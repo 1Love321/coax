@@ -991,6 +991,19 @@ class WarpTests(RelayCase):
         self.source["https://8.8.4.4/a/p1/v1/7.m4s?t=theirs"] = b"OK"
         self.assertEqual(self.get(base + "v1/7.m4s?t=theirs&" + token, "widevine"), (200, b"OK"))
 
+    def test_the_way_is_the_one_in_the_address_whatever_the_rest_holds(self):
+        # A playlist asked through WARP with /fairplay/live/ in its query is still read through WARP.
+        location = self.open()
+        del self.asked[:]
+        self.assertEqual(self.get(location + "&x=/fairplay/live/")[0], 200)
+        self.assertEqual(self.asked, [(CDN, self.PROXIES)])
+        # A DASH template's file whose own path holds /widevine/live/ is a file like any other.
+        location = self.dash(DASH_MPD.replace(b"$RepresentationID$/$Number$.m4s", b"$RepresentationID$/widevine/live/$Number$.m4s"))
+        media = self.manifest(location)[1]["p1"]["SegmentTemplate", None].get("media")
+        self.source["https://8.8.4.4/a/p1/v1/widevine/live/7.m4s?x=1"] = b"ENCRYPTED"
+        self.assertEqual(self.get(media.replace("$RepresentationID$", "v1").replace("$Number$", "7"), "widevine"), (200, b"ENCRYPTED"))
+        self.assertEqual(self.get(location.replace("/warp/", "/live/"), "widevine")[0], 404)   # /live/ is FairPlay's
+
     def test_a_dash_manifest_that_names_an_address_coax_does_not_read_is_refused(self):
         inside = lambda text: DASH_MPD.replace(b"<BaseURL>https://8.8.4.4/a/</BaseURL>", text)   # noqa: E731
         for mpd, why in ((inside(b"<BaseURL>http://192.168.1.5/a/</BaseURL>"), "manifest: the source names an address coax does not read"),

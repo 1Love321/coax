@@ -105,8 +105,8 @@ RECORDING_MASTER = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/ma
 RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
 RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
 DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
-DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/(?:warp|live)/(" + renditions.NAME + ")"   # the same t=
-DRM_WARP_UNDER = r"/client/v1/drm/([0-9]{1,10})/(widevine)/warp/([0-9a-f]{32}\.dir)/(.+)"   # a DASH template's files; the same t=
+DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/(warp|live)/(" + renditions.NAME + ")"   # the same t=
+DRM_WARP_UNDER = r"/client/v1/drm/([0-9]{1,10})/(widevine)/(warp)/([0-9a-f]{32}\.dir)/(.+)"   # a DASH template's files; the same t=
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
                "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve",
@@ -3412,12 +3412,12 @@ class Handler(BaseHTTPRequestHandler):
         name = self.app.renditions.name("drm/" + uid, url, (provider["id"], url), ending)
         return "%s/client/v1/drm/%s/%s/%s/%s%s" % (self._xc_base(), uid, system, way, name, "?t=" + token if token else "")
 
-    def h_client_drm_warp_file(self, uid, system, name, under=None):
+    def h_client_drm_warp_file(self, uid, system, way, name, under=None):
         """A playlist, DASH manifest, segment or init file of the channel's encrypted stream, read through WARP. Only an
         address coax itself named for this channel, or with under a file under one (a DASH template's). Under
         /fairplay/live/ only the playlists, read the provider's usual way, and they name the segments at the source
         (drmrelay.starts_early)."""
-        live = "/%s/live/" % system in self.path
+        live = way == "live"   # from the path's own part: a file under a template or a query can hold the word
         if live and system != "fairplay":
             raise not_found("no such file")
         channel, provider, _entry, addresses = self._drm_source(uid, system, "stream", repeats=True)
