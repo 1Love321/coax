@@ -804,11 +804,13 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   (Let's Encrypt's own test server) with a made-up Cloudflare. Run once on a Mac against Let's Encrypt's staging server
   and the real Cloudflare: record, certificate, a TLS request, removal, nothing left behind. The arm64 image on a Mac, against
   Pebble: plain, with 90 s certificates (two renewals under one playing stream, no packet lost), and behind Gluetun with a
-  WireGuard server of its own (record and certificate through the VPN, a play, a restart). Not run:
-  - Let's Encrypt's production server;
-  - on the production server, on a phone or a TV;
+  WireGuard server of its own (record and certificate through the VPN, a play, a restart). On the production server (amd64)
+  with a certificate of Let's Encrypt's production server: an antenna channel as sent, in MPEG-2, for a minute each in Safari
+  on the iPhone XR and in the app on an Apple TV. Not run:
+  - a renewal on the production server;
   - a router with DNS rebind protection.
   Known limits:
+  - a name looked up before it exists stays unknown to the home's DNS server for up to half an hour;
   - IPv4 only, and the address follows the Base URL: a wrong one there points the name at the wrong place;
   - `http` logos do not show on an https page;
   - with sign-in at home on, a browser signed in at `https://<name>:7782` may not keep a sign-in at `http://<name>:7780` (same
