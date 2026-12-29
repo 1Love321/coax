@@ -135,16 +135,54 @@ class Logos(ApiTestCase):
         self.assertEqual(len(self.host.hits), 1)
         self.assertEqual(self.get(self.host.url + "/unknown.svg")[0], 404)       # and nobody is sent to an address coax does not know
 
+    def wait_for_renewal(self):
+        end = time.monotonic() + 5
+        while self.logo in logos._renewing and time.monotonic() < end:
+            time.sleep(.01)
+        self.assertNotIn(self.logo, logos._renewing)
+
+    def test_plain_copy_does_not_wait_for_a_mark(self):
+        cfg = self.store.get()
+        plain = logos.get(cfg, self.logo)
+        started, finish = threading.Event(), threading.Event()
+
+        def hold(*args):
+            started.set()
+            finish.wait(5)
+        with mock.patch.object(logos, "_badged", side_effect=hold), ThreadPoolExecutor(2) as pool:
+            pool.submit(logos.get, cfg, self.logo, rewind=True)
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertEqual(pool.submit(logos.get, cfg, self.logo).result(2), plain)
+            finally:
+                finish.set()
+
     def test_a_week_old_logo_is_renewed_and_kept_when_that_fails(self):
         cfg = self.store.get()
         self.assertEqual(logos.get(cfg, self.logo), ("image/png", PNG, logos.RENEW))
         gif = b"GIF89a" + b"y" * 50
         self.host.body = gif
         later = time.time() + logos.RENEW + 1
-        self.assertEqual(logos.get(cfg, self.logo, now=later), ("image/gif", gif, logos.RENEW))
+        started, finish = threading.Event(), threading.Event()
+
+        def hold(url):
+            started.set()
+            finish.wait(5)
+            return gif
+        with mock.patch.object(logos, "_fetch", side_effect=hold) as fetch:
+            try:
+                for _ in range(2):
+                    self.assertEqual(logos.get(cfg, self.logo, now=later), ("image/png", PNG, logos.RETRY))
+                    self.assertTrue(started.wait(2))
+                fetch.assert_called_once_with(self.logo)
+            finally:
+                finish.set()
+                self.wait_for_renewal()
+        self.assertEqual(logos.get(cfg, self.logo), ("image/gif", gif, logos.RENEW))
         os.utime(logos._path(self.logo), (0, 0))
         self.host.body = b""
-        self.assertEqual(logos.get(cfg, self.logo), ("image/gif", gif, logos.RENEW))
+        self.assertEqual(logos.get(cfg, self.logo), ("image/gif", gif, logos.RETRY))
+        self.wait_for_renewal()
         self.assertGreater(os.path.getmtime(logos._path(self.logo)), time.time() - 60)     # in use: the cleanup leaves it
 
     def test_cleanup_removes_a_logo_not_renewed_for_a_month(self):

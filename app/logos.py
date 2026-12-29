@@ -39,6 +39,7 @@ _BADGED = ("[0:v]scale=360:270:force_original_aspect_ratio=decrease:flags=lanczo
 
 _lock = threading.Lock()
 _downloads = weakref.WeakValueDictionary()   # one lock per URL while requests for it are in flight
+_renewing = set()       # at most four background renewals, one per address
 _marking = threading.Lock()   # one ffmpeg at a time: a list of marked logos asks for them all at once, and /logo is open
 _given = {}         # addresses link() gave out (a game channel's logo is in no config)
 _failed = {}           # address -> when it may be asked for again
@@ -62,7 +63,7 @@ def link(base, url, rewind=False):
     return "%s/logo?u=%s%s" % (base.rstrip("/"), urllib.parse.quote(url, safe=""), "&b=rewind" if rewind else "")
 
 
-def badged(path):
+def _marked_copy(path):
     """The bytes of the logo kept at `path` with the rewind mark on it, None when it cannot be made."""
     out = path + "-rewind"
     try:
@@ -71,21 +72,32 @@ def badged(path):
                 return f.read()
     except OSError:
         pass
-    with _lock:
-        if _failed.get(out, 0) > time.time():   # a picture ffmpeg could not read is not tried at every request
-            return None
+
+
+def badged(path):
+    copy = _marked_copy(path)
+    if copy:
+        return copy
     with _marking:
-        return _badged(path, out)
+        return _marked_copy(path) or _badged(path, path + "-rewind")
 
 
 def _badged(path, out):
+    with _lock:
+        if _failed.get(out, 0) > time.time():   # a picture ffmpeg could not read is not tried at every request
+            return None
     tmp = "%s.%d.tmp" % (out, threading.get_ident())
     try:
         with open(path, "rb") as f:
+            original = os.fstat(f.fileno())
             kind = _READ_AS[_kind(f.read(12))]
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", kind, "-i", path, "-i", BADGE, "-filter_complex", _BADGED,
                         "-frames:v", "1", "-f", "image2", "-c:v", "png", tmp],
                        check=True, timeout=20, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if not os.path.samestat(original, os.stat(path)):    # renewed while ffmpeg worked
+            os.remove(tmp)
+            return None
+        os.utime(tmp, ns=(original.st_atime_ns, original.st_mtime_ns))
         os.replace(tmp, out)
         with open(out, "rb") as f:
             return f.read()
@@ -163,55 +175,90 @@ def get(cfg, url, now=None, rewind=False):
     if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
         return None
     now = time.time() if now is None else now
-    with _lock:
-        gate = _downloads.setdefault(url, threading.Lock())
-    with gate:
-        return _get(cfg, url, now, rewind)
-
-
-def _get(cfg, url, now, rewind):
     path = _path(url)
+    body, age = _read(path, now)
+    if not body:
+        with _lock:
+            gate = _downloads.setdefault(url, threading.Lock())
+        with gate:
+            body, age = _read(path, now)
+            if not body and known(cfg, url):
+                body, saved = _download(url, path, now)
+                if body and not saved:
+                    return _kind(body), body, RETRY
+    elif age >= RENEW and known(cfg, url):
+        _renew(url, path, now)
+    if not body:
+        return None
+    ttl = RETRY if age >= RENEW else RENEW
+    if rewind:
+        marked = badged(path)
+        if marked:
+            return "image/png", marked, ttl
+        ttl = RETRY
+    return _kind(body), body, ttl
+
+
+def _read(path, now):
     try:
         with open(path, "rb") as f:
             body = f.read()
-        age = now - os.path.getmtime(path)
+            age = now - os.fstat(f.fileno()).st_mtime
+        return (body, age) if _kind(body) else (None, 0)
     except OSError:
-        body, age = b"", RENEW
+        return None, 0
+
+
+def _renew(url, path, now):
+    """Give the caller the old copy immediately. Busy workers leave the next request to try again."""
     with _lock:
-        wait = _failed.get(url, 0) > now
-    if age >= RENEW and not wait and known(cfg, url):
-        fresh = _fetch(url)
+        if url in _renewing or len(_renewing) >= 4 or _failed.get(url, 0) > now:
+            return
+        _renewing.add(url)
+
+    def run():
+        try:
+            _download(url, path, now)
+        finally:
+            with _lock:
+                _renewing.discard(url)
+
+    try:
+        threading.Thread(target=run, daemon=True, name="logo-renew").start()
+    except RuntimeError:
         with _lock:
-            _failed.pop(url, None)
-            if not fresh:
-                for old in [k for k, v in _failed.items() if v <= now]:
-                    del _failed[old]
-                _failed[url] = now + RETRY
-        if not fresh and body:
+            _renewing.discard(url)
+
+
+def _download(url, path, now):
+    with _lock:
+        if _failed.get(url, 0) > now:
+            return None, False
+    fresh = _fetch(url)
+    if fresh:
+        tmp = "%s.%d.tmp" % (path, threading.get_ident())
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(tmp, "wb") as f:
+                f.write(fresh)
+            os.replace(tmp, path)
+            return fresh, True
+        except OSError as exc:
+            log.warning("could not keep a logo: %s", exc)
             try:
-                os.utime(path, (now, now))      # still asked for: the cleanup leaves it, and a week passes before the next try
+                os.remove(tmp)
             except OSError:
                 pass
-        if fresh:
-            body = fresh
-            tmp = "%s.%d.tmp" % (path, threading.get_ident())
-            try:
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(tmp, "wb") as f:
-                    f.write(body)
-                os.replace(tmp, path)
-            except OSError as exc:
-                log.warning("could not keep a logo: %s", exc)
-                with _lock:
-                    _failed[url] = now + RETRY
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-                return _kind(body), body, RETRY
-    if not _kind(body):
-        return None
-    marked = badged(path) if rewind and os.path.exists(path) else None
-    if marked:
-        return "image/png", marked, RENEW
-    return _kind(body), body, RETRY if rewind else RENEW
+    else:
+        try:
+            marked = _marked_copy(path)
+            os.utime(path, (now, now))      # still asked for: the cleanup leaves it, and a week passes before the next try
+            if marked:
+                os.utime(path + "-rewind", (now, now))
+        except OSError:
+            pass
+    with _lock:
+        for old in [k for k, v in _failed.items() if v <= now]:
+            del _failed[old]
+        _failed[url] = now + RETRY
+    return fresh, False
