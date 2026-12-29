@@ -673,6 +673,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 
 ## 8. Open items
 
+- On a test DVR, favorite a channel in a split lineup and change its main stream from HLS to MPEG-TS.
+  Check whether favorites, hidden flags and manual mappings survive the move between sources.
+
 - Client API (`/client/v1`, roles, devices, linking, DRM relay), Dec 22: tested offline only. Not run:
   - on the production server, with a real client app, on a real TV, or against a real FastChannels;
   - the relay with a real Widevine or FairPlay license, and the `t=` HLS addresses on an AirPlay receiver;
@@ -779,6 +782,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   Known limits:
   - at home, apps and browsers without a sign-in are one person: they share favorites and read marks, everyone there
     sees stream alerts, and anyone can send a message;
+  - Channels DVR tunes and signed-out players at the same address share a viewer identity;
   - a backup restored on a server that has accounts brings back no favorites;
   - an app's alert can be 30 s late;
   - dismissed and expired notes stay in the file until their audience's limit pushes them out;
@@ -882,7 +886,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   opened with Sling credentials counts as one of Sling's own, which coax does not add up. An app's
   protected play counts until the app reports its end (`/client/v1/playing`), the device plays something else, or 4
   hours without a report (an app that does not report, or ended without saying so). A restart of coax forgets it, and a
-  report does not bring it back. Not tried with a real app.
+  report does not bring it back. Not tried with a real app. Two FastChannels providers using the same account
+  have separate counts for that account.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Ad marks (`app/engine/admarks.py`), Dec 27: run offline only (both real engines on local HLS and MPEG-TS feeds with made-up
   cues, and a restart inside a segment of an ad with ffmpeg 8.1.3). Not run: on a real channel through a real break. Known
