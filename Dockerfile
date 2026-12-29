@@ -134,7 +134,7 @@ COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 # starting coax. coax never runs as root. Running with compose "user: 1000:1000" also works; the
 # entrypoint then skips the chown and just starts coax.
 VOLUME ["/data"]
-EXPOSE 7780
+EXPOSE 7780 7782
 
 # The health check follows the port set in Settings (app/healthcheck.py reads it, 7780 by default).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

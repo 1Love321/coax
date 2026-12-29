@@ -842,6 +842,24 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - at home with sign-in off, a browser that lost its session cannot get back to the welcome page: the sign-in page
     sends it on to the web UI;
   - a mail password shorter than 6 characters is not redacted from the log, as with provider logins.
+- https at home (`app/homehttps.py`, `app/acme.py`), Dec 28: run offline: the suite, and the whole service against Pebble
+  (Let's Encrypt's own test server) with a made-up Cloudflare. Run once on a Mac against Let's Encrypt's staging server
+  and the real Cloudflare: record, certificate, a TLS request, removal, nothing left behind. The arm64 image on a Mac, against
+  Pebble: plain, with 90 s certificates (two renewals under one playing stream, no packet lost), and behind Gluetun with a
+  WireGuard server of its own (record and certificate through the VPN, a play, a restart). On the production server (amd64)
+  with a certificate of Let's Encrypt's production server: an antenna channel as sent, in MPEG-2, for a minute each in Safari
+  on the iPhone XR and in the app on an Apple TV. Not run:
+  - a renewal on the production server;
+  - a router with DNS rebind protection.
+  Known limits:
+  - a name looked up before it exists stays unknown to the home's DNS server for up to half an hour;
+  - IPv4 only, and the address follows the Base URL: a wrong one there points the name at the wrong place;
+  - `http` logos do not show on an https page;
+  - with sign-in at home on, a browser signed in at `https://<name>:7782` may not keep a sign-in at `http://<name>:7780` (same
+    name, one Secure cookie; from browser rules, not tried);
+  - the compose files publish 7782 for everybody, and it cannot be another port;
+  - switched off while Cloudflare cannot be reached, the record stays until a later try; with a token that may not
+    delete it, for good (the card says so).
 - Antenna routing, signal and game order (Dec 26, 2026). Run on production Dec 27, one channel, from the server
   itself: 50 s through Channels DVR from coax's own playlist with a coax restart partway, no gap; and through coax,
   MPEG-2 to 1080p60 H.264, 42 s on the CPU (about three cores) with no gap, and 32 s on VAAPI (the log showed no

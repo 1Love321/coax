@@ -1205,6 +1205,35 @@ Stream ids, URLs and credentials never reach the browser.
   `ConfigStore.replace` (restore) keeps the stored `tunnel`.
   `POST /api/tunnel/test` (the mask means the saved token) and `POST /api/tunnel/connect` (saves mode account).
 
+## https at home (app/homehttps.py, app/acme.py, server.HTTPS_PORT)
+
+- A third listener on the same `App`: `HTTPS_PORT` 7782 over TLS, there only while a certificate counts. It is
+  `make_server(..., tls=context)` with `tunnel=False`, so `Handler._identify` judges a request as on 7780, never as on 7781.
+  `server.port` may not be 7782. The port is fixed and published as it is (as 65001): the card's address and its
+  check need it, and coax cannot see a remapped one.
+- The handshake runs in the connection's own thread with a timeout, so a slow client blocks nobody. `TLSConnection` turns
+  TLS's end-of-connection errors into `BrokenPipeError`, which every stream path already handles, and answers
+  `closed_by_peer` for `_client_gone` (TLS has no `MSG_PEEK`), under a lock with `send`, as other threads ask it (share.py).
+  `shutdown_request` says goodbye in TLS: strict clients take an answer without a length for cut off otherwise. The session cookie gets `Secure` there.
+- `_xc_base` on that port is `https://<name>:<port asked>`, else 7782: a page at https may not load `http`. The name comes
+  from the config, never from the Host header. The Base URL is not touched.
+- `HomeHTTPS` (`app.home_https`, a config listener) is one thread: serve the saved certificate, then DNS record,
+  certificate, port, every 12 h. Renewal at two thirds of the certificate's own life (`use_tls` with a new context:
+  new connections only, streams go on). A failure waits 1 h doubling to 12 h, kept in `retry.json` over restarts, because Let's
+  Encrypt limits failed checks; a config change or `PUT /api/home-https` tries at once.
+- Config key `home_https`: `hostname` ("" is off) and the record coax made (`zone_id`, `record_id`, `record_name`,
+  `record_address`). It uses `tunnel.api_token`, whatever the tunnel's mode. `PUT /api/config` drops it and a restore keeps the
+  stored one. Files in `/data/https` (0600, in no backup): `account.pem`, `<name>.pem` (chain and key in one, so they always
+  match), `retry.json`. They stay when it is switched off, so on and off again asks for no new certificate.
+- The address is the Base URL's host, resolved, and must be private IPv4 (`lan_address`): a container cannot see the LAN address.
+- `cloudflare.point_home` and `forget_home` change or delete a record only when its id is the saved one and its content is what
+  coax last wrote (an id lost on the way is found again by the record's comment, `RECORD_NOTE`). Any other A, AAAA or CNAME there is an error; one that is already right is used, never owned.
+  `txt_record` adds its own TXT, or takes over one a cut-off try left (same value), and deletes it by id. An old record the token
+  may not delete is given up with a `note` on the card, so it cannot block the new name.
+- `app/acme.py` is ACME (RFC 8555) for one name by dns-01, ES256, on `requests` and `cryptography`. `DIRECTORY` is Let's
+  Encrypt's production server; use its staging server or [Pebble](https://github.com/letsencrypt/pebble) for tests.
+  `tests/test_home_https.py` has a small fake one.
+
 ## Client API (/client/v1: app/clientapi.py, app/drmrelay.py, auth.Devices, auth.Links)
 
 - `docs/client-api/openapi.yaml` is the contract and `tests/fixtures/clientapi` its recorded answers: change both with a
@@ -1586,7 +1615,7 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   also puts coax on an `egress` network it creates (`EGRESS_NETWORK`, default `coax-egress`, subnet picked by Docker);
   `docker-compose.endpoints.yml` (Gluetun and WARP SOCKS sidecars for Settings > VPN and WARP, `.env.endpoints.example`)
   joins it as external, so coax must be up first. coax never starts or stops those sidecars. UDP 65001 is published
-  on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,65001`) for HDHomeRun discovery.
+  on coax (or on gluetun, with `FIREWALL_INPUT_PORTS=7780,7782,65001`) for HDHomeRun discovery, and 7782 for https at home.
   `docker-compose.discovery.yml` and `docker-compose.vpn-discovery.yml` (Linux only, named with `COMPOSE_FILE` in
   `.env`) add a listen-only macvlan card on `DISCOVERY_PARENT` whose only address is `DISCOVERY_BROADCAST`/32
   (`arp_ignore=8`, no announce, `rp_filter=2`), so broadcast and SSDP searches reach coax; the VPN file puts it on
