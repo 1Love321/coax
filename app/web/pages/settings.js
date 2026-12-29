@@ -54,6 +54,8 @@ let dvrAdminMissing = null, dvrAdminMissingError = "";
 let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
+const dvrClientWrites = new Set();
+let dvrSubmission = 0;
 let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
 
 // The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
@@ -594,17 +596,31 @@ async function dvrAdminAct(btn) {
   const dvr = cfg?.channels_dvr?.url;
   if (!dvr) return;
   const d = btn.dataset, act = d.dvract, cid = dvrAdminOpenCid;
+  const clientWrite = act !== "maint" && !act.startsWith("backup-");
+  const target = JSON.stringify([dvr, cid]);
+  if (clientWrite && dvrClientWrites.has(target)) {
+    toast("Still saving this client", "Wait for the previous change to finish, then try again.", "warn");
+    return;
+  }
   // Keep drafts through failed writes and redraws. A later input marks the field again.
   const selector = { sidebar: "[data-dvrside]", collections: '[data-dvrf="slugs"]', rename: '[data-dvrf="alias"]' }[act];
   const edited = () => selector && cid === dvrAdminOpenCid && cfg?.channels_dvr?.url === dvr
     ? Array.from($$(selector, root)).filter((el) => el.dataset?.edited) : [];
-  for (const el of edited()) el.dataset.edited = "saving";
+  const marker = "saving-" + ++dvrSubmission;
+  for (const el of edited()) el.dataset.edited = marker;
   const saved = () => {
-    for (const el of edited()) if (el.dataset.edited === "saving") delete el.dataset.edited;
+    for (const el of edited()) if (el.dataset.edited === marker) delete el.dataset.edited;
+    // Search or a failed refresh may have moved this submission out of the DOM.
+    if (dvrAdminDraft?.cid === cid && cfg?.channels_dvr?.url === dvr) {
+      for (const [key, [revision]] of dvrAdminDraft.edits) {
+        if (revision === marker) dvrAdminDraft.edits.delete(key);
+      }
+    }
   };
   const field = (name) => $(`[data-dvrf="${name}"]`, root)?.value ?? "";
   const who = () => dvrAdminClientName(dvrAdminItems(dvrAdminClients, "clients", "items").find((c) => dvrAdminClientId(c) === cid) || cid);
   const RESTART = "Channels DVR restarts, and every recording in progress is cut. Its library and settings go back to what the backup holds. This can take a few minutes.";
+  if (clientWrite) dvrClientWrites.add(target);
   try {
     if (act === "maint") {
       const action = d.action;
@@ -679,6 +695,7 @@ async function dvrAdminAct(btn) {
       if (dvrAdminOpenCid === cid) openDvrAdminClient(cid, true);
     }
   } catch (e) { toastError("Channels DVR", e); }
+  finally { if (clientWrite) dvrClientWrites.delete(target); }
 }
 // The free listings card: the chosen lineups with what each has stored, and the search that adds one.
 const zapKey = (l) => [l.country, l.postal, l.headend, l.lineup, l.device].join("|");

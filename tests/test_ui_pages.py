@@ -1935,6 +1935,7 @@ let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvr
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
 let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
+const dvrClientWrites = new Set(); let dvrSubmission = 0;
 const calls = []; let failTrash = false;
 const CLIENTS = { total: 3, clients: [
   { id: "cid-live", hostname: "Living Room", alias: "Den TV", device: "AppleTV14,1", platform: "tvOS 27", connected: true, seen_at: 1797114000 },
@@ -2093,6 +2094,26 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   out.other = field.value;
 """)
         self.assertEqual(got["out"], {"restored": "New name", "other": ""})
+
+    def test_hidden_draft_clears_on_save_and_a_second_client_write_is_refused(self):
+        got = self._dvr_admin_writes("""
+  let finish;
+  api.dvrSetSidebar = () => new Promise(resolve => { finish = resolve; });
+  const item = { checked: true, value: "guide", dataset: { edited: "1" } };
+  els["[data-dvrside]"] = [item];
+  const saving = act({dvract: "sidebar"});
+  const edits = new Map([["side:guide", [item.dataset.edited, true]], ["alias", ["1", "New name"]]]);
+  dvrAdminDraft = { cid: "cid-live", edits };
+  els["[data-dvrside]"] = [];
+  await act({dvract: "setting-clear"});
+  out.during = W().length;
+  finish();
+  await saving;
+  out.keys = [...edits.keys()];
+  await act({dvract: "setting-clear"});
+  out.after = W().length;
+""")
+        self.assertEqual(got["out"], {"during": 0, "keys": ["alias"], "after": 1})
 
     def test_failed_sidebar_write_keeps_draft_until_success(self):
         got = self._dvr_admin_writes("""
