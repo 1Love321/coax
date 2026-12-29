@@ -1114,7 +1114,7 @@ paths:
         it is read through WARP, and a playlist's key lines and a DASH manifest's `ContentProtection` are the
         source's. A DASH manifest (`application/dash+xml`) has coax's address, beside the manifest's own and with
         its `t=`, in place of every address, no upstream `BaseURL` (a local one can retain timing or name a single file), and no
-        `Location`: the player reads the same address again. A clock asked over HTTP (`UTCTiming`) is the time itself: the source's clock, which coax asks through WARP, or coax's own when that does not answer; what is above a quality limit is left out. `live` (FairPlay only, from `fairplay/manifest`, when the source's playlist says to start in the
+        `Location`: the player reads the same address again. A clock asked over HTTP (`UTCTiming`) is the time itself: the source's clock, which coax asks through WARP, or the last known offset if it fails, defaulting to coax's own time; what is above a quality limit is left out. `live` (FairPlay only, from `fairplay/manifest`, when the source's playlist says to start in the
         past): playlists only, without that tag, their segments at the source.
       parameters:
         - {$ref: "#/components/parameters/Uid"}

@@ -1046,6 +1046,27 @@ class WarpTests(RelayCase):
             mpd = b'<MPD><Period><AdaptationSet>' + files + b'<Representation><BaseURL>sub/</BaseURL></Representation></AdaptationSet></Period></MPD>'
             self.assertEqual(self.get(self.dash(mpd), "widevine")[0], 424)
 
+    def test_a_dash_file_can_replace_a_group_template(self):
+        mpd = b"""<MPD><ContentSteering>https://8.8.8.8/steer</ContentSteering><Metrics/>
+        <Period><AdaptationSet><SegmentTemplate media="$Number$.m4s"/>
+        <Representation><BaseURL>one.mp4</BaseURL><SegmentBase indexRange="0-99"/></Representation>
+        </AdaptationSet></Period></MPD>"""
+        body, _ = self.manifest(self.dash(mpd))
+        self.assertNotIn(b"Metrics", body)
+        self.assertNotIn(b"ContentSteering", body)
+        rep = ET.fromstring(body).find(".//Representation")
+        self.assertIsNone(rep.find("SegmentTemplate"))
+        self.assertIn(".mp4", rep.findtext("BaseURL"))
+
+    def test_each_period_needs_regular_video_under_the_limit(self):
+        mpd = b"""<MPD><Period><AdaptationSet contentType="video"><Representation height="720"/></AdaptationSet></Period>
+        <Period><AdaptationSet><Representation codecs="avc1.42" bandwidth="5000000"/></AdaptationSet>
+        <AdaptationSet contentType="video"><EssentialProperty schemeIdUri="http://dashif.org/guidelines/trickmode"/>
+        <Representation height="120"/></AdaptationSet></Period></MPD>"""
+        with mock.patch.object(self.app, "limit_of", return_value=(720, 0)):
+            status, body = self.get(self.dash(mpd), "widevine")
+        self.assertEqual((status, json.loads(body)), (424, {"error": "manifest: every version is above the quality limit"}))
+
     def test_thumbnail_tiles_do_not_count_as_video(self):
         tiles = b'<AdaptationSet mimeType="image/jpeg"><Representation height="120" bandwidth="80"/></AdaptationSet>'
         location = self.dash(DASH_MPD.replace(b"</Period>", tiles + b"</Period>"))
@@ -1071,9 +1092,14 @@ class WarpTests(RelayCase):
             with self.assertLogs("coax.server", "INFO"):
                 self.assertEqual((ahead(), asked[3:]), ([100.0, 50.0, 0.0], ["none", "down"]))
             now[0] += drmrelay.CLOCK_KEPT - drmrelay.CLOCK_FAILED   # the good ones after their 10 minutes
-            answers["good"] = "2026-12-28T10:12:00Z"
+            answers["good"] = "invalid"
             with self.assertLogs("coax.server", "INFO"):
-                self.assertEqual((ahead(), asked[5:]), ([120.0, 50.0, 0.0], ["good", "down"]))
+                self.assertEqual((ahead(), asked[5:]), ([100.0, 50.0, 0.0], ["good", "down"]))
+            now[0] += drmrelay.CLOCK_FAILED
+            answers["good"] = "2026-12-28T10:13:00Z"
+            answers["none"] = "2026-12-28T10:11:50Z"
+            with self.assertLogs("coax.server", "INFO"):
+                self.assertEqual((ahead(), asked[7:]), ([120.0, 50.0, 0.0], ["good", "none", "down"]))
 
     def test_nothing_outside_a_dash_templates_address_is_read(self):
         location = self.dash(DASH_MPD)
@@ -1259,6 +1285,9 @@ class WarpTests(RelayCase):
         self.assertEqual((encoding, gzip.decompress(body)), ("gzip", self.get(base)[1]))
         segment = urljoin(base, self.get(base)[1].decode().splitlines()[-1])
         self.assertEqual(ask(segment, "gzip"), (None, b"ENCRYPTED"))   # video does not get smaller
+        encoding, body = ask(self.dash(DASH_MPD), "gzip")
+        self.assertEqual(encoding, "gzip")
+        self.assertTrue(ET.fromstring(gzip.decompress(body)).tag.endswith("}MPD"))
 
     def test_who_gets_a_file(self):
         address = self.open()

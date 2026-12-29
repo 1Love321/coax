@@ -62,8 +62,8 @@ class RenditionError(Exception):
 
 
 class Names:
-    """The names coax gives the source's addresses, in memory. The same address always has the same name, also after a
-    restart: to a player a segment whose address changes is a new one."""
+    """The names coax gives the source's addresses, in memory. The same address has the same name within a DASH play,
+    and for other streams even across restarts: to a player a segment whose address changes is a new one."""
 
     def __init__(self, key):
         self._key = base64.b64decode(key)   # keyed: a plain hash would let a guess at the login be checked

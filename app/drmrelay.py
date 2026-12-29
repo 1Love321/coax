@@ -385,14 +385,19 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
         pictures = left = 0
         for group in [item for item in period if _local(item) == "AdaptationSet"]:
             versions = [item for item in group if _local(item) == "Representation"]
+            trick = any(_local(item) in ("EssentialProperty", "SupplementalProperty")
+                        and item.get("schemeIdUri") == "http://dashif.org/guidelines/trickmode" for item in group)
             for version in versions:
-                kind = version.get("mimeType") or group.get("mimeType") or group.get("contentType") or ""
-                if kind.startswith("video") or (not kind and (version.get("height") or group.get("height"))):
-                    pictures += 1
+                kind = group.get("contentType") or version.get("mimeType") or group.get("mimeType") or ""
+                # With no declared type, require evidence of audio or captions before exempting it.
+                codec = (version.get("codecs") or group.get("codecs") or "").lower()
+                other = codec.startswith(("mp4a", "ac-3", "ec-3", "opus", "flac", "stpp", "wvtt"))
+                if kind.startswith("video") or (kind in ("", "application/mp4") and not other):
+                    pictures += int(not trick)
                     if over(version, group):
                         group.remove(version)
                     else:
-                        left += 1
+                        left += int(not trick)
             if versions and not any(_local(item) == "Representation" for item in group):
                 period.remove(group)
         if pictures and not left:
@@ -416,6 +421,10 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
                 raise RelayError("manifest: it names its files above the address they are under")
             base = join(base, bases[0].text or "")
         template = next((child for child in element if _local(child) == "SegmentTemplate"), None)
+        if any(_local(child) in ("SegmentBase", "SegmentList") for child in element):
+            above = {}   # This level replaces the inherited template with another addressing mode.
+        if template is not None or any(_local(child) == "SegmentBase" for child in element):
+            listed = False
         if template is None and bases and above:   # the template over it means other files under this address
             template = ET.Element(space + "SegmentTemplate")
             # Sequential readers need the inherited template before the first representation.
