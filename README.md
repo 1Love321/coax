@@ -2887,7 +2887,7 @@ channel's streams, the main stream first: each at the place of the first stream 
 at the place of the first one coax can play. When a DRM bridge plays that same stream, the encrypted one comes before
 the bridge's clear one: a player that supports the encryption uses no bridge tune, and any other player gets the clear stream.
 
-Some sources refuse a player because of where it is. A FairPlay channel therefore has a second
+Some sources refuse a player because of where it is. A FairPlay or Widevine channel therefore has a second
 way to play, if Settings > VPN and WARP is on and has a WARP endpoint: the same encrypted stream, with coax reading its playlists and video through WARP
 and sending them on. It is tried when the direct one fails, or first for a viewer coax knows to be in another country than the
 WARP endpoint. That is decided when the app loads its channel list, so after a trip the old order can stay until the next load. A

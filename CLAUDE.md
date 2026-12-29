@@ -939,7 +939,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a source's real clock;
   - a manifest FastChannels serves itself.
   Known limits:
-  - an `http-head` clock and one that does not answer get coax's own time;
+  - an `http-head` clock uses coax's time. A failed read uses the last known offset or zero;
   - a static manifest's file not asked for 900 s is forgotten (FastChannels sources are live);
   - a Widevine DASH manifest that keeps parts at another address (`xlink`), or a `SegmentList` or `SegmentBase` address
     above a `BaseURL`, is refused;

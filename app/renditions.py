@@ -72,12 +72,16 @@ class Names:
         self._swept = 0.0
 
     def name(self, uuid, url, origin, ending=None):
-        """origin: (the provider's id, the channel's own stream address) the address came from. It is read as that
+        """origin: (the provider's id, the channel's own stream address) with a third play id for DASH. It is read as that
         provider's however the channel's streams are reordered since: its route, and what it may name, are its own."""
         if ending is None:
             ending = urlsplit(url).path.rpartition(".")[2].lower()
             ending = ending if ending in TYPES else "bin"
-        digest = hmac.new(self._key, ("%s|%s|%s" % (uuid, origin[0], url)).encode("utf-8", "surrogatepass"), hashlib.sha256)
+        # DASH names stay stable across one play's refreshes, independent of other viewers.
+        scope = "%s|%s|%s" % (uuid, origin[0], url)
+        if len(origin) == 3:
+            scope += "|" + origin[2]
+        digest = hmac.new(self._key, scope.encode("utf-8", "surrogatepass"), hashlib.sha256)
         name, now = "%s.%s" % (digest.hexdigest()[:32], ending), time.monotonic()
         with self._lock:
             if now - self._swept > 60:

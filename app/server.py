@@ -3416,7 +3416,9 @@ class Handler(BaseHTTPRequestHandler):
     def _drm_playlist(self, uid, system, provider, url, way, ending="m3u8"):
         """coax's own address of the playlist or DASH manifest at url, of the channel's way "warp" or "live"."""
         token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
-        name = self.app.renditions.name("drm/" + uid, url, (provider["id"], url), ending)
+        # A DASH Location can change on every refresh and belongs to just this play.
+        origin = (provider["id"], url, os.urandom(16).hex()) if ending == "mpd" else (provider["id"], url)
+        name = self.app.renditions.name("drm/" + uid, url, origin, ending)
         return "%s/client/v1/drm/%s/%s/%s/%s%s" % (self._xc_base(), uid, system, way, name, "?t=" + token if token else "")
 
     def h_client_drm_warp_file(self, uid, system, way, name, under=None):
@@ -3443,15 +3445,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if under is not None:
                 query = urllib.parse.urlsplit(self.path).query.split("&")
-                # coax's own t= is the last, and is not the source's to see; one of the source's own stays.
-                if clientapi.media_device(self.app.identity["key"], query[-1][2:] if query[-1].startswith("t=") else "",
-                                          "drm/" + uid):
-                    del query[-1]
+                # Players can append parameters or encode the name. Keep the source's own t= and raw query bytes.
+                def ours(pair):
+                    key, _, value = pair.partition("=")
+                    return urllib.parse.unquote_plus(key) == "t" and clientapi.media_device(
+                        self.app.identity["key"], urllib.parse.unquote_plus(value), "drm/" + uid)
+                query = [pair for pair in query if not ours(pair)]
                 url = drmrelay.under(url, under, "&".join(query))
             if is_mpd and drmrelay._at_fastchannels(provider, url):
                 # FastChannels' own manifest, asked as ever. What it names is at the source, and none of it at home:
                 # its files have no source address (""), and its own after that, so each channel keeps its cookies.
-                url, origin = self.app.drm.manifest(provider, addresses), (origin[0], "", origin[1])
+                url, origin = self.app.drm.manifest(provider, addresses), (origin[0], "", origin[-1])
             if isinstance(url, bytes):
                 code, body, at, part = 200, url, found[0], None
             else:
@@ -3465,7 +3469,7 @@ class Handler(BaseHTTPRequestHandler):
                     # In every address: a file beside another one does not get the query of that one.
                     return at + ("&" if "?" in rest else "?") + "t=" + self.media_token if self.media_token else at
                 def clock(address):   # the source's own, through WARP like the rest; never one at home
-                    return renditions.read(provider, address, "", 4096, None, proxies, jar())[1].decode("ascii", "replace")
+                    return renditions.read(provider, address, "", 4096, None, proxies, jar(), seconds=2)[1].decode("ascii", "replace")
                 body, moved = drmrelay.warp_mpd(provider, body, at, own, self.app.limit_of(*self._viewer()),
                                                 lambda address: self.app.drm.ahead(address, clock))
                 if moved and origin[1]:   # the player asks this address again; FastChannels' own is asked there each time

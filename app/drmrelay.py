@@ -286,7 +286,7 @@ def _local(element):
     return element.tag.rpartition("}")[2]
 
 
-def _xml(element, spaces, top=True):
+def _xml(element, spaces, top=True, default=""):
     """The element as text. spaces: {namespace: its prefix}, all declared on the first element."""
     def named(name):
         space, _, local = name[1:].rpartition("}") if name.startswith("{") else ("", "", name)
@@ -295,9 +295,15 @@ def _xml(element, spaces, top=True):
     tag = named(element.tag)
     declared = [" xmlns%s=%s" % (":" + prefix if prefix else "", quoteattr(space))
                 for space, prefix in spaces.items() if top and prefix != "xml"]
+    # Event payloads may leave the MPD namespace with xmlns="" and re-enter it later.
+    namespace = element.tag[1:].partition("}")[0] if element.tag.startswith("{") else ""
+    if ":" not in tag and namespace != default:
+        default = namespace
+        if not top:
+            declared.append(" xmlns=" + quoteattr(default))
     attrs = [" %s=%s" % (named(key), quoteattr(value)) for key, value in element.attrib.items()]
     return "<%s%s>%s%s</%s>%s" % (tag, "".join(declared + attrs), escape(element.text or ""),
-                                 "".join(_xml(child, spaces, False) for child in element), tag,
+                                 "".join(_xml(child, spaces, False, default) for child in element), tag,
                                  "" if top else escape(element.tail or ""))
 
 
@@ -318,7 +324,7 @@ def clock_time(text):
 
 def warp_mpd(provider, body, url, name, limit=None, ahead=None):
     """(a DASH manifest (bytes) read from url, where the source says to read it next or None). In place of every address
-    in it is coax's, as name() gives it, resolved (a clock's is the time itself: coax's, plus ahead(its address) seconds): it has no BaseURL left but a Representation's own file, and no
+    in it is coax's, as name() gives it, resolved (a clock's is the time itself: coax's, plus ahead(its address) seconds): it has only local timing and single-file BaseURLs, and no
     Location, which is coax's to follow. name(address, ending) is coax's address of one file, and
     name(address, "dir", rest) that of rest under an address ending in "/": a template ($Number$, $Time$) names files
     coax cannot list, so what it has before its first $ is named once. ContentProtection stays as the source sent it.
@@ -328,12 +334,22 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
         for event, item in ET.iterparse(io.BytesIO(body), ("start-ns", "start")):
             if event == "start":
                 root = item if root is None else root
-            elif item[1] not in spaces:   # the prefix as the source wrote it: players look for cenc:pssh by that name
-                spaces[item[1]] = item[0] if item[0] not in spaces.values() else "n%d" % len(spaces)
+            elif item[1] and item[1] not in spaces:   # the prefix as the source wrote it: players look for cenc:pssh by that name
+                prefix = item[0]
+                index = len(spaces)
+                while prefix in spaces.values():
+                    prefix = "n%d" % index
+                    index += 1
+                spaces[item[1]] = prefix
     except (ET.ParseError, ValueError, LookupError):
         root = None
     if root is None or _local(root) != "MPD":
         raise RelayError("manifest: the source sent no DASH manifest")
+    # A nested default namespace must not change the namespace of an unqualified root.
+    if not root.tag.startswith("{"):
+        for uri, prefix in spaces.items():
+            if not prefix:
+                spaces[uri] = next("n%d" % i for i in range(len(spaces) + 1) if "n%d" % i not in spaces.values())
     hosts, moved = {}, []
 
     def own(address, ending=None, name=name):
@@ -364,13 +380,14 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
         return any(most and (not value.isdigit() or int(value) > most)
                    for most, value in ((limit[0], height), (limit[1] * 1000, rate)))
 
+    # Every period needs playable video within the limit, including ad breaks.
     for period in [item for item in root.iter() if _local(item) == "Period"] if limit else ():
         pictures = left = 0
         for group in [item for item in period if _local(item) == "AdaptationSet"]:
             versions = [item for item in group if _local(item) == "Representation"]
             for version in versions:
                 kind = version.get("mimeType") or group.get("mimeType") or group.get("contentType") or ""
-                if kind.startswith("video") or version.get("height") or group.get("height"):
+                if kind.startswith("video") or (not kind and (version.get("height") or group.get("height"))):
                     pictures += 1
                     if over(version, group):
                         group.remove(version)
@@ -385,7 +402,7 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
         """above: the SegmentTemplate addresses the levels over this one give it, as the source wrote them. listed: a
         level over it names every file. fixed: a level over it names files that coax has put an address to already."""
         kind, space = _local(element), element.tag[:element.tag.rfind("}") + 1]
-        if kind == "ContentProtection":
+        if kind in ("ContentProtection", "Event"):
             return
         bases = [child for child in element if _local(child) == "BaseURL"]
         for child in [child for child in element if _local(child) == "Location"]:
@@ -400,17 +417,24 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
             base = join(base, bases[0].text or "")
         template = next((child for child in element if _local(child) == "SegmentTemplate"), None)
         if template is None and bases and above:   # the template over it means other files under this address
-            template = ET.SubElement(element, space + "SegmentTemplate")
+            template = ET.Element(space + "SegmentTemplate")
+            # Sequential readers need the inherited template before the first representation.
+            element.insert(next((i for i, child in enumerate(element) if _local(child) == "Representation"), len(element)), template)
         if template is not None:
             mine = {key: template.get(key) for key in ADDRESSED if template.get(key) is not None}
             above = dict(above, **mine)
             for key in above if bases else mine:
                 template.set(key, own(join(base, above[key])))
         listed = listed or _listed(next((child for child in element if _local(child) == "SegmentList"), None))
-        if kind == "Representation" and "media" not in above and not listed:   # it is one file: the address so far
-            ET.SubElement(element, space + "BaseURL").text = own(base)
+        timing = {k: v for k, v in bases[0].attrib.items() if k in ("availabilityTimeOffset", "availabilityTimeComplete")} if bases else {}
+        single = kind == "Representation" and "media" not in above and not listed
+        if single or timing:
+            # Keep additive timing at its original level without exposing the upstream base.
+            local = ET.Element(space + "BaseURL", timing)
+            local.text = own(base) if single else "./"
+            element.insert(0, local)
         for key, value in list(element.attrib.items()):
-            if key.rpartition("}")[2] == "href":
+            if key == "{http://www.w3.org/1999/xlink}href":
                 raise RelayError("manifest: parts of it are kept at another address")
             if key in ("media", "index", "sourceURL") and kind in FILES:   # elsewhere it is not an address (an event's)
                 element.set(key, own(join(base, value)))
@@ -420,7 +444,15 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
         if scheme.startswith("urn:mpeg:dash:utc:http-"):
             told = scheme.startswith(("urn:mpeg:dash:utc:http-xsdate:", "urn:mpeg:dash:utc:http-iso:"))   # the body is the time
             named = (element.get("value") or "").split()   # none: coax's own time
-            now = time.time() + (ahead(join(base, named[0])) if ahead and told and named else 0.0)
+            offset = 0.0
+            if ahead and told and named:
+                try:
+                    address = join(base, named[0])
+                    if public(address) and not _at_fastchannels(provider, address):
+                        offset = ahead(address)
+                except (ValueError, RelayError):
+                    log.info("ignoring an invalid DASH clock address")
+            now = time.time() + offset
             element.attrib.update(schemeIdUri="urn:mpeg:dash:utc:direct:2014", value=time.strftime(
                 "%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % (now % 1 * 1000))
         fixed = fixed or any(key in ("media", "index", "sourceURL") for child in element
@@ -527,6 +559,8 @@ class Relay:
         if kept is None or not 0 <= now - kept[0] < kept[2]:
             try:
                 told = clock_time(read(address))
+                if told is None:
+                    log.info("a DASH clock returned no valid time, using the last known offset")
             except (renditions.RenditionError, RelayError) as exc:
                 told = None
                 log.info("the clock a DASH manifest names did not answer (%s); the last one known is sent", exc)
