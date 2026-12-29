@@ -301,20 +301,30 @@ def parts(fmt):
     return out
 
 
+def _field(part):
+    """Which field of fmtprobe.summarize this is."""
+    if part.endswith(" fps"):
+        return "fps"
+    if " kHz " in part:
+        return "rate"
+    return "size" if re.fullmatch(r"\d+x\d+", part) else "codec"
+
+
 def same(a, b):
     """True if a player set up for `a` can play `b` without a retune.
 
     A sample can describe fewer fields than the stream playing: a short one often lists the audio codec and no rate
     or layout, and `fmtprobe.summarize` leaves out what it could not read. Those fields are unknown, not different,
-    so they are taken as agreeing and only what both describe is compared. A stream with no video (or no audio) at
-    all is a difference: the player would lose the picture (or the sound)."""
+    so they are taken as agreeing and only what both describe is compared, each field with the other's of its kind:
+    a frame rate read without a size is not a size. A stream with no video (or no audio) at all is a difference: the
+    player would lose the picture (or the sound)."""
     pa, pb = parts(a), parts(b)
     for kind in ("video", "audio"):
         mine, other = pa[kind], pb[kind]
         if bool(mine) != bool(other):
             return False
-        shared = min(len(mine), len(other))
-        if mine[:shared] != other[:shared]:
+        mine, other = ({_field(p): p for p in ps} for ps in (mine, other))
+        if any(mine[k] != other[k] for k in mine.keys() & other.keys()):
             return False
     return True
 

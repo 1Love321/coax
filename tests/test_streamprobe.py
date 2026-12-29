@@ -50,6 +50,8 @@ class FormatTest(unittest.TestCase):
         self.assertTrue(streamprobe.same(H264, dict(H264, audio="AAC-LC")))
         self.assertTrue(streamprobe.same(dict(H264, audio="AAC-LC"), H264))
         self.assertTrue(streamprobe.same(H264, dict(H264, video="H.264 · 1920x1080")))
+        self.assertTrue(streamprobe.same(H264, dict(H264, video="H.264 · 59.94 fps")))    # no size in the middle
+        self.assertFalse(streamprobe.same(H264, dict(H264, video="H.264 · 50 fps")))
         # A field both describe still decides, and a stream with no audio at all is still a loss of sound.
         self.assertFalse(streamprobe.same(H264, dict(H264, audio="HE-AAC")))
         self.assertFalse(streamprobe.same(H264, dict(H264, audio="AAC-LC · 44.1 kHz stereo")))
