@@ -223,6 +223,8 @@ class Marks:
         dates = [date for _, _, date in rows if date is not None]
         if dates:       # the tag of a break can leave the playlist before its last segments
             self.ranges = {i: r for i, r in ranges.items() if r[0] + (r[1] or MOST) > dates[0]}
+        elif rows:      # without a date on any segment a range can mark nothing: not kept for the life of the stream
+            self.ranges = {}
         outs = [(start, length, i.strip('"')) for i, (start, length, out, *_) in self.ranges.items()
                 if out and length != 0 and (length or 0) <= LONGEST]
         spans = [(start, start + length) for start, length, _ in outs if length]
