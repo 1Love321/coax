@@ -765,10 +765,14 @@ _SHERDOG_WEIGHT = re.compile(r"class=\"weight_class\">([^<]+)")
 
 
 _ROBOTS_RETRY = 5 * 60
-_ROBOTS = {}   # site -> (next check, rules or None for a missing file)
+_ROBOTS = {}   # site -> (next check, rules, None for a missing file or False while unavailable)
 
 
-def _may_read(url, timeout=10):
+class _RulesUnavailable(PermissionError):
+    """The first robots.txt read failed. Check again before the usual page refresh."""
+
+
+def _may_read(url, timeout=10, *, raise_unavailable=False):
     """Respect robots.txt, keeping the last rules during outages. Wait for a first answer before reading."""
     import urllib.parse
     import urllib.robotparser
@@ -789,16 +793,19 @@ def _may_read(url, timeout=10):
                             part.hostname, type(exc).__name__)
                 ttl = _ROBOTS_RETRY
                 if site not in _ROBOTS:
-                    fresh.disallow_all = True
-                    rules = fresh
+                    rules = False
         _ROBOTS[site] = (time.time() + ttl, rules)
+    if rules is False:    # no answer yet
+        if raise_unavailable:
+            raise _RulesUnavailable("robots.txt unavailable")
+        return False
     return rules is None or rules.can_fetch("coax", url)
 
 
 def _web_text(url, timeout=10):
     """A web page's text (at most 4 MB), asked for under coax's own name, unless the site asks not to be read."""
     import urllib.parse
-    if not _may_read(url, timeout):
+    if not _may_read(url, timeout, raise_unavailable=True):
         raise PermissionError("%s asks not to be read (robots.txt)" % urllib.parse.urlsplit(url).netloc)
     return _page(url, timeout)
 
@@ -825,7 +832,7 @@ class Sherdog:
     says it for UFC. Its list of upcoming cards is one page, read when an event with no league asks and the kept
     copy (cache/sherdog-events.json) is older than SHERDOG_FRESH; a card that fits has its own page read for the
     bouts, at most SHERDOG_PAGES pages per rebuild. No event name is sent. A page that does not answer, or whose
-    markup has changed, leaves the kept copy, and is not asked again for SHERDOG_FRESH. Matched as Sportsdb
+    markup has changed, leaves the kept copy for SHERDOG_FRESH. Missing initial rules retry after five minutes. Matched as Sportsdb
     matches."""
 
     def __init__(self, offline=False, get_text=None):
@@ -879,7 +886,7 @@ class Sherdog:
                                         and since <= at <= clock()]
                 kept["cards"] = {u: c for u, c in kept["cards"].items() if u in {e["url"] for e in kept["events"]}}
             except Exception as exc:  # noqa: BLE001 - a website: the name alone still gives a guide
-                if isinstance(exc, PermissionError):  # recheck the cached rules on a later rebuild
+                if isinstance(exc, _RulesUnavailable):  # recheck the cached rules on a later rebuild
                     kept["at"] = stamp - SHERDOG_FRESH + _ROBOTS_RETRY
                 log.warning("Sherdog fight cards not read (%s); using the kept copy", type(exc).__name__)
                 self._down = True
@@ -906,7 +913,7 @@ class Sherdog:
                                       html.unescape(weight.group(1)).strip() if weight else ""])
                 card["bouts"] = bouts or card["bouts"]
             except Exception as exc:  # noqa: BLE001
-                if isinstance(exc, PermissionError):  # recheck the cached rules on a later rebuild
+                if isinstance(exc, _RulesUnavailable):  # recheck the cached rules on a later rebuild
                     card["at"] = stamp - SHERDOG_FRESH + _ROBOTS_RETRY
                 log.warning("a Sherdog fight card not read (%s); using the kept copy", type(exc).__name__)
                 self._down = True       # one page that does not answer ends the asking for this rebuild
@@ -1037,7 +1044,7 @@ class _Site:
                                         and since <= _iso_time(e["start"]) <= clock()]
                 kept["pages"] = {u: c for u, c in kept["pages"].items() if u in {e["url"] for e in kept["events"]}}
             except Exception as exc:  # noqa: BLE001 - a website: the name alone still gives a guide
-                if isinstance(exc, PermissionError):  # recheck the cached rules on a later rebuild
+                if isinstance(exc, _RulesUnavailable):  # recheck the cached rules on a later rebuild
                     kept["at"] = stamp - self.FRESH + _ROBOTS_RETRY
                 log.warning("%s events not read (%s); using the kept copy", self.LABEL, type(exc).__name__)
                 self._down = True
@@ -1057,7 +1064,7 @@ class _Site:
             try:
                 page.update(self._facts(_ld_event(self._get(url))))
             except Exception as exc:  # noqa: BLE001
-                if isinstance(exc, PermissionError):  # recheck the cached rules on a later rebuild
+                if isinstance(exc, _RulesUnavailable):  # recheck the cached rules on a later rebuild
                     page["at"] = stamp - self.FRESH + _ROBOTS_RETRY
                 log.warning("a %s event page not read (%s); using the kept copy", self.LABEL, type(exc).__name__)
                 self._down = True

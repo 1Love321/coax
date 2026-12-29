@@ -894,6 +894,31 @@ class RobotsTest(unittest.TestCase):
                 events.Sherdog()._load()
             self.assertEqual(read.call_count, 2)
 
+    def test_only_unavailable_rules_shorten_list_and_page_caches(self):
+        stamp = datetime.datetime(2026, 10, 10, 12, tzinfo=datetime.timezone.utc)
+        for factory in (events.Sherdog, events.Trillertv):
+            for unavailable in (True, False):
+                with self.subTest(site=factory.__name__, unavailable=unavailable), tempfile.TemporaryDirectory() as folder, \
+                        mock.patch.object(guide, "CACHE_DIR", folder), mock.patch.object(events, "clock", return_value=stamp), \
+                        mock.patch.object(events, "_page", return_value="User-agent: *\nDisallow: /") as read:
+                    events._ROBOTS.clear()
+                    if unavailable:
+                        read.side_effect = TimeoutError
+                    reader = factory()
+                    fresh = events.SHERDOG_FRESH if factory is events.Sherdog else reader.FRESH
+                    expected = stamp.timestamp() - fresh + 300 if unavailable else stamp.timestamp()
+                    data = reader._load()
+                    self.assertEqual(data["at"], expected)
+                    reader._down = False
+                    if factory is events.Sherdog:
+                        reader._card("/events/one")
+                        page = data["cards"]["/events/one"]
+                    else:
+                        page = reader._page("/events/one")
+                    self.assertEqual(page["at"], expected)
+                    self.assertEqual(read.call_count, 1)
+                    self.assertTrue(read.call_args.args[0].endswith("/robots.txt"))
+
     def test_no_file_forbids_nothing(self):
         with mock.patch.object(events, "_page", side_effect=urllib.error.HTTPError("url", 404, "missing", {}, None)):
             self.assertTrue(events._may_read("https://fights.example/events/1"))
