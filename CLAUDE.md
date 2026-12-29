@@ -802,10 +802,12 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - a mail password shorter than 6 characters is not redacted from the log, as with provider logins.
 - https at home (`app/homehttps.py`, `app/acme.py`), Dec 28: run offline: the suite, and the whole service against Pebble
   (Let's Encrypt's own test server) with a made-up Cloudflare. Run once on a Mac against Let's Encrypt's staging server
-  and the real Cloudflare: record, certificate, a TLS request, removal, nothing left behind. Not run:
+  and the real Cloudflare: record, certificate, a TLS request, removal, nothing left behind. The arm64 image on a Mac, against
+  Pebble: plain, with 90 s certificates (two renewals under one playing stream, no packet lost), and behind Gluetun with a
+  WireGuard server of its own (record and certificate through the VPN, a play, a restart). Not run:
   - Let's Encrypt's production server;
-  - in a container, behind Gluetun, or on the production server;
-  - a renewal of a certificate that really aged, or a router with DNS rebind protection.
+  - on the production server, on a phone or a TV;
+  - a router with DNS rebind protection.
   Known limits:
   - IPv4 only, and the address follows the Base URL: a wrong one there points the name at the wrong place;
   - `http` logos do not show on an https page;
