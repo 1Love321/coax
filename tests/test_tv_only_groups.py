@@ -397,10 +397,8 @@ class TvOnlyGroupsTest(unittest.TestCase):
                         self.assertEqual([ch["id"] for ch, _ in events.lineup_events(cfg, "main")], [2, 3])
 
     def test_snapshot_members_and_not_sent_reason_agree(self):
-        with mock.patch("app.guide.events.visible") as visible, \
-                mock.patch("app.guide.events.fingerprint", return_value=[]):
+        with mock.patch("app.guide.events.fingerprint", return_value=[]):
             snap = channels_dvr._snapshot(self.cfg, "main", output.m3u)
-        visible.assert_not_called()
         self.assertEqual(snap["listed"], {1, 3})
         self.assertEqual(lineupview._not_sent(self.cfg, {1, 3})["2"], "tv_only")
         self.assertEqual(output.hidden_tv_only_ids(self.cfg), {"2"})

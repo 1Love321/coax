@@ -782,6 +782,16 @@ class EspnScoreboardTests(unittest.TestCase):
         self.assertEqual(espn.game(parse("ESPN+ 110: Georgia Southern vs. Kentucky @ Oct 30 7:00PM ET"))["league"],
                          "NCAA Men's Soccer")                            # the other boards still count
 
+    def test_missing_board_does_not_force_repeated_reads(self):
+        import urllib.error
+        get = mock.Mock(side_effect=[{}, urllib.error.HTTPError("url", 404, "missing", {}, None)])
+        with mock.patch.object(events, "ESPN_BOARDS", ["a", "b"]):
+            espn = events.Espn(get_json=get)
+            espn._day("20261030")
+            self.assertFalse(espn.partial_days)
+            events.Espn(get_json=get, fresh=events.RESOLVE_RETRY)._day("20261030")
+            self.assertEqual(get.call_count, 2)
+
     def test_partial_day_replaces_an_old_stamp_and_retries(self):
         import urllib.error
         day = "20261030"

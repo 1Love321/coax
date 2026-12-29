@@ -213,7 +213,7 @@ CLOCK_FIRST = re.compile(r"^%s%s\s+%s(?P<body>.+)$" % (_NIGHT, _CLOCK, _NIGHT), 
 CLOCK_LAST = re.compile(r"^(?P<body>.+?)\s*[@|,-]?\s*%s\s*$" % _CLOCK, re.I)
 # Both coasts: "9pm ET / 6pm PT Fury vs Usyk". The first clock and its zone are the time, the second says nothing new.
 _COAST = re.compile(r"(\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?\s*\(?(?:%s)\)?)\s*/\s*\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?"
-                    r"(?:\s*\(?(?:%s)\)?)?" % (_ZONE, _ZONE), re.I)
+                    r"(?:\s*\(?(?:%s)\b\)?)?" % (_ZONE, _ZONE), re.I)
 # The same on a 24-hour clock, read only in an event group: "19:30 Snowball Derby", "Snowball Derby 07:05 PT".
 _CLOCK24 = r"(?P<h>\d{1,2}):(?P<mi>\d{2})(?::\d{2})?(?:\s*\(?(?P<tz>%s)\)?)?" % _ZONE
 CLOCK24_FIRST = re.compile(r"^%s%s\s+%s(?P<body>.+)$" % (_NIGHT, _CLOCK24, _NIGHT), re.I)
@@ -277,9 +277,9 @@ def _when(m, now, group_zone=None):
             month, day, year = int(g["m3"]), int(g["d3"]), g["y3"]
         else:
             month, day = int(g["m4"]), int(g["d4"])
-            # A day-first feed: the month cannot be one, or the clock is not an American one ("01/02" is 1 February
-            # in London). The user said the group's clock, so no setting.
-            if day <= 12 and (month > 12 or not tz.key.startswith(("America/", "US/", "Canada/", "Pacific/Honolulu"))):
+            # UTC and GMT say nothing about date order. Keep month first there unless impossible.
+            month_first = tz.key in ("UTC", "GMT") or tz.key.startswith(("America/", "US/", "Canada/", "Pacific/Honolulu"))
+            if day <= 12 and (month > 12 or not month_first):
                 month, day = day, month
             year = g["y4"] or g["y"]
         if year:
@@ -762,25 +762,31 @@ _SHERDOG_BOUT = re.compile(r"<meta itemprop=\"name\" content=\"([^\"]+)\"")
 _SHERDOG_WEIGHT = re.compile(r"class=\"weight_class\">([^<]+)")
 
 
-_ROBOTS = {}   # site -> (when read, its rules or None); a day each
+_ROBOTS = {}   # site -> (next check, rules or None for a missing file)
 
 
 def _may_read(url, timeout=10):
-    """False when the site's robots.txt asks coax, or everyone, not to read this page. coax reads these sites
-    for every install under one name, so it stops by itself where a site says no. A site without the file, or whose
-    file cannot be read, forbids nothing."""
+    """Respect robots.txt, keeping the last rules during outages. Wait for a first answer before reading."""
     import urllib.parse
     import urllib.robotparser
     part = urllib.parse.urlsplit(url)
     site = "%s://%s" % (part.scheme, part.netloc)
-    read, rules = _ROBOTS.get(site, (None, None))
-    if read is None or time.time() - read > 24 * 3600:
+    check, rules = _ROBOTS.get(site, (0, None))
+    if time.time() >= check:
+        ttl = 24 * 3600
+        fresh = urllib.robotparser.RobotFileParser()
         try:
-            rules = urllib.robotparser.RobotFileParser()
-            rules.parse(_page(site + "/robots.txt", timeout).splitlines())
-        except Exception:  # noqa: BLE001 - no file, or not now
-            rules = None
-        _ROBOTS[site] = (time.time(), rules)
+            fresh.parse(_page(site + "/robots.txt", timeout).splitlines())
+            rules = fresh
+        except Exception as exc:  # noqa: BLE001 - a failed read is no reason to discard earlier rules
+            if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
+                rules = None
+            else:
+                ttl = 5 * 60
+                if site not in _ROBOTS:
+                    fresh.disallow_all = True
+                    rules = fresh
+        _ROBOTS[site] = (time.time() + ttl, rules)
     return rules is None or rules.can_fetch("coax", url)
 
 
@@ -1524,7 +1530,8 @@ class Espn:
                 data = get_json(ESPN_SCOREBOARD % (path, day)) or {}
             except urllib.error.HTTPError as exc:
                 log.warning("ESPN scoreboard %s not read (HTTP %s); skipped", path, exc.code)
-                self.partial_days.add(day)
+                if exc.code not in (400, 403, 404, 410):  # absent or refused boards can wait for normal refresh
+                    self.partial_days.add(day)
                 continue    # one board ESPN renamed or refuses: the others still count
             except Exception as exc:  # noqa: BLE001 - names alone still give a guide
                 log.warning("ESPN scoreboards not read (%s); streaming events use their names only", exc)
@@ -1853,18 +1860,6 @@ def slot_labels(provider_id, group):
 
 
 DEFAULT_SLOT_ZONE = "America/New_York"
-
-
-def visible(config, ch, now=None, memo=None):
-    """Whether the slot or team has a visible event. The M3U omits these source channels entirely."""
-    now = now or clock()
-    slot = slot_state(config, ch, now)
-    if slot is not None:
-        return bool(slot.get("visible"))
-    team = team_state(config, ch, now, memo)
-    if team is not None:
-        return bool(team.get("visible"))
-    return True
 
 
 def slot_state(config, ch, now=None):

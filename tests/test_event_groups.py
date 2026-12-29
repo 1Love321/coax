@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 from app import guide
@@ -810,10 +811,6 @@ class TeamTests(unittest.TestCase):
         self.assertEqual(fake.call_count, 3)    # yesterday, today and tomorrow, once each
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ClocksAndDatesTest(unittest.TestCase):
     """Names as providers write them (Dec 28, 2026 review): both coasts' times, and day-first dates."""
 
@@ -826,6 +823,20 @@ class ClocksAndDatesTest(unittest.TestCase):
             p = events.parse(name, None, now, zoneinfo.ZoneInfo(zone))
             self.assertEqual((p["event"], p["sides"], p["start"].isoformat()),
                              ("Fury vs Usyk", ["Fury", "Usyk"], "2026-12-28T21:00:00-05:00"), name)
+
+    def test_second_clock_without_zone_leaves_team_name_intact(self):
+        now = datetime.datetime(2026, 12, 28, 12, tzinfo=datetime.timezone.utc)
+        import zoneinfo
+        p = events.parse("PPV 05: 9pm ET / 6pm Estudiantes vs River Plate", None, now, zoneinfo.ZoneInfo("America/New_York"))
+        self.assertEqual(p["sides"], ["Estudiantes", "River Plate"])
+
+    def test_utc_keeps_month_first(self):
+        import zoneinfo
+        now = datetime.datetime(2026, 10, 10, 12, tzinfo=datetime.timezone.utc)
+        for suffix in ("", " UTC", " GMT"):
+            name = "NFL 01: Ravens at Bills 10/11 8:00 PM" + suffix
+            self.assertEqual(events.parse(name, None, now, zoneinfo.ZoneInfo("UTC"))["start"].date(),
+                             datetime.date(2026, 10, 11))
 
     def test_a_numeric_date_is_day_first_off_american_clocks(self):
         import zoneinfo
@@ -857,5 +868,19 @@ class RobotsTest(unittest.TestCase):
         self.assertEqual(asked, ["https://fights.example/robots.txt"])      # read once a day
 
     def test_no_file_forbids_nothing(self):
-        with mock.patch.object(events, "_page", side_effect=OSError("HTTP 404")):
+        with mock.patch.object(events, "_page", side_effect=urllib.error.HTTPError("url", 404, "missing", {}, None)):
             self.assertTrue(events._may_read("https://fights.example/events/1"))
+
+    def test_failure_keeps_previous_rules_and_retries_soon(self):
+        url = "https://fights.example/events/1"
+        responses = [TimeoutError(), "User-agent: *\nDisallow: /events", urllib.error.HTTPError("url", 503, "down", {}, None), ""]
+        with mock.patch.object(events, "_page", side_effect=responses), mock.patch("time.time") as clock:
+            for when, allowed in ((0, False), (301, False), (87000, False), (87301, True)):
+                clock.return_value = when
+                self.assertEqual(events._may_read(url), allowed)
+                if when in (301, 87000):
+                    self.assertTrue(events._may_read("https://fights.example/other"))
+
+
+if __name__ == "__main__":
+    unittest.main()
