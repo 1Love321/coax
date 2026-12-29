@@ -3455,7 +3455,11 @@ class Handler(BaseHTTPRequestHandler):
                     at = self.app.renditions.name("drm/" + uid, address, origin, ending) + (rest and "/" + rest)
                     # In every address: a file beside another one does not get the query of that one.
                     return at + ("&" if "?" in rest else "?") + "t=" + self.media_token if self.media_token else at
-                body, moved = drmrelay.warp_mpd(provider, body, at, own, self.app.limit_of(*self._viewer()))
+                def clock(address):   # the source's own, through WARP like the rest; never one at home
+                    return renditions.read(provider, address, "", 4096, None, proxies,
+                                           self.app.drm.cookies(origin))[1].decode("ascii", "replace")
+                body, moved = drmrelay.warp_mpd(provider, body, at, own, self.app.limit_of(*self._viewer()),
+                                                lambda address: self.app.drm.ahead(address, clock))
                 if moved and origin[1]:   # the player asks this address again; FastChannels' own is asked there each time
                     self.app.renditions.move("drm/" + uid, name, moved)
                 code, part = 200, None

@@ -907,12 +907,12 @@ class WarpTests(RelayCase):
         self.source.update({"https://8.8.4.4/t/4000.m4s": b"TIMED", "https://8.8.4.4/i/init.mp4": b"INIT2"})
         self.assertEqual(self.get(fill(template.get("media"), "4000"), "widevine"), (200, b"TIMED"))
         self.assertEqual(self.get(template.get("initialization"), "widevine"), (200, b"INIT2"))
-        clock = periods[None]["UTCTiming", None]   # coax's own time: a player takes a clock's address as it is
+        clock = periods[None]["UTCTiming", None]   # the time itself: a player takes a clock's address as it is
         self.assertEqual(clock.get("schemeIdUri"), "urn:mpeg:dash:utc:direct:2014")
-        self.assertRegex(clock.get("value"), r"^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertRegex(clock.get("value"), r"^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
         self.assertEqual([p for _, p in self.asked], [self.PROXIES] * len(self.asked))
         self.assertEqual([url for url, _ in self.asked], [
-            DASH, "https://8.8.4.4/a/p1/v1/7.m4s?x=1", "https://8.8.4.4/a/p1/v1/init.mp4", "https://8.8.4.4/a/p1/hd/v1/7.m4s?x=1",
+            DASH, "https://8.8.8.8/time", "https://8.8.4.4/a/p1/v1/7.m4s?x=1", "https://8.8.4.4/a/p1/v1/init.mp4", "https://8.8.4.4/a/p1/hd/v1/7.m4s?x=1",
             "https://8.8.4.4/a/p1/audio.mp4", "https://8.8.4.4/t/4000.m4s", "https://8.8.4.4/i/init.mp4"])
         self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
         self.assertEqual([p["system"] for p in self.app.drm.plays()], ["widevine"])
@@ -926,7 +926,21 @@ class WarpTests(RelayCase):
         clock = lambda body: body.partition(b"<UTCTiming")[0]   # noqa: E731 - after it is coax's time
         self.assertEqual(clock(second), clock(first).replace(b'r="2"', b'r="3"'))   # a segment's address never changes
         self.assertIn(b'r="3"', second)
-        self.assertEqual(self.asked, [(DASH, self.PROXIES), (DASH.replace("abc", "next"), self.PROXIES)])
+        # The clock was asked once, through WARP too; it did not answer, so the time sent is coax's.
+        self.assertEqual(self.asked, [(DASH, self.PROXIES), ("https://8.8.8.8/time", self.PROXIES),
+                                      (DASH.replace("abc", "next"), self.PROXIES)])
+
+    def test_a_dash_manifests_clock_is_the_sources_time(self):
+        told = lambda body: drmrelay.clock_time(body.partition(b'utc:direct:2014" value="')[2].partition(b'"')[0].decode())  # noqa: E731
+        self.source["https://8.8.8.8/time"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 100)).encode()
+        self.source[DASH.replace("abc", "next")] = DASH_MPD   # where the source says to read it next
+        location = self.dash(DASH_MPD)
+        for _ in range(2):   # asked of the source once, then kept
+            self.assertAlmostEqual(told(self.manifest(location)[0]) - time.time(), 100, delta=3)
+        self.assertEqual([url for url, _ in self.asked].count("https://8.8.8.8/time"), 1)
+        for text, seconds in (("2026-12-28T10:00:00Z", 1798452000), ("2026-12-28T10:00:00.250+00:00", 1798452000.25),
+                              ("2026-12-28T12:00:00+02:00", 1798452000), ("2026-12-28T10:00:00", 1798452000), ("soon", None)):
+            self.assertEqual(drmrelay.clock_time(text), seconds, text)
 
     def test_nothing_outside_a_dash_templates_address_is_read(self):
         location = self.dash(DASH_MPD)

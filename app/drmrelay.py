@@ -12,6 +12,7 @@ playlists or manifest and its segments read by coax through the WARP endpoint, f
 player is in.
 """
 import base64
+import datetime
 import io
 import logging
 import re
@@ -295,9 +296,22 @@ def _xml(element, spaces, top=True):
                                  "" if top else escape(element.tail or ""))
 
 
-def warp_mpd(provider, body, url, name, limit=None):
+CLOCK_KEPT = 600   # seconds before a source's clock is asked again
+
+
+def clock_time(text):
+    """Unix seconds of what a clock answered (an xs:dateTime, as http-xsdate and http-iso send it), or None."""
+    text = text.strip()
+    try:
+        when = datetime.datetime.fromisoformat(text[:-1] + "+00:00" if text[-1:] in "Zz" else text)
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+
+def warp_mpd(provider, body, url, name, limit=None, ahead=None):
     """(a DASH manifest (bytes) read from url, where the source says to read it next or None). In place of every address
-    in it is coax's, as name() gives it, resolved (a clock's is coax's own time): it has no BaseURL left but a Representation's own file, and no
+    in it is coax's, as name() gives it, resolved (a clock's is the time itself: coax's, plus ahead(its address) seconds): it has no BaseURL left but a Representation's own file, and no
     Location, which is coax's to follow. name(address, ending) is coax's address of one file, and
     name(address, "dir", rest) that of rest under an address ending in "/": a template ($Number$, $Time$) names files
     coax cannot list, so what it has before its first $ is named once. ContentProtection stays as the source sent it.
@@ -394,10 +408,13 @@ def warp_mpd(provider, body, url, name, limit=None):
             if key in ("media", "index", "sourceURL") and kind != "SegmentTemplate":
                 element.set(key, own(join(base, value)))
         # A clock the player asks over HTTP: ExoPlayer takes its address as it is, so one beside the manifest would
-        # not do. It gets coax's time instead ("direct" holds the time itself, "ntp" names no web address).
-        if kind == "UTCTiming" and (element.get("schemeIdUri") or "").startswith("urn:mpeg:dash:utc:http-"):
-            element.attrib.update(schemeIdUri="urn:mpeg:dash:utc:direct:2014",
-                                  value=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        # not do. It gets the time itself ("direct"): the source's, as far as ahead() knows it, else coax's.
+        scheme = (element.get("schemeIdUri") or "") if kind == "UTCTiming" else ""
+        if scheme.startswith("urn:mpeg:dash:utc:http-"):
+            told = scheme.startswith(("urn:mpeg:dash:utc:http-xsdate:", "urn:mpeg:dash:utc:http-iso:"))   # the body is the time
+            now = time.time() + (ahead(join(base, (element.get("value") or "").split()[0])) if ahead and told else 0.0)
+            element.attrib.update(schemeIdUri="urn:mpeg:dash:utc:direct:2014", value=time.strftime(
+                "%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % (now % 1 * 1000))
         fixed = fixed or any(key in ("media", "index", "sourceURL") for child in element
                              if _local(child) in ("SegmentList", "SegmentBase", "SegmentTemplate")
                              for item in child.iter() if item is not child for key in item.attrib)
@@ -429,6 +446,7 @@ class Relay:
         self._lock = threading.Lock()
         self._certificates = {}   # (provider id, server, source) -> (until, bytes)
         self._cookies = {}        # where a WARP play's stream is from -> [last used, its cookie jar]
+        self._clocks = {}         # a source's clock address -> (when asked, seconds it is ahead of coax's)
         self._plays = {}          # viewer() -> the play
         self._left = {}           # viewer() -> when it last went on to something else (monotonic)
         self._sources = {}        # (user, device id or address, channel, system) -> (until, the stream it started with)
@@ -490,6 +508,25 @@ class Relay:
 
     def license(self, provider, found, key_request):
         return _ask("license", "POST", provider, found["license"], key_request, found["headers"])
+
+    def ahead(self, address, read):
+        """Seconds the clock at address is ahead of coax's own. read(address) is its answer, asked once in CLOCK_KEPT.
+        One that does not answer or says no time keeps what it last said, 0.0 before that: the play goes on."""
+        now = time.time()
+        with self._lock:
+            kept = self._clocks.get(address)
+        if kept is None or not 0 <= now - kept[0] < CLOCK_KEPT:
+            try:
+                told = clock_time(read(address))
+            except (renditions.RenditionError, RelayError) as exc:
+                told = None
+                log.info("the clock a DASH manifest names did not answer (%s); the last one known is sent", exc)
+            after = time.time()
+            kept = (after, told - (now + after) / 2 if told is not None else kept[1] if kept else 0.0)
+            with self._lock:
+                self._clocks = {k: v for k, v in self._clocks.items() if 0 <= after - v[0] < CLOCK_KEPT}
+                self._clocks[address] = kept
+        return kept[1]
 
     def cookies(self, origin):
         """The cookies of one stream read through WARP, as a player keeps them: Fubo's CDN names its access token in one
